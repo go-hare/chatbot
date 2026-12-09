@@ -18,7 +18,13 @@ import {
   type AgentSender,
   type CreateGroupInput,
 } from '@chatbot/shared-domain';
-import { AgentAvatar, AppDropdown, PACHAT_TOKENS, cn } from '@chatbot/ui';
+import {
+  AgentPlatformIcon,
+  AppDropdown,
+  PACHAT_TOKENS,
+  cn,
+  pickAgentAvatarSurface,
+} from '@chatbot/ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   BookOpen,
@@ -184,20 +190,22 @@ export function App() {
     setPendingMentionRequest(null);
   }, []);
 
-  const bannerAgent = railAgents[0] ?? availableAgents[0] ?? null;
-
   const onboardingBanner =
     !bannerDismissed && activeGroup ? (
       <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-black/[0.04]">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex shrink-0 items-center">
-            {bannerAgent ? (
-              <AgentAvatar
-                sender={bannerAgent}
-                size="md"
-                showStatusDot={false}
+            <span
+              className={cn(
+                'flex h-9 w-9 items-center justify-center rounded-full shadow-[0_1px_4px_rgba(0,0,0,0.06)]',
+                pickAgentAvatarSurface('claude')
+              )}
+            >
+              <AgentPlatformIcon
+                platform="claude"
+                className="h-[26px] w-[26px]"
               />
-            ) : null}
+            </span>
             <span className="-ml-2 flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#5f5f64] shadow-xs ring-1 ring-black/[0.06]">
               <Plus className="h-3.5 w-3.5" />
             </span>

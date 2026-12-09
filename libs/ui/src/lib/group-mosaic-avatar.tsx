@@ -1,7 +1,11 @@
 import type { Sender } from '@chatbot/shared-domain';
 import { cn } from '@heroui/react';
-import { Bot } from 'lucide-react';
 import { AgentAvatar } from './agent-avatar';
+import {
+  AgentPlatformIcon,
+  pickAgentAvatarSurface,
+  resolveAgentPlatformKey,
+} from './agent-platform-icon';
 import { pickSenderAvatarTone } from './tokens';
 
 export interface GroupMosaicAvatarProps {
@@ -60,21 +64,31 @@ export function GroupMosaicAvatar({
       )}
     >
       {ordered.map((member, index) => {
-        const tone = pickSenderAvatarTone(member);
+        const isAgent = member.kind === 'agent';
+        const resolvedPlatform = isAgent
+          ? resolveAgentPlatformKey(member.platform, member.badge, member.id)
+          : null;
+        const surface = resolvedPlatform
+          ? pickAgentAvatarSurface(resolvedPlatform)
+          : pickSenderAvatarTone(member);
         const isTopCenteredOfThree = count === 3 && index === 0;
         return (
           <span
             key={member.id}
             className={cn(
-              'flex aspect-square items-center justify-center rounded-full font-semibold ring-1 ring-white/80',
+              'flex aspect-square items-center justify-center rounded-full font-semibold',
               isTopCenteredOfThree
                 ? 'col-span-2 w-[calc(50%-1px)] justify-self-center text-[8px]'
                 : 'h-full w-full text-[8px]',
-              tone
+              surface,
+              'ring-1 ring-white/80'
             )}
           >
-            {member.kind === 'agent' ? (
-              <Bot className="h-2.5 w-2.5" />
+            {isAgent && resolvedPlatform ? (
+              <AgentPlatformIcon
+                platform={resolvedPlatform}
+                className="h-[13px] w-[13px]"
+              />
             ) : (
               shortGlyph(member)
             )}

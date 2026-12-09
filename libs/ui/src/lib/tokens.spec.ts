@@ -46,7 +46,7 @@ describe('ui tokens', () => {
     expect(pickPlatformBadgeTone('')).toBe(DEFAULT_PLATFORM_BADGE_TONE);
   });
 
-  it('maps known agent platforms and self human to distinct vibrant avatar gradients', () => {
+  it('maps known agent platforms to pastel surfaces and self human to rich plum avatar tone', () => {
     const claudeTone = pickSenderAvatarTone({
       kind: 'agent',
       id: 'agent-claude',
@@ -83,9 +83,9 @@ describe('ui tokens', () => {
       name: '周云',
     });
 
-    expect(claudeTone).toContain('orange-400');
-    expect(cursorTone).toContain('blue-500');
-    expect(openclawTone).toContain('sky-400');
+    expect(claudeTone).toContain('#fdebe3');
+    expect(cursorTone).toContain('#eef0ff');
+    expect(openclawTone).toContain('#e5f5ff');
     expect(selfTone).toBe(SELF_AVATAR_TONE);
     expect(teammateTone).not.toBe(selfTone);
     expect(new Set([claudeTone, cursorTone, openclawTone]).size).toBe(3);

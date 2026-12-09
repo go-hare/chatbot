@@ -1,4 +1,5 @@
 import type { AgentWakeState, Sender } from '@chatbot/shared-domain';
+import { pickAgentAvatarSurface } from './agent-platform-icon';
 
 export const PACHAT_TOKENS = {
   surfaceCanvas: '#ffffff',
@@ -66,18 +67,7 @@ export const AVATAR_TONES = [
 ] as const;
 
 export const SELF_AVATAR_TONE =
-  'bg-gradient-to-br from-blue-500 via-indigo-500 to-purple-500 text-white';
-
-const AGENT_PLATFORM_AVATAR_TONES: Readonly<Record<string, string>> = {
-  claude: AVATAR_TONES[0],
-  anthropic: AVATAR_TONES[0],
-  cursor: AVATAR_TONES[1],
-  openclaw: AVATAR_TONES[2],
-  codex: AVATAR_TONES[3],
-  openai: AVATAR_TONES[3],
-  gemini: AVATAR_TONES[5],
-  google: AVATAR_TONES[5],
-};
+  'bg-gradient-to-br from-[#b83276] via-[#9f2b68] to-[#831f54] text-white';
 
 export const DEFAULT_PLATFORM_BADGE_TONE =
   'border-fuchsia-300/60 bg-fuchsia-500/12 text-fuchsia-700';
@@ -115,20 +105,7 @@ export function pickSenderAvatarTone(sender: Sender): string {
   if (sender.kind === 'human') {
     return sender.isSelf ? SELF_AVATAR_TONE : pickAvatarTone(sender.id);
   }
-  const candidates = [sender.badge, sender.platform, sender.id].map((value) =>
-    value.trim().toLowerCase()
-  );
-  for (const candidate of candidates) {
-    if (candidate in AGENT_PLATFORM_AVATAR_TONES) {
-      return AGENT_PLATFORM_AVATAR_TONES[candidate];
-    }
-    for (const [key, tone] of Object.entries(AGENT_PLATFORM_AVATAR_TONES)) {
-      if (candidate.includes(key)) {
-        return tone;
-      }
-    }
-  }
-  return pickAvatarTone(sender.id);
+  return pickAgentAvatarSurface(sender.platform, sender.badge, sender.id);
 }
 
 export function pickPlatformBadgeTone(label: string): string {

@@ -1,6 +1,10 @@
 import type { Sender } from '@chatbot/shared-domain';
 import { Avatar, cn } from '@heroui/react';
-import { Bot } from 'lucide-react';
+import {
+  AgentPlatformIcon,
+  pickAgentAvatarSurface,
+  resolveAgentPlatformKey,
+} from './agent-platform-icon';
 import { WAKE_STATE_META, pickSenderAvatarTone } from './tokens';
 
 export interface AgentAvatarProps {
@@ -11,10 +15,17 @@ export interface AgentAvatarProps {
 }
 
 const SIZE_CLASSES: Record<'xs' | 'sm' | 'md' | 'lg', string> = {
-  xs: 'h-5 w-5 text-[9.5px]',
+  xs: 'h-5 w-5 text-[10px]',
   sm: 'h-7 w-7 text-[11px]',
   md: 'h-9 w-9 text-[13px]',
   lg: 'h-11 w-11 text-[15px]',
+};
+
+const AGENT_ICON_SIZE_CLASSES: Record<'xs' | 'sm' | 'md' | 'lg', string> = {
+  xs: 'h-3.5 w-3.5',
+  sm: 'h-5 w-5',
+  md: 'h-[26px] w-[26px]',
+  lg: 'h-8 w-8',
 };
 
 const HEROUI_SIZE_MAP: Record<'xs' | 'sm' | 'md' | 'lg', 'sm' | 'md' | 'lg'> = {
@@ -24,12 +35,12 @@ const HEROUI_SIZE_MAP: Record<'xs' | 'sm' | 'md' | 'lg', 'sm' | 'md' | 'lg'> = {
   lg: 'lg',
 };
 
-function initialsForName(name: string): string {
+function initialsForName(name: string, maxChars: number): string {
   const trimmed = name.trim();
   if (!trimmed) {
     return '?';
   }
-  return trimmed.slice(0, 2).toUpperCase();
+  return trimmed.slice(0, maxChars).toUpperCase();
 }
 
 export function AgentAvatar({
@@ -38,39 +49,47 @@ export function AgentAvatar({
   showStatusDot = true,
   className,
 }: AgentAvatarProps) {
-  const tone = pickSenderAvatarTone(sender);
+  const isAgent = sender.kind === 'agent';
+  const resolvedPlatform = isAgent
+    ? resolveAgentPlatformKey(sender.platform, sender.badge, sender.id)
+    : null;
+  const surfaceClass = resolvedPlatform
+    ? pickAgentAvatarSurface(resolvedPlatform)
+    : pickSenderAvatarTone(sender);
 
-  const wakeMeta =
-    sender.kind === 'agent' ? WAKE_STATE_META[sender.wakeState] : null;
+  const wakeMeta = isAgent ? WAKE_STATE_META[sender.wakeState] : null;
 
   return (
     <div className={cn('relative inline-flex shrink-0', className)}>
       <Avatar
         size={HEROUI_SIZE_MAP[size]}
         className={cn(
-          'rounded-full border border-white/70 font-medium shadow-[0_2px_8px_-3px_rgba(0,0,0,0.18)]',
+          'rounded-full font-medium',
+          isAgent
+            ? 'shadow-[0_1px_4px_rgba(0,0,0,0.06)]'
+            : 'border border-white/70 shadow-[0_2px_8px_-3px_rgba(0,0,0,0.18)]',
           SIZE_CLASSES[size],
-          tone
+          surfaceClass
         )}
       >
         {sender.avatar ? (
           <Avatar.Image src={sender.avatar} alt={sender.name} />
         ) : null}
-        <Avatar.Fallback className={cn('font-medium tracking-tight', tone)}>
-          {sender.kind === 'agent' ? (
+        <Avatar.Fallback
+          className={cn(
+            'font-medium tracking-tight',
+            isAgent ? cn(surfaceClass, 'ring-0') : surfaceClass
+          )}
+        >
+          {isAgent && resolvedPlatform ? (
             <span className="flex items-center justify-center">
-              <Bot
-                className={
-                  size === 'xs'
-                    ? 'h-3 w-3'
-                    : size === 'sm'
-                      ? 'h-3.5 w-3.5'
-                      : 'h-4 w-4'
-                }
+              <AgentPlatformIcon
+                platform={resolvedPlatform}
+                className={AGENT_ICON_SIZE_CLASSES[size]}
               />
             </span>
           ) : (
-            initialsForName(sender.name)
+            initialsForName(sender.name, size === 'xs' ? 1 : 2)
           )}
         </Avatar.Fallback>
       </Avatar>
