@@ -44,6 +44,24 @@ func workspaceID(c *app.RequestContext) string {
 	return "ws-default"
 }
 
+func scopedWorkspaceID(c *app.RequestContext) string {
+	if strings.EqualFold(strings.TrimSpace(c.Query("scope")), "all") {
+		return "all"
+	}
+	if ws := strings.TrimSpace(c.Query("workspaceId")); ws != "" {
+		return ws
+	}
+	if ws := strings.TrimSpace(string(c.GetHeader("X-Workspace-ID"))); ws != "" {
+		return ws
+	}
+	return "all"
+}
+
+func isGlobalScopeParam(ws string) bool {
+	trimmed := strings.TrimSpace(ws)
+	return trimmed == "" || strings.EqualFold(trimmed, "all") || trimmed == "*"
+}
+
 func actorID(c *app.RequestContext) string {
 	if v, ok := c.Get("authenticated_subject"); ok {
 		if s, ok := v.(string); ok && s != "" {
@@ -125,8 +143,29 @@ func (h *Handler) DevSession(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
-	wsID := workspaceID(c)
-	ch, unsubscribe := h.hub.Subscribe(wsID)
+	scope := scopedWorkspaceID(c)
+	var ch <-chan sse.Event
+	var unsubscribe func()
+	if isGlobalScopeParam(scope) {
+		if h.client != nil {
+			wsResp, err := h.client.ListWorkspaces(ctx)
+			if err != nil {
+				response.Reply(c, nil, err)
+				return
+			}
+			ids := make([]string, 0, len(wsResp.GetWorkspaces()))
+			for _, w := range wsResp.GetWorkspaces() {
+				if w != nil && w.Id != "" {
+					ids = append(ids, w.Id)
+				}
+			}
+			ch, unsubscribe = h.hub.SubscribeMany(ids)
+		} else {
+			ch, unsubscribe = h.hub.Subscribe(sse.GlobalScope)
+		}
+	} else {
+		ch, unsubscribe = h.hub.Subscribe(scope)
+	}
 
 	c.Response.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
 	c.Response.Header.Set("Cache-Control", "no-cache")

@@ -276,3 +276,159 @@ func TestIdempotentSendMessageAndMonotonicSeq(t *testing.T) {
 		t.Fatalf("monotonic seq broken: first=%d third=%d", first.Seq, third.Seq)
 	}
 }
+
+func TestPersonalWorkspaceAndAgentMountingPreservesAgent(t *testing.T) {
+	ctx := context.Background()
+	svc := logic.New(dao.NewMemoryStore())
+
+	// user-self sees 3 workspaces: ws-personal (personal), ws-default (team), ws-lab (team)
+	workspaces, err := svc.ListWorkspaces(ctx, "user-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(workspaces) != 3 {
+		t.Fatalf("expected 3 workspaces for user-self, got %d", len(workspaces))
+	}
+	wsKinds := make(map[string]string, len(workspaces))
+	for _, w := range workspaces {
+		wsKinds[w.ID] = w.Kind
+	}
+	if wsKinds["ws-personal"] != "personal" || wsKinds["ws-default"] != "team" || wsKinds["ws-lab"] != "team" {
+		t.Fatalf("unexpected workspace kinds: %+v", wsKinds)
+	}
+
+	// agent-claude is already mounted across ws-personal, ws-default, ws-lab simultaneously
+	labAgents, err := svc.ListAgents(ctx, "ws-lab", "user-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(labAgents) != 1 || labAgents[0].ID != "agent-claude" {
+		t.Fatalf("expected only agent-claude mounted in ws-lab initially, got %+v", labAgents)
+	}
+
+	// Mount user-self's agent-codex into ws-lab (now mounted in 3 workspaces: ws-personal, ws-default, ws-lab)
+	mounted, err := svc.MountAgentToWorkspace(ctx, "ws-lab", "agent-codex", "user-self")
+	if err != nil {
+		t.Fatalf("MountAgentToWorkspace failed: %v", err)
+	}
+	if len(mounted.MountedWorkspaceIDs) != 3 {
+		t.Fatalf("expected agent-codex mounted in 3 workspaces, got %+v", mounted.MountedWorkspaceIDs)
+	}
+	// Idempotent re-mount does not duplicate workspace ID
+	mountedAgain, err := svc.MountAgentToWorkspace(ctx, "ws-lab", "agent-codex", "user-self")
+	if err != nil || len(mountedAgain.MountedWorkspaceIDs) != 3 {
+		t.Fatalf("idempotent mount failed: err=%v mounted=%+v", err, mountedAgain.MountedWorkspaceIDs)
+	}
+
+	// agent-codex now visible in both ws-default and ws-lab, and deduplicated in ListAgents("")
+	labAgents, err = svc.ListAgents(ctx, "ws-lab", "user-self")
+	if err != nil || len(labAgents) != 2 {
+		t.Fatalf("expected 2 agents in ws-lab after mount, got %d (%v)", len(labAgents), err)
+	}
+	allAgents, err := svc.ListAgents(ctx, "", "user-self")
+	if err != nil || len(allAgents) != 5 {
+		t.Fatalf("expected 5 deduplicated agents in global ListAgents(\"\"), got %d (%v)", len(allAgents), err)
+	}
+	// Non-owner redaction preserved in global ListAgents("all")
+	allAgentsExplicit, err := svc.ListAgents(ctx, "all", "user-self")
+	if err != nil || len(allAgentsExplicit) != 5 {
+		t.Fatalf("expected 5 deduplicated agents in global ListAgents(\"all\"), got %d (%v)", len(allAgentsExplicit), err)
+	}
+	for _, ag := range allAgentsExplicit {
+		if ag.ID == "agent-kimi" && (!ag.MCPConfigRedacted || ag.MCPConfigJSON != "") {
+			t.Fatalf("expected non-owner redaction on agent-kimi in global list: %+v", ag)
+		}
+	}
+
+	// Unmount agent-codex from ws-lab preserves the agent in ws-personal, ws-default, and global list
+	unmounted, err := svc.UnmountAgentFromWorkspace(ctx, "ws-lab", "agent-codex", "user-self")
+	if err != nil {
+		t.Fatalf("UnmountAgentFromWorkspace failed: %v", err)
+	}
+	if len(unmounted.MountedWorkspaceIDs) != 2 {
+		t.Fatalf("expected 2 remaining mounted workspaces after unmount, got %+v", unmounted.MountedWorkspaceIDs)
+	}
+	labAgents, err = svc.ListAgents(ctx, "ws-lab", "user-self")
+	if err != nil || len(labAgents) != 1 || labAgents[0].ID != "agent-claude" {
+		t.Fatalf("expected only agent-claude in ws-lab after unmount, got %+v (%v)", labAgents, err)
+	}
+	defaultAgents, err := svc.ListAgents(ctx, "ws-default", "user-self")
+	if err != nil || len(defaultAgents) != 5 {
+		t.Fatalf("unmounting from ws-lab must not remove agent-codex from ws-default: got %d (%v)", len(defaultAgents), err)
+	}
+	allAgentsAfter, err := svc.ListAgents(ctx, "", "user-self")
+	if err != nil || len(allAgentsAfter) != 5 {
+		t.Fatalf("unmounting from ws-lab must not delete agent-codex globally: got %d (%v)", len(allAgentsAfter), err)
+	}
+
+	// Non-owner unmount returns 403 FORBIDDEN
+	if _, err := svc.UnmountAgentFromWorkspace(ctx, "ws-default", "agent-kimi", "user-self"); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("expected 403 for non-owner unmount, got %v", err)
+	}
+	// Owner mounting into a workspace they do NOT belong to returns 403 FORBIDDEN
+	if _, err := svc.MountAgentToWorkspace(ctx, "ws-personal", "agent-kimi", "user-zhou"); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("expected 403 mounting into non-member workspace ws-personal, got %v", err)
+	}
+}
+
+func TestGlobalInboxGroupsAndPersonalContacts(t *testing.T) {
+	ctx := context.Background()
+	svc := logic.New(dao.NewMemoryStore())
+
+	// Global inbox ListGroups("") aggregates ws-personal + ws-default + ws-lab sorted by updated_at desc
+	groups, err := svc.ListGroups(ctx, "", "user-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(groups) != 7 {
+		t.Fatalf("expected 7 global groups across personal+team workspaces for user-self, got %d", len(groups))
+	}
+	if groups[0].ID != "grp-arch" || groups[1].ID != "grp-dm-claude" {
+		t.Fatalf("unexpected top global groups order: [0]=%s [1]=%s", groups[0].ID, groups[1].ID)
+	}
+	seenWS := make(map[string]bool)
+	for i, g := range groups {
+		seenWS[g.WorkspaceID] = true
+		if i > 0 && g.UpdatedAt > groups[i-1].UpdatedAt {
+			t.Fatalf("global groups not sorted by updated_at desc at %d: %s > %s", i, g.UpdatedAt, groups[i-1].UpdatedAt)
+		}
+	}
+	if !seenWS["ws-personal"] || !seenWS["ws-default"] || !seenWS["ws-lab"] {
+		t.Fatalf("global inbox missing one of the workspaces: %+v", seenWS)
+	}
+
+	// user-zhou does NOT belong to ws-personal, so global inbox only has ws-default + ws-lab groups (5)
+	zhouGroups, err := svc.ListGroups(ctx, "all", "user-zhou")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(zhouGroups) != 5 {
+		t.Fatalf("expected 5 groups for user-zhou, got %d", len(zhouGroups))
+	}
+	for _, g := range zhouGroups {
+		if g.WorkspaceID == "ws-personal" {
+			t.Fatalf("user-zhou should not see user-self's ws-personal group: %+v", g)
+		}
+	}
+
+	// Contacts are globally personal and unchanged across workspace switches
+	cPersonal, err := svc.ListContacts(ctx, "ws-personal", "user-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cLab, err := svc.ListContacts(ctx, "ws-lab", "user-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	cAll, err := svc.ListContacts(ctx, "all", "user-self")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cPersonal.Friends) != 2 || len(cPersonal.FriendRequests) != 2 || len(cPersonal.GroupInvitations) != 1 {
+		t.Fatalf("unexpected contacts in ws-personal: %+v", cPersonal)
+	}
+	if len(cLab.FriendRequests) != len(cPersonal.FriendRequests) || len(cAll.GroupInvitations) != len(cPersonal.GroupInvitations) {
+		t.Fatalf("contacts should not be wiped on workspace switch: personal=%d lab=%d all=%d",
+			len(cPersonal.FriendRequests), len(cLab.FriendRequests), len(cAll.GroupInvitations))
+	}
+}

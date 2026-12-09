@@ -286,8 +286,22 @@ func (h *Handler) DeleteIssue(ctx context.Context, c *app.RequestContext) {
 // Agents, Config & Three-Root Skills
 // ============================================================================
 
+func (h *Handler) publishAgentUpdated(ag dto.AgentSender, extraWS ...string) {
+	targets := make([]string, 0, len(ag.MountedWorkspaceIDs)+len(extraWS)+1)
+	targets = append(targets, ag.MountedWorkspaceIDs...)
+	for _, ws := range extraWS {
+		if !isGlobalScopeParam(ws) {
+			targets = append(targets, ws)
+		}
+	}
+	if len(targets) == 0 && ag.WorkspaceID != "" {
+		targets = append(targets, ag.WorkspaceID)
+	}
+	h.hub.PublishMany(targets, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+}
+
 func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
-	resp, err := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: workspaceID(c)})
+	resp, err := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: scopedWorkspaceID(c)})
 	if err != nil {
 		response.Reply(c, nil, err)
 		return
@@ -297,6 +311,38 @@ func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
 		out[i] = dto.FromAgent(a)
 	}
 	response.Success(c, out)
+}
+
+func (h *Handler) MountAgentToWorkspace(ctx context.Context, c *app.RequestContext) {
+	wsID := c.Param("id")
+	agentID := c.Param("agentId")
+	resp, err := h.client.MountAgentToWorkspace(ctx, &im.MountAgentRequest{
+		WorkspaceId: wsID,
+		AgentId:     agentID,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	ag := dto.FromAgent(resp)
+	h.publishAgentUpdated(ag, wsID)
+	response.Success(c, ag)
+}
+
+func (h *Handler) UnmountAgentFromWorkspace(ctx context.Context, c *app.RequestContext) {
+	wsID := c.Param("id")
+	agentID := c.Param("agentId")
+	resp, err := h.client.UnmountAgentFromWorkspace(ctx, &im.UnmountAgentRequest{
+		WorkspaceId: wsID,
+		AgentId:     agentID,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	ag := dto.FromAgent(resp)
+	h.publishAgentUpdated(ag, wsID)
+	response.Success(c, ag)
 }
 
 type updateAgentBody struct {
@@ -312,7 +358,7 @@ func (h *Handler) UpdateAgent(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.UpdateAgent(ctx, &im.UpdateAgentRequest{
 		WorkspaceId:          wsID,
 		AgentId:              c.Param("id"),
@@ -326,7 +372,7 @@ func (h *Handler) UpdateAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	ag := dto.FromAgent(resp)
-	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
 
@@ -351,7 +397,7 @@ func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) 
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	req := &im.UpdateAgentConfigRequest{
 		WorkspaceId:           wsID,
 		AgentId:               c.Param("id"),
@@ -388,13 +434,13 @@ func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	ag := dto.FromAgent(resp)
-	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
 
 func (h *Handler) GetAgentEnv(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.GetAgentEnv(ctx, &im.GetAgentEnvRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		AgentId:     c.Param("id"),
 	})
 	if err != nil {
@@ -419,7 +465,7 @@ func (h *Handler) PutAgentEnv(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.client.PutAgentEnv(ctx, &im.PutAgentEnvRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		AgentId:     c.Param("id"),
 		Env:         body.Env,
 	})
@@ -441,7 +487,7 @@ func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.UpdateAgentWakeMode(ctx, &im.UpdateAgentWakeModeRequest{
 		WorkspaceId:     wsID,
 		AgentId:         c.Param("id"),
@@ -453,7 +499,7 @@ func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext
 		return
 	}
 	ag := dto.FromAgent(resp)
-	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
 
@@ -508,7 +554,7 @@ func (h *Handler) PairAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	ag := dto.FromAgent(resp)
-	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
 
@@ -525,7 +571,7 @@ func (h *Handler) ListWorkspaceSkills(ctx context.Context, c *app.RequestContext
 
 func (h *Handler) ListAgentSkills(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.ListAgentSkills(ctx, &im.ListAgentSkillsRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		AgentId:     c.Param("id"),
 	})
 	if err != nil {
@@ -540,7 +586,7 @@ func (h *Handler) ListAgentSkills(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) SyncAgentSkills(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.SyncAgentSkills(ctx, &im.SyncAgentSkillsRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		AgentId:     c.Param("id"),
 	})
 	if err != nil {
@@ -566,7 +612,7 @@ func (h *Handler) ToggleAgentSkill(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.client.ToggleAgentSkill(ctx, &im.ToggleAgentSkillRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		AgentId:     c.Param("id"),
 		SkillKey:    body.SkillKey,
 		Root:        body.Root,
@@ -594,7 +640,7 @@ func (h *Handler) ImportAgentSkill(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.client.ImportAgentSkill(ctx, &im.ImportAgentSkillRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		AgentId:     c.Param("id"),
 		SkillKey:    body.SkillKey,
 		Root:        body.Root,
@@ -614,7 +660,7 @@ func (h *Handler) ImportAgentSkill(ctx context.Context, c *app.RequestContext) {
 // ============================================================================
 
 func (h *Handler) ListContacts(ctx context.Context, c *app.RequestContext) {
-	resp, err := h.client.ListContacts(ctx, &im.ListContactsRequest{WorkspaceId: workspaceID(c)})
+	resp, err := h.client.ListContacts(ctx, &im.ListContactsRequest{WorkspaceId: scopedWorkspaceID(c)})
 	if err != nil {
 		response.Reply(c, nil, err)
 		return
@@ -658,7 +704,7 @@ func (h *Handler) RespondFriendRequest(ctx context.Context, c *app.RequestContex
 		return
 	}
 	if err := h.client.RespondFriendRequest(ctx, &im.RespondFriendRequestRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		RequestId:   c.Param("id"),
 		Accept:      body.Accept,
 	}); err != nil {
@@ -674,7 +720,7 @@ func (h *Handler) RespondGroupInvitation(ctx context.Context, c *app.RequestCont
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.RespondGroupInvitation(ctx, &im.RespondGroupInvitationRequest{
 		WorkspaceId:  wsID,
 		InvitationId: c.Param("id"),
@@ -688,14 +734,14 @@ func (h *Handler) RespondGroupInvitation(ctx context.Context, c *app.RequestCont
 	if resp.Group != nil {
 		g := dto.FromGroup(resp.Group)
 		group = &g
-		h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+		h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	}
 	response.Success(c, map[string]any{"group": group})
 }
 
 func (h *Handler) ListKnowledgeFiles(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.ListKnowledgeFiles(ctx, &im.ListKnowledgeFilesRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		GroupId:     c.Param("id"),
 	})
 	if err != nil {
@@ -723,7 +769,7 @@ func (h *Handler) AddKnowledgeFile(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.client.AddKnowledgeFile(ctx, &im.AddKnowledgeFileRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		GroupId:     c.Param("id"),
 		Name:        body.Name,
 		Bytes:       body.Bytes,
@@ -739,7 +785,7 @@ func (h *Handler) AddKnowledgeFile(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) DeleteKnowledgeFile(ctx context.Context, c *app.RequestContext) {
 	if err := h.client.DeleteKnowledgeFile(ctx, &im.DeleteKnowledgeFileRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		GroupId:     c.Param("id"),
 		FileId:      c.Param("fileId"),
 	}); err != nil {

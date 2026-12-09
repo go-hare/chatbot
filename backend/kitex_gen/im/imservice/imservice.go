@@ -342,6 +342,20 @@ var serviceMethods = map[string]kitex.MethodInfo{
 		false,
 		kitex.WithStreamingMode(kitex.StreamingNone),
 	),
+	"MountAgentToWorkspace": kitex.NewMethodInfo(
+		mountAgentToWorkspaceHandler,
+		newIMServiceMountAgentToWorkspaceArgs,
+		newIMServiceMountAgentToWorkspaceResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"UnmountAgentFromWorkspace": kitex.NewMethodInfo(
+		unmountAgentFromWorkspaceHandler,
+		newIMServiceUnmountAgentFromWorkspaceArgs,
+		newIMServiceUnmountAgentFromWorkspaceResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
 	"ListContacts": kitex.NewMethodInfo(
 		listContactsHandler,
 		newIMServiceListContactsArgs,
@@ -1296,6 +1310,42 @@ func newIMServiceImportAgentSkillResult() interface{} {
 	return im.NewIMServiceImportAgentSkillResult()
 }
 
+func mountAgentToWorkspaceHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceMountAgentToWorkspaceArgs)
+	realResult := result.(*im.IMServiceMountAgentToWorkspaceResult)
+	success, err := handler.(im.IMService).MountAgentToWorkspace(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceMountAgentToWorkspaceArgs() interface{} {
+	return im.NewIMServiceMountAgentToWorkspaceArgs()
+}
+
+func newIMServiceMountAgentToWorkspaceResult() interface{} {
+	return im.NewIMServiceMountAgentToWorkspaceResult()
+}
+
+func unmountAgentFromWorkspaceHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceUnmountAgentFromWorkspaceArgs)
+	realResult := result.(*im.IMServiceUnmountAgentFromWorkspaceResult)
+	success, err := handler.(im.IMService).UnmountAgentFromWorkspace(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceUnmountAgentFromWorkspaceArgs() interface{} {
+	return im.NewIMServiceUnmountAgentFromWorkspaceArgs()
+}
+
+func newIMServiceUnmountAgentFromWorkspaceResult() interface{} {
+	return im.NewIMServiceUnmountAgentFromWorkspaceResult()
+}
+
 func listContactsHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
 	realArg := arg.(*im.IMServiceListContactsArgs)
 	realResult := result.(*im.IMServiceListContactsResult)
@@ -1875,6 +1925,26 @@ func (p *kClient) ImportAgentSkill(ctx context.Context, req *im.ImportAgentSkill
 	_args.Req = req
 	var _result im.IMServiceImportAgentSkillResult
 	if err = p.c.Call(ctx, "ImportAgentSkill", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) MountAgentToWorkspace(ctx context.Context, req *im.MountAgentRequest) (r *im.AgentSender, err error) {
+	var _args im.IMServiceMountAgentToWorkspaceArgs
+	_args.Req = req
+	var _result im.IMServiceMountAgentToWorkspaceResult
+	if err = p.c.Call(ctx, "MountAgentToWorkspace", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) UnmountAgentFromWorkspace(ctx context.Context, req *im.UnmountAgentRequest) (r *im.AgentSender, err error) {
+	var _args im.IMServiceUnmountAgentFromWorkspaceArgs
+	_args.Req = req
+	var _result im.IMServiceUnmountAgentFromWorkspaceResult
+	if err = p.c.Call(ctx, "UnmountAgentFromWorkspace", &_args, &_result); err != nil {
 		return
 	}
 	return _result.GetSuccess(), nil

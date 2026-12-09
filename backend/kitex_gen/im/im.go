@@ -53,6 +53,7 @@ type Workspace struct {
 	IssuePrefix string `thrift:"issue_prefix,5" frugal:"5,default,string" json:"issue_prefix"`
 	AvatarUrl   string `thrift:"avatar_url,6" frugal:"6,default,string" json:"avatar_url"`
 	CreatedAt   string `thrift:"created_at,7" frugal:"7,default,string" json:"created_at"`
+	Kind        string `thrift:"kind,8" frugal:"8,default,string" json:"kind"`
 }
 
 func NewWorkspace() *Workspace {
@@ -89,6 +90,10 @@ func (p *Workspace) GetAvatarUrl() (v string) {
 func (p *Workspace) GetCreatedAt() (v string) {
 	return p.CreatedAt
 }
+
+func (p *Workspace) GetKind() (v string) {
+	return p.Kind
+}
 func (p *Workspace) SetId(val string) {
 	p.Id = val
 }
@@ -110,6 +115,9 @@ func (p *Workspace) SetAvatarUrl(val string) {
 func (p *Workspace) SetCreatedAt(val string) {
 	p.CreatedAt = val
 }
+func (p *Workspace) SetKind(val string) {
+	p.Kind = val
+}
 
 func (p *Workspace) String() string {
 	if p == nil {
@@ -126,6 +134,7 @@ var fieldIDToName_Workspace = map[int16]string{
 	5: "issue_prefix",
 	6: "avatar_url",
 	7: "created_at",
+	8: "kind",
 }
 
 type WorkspaceMember struct {
@@ -1247,6 +1256,7 @@ type AgentSender struct {
 	CardCode              string                 `thrift:"card_code,29" frugal:"29,default,string" json:"card_code"`
 	Skills                []*SkillEntry          `thrift:"skills,30" frugal:"30,default,list<SkillEntry>" json:"skills"`
 	RuntimeSkills         []*SkillEntry          `thrift:"runtime_skills,31" frugal:"31,default,list<SkillEntry>" json:"runtime_skills"`
+	MountedWorkspaceIds   []string               `thrift:"mounted_workspace_ids,32" frugal:"32,default,list<string>" json:"mounted_workspace_ids"`
 }
 
 func NewAgentSender() *AgentSender {
@@ -1379,6 +1389,10 @@ func (p *AgentSender) GetSkills() (v []*SkillEntry) {
 func (p *AgentSender) GetRuntimeSkills() (v []*SkillEntry) {
 	return p.RuntimeSkills
 }
+
+func (p *AgentSender) GetMountedWorkspaceIds() (v []string) {
+	return p.MountedWorkspaceIds
+}
 func (p *AgentSender) SetId(val string) {
 	p.Id = val
 }
@@ -1472,6 +1486,9 @@ func (p *AgentSender) SetSkills(val []*SkillEntry) {
 func (p *AgentSender) SetRuntimeSkills(val []*SkillEntry) {
 	p.RuntimeSkills = val
 }
+func (p *AgentSender) SetMountedWorkspaceIds(val []string) {
+	p.MountedWorkspaceIds = val
+}
 
 func (p *AgentSender) String() string {
 	if p == nil {
@@ -1512,6 +1529,7 @@ var fieldIDToName_AgentSender = map[int16]string{
 	29: "card_code",
 	30: "skills",
 	31: "runtime_skills",
+	32: "mounted_workspace_ids",
 }
 
 type Sender struct {
@@ -2673,6 +2691,82 @@ var fieldIDToName_ImportAgentSkillRequest = map[int16]string{
 	2: "agent_id",
 	3: "skill_key",
 	4: "root",
+}
+
+type MountAgentRequest struct {
+	WorkspaceId string `thrift:"workspace_id,1" frugal:"1,default,string" json:"workspace_id"`
+	AgentId     string `thrift:"agent_id,2" frugal:"2,default,string" json:"agent_id"`
+}
+
+func NewMountAgentRequest() *MountAgentRequest {
+	return &MountAgentRequest{}
+}
+
+func (p *MountAgentRequest) InitDefault() {
+}
+
+func (p *MountAgentRequest) GetWorkspaceId() (v string) {
+	return p.WorkspaceId
+}
+
+func (p *MountAgentRequest) GetAgentId() (v string) {
+	return p.AgentId
+}
+func (p *MountAgentRequest) SetWorkspaceId(val string) {
+	p.WorkspaceId = val
+}
+func (p *MountAgentRequest) SetAgentId(val string) {
+	p.AgentId = val
+}
+
+func (p *MountAgentRequest) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("MountAgentRequest(%+v)", *p)
+}
+
+var fieldIDToName_MountAgentRequest = map[int16]string{
+	1: "workspace_id",
+	2: "agent_id",
+}
+
+type UnmountAgentRequest struct {
+	WorkspaceId string `thrift:"workspace_id,1" frugal:"1,default,string" json:"workspace_id"`
+	AgentId     string `thrift:"agent_id,2" frugal:"2,default,string" json:"agent_id"`
+}
+
+func NewUnmountAgentRequest() *UnmountAgentRequest {
+	return &UnmountAgentRequest{}
+}
+
+func (p *UnmountAgentRequest) InitDefault() {
+}
+
+func (p *UnmountAgentRequest) GetWorkspaceId() (v string) {
+	return p.WorkspaceId
+}
+
+func (p *UnmountAgentRequest) GetAgentId() (v string) {
+	return p.AgentId
+}
+func (p *UnmountAgentRequest) SetWorkspaceId(val string) {
+	p.WorkspaceId = val
+}
+func (p *UnmountAgentRequest) SetAgentId(val string) {
+	p.AgentId = val
+}
+
+func (p *UnmountAgentRequest) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("UnmountAgentRequest(%+v)", *p)
+}
+
+var fieldIDToName_UnmountAgentRequest = map[int16]string{
+	1: "workspace_id",
+	2: "agent_id",
 }
 
 type GroupCollabConfig struct {
@@ -6189,6 +6283,10 @@ type IMService interface {
 
 	ImportAgentSkill(ctx context.Context, req *ImportAgentSkillRequest) (r *ListSkillsResponse, err error)
 
+	MountAgentToWorkspace(ctx context.Context, req *MountAgentRequest) (r *AgentSender, err error)
+
+	UnmountAgentFromWorkspace(ctx context.Context, req *UnmountAgentRequest) (r *AgentSender, err error)
+
 	ListContacts(ctx context.Context, req *ListContactsRequest) (r *ContactsBundle, err error)
 
 	RespondFriendRequest(ctx context.Context, req *RespondFriendRequestRequest) (err error)
@@ -9638,6 +9736,158 @@ func (p *IMServiceImportAgentSkillResult) String() string {
 }
 
 var fieldIDToName_IMServiceImportAgentSkillResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceMountAgentToWorkspaceArgs struct {
+	Req *MountAgentRequest `thrift:"req,1" frugal:"1,default,MountAgentRequest" json:"req"`
+}
+
+func NewIMServiceMountAgentToWorkspaceArgs() *IMServiceMountAgentToWorkspaceArgs {
+	return &IMServiceMountAgentToWorkspaceArgs{}
+}
+
+func (p *IMServiceMountAgentToWorkspaceArgs) InitDefault() {
+}
+
+var IMServiceMountAgentToWorkspaceArgs_Req_DEFAULT *MountAgentRequest
+
+func (p *IMServiceMountAgentToWorkspaceArgs) GetReq() (v *MountAgentRequest) {
+	if !p.IsSetReq() {
+		return IMServiceMountAgentToWorkspaceArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceMountAgentToWorkspaceArgs) SetReq(val *MountAgentRequest) {
+	p.Req = val
+}
+
+func (p *IMServiceMountAgentToWorkspaceArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceMountAgentToWorkspaceArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceMountAgentToWorkspaceArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceMountAgentToWorkspaceArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceMountAgentToWorkspaceResult struct {
+	Success *AgentSender `thrift:"success,0,optional" frugal:"0,optional,AgentSender" json:"success,omitempty"`
+}
+
+func NewIMServiceMountAgentToWorkspaceResult() *IMServiceMountAgentToWorkspaceResult {
+	return &IMServiceMountAgentToWorkspaceResult{}
+}
+
+func (p *IMServiceMountAgentToWorkspaceResult) InitDefault() {
+}
+
+var IMServiceMountAgentToWorkspaceResult_Success_DEFAULT *AgentSender
+
+func (p *IMServiceMountAgentToWorkspaceResult) GetSuccess() (v *AgentSender) {
+	if !p.IsSetSuccess() {
+		return IMServiceMountAgentToWorkspaceResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceMountAgentToWorkspaceResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AgentSender)
+}
+
+func (p *IMServiceMountAgentToWorkspaceResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceMountAgentToWorkspaceResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceMountAgentToWorkspaceResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceMountAgentToWorkspaceResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceUnmountAgentFromWorkspaceArgs struct {
+	Req *UnmountAgentRequest `thrift:"req,1" frugal:"1,default,UnmountAgentRequest" json:"req"`
+}
+
+func NewIMServiceUnmountAgentFromWorkspaceArgs() *IMServiceUnmountAgentFromWorkspaceArgs {
+	return &IMServiceUnmountAgentFromWorkspaceArgs{}
+}
+
+func (p *IMServiceUnmountAgentFromWorkspaceArgs) InitDefault() {
+}
+
+var IMServiceUnmountAgentFromWorkspaceArgs_Req_DEFAULT *UnmountAgentRequest
+
+func (p *IMServiceUnmountAgentFromWorkspaceArgs) GetReq() (v *UnmountAgentRequest) {
+	if !p.IsSetReq() {
+		return IMServiceUnmountAgentFromWorkspaceArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceUnmountAgentFromWorkspaceArgs) SetReq(val *UnmountAgentRequest) {
+	p.Req = val
+}
+
+func (p *IMServiceUnmountAgentFromWorkspaceArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceUnmountAgentFromWorkspaceArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceUnmountAgentFromWorkspaceArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceUnmountAgentFromWorkspaceArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceUnmountAgentFromWorkspaceResult struct {
+	Success *AgentSender `thrift:"success,0,optional" frugal:"0,optional,AgentSender" json:"success,omitempty"`
+}
+
+func NewIMServiceUnmountAgentFromWorkspaceResult() *IMServiceUnmountAgentFromWorkspaceResult {
+	return &IMServiceUnmountAgentFromWorkspaceResult{}
+}
+
+func (p *IMServiceUnmountAgentFromWorkspaceResult) InitDefault() {
+}
+
+var IMServiceUnmountAgentFromWorkspaceResult_Success_DEFAULT *AgentSender
+
+func (p *IMServiceUnmountAgentFromWorkspaceResult) GetSuccess() (v *AgentSender) {
+	if !p.IsSetSuccess() {
+		return IMServiceUnmountAgentFromWorkspaceResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceUnmountAgentFromWorkspaceResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AgentSender)
+}
+
+func (p *IMServiceUnmountAgentFromWorkspaceResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceUnmountAgentFromWorkspaceResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceUnmountAgentFromWorkspaceResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceUnmountAgentFromWorkspaceResult = map[int16]string{
 	0: "success",
 }
 

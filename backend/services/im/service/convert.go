@@ -14,6 +14,7 @@ func toThriftWorkspace(w model.Workspace) *im.Workspace {
 		IssuePrefix: w.IssuePrefix,
 		AvatarUrl:   w.AvatarURL,
 		CreatedAt:   w.CreatedAt,
+		Kind:        w.Kind,
 	}
 }
 
@@ -117,6 +118,7 @@ func toThriftAgent(a model.AgentSender) *im.AgentSender {
 		CardCode:              a.CardCode,
 		Skills:                toThriftSkills(a.Skills),
 		RuntimeSkills:         toThriftSkills(a.RuntimeSkills),
+		MountedWorkspaceIds:   a.MountedWorkspaceIDs,
 	}
 }
 

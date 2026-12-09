@@ -18,7 +18,7 @@ import (
 // ============================================================================
 
 func (h *Handler) ListGroups(ctx context.Context, c *app.RequestContext) {
-	resp, err := h.client.ListGroups(ctx, &im.ListGroupsRequest{WorkspaceId: workspaceID(c)})
+	resp, err := h.client.ListGroups(ctx, &im.ListGroupsRequest{WorkspaceId: scopedWorkspaceID(c)})
 	if err != nil {
 		response.Reply(c, nil, err)
 		return
@@ -32,7 +32,7 @@ func (h *Handler) ListGroups(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) GetGroup(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.GetGroup(ctx, &im.GetGroupRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		GroupId:     c.Param("id"),
 	})
 	if err != nil {
@@ -96,7 +96,7 @@ func (h *Handler) UpdateGroup(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.UpdateGroup(ctx, &im.UpdateGroupRequest{
 		WorkspaceId: wsID,
 		GroupId:     c.Param("id"),
@@ -115,7 +115,7 @@ func (h *Handler) UpdateGroup(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	g := dto.FromGroup(resp)
-	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	response.Success(c, g)
 }
 
@@ -129,7 +129,7 @@ func (h *Handler) AddGroupMember(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.AddGroupMember(ctx, &im.AddGroupMemberRequest{
 		WorkspaceId: wsID,
 		GroupId:     c.Param("id"),
@@ -140,12 +140,12 @@ func (h *Handler) AddGroupMember(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	g := dto.FromGroup(resp)
-	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	response.Success(c, g)
 }
 
 func (h *Handler) RemoveGroupMember(ctx context.Context, c *app.RequestContext) {
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.RemoveGroupMember(ctx, &im.RemoveGroupMemberRequest{
 		WorkspaceId: wsID,
 		GroupId:     c.Param("id"),
@@ -156,12 +156,12 @@ func (h *Handler) RemoveGroupMember(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	g := dto.FromGroup(resp)
-	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	response.Success(c, g)
 }
 
 func (h *Handler) DissolveGroup(ctx context.Context, c *app.RequestContext) {
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	if err := h.client.DissolveGroup(ctx, &im.DissolveGroupRequest{
 		WorkspaceId: wsID,
 		GroupId:     c.Param("id"),
@@ -182,7 +182,7 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.MarkGroupRead(ctx, &im.MarkGroupReadRequest{
 		WorkspaceId: wsID,
 		GroupId:     c.Param("id"),
@@ -193,10 +193,11 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	g := dto.FromGroup(resp)
-	h.hub.Publish(wsID, "group.read", map[string]any{
-		"type":    "group.read",
-		"groupId": g.ID,
-		"readSeq": g.ReadSeq,
+	h.hub.Publish(g.WorkspaceID, "group.read", map[string]any{
+		"type":        "group.read",
+		"workspaceId": g.WorkspaceID,
+		"groupId":     g.ID,
+		"readSeq":     g.ReadSeq,
 	})
 	response.Success(c, g)
 }
@@ -207,7 +208,7 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) ListMessages(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.ListMessages(ctx, &im.ListMessagesRequest{
-		WorkspaceId: workspaceID(c),
+		WorkspaceId: scopedWorkspaceID(c),
 		GroupId:     c.Param("id"),
 	})
 	if err != nil {
@@ -234,7 +235,7 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	groupID := c.Param("id")
 	atts := make([]*im.MessageAttachment, len(body.Attachments))
 	for i, a := range body.Attachments {
@@ -261,14 +262,22 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	msgDTO := dto.FromMessage(resp)
-	h.hub.Publish(wsID, "message.created", map[string]any{
-		"type":    "message.created",
-		"groupId": groupID,
-		"message": msgDTO,
+	pubWS := wsID
+	var groupDTO *dto.ChatGroup
+	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+		g := dto.FromGroup(groupResp)
+		groupDTO = &g
+		pubWS = g.WorkspaceID
+	}
+	h.hub.Publish(pubWS, "message.created", map[string]any{
+		"type":        "message.created",
+		"workspaceId": pubWS,
+		"groupId":     groupID,
+		"message":     msgDTO,
 	})
 	// Trigger async cancellable agent streaming responder if group has online/fallback agent(s).
-	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
-		h.responder.TriggerForMessage(wsID, actorID(c), applog.RequestID(ctx), dto.FromGroup(groupResp), msgDTO)
+	if groupDTO != nil {
+		h.responder.TriggerForMessage(pubWS, actorID(c), applog.RequestID(ctx), *groupDTO, msgDTO)
 	}
 	response.Success(c, msgDTO)
 }
@@ -292,7 +301,7 @@ func (h *Handler) RecallMessage(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	groupID := c.Param("id")
 	resp, err := h.client.RecallMessage(ctx, &im.RecallMessageRequest{
 		WorkspaceId: wsID,
@@ -303,11 +312,18 @@ func (h *Handler) RecallMessage(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
+	pubWS := wsID
+	if isGlobalScopeParam(pubWS) {
+		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+			pubWS = groupResp.WorkspaceId
+		}
+	}
 	msgDTO := dto.FromMessage(resp)
-	h.hub.Publish(wsID, "message.recalled", map[string]any{
-		"type":    "message.recalled",
-		"groupId": groupID,
-		"seq":     seq,
+	h.hub.Publish(pubWS, "message.recalled", map[string]any{
+		"type":        "message.recalled",
+		"workspaceId": pubWS,
+		"groupId":     groupID,
+		"seq":         seq,
 	})
 	response.Success(c, msgDTO)
 }
@@ -327,7 +343,7 @@ func (h *Handler) ToggleReaction(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
+	wsID := scopedWorkspaceID(c)
 	groupID := c.Param("id")
 	resp, err := h.client.ToggleReaction(ctx, &im.ToggleReactionRequest{
 		WorkspaceId: wsID,
@@ -339,12 +355,19 @@ func (h *Handler) ToggleReaction(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
+	pubWS := wsID
+	if isGlobalScopeParam(pubWS) {
+		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+			pubWS = groupResp.WorkspaceId
+		}
+	}
 	msgDTO := dto.FromMessage(resp)
-	h.hub.Publish(wsID, "message.reaction", map[string]any{
-		"type":      "message.reaction",
-		"groupId":   groupID,
-		"seq":       seq,
-		"reactions": msgDTO.Reactions,
+	h.hub.Publish(pubWS, "message.reaction", map[string]any{
+		"type":        "message.reaction",
+		"workspaceId": pubWS,
+		"groupId":     groupID,
+		"seq":         seq,
+		"reactions":   msgDTO.Reactions,
 	})
 	response.Success(c, msgDTO)
 }

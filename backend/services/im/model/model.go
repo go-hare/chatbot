@@ -10,6 +10,7 @@ type Workspace struct {
 	IssuePrefix string
 	AvatarURL   string
 	CreatedAt   string
+	Kind        string // personal | team
 }
 
 type WorkspaceMember struct {
@@ -103,6 +104,7 @@ type AgentSender struct {
 	CardCode              string
 	Skills                []SkillEntry
 	RuntimeSkills         []SkillEntry
+	MountedWorkspaceIDs   []string
 }
 
 type Sender struct {

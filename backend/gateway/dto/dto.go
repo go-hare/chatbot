@@ -15,6 +15,7 @@ type Workspace struct {
 	IssuePrefix string `json:"issuePrefix"`
 	AvatarURL   string `json:"avatarUrl,omitempty"`
 	CreatedAt   string `json:"createdAt"`
+	Kind        string `json:"kind"`
 }
 
 type WorkspaceMember struct {
@@ -119,6 +120,7 @@ type AgentSender struct {
 	CardCode              string                `json:"cardCode,omitempty"`
 	Skills                []SkillEntry          `json:"skills"`
 	RuntimeSkills         []SkillEntry          `json:"runtimeSkills"`
+	MountedWorkspaceIDs   []string              `json:"mountedWorkspaceIds"`
 }
 
 type Sender struct {
@@ -319,6 +321,7 @@ func FromWorkspace(w *im.Workspace) Workspace {
 		IssuePrefix: w.IssuePrefix,
 		AvatarURL:   w.AvatarUrl,
 		CreatedAt:   w.CreatedAt,
+		Kind:        w.Kind,
 	}
 }
 
@@ -422,6 +425,10 @@ func FromAgent(a *im.AgentSender) AgentSender {
 	if customArgs == nil {
 		customArgs = []string{}
 	}
+	mountedWS := a.MountedWorkspaceIds
+	if mountedWS == nil {
+		mountedWS = []string{}
+	}
 	return AgentSender{
 		Kind:                  "agent",
 		ID:                    a.Id,
@@ -454,6 +461,7 @@ func FromAgent(a *im.AgentSender) AgentSender {
 		CardCode:              a.CardCode,
 		Skills:                FromSkills(a.Skills),
 		RuntimeSkills:         FromSkills(a.RuntimeSkills),
+		MountedWorkspaceIDs:   mountedWS,
 	}
 }
 

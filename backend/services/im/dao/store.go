@@ -142,6 +142,7 @@ type Store interface {
 	CreateWorkspace(ctx context.Context, actorID, name, description, issuePrefix string) (model.Workspace, error)
 	UpdateWorkspace(ctx context.Context, workspaceID string, patch UpdateWorkspacePatch) (model.Workspace, error)
 	ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]model.WorkspaceMember, error)
+	IsWorkspaceMember(ctx context.Context, workspaceID, userID string) (bool, error)
 	CreateWorkspaceInvite(ctx context.Context, workspaceID string) (model.WorkspaceInvite, error)
 	JoinWorkspace(ctx context.Context, actorID, code string) (model.Workspace, model.WorkspaceMember, error)
 
@@ -181,7 +182,7 @@ type Store interface {
 	DeleteIssue(ctx context.Context, workspaceID, issueID string) error
 
 	// Agents & Skills
-	ListAgents(ctx context.Context, workspaceID string) ([]model.AgentSender, error)
+	ListAgents(ctx context.Context, workspaceID, actorID string) ([]model.AgentSender, error)
 	GetAgent(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error)
 	UpdateAgent(ctx context.Context, workspaceID, agentID string, patch UpdateAgentPatch) (model.AgentSender, error)
 	UpdateAgentConfig(ctx context.Context, workspaceID, agentID string, patch UpdateAgentConfigPatch) (model.AgentSender, error)
@@ -190,6 +191,8 @@ type Store interface {
 	UpdateAgentWakeMode(ctx context.Context, workspaceID, agentID, kind string, intervalMinutes int32) (model.AgentSender, error)
 	CreatePairingCode(ctx context.Context, workspaceID, groupID string) (model.PairingCode, error)
 	PairAgent(ctx context.Context, workspaceID, actorID, code, name, platform, groupID string) (model.AgentSender, error)
+	MountAgentToWorkspace(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error)
+	UnmountAgentFromWorkspace(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error)
 	ListWorkspaceSkills(ctx context.Context, workspaceID string) ([]model.SkillEntry, error)
 	SyncAgentSkills(ctx context.Context, workspaceID, agentID string) ([]model.SkillEntry, []model.SkillEntry, error)
 	ToggleAgentSkill(ctx context.Context, workspaceID, agentID, skillKey, root string, enabled bool) ([]model.SkillEntry, []model.SkillEntry, error)

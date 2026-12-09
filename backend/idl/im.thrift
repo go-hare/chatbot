@@ -21,6 +21,7 @@ struct Workspace {
     5: string issue_prefix
     6: string avatar_url
     7: string created_at
+    8: string kind // personal | team
 }
 
 struct WorkspaceMember {
@@ -179,6 +180,7 @@ struct AgentSender {
     29: string card_code
     30: list<SkillEntry> skills
     31: list<SkillEntry> runtime_skills
+    32: list<string> mounted_workspace_ids
 }
 
 struct Sender {
@@ -306,6 +308,16 @@ struct ImportAgentSkillRequest {
     2: string agent_id
     3: string skill_key
     4: string root
+}
+
+struct MountAgentRequest {
+    1: string workspace_id
+    2: string agent_id
+}
+
+struct UnmountAgentRequest {
+    1: string workspace_id
+    2: string agent_id
 }
 
 // ============================================================================
@@ -771,6 +783,8 @@ service IMService {
     ListSkillsResponse SyncAgentSkills(1: SyncAgentSkillsRequest req)
     ListSkillsResponse ToggleAgentSkill(1: ToggleAgentSkillRequest req)
     ListSkillsResponse ImportAgentSkill(1: ImportAgentSkillRequest req)
+    AgentSender MountAgentToWorkspace(1: MountAgentRequest req)
+    AgentSender UnmountAgentFromWorkspace(1: UnmountAgentRequest req)
 
     // Contacts & Knowledge
     ContactsBundle ListContacts(1: ListContactsRequest req)

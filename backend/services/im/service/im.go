@@ -559,6 +559,22 @@ func (h *Handler) ImportAgentSkill(ctx context.Context, req *im.ImportAgentSkill
 	return &im.ListSkillsResponse{Skills: toThriftSkills(skills), RuntimeSkills: toThriftSkills(runtimeSkills)}, nil
 }
 
+func (h *Handler) MountAgentToWorkspace(ctx context.Context, req *im.MountAgentRequest) (*im.AgentSender, error) {
+	ag, err := h.logic.MountAgentToWorkspace(ctx, req.GetWorkspaceId(), req.GetAgentId(), actorFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return toThriftAgent(ag), nil
+}
+
+func (h *Handler) UnmountAgentFromWorkspace(ctx context.Context, req *im.UnmountAgentRequest) (*im.AgentSender, error) {
+	ag, err := h.logic.UnmountAgentFromWorkspace(ctx, req.GetWorkspaceId(), req.GetAgentId(), actorFromContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	return toThriftAgent(ag), nil
+}
+
 // ============================================================================
 // Contacts & Knowledge
 // ============================================================================

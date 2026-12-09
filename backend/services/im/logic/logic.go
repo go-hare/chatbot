@@ -26,6 +26,14 @@ func normalizeWorkspace(workspaceID string) string {
 	return strings.TrimSpace(workspaceID)
 }
 
+func normalizeScope(workspaceID string) string {
+	trimmed := strings.TrimSpace(workspaceID)
+	if trimmed == "" || strings.EqualFold(trimmed, "all") || trimmed == "*" {
+		return ""
+	}
+	return trimmed
+}
+
 func normalizeActor(actorID string) string {
 	if strings.TrimSpace(actorID) == "" {
 		return "user-self"
@@ -133,14 +141,14 @@ func (s *Service) UpdateUserSettings(ctx context.Context, actorID string, patch 
 // ============================================================================
 
 func (s *Service) ListGroups(ctx context.Context, workspaceID, actorID string) ([]model.ChatGroup, error) {
-	return s.store.ListGroups(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID))
+	return s.store.ListGroups(ctx, normalizeScope(workspaceID), normalizeActor(actorID))
 }
 
 func (s *Service) GetGroup(ctx context.Context, workspaceID, groupID, actorID string) (model.ChatGroup, error) {
 	if _, err := requireNonEmpty(groupID, "群聊 ID", 80); err != nil {
 		return model.ChatGroup{}, err
 	}
-	return s.store.GetGroup(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID))
+	return s.store.GetGroup(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID))
 }
 
 func (s *Service) CreateGroup(ctx context.Context, in dao.CreateGroupInput) (model.ChatGroup, error) {
@@ -167,32 +175,32 @@ func (s *Service) UpdateGroup(ctx context.Context, workspaceID, groupID, actorID
 		}
 		patch.Name = &clean
 	}
-	return s.store.UpdateGroup(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID), patch)
+	return s.store.UpdateGroup(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID), patch)
 }
 
 func (s *Service) AddGroupMember(ctx context.Context, workspaceID, groupID, memberID, actorID string) (model.ChatGroup, error) {
 	if _, err := requireNonEmpty(memberID, "成员 ID", 80); err != nil {
 		return model.ChatGroup{}, err
 	}
-	return s.store.AddGroupMember(ctx, normalizeWorkspace(workspaceID), groupID, memberID, normalizeActor(actorID))
+	return s.store.AddGroupMember(ctx, normalizeScope(workspaceID), groupID, memberID, normalizeActor(actorID))
 }
 
 func (s *Service) RemoveGroupMember(ctx context.Context, workspaceID, groupID, memberID, actorID string) (model.ChatGroup, error) {
 	if _, err := requireNonEmpty(memberID, "成员 ID", 80); err != nil {
 		return model.ChatGroup{}, err
 	}
-	return s.store.RemoveGroupMember(ctx, normalizeWorkspace(workspaceID), groupID, memberID, normalizeActor(actorID))
+	return s.store.RemoveGroupMember(ctx, normalizeScope(workspaceID), groupID, memberID, normalizeActor(actorID))
 }
 
 func (s *Service) DissolveGroup(ctx context.Context, workspaceID, groupID string) error {
-	return s.store.DissolveGroup(ctx, normalizeWorkspace(workspaceID), groupID)
+	return s.store.DissolveGroup(ctx, normalizeScope(workspaceID), groupID)
 }
 
 func (s *Service) MarkGroupRead(ctx context.Context, workspaceID, groupID, actorID string, readSeq int64) (model.ChatGroup, error) {
 	if readSeq < 0 {
 		return model.ChatGroup{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "readSeq 不能为负数")
 	}
-	return s.store.MarkGroupRead(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID), readSeq)
+	return s.store.MarkGroupRead(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID), readSeq)
 }
 
 // ============================================================================
@@ -200,11 +208,11 @@ func (s *Service) MarkGroupRead(ctx context.Context, workspaceID, groupID, actor
 // ============================================================================
 
 func (s *Service) ListMessages(ctx context.Context, workspaceID, groupID, actorID string) ([]model.ChatMessage, error) {
-	return s.store.ListMessages(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID))
+	return s.store.ListMessages(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID))
 }
 
 func (s *Service) SendMessage(ctx context.Context, in dao.SendMessageInput) (model.ChatMessage, error) {
-	in.WorkspaceID = normalizeWorkspace(in.WorkspaceID)
+	in.WorkspaceID = normalizeScope(in.WorkspaceID)
 	in.ActorID = normalizeActor(in.ActorID)
 	in.Text = strings.TrimSpace(in.Text)
 	if in.Text == "" && len(in.Attachments) == 0 {
@@ -217,11 +225,11 @@ func (s *Service) SendMessage(ctx context.Context, in dao.SendMessageInput) (mod
 }
 
 func (s *Service) CreateStreamingMessage(ctx context.Context, workspaceID, groupID, senderID, actorID string, replyToSeq *int64) (model.ChatMessage, error) {
-	return s.store.CreateStreamingMessage(ctx, normalizeWorkspace(workspaceID), groupID, senderID, normalizeActor(actorID), replyToSeq)
+	return s.store.CreateStreamingMessage(ctx, normalizeScope(workspaceID), groupID, senderID, normalizeActor(actorID), replyToSeq)
 }
 
 func (s *Service) FinalizeStreamingMessage(ctx context.Context, in dao.FinalizeStreamingInput, actorID string) (model.ChatMessage, error) {
-	in.WorkspaceID = normalizeWorkspace(in.WorkspaceID)
+	in.WorkspaceID = normalizeScope(in.WorkspaceID)
 	switch in.Status {
 	case "", "sent":
 		in.Status = "sent"
@@ -236,7 +244,7 @@ func (s *Service) RecallMessage(ctx context.Context, workspaceID, groupID, actor
 	if seq <= 0 {
 		return model.ChatMessage{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "消息序号无效")
 	}
-	return s.store.RecallMessage(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID), seq)
+	return s.store.RecallMessage(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID), seq)
 }
 
 func (s *Service) ToggleReaction(ctx context.Context, workspaceID, groupID, actorID string, seq int64, emoji string) (model.ChatMessage, error) {
@@ -244,7 +252,7 @@ func (s *Service) ToggleReaction(ctx context.Context, workspaceID, groupID, acto
 	if err != nil {
 		return model.ChatMessage{}, err
 	}
-	return s.store.ToggleReaction(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID), seq, cleanEmoji)
+	return s.store.ToggleReaction(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID), seq, cleanEmoji)
 }
 
 // ============================================================================
@@ -409,7 +417,7 @@ func (s *Service) requireAgentOwner(ctx context.Context, workspaceID, agentID, a
 
 func (s *Service) ListAgents(ctx context.Context, workspaceID, actorID string) ([]model.AgentSender, error) {
 	viewer := normalizeActor(actorID)
-	agents, err := s.store.ListAgents(ctx, normalizeWorkspace(workspaceID))
+	agents, err := s.store.ListAgents(ctx, normalizeScope(workspaceID), viewer)
 	if err != nil {
 		return nil, err
 	}
@@ -419,8 +427,54 @@ func (s *Service) ListAgents(ctx context.Context, workspaceID, actorID string) (
 	return agents, nil
 }
 
+func (s *Service) MountAgentToWorkspace(ctx context.Context, workspaceID, agentID, actorID string) (model.AgentSender, error) {
+	wsID, err := requireNonEmpty(workspaceID, "工作空间 ID", 80)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	agID, err := requireNonEmpty(agentID, "Agent ID", 80)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	actor := normalizeActor(actorID)
+	if _, err := s.requireAgentOwner(ctx, "", agID, actor); err != nil {
+		return model.AgentSender{}, err
+	}
+	isMember, err := s.store.IsWorkspaceMember(ctx, wsID, actor)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	if !isMember {
+		return model.AgentSender{}, errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该工作空间成员，无法挂载 Agent")
+	}
+	return s.store.MountAgentToWorkspace(ctx, wsID, agID)
+}
+
+func (s *Service) UnmountAgentFromWorkspace(ctx context.Context, workspaceID, agentID, actorID string) (model.AgentSender, error) {
+	wsID, err := requireNonEmpty(workspaceID, "工作空间 ID", 80)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	agID, err := requireNonEmpty(agentID, "Agent ID", 80)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	actor := normalizeActor(actorID)
+	if _, err := s.requireAgentOwner(ctx, "", agID, actor); err != nil {
+		return model.AgentSender{}, err
+	}
+	isMember, err := s.store.IsWorkspaceMember(ctx, wsID, actor)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	if !isMember {
+		return model.AgentSender{}, errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该工作空间成员，无法卸载 Agent")
+	}
+	return s.store.UnmountAgentFromWorkspace(ctx, wsID, agID)
+}
+
 func (s *Service) UpdateAgent(ctx context.Context, workspaceID, agentID, actorID string, patch dao.UpdateAgentPatch) (model.AgentSender, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return model.AgentSender{}, err
@@ -436,7 +490,7 @@ func (s *Service) UpdateAgent(ctx context.Context, workspaceID, agentID, actorID
 }
 
 func (s *Service) UpdateAgentConfig(ctx context.Context, workspaceID, agentID, actorID string, patch dao.UpdateAgentConfigPatch) (model.AgentSender, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return model.AgentSender{}, err
@@ -454,7 +508,7 @@ func (s *Service) UpdateAgentConfig(ctx context.Context, workspaceID, agentID, a
 }
 
 func (s *Service) GetAgentEnv(ctx context.Context, workspaceID, agentID, actorID string) (map[string]string, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return nil, err
@@ -463,7 +517,7 @@ func (s *Service) GetAgentEnv(ctx context.Context, workspaceID, agentID, actorID
 }
 
 func (s *Service) PutAgentEnv(ctx context.Context, workspaceID, agentID, actorID string, env map[string]string) (map[string]string, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return nil, err
@@ -472,7 +526,7 @@ func (s *Service) PutAgentEnv(ctx context.Context, workspaceID, agentID, actorID
 }
 
 func (s *Service) UpdateAgentWakeMode(ctx context.Context, workspaceID, agentID, actorID, kind string, intervalMinutes int32) (model.AgentSender, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return model.AgentSender{}, err
@@ -515,7 +569,7 @@ func (s *Service) ListWorkspaceSkills(ctx context.Context, workspaceID string) (
 }
 
 func (s *Service) ListAgentSkills(ctx context.Context, workspaceID, agentID, actorID string) ([]model.SkillEntry, []model.SkillEntry, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	viewer := normalizeActor(actorID)
 	ag, err := s.store.GetAgent(ctx, wsID, agentID)
 	if err != nil {
@@ -528,7 +582,7 @@ func (s *Service) ListAgentSkills(ctx context.Context, workspaceID, agentID, act
 }
 
 func (s *Service) SyncAgentSkills(ctx context.Context, workspaceID, agentID, actorID string) ([]model.SkillEntry, []model.SkillEntry, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return nil, nil, err
@@ -537,7 +591,7 @@ func (s *Service) SyncAgentSkills(ctx context.Context, workspaceID, agentID, act
 }
 
 func (s *Service) ToggleAgentSkill(ctx context.Context, workspaceID, agentID, actorID, skillKey, root string, enabled bool) ([]model.SkillEntry, []model.SkillEntry, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return nil, nil, err
@@ -549,7 +603,7 @@ func (s *Service) ToggleAgentSkill(ctx context.Context, workspaceID, agentID, ac
 }
 
 func (s *Service) ImportAgentSkill(ctx context.Context, workspaceID, agentID, actorID, skillKey, root string) ([]model.SkillEntry, []model.SkillEntry, error) {
-	wsID := normalizeWorkspace(workspaceID)
+	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return nil, nil, err
@@ -565,19 +619,19 @@ func (s *Service) ImportAgentSkill(ctx context.Context, workspaceID, agentID, ac
 // ============================================================================
 
 func (s *Service) ListContacts(ctx context.Context, workspaceID, actorID string) (model.ContactsBundle, error) {
-	return s.store.ListContacts(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID))
+	return s.store.ListContacts(ctx, normalizeScope(workspaceID), normalizeActor(actorID))
 }
 
 func (s *Service) RespondFriendRequest(ctx context.Context, workspaceID, actorID, requestID string, accept bool) error {
-	return s.store.RespondFriendRequest(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID), requestID, accept)
+	return s.store.RespondFriendRequest(ctx, normalizeScope(workspaceID), normalizeActor(actorID), requestID, accept)
 }
 
 func (s *Service) RespondGroupInvitation(ctx context.Context, workspaceID, actorID, invitationID string, accept bool) (*model.ChatGroup, error) {
-	return s.store.RespondGroupInvitation(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID), invitationID, accept)
+	return s.store.RespondGroupInvitation(ctx, normalizeScope(workspaceID), normalizeActor(actorID), invitationID, accept)
 }
 
 func (s *Service) ListKnowledgeFiles(ctx context.Context, workspaceID, groupID, actorID string) ([]model.KnowledgeFile, error) {
-	return s.store.ListKnowledgeFiles(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID))
+	return s.store.ListKnowledgeFiles(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID))
 }
 
 func (s *Service) AddKnowledgeFile(ctx context.Context, workspaceID, groupID, actorID, name string, bytes int64, mimeType, url string) (model.KnowledgeFile, error) {
@@ -588,9 +642,9 @@ func (s *Service) AddKnowledgeFile(ctx context.Context, workspaceID, groupID, ac
 	if bytes < 0 || bytes > 10*1024*1024 {
 		return model.KnowledgeFile{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "文件大小超出 10MB 限制")
 	}
-	return s.store.AddKnowledgeFile(ctx, normalizeWorkspace(workspaceID), groupID, normalizeActor(actorID), cleanName, bytes, strings.TrimSpace(mimeType), strings.TrimSpace(url))
+	return s.store.AddKnowledgeFile(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID), cleanName, bytes, strings.TrimSpace(mimeType), strings.TrimSpace(url))
 }
 
 func (s *Service) DeleteKnowledgeFile(ctx context.Context, workspaceID, groupID, fileID string) error {
-	return s.store.DeleteKnowledgeFile(ctx, normalizeWorkspace(workspaceID), groupID, fileID)
+	return s.store.DeleteKnowledgeFile(ctx, normalizeScope(workspaceID), groupID, fileID)
 }

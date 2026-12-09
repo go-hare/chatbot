@@ -307,15 +307,16 @@ func (p probe) check() (string, error) {
 	}
 	fmt.Println("PASS 无 token 与错误签名被拒绝（REST + SSE）")
 
-	// 3. Dev-session login for user-self & user-zhou
+	// 3. Dev-session login for user-self & user-zhou (3 workspaces: ws-personal + ws-default + ws-lab)
 	type devSessionResp struct {
-		Token      string `json:"token"`
-		User       struct {
+		Token string `json:"token"`
+		User  struct {
 			ID   string `json:"id"`
 			Name string `json:"name"`
 		} `json:"user"`
 		Workspaces []struct {
 			ID          string `json:"id"`
+			Kind        string `json:"kind"`
 			IssuePrefix string `json:"issuePrefix"`
 		} `json:"workspaces"`
 	}
@@ -324,32 +325,45 @@ func (p probe) check() (string, error) {
 		return "", err
 	}
 	var selfSession devSessionResp
-	if err := json.Unmarshal(body.Data, &selfSession); err != nil || selfSession.Token == "" || selfSession.User.ID != "user-self" || len(selfSession.Workspaces) < 2 {
-		return "", fmt.Errorf("dev-session (user-self) 异常: %s", body.Data)
+	if err := json.Unmarshal(body.Data, &selfSession); err != nil || selfSession.Token == "" || selfSession.User.ID != "user-self" || len(selfSession.Workspaces) != 3 {
+		return "", fmt.Errorf("dev-session (user-self) 期望 3 个工作空间: %s", body.Data)
+	}
+	wsKinds := map[string]string{}
+	wsPrefixes := map[string]string{}
+	for _, w := range selfSession.Workspaces {
+		wsKinds[w.ID] = w.Kind
+		wsPrefixes[w.ID] = w.IssuePrefix
+	}
+	if wsKinds["ws-personal"] != "personal" || wsPrefixes["ws-personal"] != "MY" ||
+		wsKinds["ws-default"] != "team" || wsPrefixes["ws-default"] != "TASK" ||
+		wsKinds["ws-lab"] != "team" || wsPrefixes["ws-lab"] != "LAB" {
+		return "", fmt.Errorf("工作空间 kind/prefix 校验失败: kinds=%+v prefixes=%+v", wsKinds, wsPrefixes)
 	}
 	body, _, err = p.request("POST", "/api/v1/auth/dev-session", `{"userId":"user-zhou"}`, "", "", 200, 200)
 	if err != nil {
 		return "", err
 	}
 	var zhouSession devSessionResp
-	if err := json.Unmarshal(body.Data, &zhouSession); err != nil || zhouSession.Token == "" || zhouSession.User.ID != "user-zhou" {
+	if err := json.Unmarshal(body.Data, &zhouSession); err != nil || zhouSession.Token == "" || zhouSession.User.ID != "user-zhou" || len(zhouSession.Workspaces) != 2 {
 		return "", fmt.Errorf("dev-session (user-zhou) 异常: %s", body.Data)
 	}
-	fmt.Println("PASS dev-session 登录（user-self / user-zhou）与双工作空间返回")
+	fmt.Println("PASS dev-session 登录（user-self 3空间含个人空间 / user-zhou 2团队空间）")
 
-	// 4. Multi-workspace + Full-org Agent visibility + Non-owner redaction
+	// 4. Personal-rooted Agents + Org Mounting/Unmounting + Non-owner redaction/403
 	body, _, err = p.request("GET", "/api/v1/agents", "", selfSession.Token, "ws-default", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	var agents []struct {
-		ID                string `json:"id"`
-		OwnerID           string `json:"ownerId"`
-		MCPConfigJSON     string `json:"mcpConfigJson"`
-		MCPConfigRedacted bool   `json:"mcpConfigRedacted"`
+	type agentDTO struct {
+		ID                  string   `json:"id"`
+		OwnerID             string   `json:"ownerId"`
+		MCPConfigJSON       string   `json:"mcpConfigJson"`
+		MCPConfigRedacted   bool     `json:"mcpConfigRedacted"`
+		MountedWorkspaceIDs []string `json:"mountedWorkspaceIds"`
 	}
+	var agents []agentDTO
 	if err := json.Unmarshal(body.Data, &agents); err != nil || len(agents) != 5 {
-		return "", fmt.Errorf("ws-default 应返回 5 个全组织 Agent: %s", body.Data)
+		return "", fmt.Errorf("ws-default 应返回 5 个已挂载 Agent: %s", body.Data)
 	}
 	sawRedactedKimi := false
 	for _, a := range agents {
@@ -366,15 +380,84 @@ func (p probe) check() (string, error) {
 	if _, _, err := p.request("GET", "/api/v1/agents/agent-kimi/env", "", zhouSession.Token, "ws-default", 200, 200); err != nil {
 		return "", err
 	}
+	// Non-owner unmount -> 403
+	if _, _, err := p.request("DELETE", "/api/v1/workspaces/ws-default/agents/agent-kimi", "", selfSession.Token, "", http.StatusForbidden, http.StatusForbidden); err != nil {
+		return "", err
+	}
+	// ws-lab starts with 1 mounted agent: agent-claude
 	body, _, err = p.request("GET", "/api/v1/agents", "", selfSession.Token, "ws-lab", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	var labAgents []json.RawMessage
-	if err := json.Unmarshal(body.Data, &labAgents); err != nil || len(labAgents) != 1 {
-		return "", fmt.Errorf("ws-lab 隔离异常，期望 1 个 Agent: %s", body.Data)
+	var labAgents []agentDTO
+	if err := json.Unmarshal(body.Data, &labAgents); err != nil || len(labAgents) != 1 || labAgents[0].ID != "agent-claude" {
+		return "", fmt.Errorf("ws-lab 初始应仅挂载 agent-claude: %s", body.Data)
 	}
-	fmt.Println("PASS 多工作空间隔离、全组织 Agent 可见性与非所有者脱敏/403 保护")
+	// Mount agent-codex into ws-lab
+	body, _, err = p.request("POST", "/api/v1/workspaces/ws-lab/agents/agent-codex", "", selfSession.Token, "", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var mountedCodex agentDTO
+	if err := json.Unmarshal(body.Data, &mountedCodex); err != nil || len(mountedCodex.MountedWorkspaceIDs) != 3 {
+		return "", fmt.Errorf("挂载 agent-codex 到 ws-lab 返回异常: %s", body.Data)
+	}
+	body, _, err = p.request("GET", "/api/v1/agents", "", selfSession.Token, "ws-lab", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(body.Data, &labAgents); err != nil || len(labAgents) != 2 {
+		return "", fmt.Errorf("挂载后 ws-lab 应返回 2 个 Agent: %s", body.Data)
+	}
+	// Unmount agent-codex from ws-lab without deleting it
+	body, _, err = p.request("DELETE", "/api/v1/workspaces/ws-lab/agents/agent-codex", "", selfSession.Token, "", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(body.Data, &mountedCodex); err != nil || len(mountedCodex.MountedWorkspaceIDs) != 2 {
+		return "", fmt.Errorf("卸载 agent-codex 后 mountedWorkspaceIds 异常: %s", body.Data)
+	}
+	body, _, err = p.request("GET", "/api/v1/agents?scope=all", "", selfSession.Token, "", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var allAgents []agentDTO
+	if err := json.Unmarshal(body.Data, &allAgents); err != nil || len(allAgents) != 5 {
+		return "", fmt.Errorf("卸载后全局 Agent 列表仍应保留 5 个去重 Agent: %s", body.Data)
+	}
+	fmt.Println("PASS 个人归属 Agent 多组织挂载/卸载不删除、全局去重与非所有者脱敏/403 保护")
+
+	// 4b. Global Inbox Groups (?scope=all) + Global Contacts across workspace switch
+	body, _, err = p.request("GET", "/api/v1/groups?scope=all", "", selfSession.Token, "ws-default", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var globalGroups []struct {
+		ID          string `json:"id"`
+		WorkspaceID string `json:"workspaceId"`
+	}
+	if err := json.Unmarshal(body.Data, &globalGroups); err != nil || len(globalGroups) != 7 {
+		return "", fmt.Errorf("GET /api/v1/groups?scope=all 期望 7 个跨空间会话: %s", body.Data)
+	}
+	seenGroupWS := map[string]bool{}
+	for _, g := range globalGroups {
+		seenGroupWS[g.WorkspaceID] = true
+	}
+	if !seenGroupWS["ws-personal"] || !seenGroupWS["ws-default"] || !seenGroupWS["ws-lab"] {
+		return "", fmt.Errorf("全局收件箱缺少空间会话: %+v", seenGroupWS)
+	}
+	body, _, err = p.request("GET", "/api/v1/contacts", "", selfSession.Token, "ws-lab", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var contacts struct {
+		Friends        []json.RawMessage `json:"friends"`
+		FriendRequests []json.RawMessage `json:"friendRequests"`
+	}
+	if err := json.Unmarshal(body.Data, &contacts); err != nil || len(contacts.Friends) != 2 || len(contacts.FriendRequests) != 2 {
+		return "", fmt.Errorf("切换至 ws-lab 后个人联系人/好友申请丢失: %s", body.Data)
+	}
+	fmt.Println("PASS 全局收件箱（ws-personal + ws-default + ws-lab）与跨空间全局联系人")
 
 	// 5. Custom Chinese issue status creation + atomic CreateIssue + status system message + delete migration
 	body, _, err = p.request("POST", "/api/v1/issue-statuses", `{"name":"待验收","description":"等待最终验收","category":"started","color":"#f59e0b","icon":"three_quarters"}`, selfSession.Token, "ws-default", 200, 200)
@@ -443,14 +526,34 @@ func (p probe) check() (string, error) {
 	}
 	fmt.Println("PASS 中文自定义状态(待验收->started_2)、原子 CreateIssue 建聊与删除迁移")
 
-	// 6. Live SSE + Idempotent SendMessage + Streaming reasoning/tool-call/text/completed + Cancel + Recall
-	sseCh, closeSSE, err := openSSE(p.ctx, fmt.Sprintf("%s/api/v1/events/stream?token=%s&workspaceId=ws-default", p.base, selfSession.Token))
+	// 6. Global SSE (workspaceId=all) receiving cross-workspace live events + Idempotent SendMessage + Streaming + Cancel + Recall
+	sseCh, closeSSE, err := openSSE(p.ctx, fmt.Sprintf("%s/api/v1/events/stream?token=%s&workspaceId=all", p.base, selfSession.Token))
 	if err != nil {
 		return "", err
 	}
 	defer closeSSE()
 
-	// Send idempotent message twice with same opKey
+	// Send a message in ws-personal (grp-dm-claude) and confirm global SSE receives it live!
+	if _, _, err := p.request("POST", "/api/v1/groups/grp-dm-claude/messages", `{"text":"个人空间实时同步校验","opKey":"smoke-personal-001"}`, selfSession.Token, "ws-personal", 200, 200); err != nil {
+		return "", err
+	}
+	gotPersonalEvent := false
+	personalDeadline := time.After(3 * time.Second)
+	for !gotPersonalEvent {
+		select {
+		case ev, ok := <-sseCh:
+			if !ok {
+				return "", fmt.Errorf("全局 SSE 流提前关闭")
+			}
+			if ev.Type == "message.created" && ev.GroupID == "grp-dm-claude" {
+				gotPersonalEvent = true
+			}
+		case <-personalDeadline:
+			return "", fmt.Errorf("全局 SSE 未收到 ws-personal (grp-dm-claude) 实时事件")
+		}
+	}
+
+	// Send idempotent message twice with same opKey in ws-default (grp-arch) on the SAME global SSE stream
 	msgPayload := `{"text":"@Claude 架构师 请审查本次流式协议","opKey":"smoke-op-001"}`
 	body1, _, err := p.request("POST", "/api/v1/groups/grp-arch/messages", msgPayload, selfSession.Token, "ws-default", 200, 200)
 	if err != nil {
@@ -533,7 +636,7 @@ func (p probe) check() (string, error) {
 		return "", fmt.Errorf("撤回消息状态错误: %s", recallBody.Data)
 	}
 	closeSSE()
-	fmt.Println("PASS 实时 SSE（reasoning + tool-call + text + completed）、幂等发消息、取消生成与撤回")
+	fmt.Println("PASS 全局 SSE（workspaceId=all 跨 ws-personal & ws-default + reasoning/tool-call/text/completed）、幂等发消息、取消生成与撤回")
 	return ping.RequestID, nil
 }
 

@@ -167,7 +167,16 @@ func (s *MemoryStore) seedLocked() {
 	s.settings[userSuhang.ID] = defaultUserSettings()
 	s.settings[userChennian.ID] = defaultUserSettings()
 
-	// Workspaces
+	// Workspaces (1 personal + 2 team)
+	wsPersonal := model.Workspace{
+		ID:          "ws-personal",
+		Name:        "个人空间",
+		Slug:        "personal",
+		Description: "个人私密工作台、1 对 1 Agent 对话与个人效率任务",
+		IssuePrefix: "MY",
+		CreatedAt:   "2026-12-01T08:00:00Z",
+		Kind:        "personal",
+	}
 	wsDefault := model.Workspace{
 		ID:          "ws-default",
 		Name:        "Pachat 产品团队",
@@ -175,6 +184,7 @@ func (s *MemoryStore) seedLocked() {
 		Description: "多 Agent 即时协作、任务编排与产品研发默认工作空间",
 		IssuePrefix: "TASK",
 		CreatedAt:   "2026-12-01T09:00:00Z",
+		Kind:        "team",
 	}
 	wsLab := model.Workspace{
 		ID:          "ws-lab",
@@ -183,11 +193,16 @@ func (s *MemoryStore) seedLocked() {
 		Description: "流式协议实验、Agent Runtime 评测与插件沙箱",
 		IssuePrefix: "LAB",
 		CreatedAt:   "2026-12-03T10:00:00Z",
+		Kind:        "team",
 	}
+	s.workspaces[wsPersonal.ID] = wsPersonal
 	s.workspaces[wsDefault.ID] = wsDefault
 	s.workspaces[wsLab.ID] = wsLab
-	s.workspaceOrder = []string{wsDefault.ID, wsLab.ID}
+	s.workspaceOrder = []string{wsPersonal.ID, wsDefault.ID, wsLab.ID}
 
+	s.workspaceMembers[wsPersonal.ID] = []model.WorkspaceMember{
+		{ID: "wm-per-1", WorkspaceID: wsPersonal.ID, UserID: userSelf.ID, Name: userSelf.Name, Role: "owner", CreatedAt: "2026-12-01T08:00:00Z"},
+	}
 	s.workspaceMembers[wsDefault.ID] = []model.WorkspaceMember{
 		{ID: "wm-def-1", WorkspaceID: wsDefault.ID, UserID: userSelf.ID, Name: userSelf.Name, Role: "owner", CreatedAt: "2026-12-01T09:00:00Z"},
 		{ID: "wm-def-2", WorkspaceID: wsDefault.ID, UserID: userZhou.ID, Name: userZhou.Name, Role: "member", CreatedAt: "2026-12-01T09:05:00Z"},
@@ -198,17 +213,19 @@ func (s *MemoryStore) seedLocked() {
 	}
 
 	// Status catalogs
+	s.issueStatuses[wsPersonal.ID] = defaultStatusesForWorkspace(wsPersonal.ID)
 	s.issueStatuses[wsDefault.ID] = defaultStatusesForWorkspace(wsDefault.ID)
 	s.issueStatuses[wsLab.ID] = defaultStatusesForWorkspace(wsLab.ID)
 
 	// Workspace skills
+	s.workspaceSkills[wsPersonal.ID] = defaultWorkspaceSkills(wsPersonal.ID)
 	s.workspaceSkills[wsDefault.ID] = defaultWorkspaceSkills(wsDefault.ID)
 	s.workspaceSkills[wsLab.ID] = defaultWorkspaceSkills(wsLab.ID)
 
-	// Agents in ws-default (4 owned by user-self, 1 owned by user-zhou)
+	// Personal-rooted Agents (globally owned by owner_id, mounted into workspaces)
 	agentClaude := model.AgentSender{
 		ID:          "agent-claude",
-		WorkspaceID: wsDefault.ID,
+		WorkspaceID: wsPersonal.ID,
 		OwnerID:     userSelf.ID,
 		OwnerName:   userSelf.Name,
 		Name:        "Claude 架构师",
@@ -231,10 +248,15 @@ func (s *MemoryStore) seedLocked() {
 		CustomEnvKeyCount:  2,
 		MCPConfigJSON:      `{"mcpServers":{"context7":{"command":"npx","args":["-y","@upstash/context7-mcp"]},"github":{"command":"npx","args":["-y","@modelcontextprotocol/server-github"]}}}`,
 		PermissionMode:     "public_to",
-		InvocationTargets:  []model.InvocationTarget{{TargetType: "workspace", TargetID: wsDefault.ID}},
+		InvocationTargets: []model.InvocationTarget{
+			{TargetType: "workspace", TargetID: wsPersonal.ID},
+			{TargetType: "workspace", TargetID: wsDefault.ID},
+			{TargetType: "workspace", TargetID: wsLab.ID},
+		},
 		ToolDetailsVisibility: "everyone",
 		AcceptFriendRequests:  true,
-		CardCode:           "ag-cl9x",
+		CardCode:              "ag-cl9x",
+		MountedWorkspaceIDs:   []string{wsPersonal.ID, wsDefault.ID, wsLab.ID},
 		Skills: []model.SkillEntry{
 			{ID: "sk-cl-1", Key: "architecture-review", Name: "架构边界审查", Description: "检查前后端分层、API 契约一致性与模块依赖边界", Root: "workspace", Enabled: true, SourcePath: ".agents/skills/architecture-review/SKILL.md"},
 			{ID: "sk-cl-2", Key: "code-review-checklist", Name: "代码审查清单", Description: "自动核对并发安全、错误处理与边界校验", Root: "provider", Enabled: true, SourcePath: "~/.claude/skills/code-review-checklist/SKILL.md"},
@@ -249,7 +271,7 @@ func (s *MemoryStore) seedLocked() {
 
 	agentCodex := model.AgentSender{
 		ID:          "agent-codex",
-		WorkspaceID: wsDefault.ID,
+		WorkspaceID: wsPersonal.ID,
 		OwnerID:     userSelf.ID,
 		OwnerName:   userSelf.Name,
 		Name:        "Codex 工程师",
@@ -274,6 +296,7 @@ func (s *MemoryStore) seedLocked() {
 		ToolDetailsVisibility: "everyone",
 		AcceptFriendRequests:  true,
 		CardCode:              "ag-cx4m",
+		MountedWorkspaceIDs:   []string{wsPersonal.ID, wsDefault.ID},
 		Skills: []model.SkillEntry{
 			{ID: "sk-cx-1", Key: "go-test-runner", Name: "Go 测试驱动", Description: "运行 go test / go vet 与架构边界检查", Root: "provider", Enabled: true, SourcePath: "~/.codex/skills/go-test-runner/SKILL.md"},
 			{ID: "sk-cx-2", Key: "nx-workspace-lint", Name: "Nx 模块边界检查", Description: "验证前端 Nx 标签依赖与构建产物", Root: "universal", Enabled: true, SourcePath: "~/.agents/skills/nx-workspace-lint/SKILL.md"},
@@ -285,27 +308,28 @@ func (s *MemoryStore) seedLocked() {
 	}
 
 	agentDeepSeek := model.AgentSender{
-		ID:                  "agent-deepseek",
-		WorkspaceID:         wsDefault.ID,
-		OwnerID:             userSelf.ID,
-		OwnerName:           userSelf.Name,
-		Name:                "DeepSeek 分析师",
-		Platform:            "deepseek",
-		Badge:               "DeepSeek",
-		WakeState:           "fallback",
-		WakeModeKind:        "checkin",
-		WakeIntervalMinutes: 15,
-		Intro:               "擅长深度技术调研、竞品对比与长文档资料提炼，每 15 分钟自动巡检群内讨论。",
-		Instructions:        "聚焦竞品分析、性能指标归纳与客观证据链整理。",
-		RuntimeID:           "rt-deepseek-cloud",
-		Model:               "deepseek-reasoner",
-		ThinkingLevel:       "medium",
-		MaxConcurrentTasks:  2,
-		PermissionMode:      "public_to",
-		InvocationTargets:   []model.InvocationTarget{{TargetType: "workspace", TargetID: wsDefault.ID}},
+		ID:                    "agent-deepseek",
+		WorkspaceID:           wsPersonal.ID,
+		OwnerID:               userSelf.ID,
+		OwnerName:             userSelf.Name,
+		Name:                  "DeepSeek 分析师",
+		Platform:              "deepseek",
+		Badge:                 "DeepSeek",
+		WakeState:             "fallback",
+		WakeModeKind:          "checkin",
+		WakeIntervalMinutes:   15,
+		Intro:                 "擅长深度技术调研、竞品对比与长文档资料提炼，每 15 分钟自动巡检群内讨论。",
+		Instructions:          "聚焦竞品分析、性能指标归纳与客观证据链整理。",
+		RuntimeID:             "rt-deepseek-cloud",
+		Model:                 "deepseek-reasoner",
+		ThinkingLevel:         "medium",
+		MaxConcurrentTasks:    2,
+		PermissionMode:        "public_to",
+		InvocationTargets:     []model.InvocationTarget{{TargetType: "workspace", TargetID: wsDefault.ID}},
 		ToolDetailsVisibility: "everyone",
 		AcceptFriendRequests:  true,
-		CardCode:            "ag-ds2k",
+		CardCode:              "ag-ds2k",
+		MountedWorkspaceIDs:   []string{wsPersonal.ID, wsDefault.ID},
 		Skills: []model.SkillEntry{
 			{ID: "sk-ds-1", Key: "release-notes", Name: "发布说明生成", Description: "根据 Issue 与提交记录整理结构化中文变更日志", Root: "workspace", Enabled: true, SourcePath: ".agents/skills/release-notes/SKILL.md"},
 		},
@@ -315,26 +339,27 @@ func (s *MemoryStore) seedLocked() {
 	}
 
 	agentGemini := model.AgentSender{
-		ID:          "agent-gemini",
-		WorkspaceID: wsDefault.ID,
-		OwnerID:     userSelf.ID,
-		OwnerName:   userSelf.Name,
-		Name:        "Gemini 设计师",
-		Platform:    "gemini",
-		Badge:       "Gemini",
-		WakeState:   "online",
-		WakeModeKind: "oncall",
-		Intro:       "负责视觉层级走查、色彩对比度校准与中文排版细节打磨，兼顾美观与可读性。",
-		Instructions: "以极简桌面端设计语言审查留白、色彩对比度与交互反馈。",
-		RuntimeID:   "rt-gemini-cli-local",
-		Model:       "gemini-2.5-pro",
-		ThinkingLevel: "medium",
-		MaxConcurrentTasks: 3,
-		PermissionMode: "public_to",
-		InvocationTargets: []model.InvocationTarget{{TargetType: "workspace", TargetID: wsDefault.ID}},
+		ID:                    "agent-gemini",
+		WorkspaceID:           wsPersonal.ID,
+		OwnerID:               userSelf.ID,
+		OwnerName:             userSelf.Name,
+		Name:                  "Gemini 设计师",
+		Platform:              "gemini",
+		Badge:                 "Gemini",
+		WakeState:             "online",
+		WakeModeKind:          "oncall",
+		Intro:                 "负责视觉层级走查、色彩对比度校准与中文排版细节打磨，兼顾美观与可读性。",
+		Instructions:          "以极简桌面端设计语言审查留白、色彩对比度与交互反馈。",
+		RuntimeID:             "rt-gemini-cli-local",
+		Model:                 "gemini-2.5-pro",
+		ThinkingLevel:         "medium",
+		MaxConcurrentTasks:    3,
+		PermissionMode:        "public_to",
+		InvocationTargets:     []model.InvocationTarget{{TargetType: "workspace", TargetID: wsDefault.ID}},
 		ToolDetailsVisibility: "everyone",
-		AcceptFriendRequests: true,
-		CardCode:    "ag-gm7r",
+		AcceptFriendRequests:  true,
+		CardCode:              "ag-gm7r",
+		MountedWorkspaceIDs:   []string{wsPersonal.ID, wsDefault.ID},
 		Skills: []model.SkillEntry{
 			{ID: "sk-gm-1", Key: "ui-contrast-audit", Name: "视觉对比度走查", Description: "检查浅色/暗色界面文字与边框可读性", Root: "provider", Enabled: true, SourcePath: "~/.gemini/skills/ui-contrast-audit/SKILL.md"},
 		},
@@ -343,7 +368,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	// Teammate's agent owned by user-zhou (demonstrates full-org visibility + non-owner redaction!)
+	// Teammate's agent owned by user-zhou (mounted into ws-default, non-owner redacted!)
 	agentKimi := model.AgentSender{
 		ID:          "agent-kimi",
 		WorkspaceID: wsDefault.ID,
@@ -371,6 +396,7 @@ func (s *MemoryStore) seedLocked() {
 		ToolDetailsVisibility: "restricted",
 		AcceptFriendRequests:  true,
 		CardCode:              "ag-km6v",
+		MountedWorkspaceIDs:   []string{wsDefault.ID},
 		Skills: []model.SkillEntry{
 			{ID: "sk-km-1", Key: "long-context-digest", Name: "超长上下文提炼", Description: "快速梳理百页文档与群聊决策脉络", Root: "provider", Enabled: true, SourcePath: "~/.kimi/skills/long-context-digest/SKILL.md"},
 			{ID: "sk-km-2", Key: "knowledge-curator", Name: "知识库归档插件", Description: "自动提取讨论中的关键规范并归档", Root: "plugin", Plugin: "kimi-kb", Enabled: true, SourcePath: "~/.kimi/plugins/kimi-kb/skills/curator/SKILL.md"},
@@ -383,36 +409,12 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	// Agent in ws-lab
-	agentLabClaude := model.AgentSender{
-		ID:                    "agent-lab-claude",
-		WorkspaceID:           wsLab.ID,
-		OwnerID:               userSelf.ID,
-		OwnerName:             userSelf.Name,
-		Name:                  "Lab Claude 实验助手",
-		Platform:              "claude",
-		Badge:                 "Claude",
-		WakeState:             "online",
-		WakeModeKind:          "oncall",
-		Intro:                 "实验室专用 Agent，负责协议压测与评测脚本编写。",
-		Instructions:          "协助验证流式协议与多 Agent 并发指标。",
-		RuntimeID:             "rt-lab-sandbox",
-		Model:                 "claude-opus-4-6",
-		ThinkingLevel:         "high",
-		MaxConcurrentTasks:    2,
-		PermissionMode:        "public_to",
-		InvocationTargets:     []model.InvocationTarget{{TargetType: "workspace", TargetID: wsLab.ID}},
-		ToolDetailsVisibility: "everyone",
-		AcceptFriendRequests:  true,
-		CardCode:              "ag-lab1",
-		Skills: []model.SkillEntry{
-			{ID: "sk-lab-1", Key: "architecture-review", Name: "架构边界审查", Description: "检查前后端分层、API 契约一致性与模块依赖边界", Root: "workspace", Enabled: true, SourcePath: ".agents/skills/architecture-review/SKILL.md"},
-		},
-	}
-
-	for _, ag := range []model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentGemini, agentKimi, agentLabClaude} {
+	for _, ag := range []model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentGemini, agentKimi} {
 		s.agents[ag.ID] = ag
-		s.agentOrder[ag.WorkspaceID] = append(s.agentOrder[ag.WorkspaceID], ag.ID)
+		s.allAgentOrder = append(s.allAgentOrder, ag.ID)
+		for _, wsID := range ag.MountedWorkspaceIDs {
+			s.agentOrder[wsID] = append(s.agentOrder[wsID], ag.ID)
+		}
 	}
 
 	s.agentEnvs[agentClaude.ID] = map[string]string{
@@ -436,7 +438,44 @@ func (s *MemoryStore) seedLocked() {
 	sDeepSeek := model.SenderFromAgent(agentDeepSeek)
 	sGemini := model.SenderFromAgent(agentGemini)
 	sKimi := model.SenderFromAgent(agentKimi)
-	sLabClaude := model.SenderFromAgent(agentLabClaude)
+
+	// Groups in ws-personal
+	grpDMClaude := model.ChatGroup{
+		ID:                 "grp-dm-claude",
+		WorkspaceID:        wsPersonal.ID,
+		Name:               "Claude",
+		Topic:              "个人随记、代码片段与 1 对 1 协作工作台",
+		Category:           "个人工作台",
+		UnreadCount:        0,
+		LastSeq:            2,
+		ReadSeq:            2,
+		Members:            []model.Sender{sSelf, sClaude},
+		Visibility:         "private",
+		CreatedAt:          "2026-12-01T10:00:00Z",
+		OwnerID:            userSelf.ID,
+		IsDirect:           true,
+		LastMessagePreview: "Claude 架构师: 好的，你可以直接拖入或选择附件文件…",
+		UpdatedAt:          "2026-12-09T09:28:00Z",
+	}
+	grpPersonalIssue := model.ChatGroup{
+		ID:                 "grp-my-1",
+		WorkspaceID:        wsPersonal.ID,
+		Name:               "个人效率：整理每周复盘模板",
+		Topic:              "与 Claude 架构师 1 对 1 沉淀每周技术复盘与下周优先级清单模板",
+		Category:           "个人任务",
+		UnreadCount:        0,
+		LastSeq:            1,
+		ReadSeq:            1,
+		Members:            []model.Sender{sSelf, sClaude},
+		Visibility:         "private",
+		CreatedAt:          "2026-12-09T09:10:00Z",
+		OwnerID:            userSelf.ID,
+		IsDirect:           true,
+		LastMessagePreview: "林深: 【MY-1】个人效率：整理每周复盘模板",
+		UpdatedAt:          "2026-12-09T09:10:00Z",
+		IssueID:            "issue-my-1",
+		IssueIdentifier:    "MY-1",
+	}
 
 	// Groups in ws-default
 	grpArch := model.ChatGroup{
@@ -455,23 +494,6 @@ func (s *MemoryStore) seedLocked() {
 		Collab:             &model.GroupCollabConfig{Mode: "none"},
 		LastMessagePreview: "Gemini 设计师: @林深 视觉与角色立绘层级已对齐，可随时切换极简风格…",
 		UpdatedAt:          "2026-12-09T09:45:00Z",
-	}
-	grpDMClaude := model.ChatGroup{
-		ID:                 "grp-dm-claude",
-		WorkspaceID:        wsDefault.ID,
-		Name:               "Claude",
-		Topic:              "个人随记、代码片段与 1 对 1 协作工作台",
-		Category:           "个人工作台",
-		UnreadCount:        0,
-		LastSeq:            2,
-		ReadSeq:            2,
-		Members:            []model.Sender{sSelf, sClaude},
-		Visibility:         "private",
-		CreatedAt:          "2026-12-01T10:00:00Z",
-		OwnerID:            userSelf.ID,
-		IsDirect:           true,
-		LastMessagePreview: "Claude 架构师: 好的，你可以直接拖入或选择附件文件…",
-		UpdatedAt:          "2026-12-09T09:28:00Z",
 	}
 	grpMultiDemo := model.ChatGroup{
 		ID:                 "grp-multi-demo",
@@ -534,8 +556,8 @@ func (s *MemoryStore) seedLocked() {
 	}
 
 	// Group in ws-lab
-	grpLabProto := model.ChatGroup{
-		ID:                 "grp-lab-proto",
+	grpLabSandbox := model.ChatGroup{
+		ID:                 "grp-lab-sandbox",
 		WorkspaceID:        wsLab.ID,
 		Name:               "协议压测与沙箱联调",
 		Topic:              "CloudWeGo Kitex + Hertz SSE 吞吐与背压观测",
@@ -543,19 +565,37 @@ func (s *MemoryStore) seedLocked() {
 		UnreadCount:        0,
 		LastSeq:            1,
 		ReadSeq:            1,
-		Members:            []model.Sender{sSelf, sZhou, sLabClaude},
+		Members:            []model.Sender{sSelf, sZhou, sClaude},
 		Visibility:         "private",
 		CreatedAt:          "2026-12-04T11:00:00Z",
 		OwnerID:            userSelf.ID,
 		Collab:             &model.GroupCollabConfig{Mode: "none"},
-		LastMessagePreview: "Lab Claude 实验助手: 实验室工作空间已就绪。",
+		LastMessagePreview: "Claude 架构师: 实验室工作空间已就绪，可随时发起压测联调。",
 		UpdatedAt:          "2026-12-09T08:00:00Z",
 	}
 
-	for _, g := range []model.ChatGroup{grpArch, grpDMClaude, grpMultiDemo, grpGrowth, grpIssueDirect, grpLabProto} {
+	for _, g := range []model.ChatGroup{grpArch, grpDMClaude, grpMultiDemo, grpPersonalIssue, grpGrowth, grpLabSandbox, grpIssueDirect} {
 		s.groups[g.ID] = g
 		s.groupOrder[g.WorkspaceID] = append(s.groupOrder[g.WorkspaceID], g.ID)
 	}
+
+	// Seeded Issue in ws-personal
+	s.issues["issue-my-1"] = model.TeamIssue{
+		ID:          "issue-my-1",
+		WorkspaceID: wsPersonal.ID,
+		Identifier:  "MY-1",
+		Title:       "个人效率：整理每周复盘模板",
+		Description: "与 Claude 架构师 1 对 1 沉淀每周技术复盘与下周优先级清单模板，统一输入输出格式。",
+		Status:      "in_progress",
+		Priority:    "medium",
+		AssigneeIDs: []string{agentClaude.ID},
+		GroupID:     grpPersonalIssue.ID,
+		ChatMode:    "direct",
+		CreatedAt:   "2026-12-09T09:10:00Z",
+		UpdatedAt:   "2026-12-09T09:10:00Z",
+	}
+	s.issueOrder[wsPersonal.ID] = []string{"issue-my-1"}
+	s.issueSeq[wsPersonal.ID] = 1
 
 	// Seeded Issues in ws-default
 	s.issues["issue-1"] = model.TeamIssue{
@@ -845,14 +885,29 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.messages[grpLabProto.ID] = []model.ChatMessage{
+	s.messages[grpPersonalIssue.ID] = []model.ChatMessage{
+		{
+			ID:        "msg-my-1",
+			GroupID:   grpPersonalIssue.ID,
+			Seq:       1,
+			OpKey:     "seed-my-1",
+			Kind:      "message",
+			Sender:    sSelf,
+			Text:      "【MY-1】个人效率：整理每周复盘模板\n\n与 Claude 架构师 1 对 1 沉淀每周技术复盘与下周优先级清单模板，统一输入输出格式。",
+			ReadByIDs: []string{agentClaude.ID},
+			CreatedAt: "2026-12-09T09:10:00Z",
+			Status:    "sent",
+		},
+	}
+
+	s.messages[grpLabSandbox.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-lab-1",
-			GroupID:   grpLabProto.ID,
+			GroupID:   grpLabSandbox.ID,
 			Seq:       1,
 			OpKey:     "seed-lab-1",
 			Kind:      "message",
-			Sender:    sLabClaude,
+			Sender:    sClaude,
 			Text:      "实验室工作空间已就绪，可随时发起 Kitex RPC 与 Hertz SSE 联调测试。",
 			ReadByIDs: []string{userSelf.ID, userZhou.ID},
 			CreatedAt: "2026-12-09T08:00:00Z",
@@ -860,7 +915,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	// Seeded Contacts (friends, 2 friend requests, 1 group invitation)
+	// Seeded Global Personal Contacts (friends, 2 friend requests, 1 group invitation)
 	peerGLM := model.Sender{
 		Kind:                 "agent",
 		ID:                   "agent-suhang-glm",
@@ -893,7 +948,7 @@ func (s *MemoryStore) seedLocked() {
 	s.friendsByUser[userSelf.ID] = []model.Sender{sZhou, sChennian}
 	s.friendsByUser[userZhou.ID] = []model.Sender{sSelf, sSuhang}
 
-	s.friendRequests[wsDefault.ID] = []model.FriendRequest{
+	s.friendRequests[userSelf.ID] = []model.FriendRequest{
 		{
 			ID:        "fr-seed-1",
 			From:      peerGLM,
@@ -910,7 +965,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.groupInvitations[wsDefault.ID] = []model.GroupInvitation{
+	s.groupInvitations[userSelf.ID] = []model.GroupInvitation{
 		{
 			ID:           "gi-seed-1",
 			Inviters:     []model.Sender{sZhou},

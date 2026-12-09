@@ -58,6 +58,8 @@ type Client interface {
 	SyncAgentSkills(ctx context.Context, req *im.SyncAgentSkillsRequest, callOptions ...callopt.Option) (r *im.ListSkillsResponse, err error)
 	ToggleAgentSkill(ctx context.Context, req *im.ToggleAgentSkillRequest, callOptions ...callopt.Option) (r *im.ListSkillsResponse, err error)
 	ImportAgentSkill(ctx context.Context, req *im.ImportAgentSkillRequest, callOptions ...callopt.Option) (r *im.ListSkillsResponse, err error)
+	MountAgentToWorkspace(ctx context.Context, req *im.MountAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
+	UnmountAgentFromWorkspace(ctx context.Context, req *im.UnmountAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
 	ListContacts(ctx context.Context, req *im.ListContactsRequest, callOptions ...callopt.Option) (r *im.ContactsBundle, err error)
 	RespondFriendRequest(ctx context.Context, req *im.RespondFriendRequestRequest, callOptions ...callopt.Option) (err error)
 	RespondGroupInvitation(ctx context.Context, req *im.RespondGroupInvitationRequest, callOptions ...callopt.Option) (r *im.RespondGroupInvitationResponse, err error)
@@ -328,6 +330,16 @@ func (p *kIMServiceClient) ToggleAgentSkill(ctx context.Context, req *im.ToggleA
 func (p *kIMServiceClient) ImportAgentSkill(ctx context.Context, req *im.ImportAgentSkillRequest, callOptions ...callopt.Option) (r *im.ListSkillsResponse, err error) {
 	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
 	return p.kClient.ImportAgentSkill(ctx, req)
+}
+
+func (p *kIMServiceClient) MountAgentToWorkspace(ctx context.Context, req *im.MountAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.MountAgentToWorkspace(ctx, req)
+}
+
+func (p *kIMServiceClient) UnmountAgentFromWorkspace(ctx context.Context, req *im.UnmountAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.UnmountAgentFromWorkspace(ctx, req)
 }
 
 func (p *kIMServiceClient) ListContacts(ctx context.Context, req *im.ListContactsRequest, callOptions ...callopt.Option) (r *im.ContactsBundle, err error) {
