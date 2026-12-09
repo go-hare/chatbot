@@ -1,7 +1,9 @@
-import { fireEvent, render, screen } from '@testing-library/react';
-import { describe, expect, it, vi } from 'vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resetSettingsStore } from '@chatbot/settings-data-access';
 import {
   DEFAULT_USER_SETTINGS,
+  type AuthAccount,
   type HumanSender,
 } from '@chatbot/shared-util-domain';
 import { SettingsModal } from './settings-modal';
@@ -13,7 +15,17 @@ const CURRENT_USER: HumanSender = {
   isSelf: true,
 };
 
+const AUTH_ACCOUNT: AuthAccount = {
+  userId: 'user-self',
+  username: 'linshen',
+  email: 'lin@pachat.local',
+  user: CURRENT_USER,
+};
+
 describe('SettingsModal', () => {
+  afterEach(() => {
+    resetSettingsStore();
+  });
   it('renders single-column grouped list without horizontal tabs and toggles switches', () => {
     const onUpdateSettings = vi.fn();
 
@@ -128,5 +140,65 @@ describe('SettingsModal', () => {
 
     expect(screen.getByRole('heading', { name: '偏好设置' })).toBeTruthy();
     expect(screen.queryByRole('button', { name: '返回偏好设置' })).toBeNull();
+  });
+
+  it('displays authAccount email/username, manages PAT tokens, and triggers logout', async () => {
+    const onOpenChange = vi.fn();
+    const onLogout = vi.fn();
+
+    render(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={onOpenChange}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        authAccount={AUTH_ACCOUNT}
+        onLogout={onLogout}
+      />
+    );
+
+    expect(screen.getByText('lin@pachat.local · @linshen')).toBeTruthy();
+
+    // Drill into Daemon PAT subpage
+    fireEvent.click(
+      screen.getByRole('button', { name: /访问令牌（Daemon PAT）/ })
+    );
+    expect(
+      screen.getByRole('heading', { name: '访问令牌（Daemon PAT）' })
+    ).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('令牌名称'), {
+      target: { value: 'MacBook Pro Daemon' },
+    });
+    fireEvent.change(screen.getByLabelText('有效期'), {
+      target: { value: '30' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '生成令牌' }));
+
+    const banner = await screen.findByRole('status', {
+      name: '新生成的访问令牌',
+    });
+    expect(banner.textContent).toContain(
+      '令牌仅展示这一次，请立即保存用于本地 Daemon 登录'
+    );
+    expect(banner.textContent).toContain('pat_mock_');
+    expect(screen.getByText('MacBook Pro Daemon')).toBeTruthy();
+    expect(screen.getByText('生效中')).toBeTruthy();
+
+    // Revoke token
+    fireEvent.click(screen.getByRole('button', { name: '吊销' }));
+    await waitFor(() => {
+      expect(screen.getByText('已吊销')).toBeTruthy();
+    });
+
+    // Navigate back and click 退出登录
+    fireEvent.click(screen.getByRole('button', { name: '返回偏好设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+
+    await waitFor(() => {
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+      expect(onLogout).toHaveBeenCalledTimes(1);
+    });
   });
 });

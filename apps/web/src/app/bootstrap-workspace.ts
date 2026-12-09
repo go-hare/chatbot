@@ -33,6 +33,7 @@ import {
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   isSelfSender,
+  type AuthSessionPayload,
   type ChatMessage,
   type KnowledgeFile,
   type RealtimeEvent,
@@ -42,6 +43,26 @@ import {
 const HEALTH_PROBE_TIMEOUT_MS = 1200;
 
 let unsubscribeTransport: (() => void) | null = null;
+let bootstrapInFlight: Promise<void> | null = null;
+
+function resetDomainStoresToUnauthenticated(): void {
+  disposeWorkspace();
+  resetSettingsStore();
+  resetAgentStore();
+  resetContactsStore();
+  resetKnowledgeStore();
+  resetGroupStore();
+  resetMessageStore();
+  resetIssueStore();
+  useSettingsStore.getState().setAuthStatus('unauthenticated');
+}
+
+function handleUnauthorized(): void {
+  if (useSettingsStore.getState().authStatus === 'unauthenticated') {
+    return;
+  }
+  resetDomainStoresToUnauthenticated();
+}
 
 function subscribeTransportEvents(transport: ChatTransport): void {
   unsubscribeTransport?.();
@@ -198,7 +219,27 @@ export async function bootstrapWorkspace(
     setChatTransport(customTransport);
   }
   const transport = getChatTransport();
+  const session = await transport.getAuthSession();
+  useSettingsStore.getState().hydrateAuthAccount(session?.account ?? null);
+  useSettingsStore.getState().setAuthStatus('authenticated');
   await hydrateWorkspaceFromTransport(transport);
+}
+
+export async function completeAuthentication(
+  payload: AuthSessionPayload
+): Promise<void> {
+  useSettingsStore.getState().hydrateAuthAccount(payload.account);
+  useSettingsStore.getState().setAuthStatus('authenticated');
+  await hydrateWorkspaceFromTransport(getChatTransport());
+}
+
+export async function logoutCurrentUser(): Promise<void> {
+  try {
+    await getChatTransport().logout();
+  } catch {
+    // Gracefully proceed with local cleanup even if the network call fails.
+  }
+  resetDomainStoresToUnauthenticated();
 }
 
 export async function switchWorkspace(workspaceId: string): Promise<void> {
@@ -264,25 +305,57 @@ async function isBackendHealthy(): Promise<boolean> {
 }
 
 export async function bootstrapAppTransport(): Promise<void> {
-  if (useSettingsStore.getState().initialized) {
+  const settingsState = useSettingsStore.getState();
+  if (
+    settingsState.initialized ||
+    settingsState.authStatus === 'unauthenticated'
+  ) {
     return;
   }
-
-  const mode = import.meta.env.MODE;
-  const apiMode = import.meta.env.VITE_API_MODE;
-
-  if (mode === 'test' || apiMode === 'mock') {
-    await bootstrapWorkspace();
-    return;
+  if (bootstrapInFlight) {
+    return bootstrapInFlight;
   }
 
-  const healthy = await isBackendHealthy();
-  if (healthy) {
-    await bootstrapWorkspace(new HttpChatTransport({ baseUrl: '' }));
-    return;
-  }
+  const run = async (): Promise<void> => {
+    const mode = import.meta.env.MODE;
+    const apiMode = import.meta.env.VITE_API_MODE;
 
-  await bootstrapWorkspace(new MockChatTransport());
+    if (mode === 'test' || apiMode === 'mock') {
+      await bootstrapWorkspace();
+      return;
+    }
+
+    const healthy = await isBackendHealthy();
+    if (healthy) {
+      const transport = new HttpChatTransport({
+        baseUrl: '',
+        onUnauthorized: handleUnauthorized,
+      });
+      setChatTransport(transport);
+      try {
+        const session = await transport.getAuthSession();
+        if (session) {
+          useSettingsStore.getState().hydrateAuthAccount(session.account);
+          useSettingsStore.getState().setAuthStatus('authenticated');
+          await hydrateWorkspaceFromTransport(transport);
+        } else {
+          useSettingsStore.getState().hydrateAuthAccount(null);
+          useSettingsStore.getState().setAuthStatus('unauthenticated');
+        }
+      } catch {
+        useSettingsStore.getState().hydrateAuthAccount(null);
+        useSettingsStore.getState().setAuthStatus('unauthenticated');
+      }
+      return;
+    }
+
+    await bootstrapWorkspace(new MockChatTransport());
+  };
+
+  bootstrapInFlight = run().finally(() => {
+    bootstrapInFlight = null;
+  });
+  return bootstrapInFlight;
 }
 
 export function disposeWorkspace(): void {
@@ -291,6 +364,7 @@ export function disposeWorkspace(): void {
 }
 
 export function resetWorkspaceStores(): void {
+  bootstrapInFlight = null;
   disposeWorkspace();
   resetSettingsStore();
   resetAgentStore();

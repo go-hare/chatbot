@@ -5,8 +5,14 @@ import {
 } from '@chatbot/shared-data-access-api';
 import {
   DEFAULT_USER_SETTINGS,
+  type AuthAccount,
+  type AuthSessionPayload,
+  type AuthStatus,
+  type CreatedPersonalAccessToken,
   type HumanSender,
   type JoinWorkspaceResponse,
+  type PersonalAccessToken,
+  type RegisterUserInput,
   type UpdateWorkspaceInput,
   type UserProfilePatch,
   type UserSettings,
@@ -25,11 +31,33 @@ export interface HydrateSettingsInput {
 export interface SettingsStoreState {
   readonly initialized: boolean;
   readonly isLoading: boolean;
+  readonly authStatus: AuthStatus;
+  readonly authAccount: AuthAccount | null;
+  readonly personalAccessTokens: readonly PersonalAccessToken[];
   readonly currentUser: HumanSender | null;
   readonly settings: UserSettings;
   readonly workspaces: readonly Workspace[];
   readonly activeWorkspaceId: string;
   readonly workspaceMembers: readonly WorkspaceMember[];
+  readonly setAuthStatus: (status: AuthStatus) => void;
+  readonly hydrateAuthAccount: (account: AuthAccount | null) => void;
+  readonly loginWithPassword: (
+    identifier: string,
+    password: string
+  ) => Promise<AuthSessionPayload>;
+  readonly registerAccount: (
+    input: RegisterUserInput
+  ) => Promise<AuthSessionPayload>;
+  readonly loadPersonalAccessTokens: () => Promise<PersonalAccessToken[]>;
+  readonly createPersonalAccessToken: (
+    name: string,
+    expiresInDays?: number
+  ) => Promise<CreatedPersonalAccessToken>;
+  readonly revokePersonalAccessToken: (tokenId: string) => Promise<void>;
+  readonly changePassword: (
+    oldPassword: string,
+    newPassword: string
+  ) => Promise<void>;
   readonly hydrateSettings: (input: HydrateSettingsInput) => void;
   readonly hydrateWorkspaces: (
     workspaces: readonly Workspace[],
@@ -58,6 +86,9 @@ export interface SettingsStoreState {
 const INITIAL_STATE = {
   initialized: false,
   isLoading: false,
+  authStatus: 'checking' as AuthStatus,
+  authAccount: null as AuthAccount | null,
+  personalAccessTokens: [] as readonly PersonalAccessToken[],
   currentUser: null as HumanSender | null,
   settings: DEFAULT_USER_SETTINGS,
   workspaces: [] as readonly Workspace[],
@@ -67,6 +98,62 @@ const INITIAL_STATE = {
 
 export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
   ...INITIAL_STATE,
+
+  setAuthStatus(status: AuthStatus) {
+    set({ authStatus: status });
+  },
+
+  hydrateAuthAccount(account: AuthAccount | null) {
+    set({ authAccount: account });
+  },
+
+  async loginWithPassword(identifier: string, password: string) {
+    const transport = getChatTransport();
+    const payload = await transport.login(identifier, password);
+    set({ authAccount: payload.account });
+    return payload;
+  },
+
+  async registerAccount(input: RegisterUserInput) {
+    const transport = getChatTransport();
+    const payload = await transport.register(input);
+    set({ authAccount: payload.account });
+    return payload;
+  },
+
+  async loadPersonalAccessTokens() {
+    const transport = getChatTransport();
+    const tokens = await transport.listPersonalAccessTokens();
+    set({ personalAccessTokens: tokens });
+    return tokens;
+  },
+
+  async createPersonalAccessToken(name: string, expiresInDays?: number) {
+    const transport = getChatTransport();
+    const created = await transport.createPersonalAccessToken(
+      name,
+      expiresInDays
+    );
+    set((state) => ({
+      personalAccessTokens: [
+        created.token,
+        ...state.personalAccessTokens.filter((t) => t.id !== created.token.id),
+      ],
+    }));
+    return created;
+  },
+
+  async revokePersonalAccessToken(tokenId: string) {
+    const transport = getChatTransport();
+    await transport.revokePersonalAccessToken(tokenId);
+    const tokens = await transport.listPersonalAccessTokens();
+    set({ personalAccessTokens: tokens });
+  },
+
+  async changePassword(oldPassword: string, newPassword: string) {
+    const transport = getChatTransport();
+    await transport.changePassword(oldPassword, newPassword);
+  },
 
   hydrateSettings(input: HydrateSettingsInput) {
     set((state) => ({

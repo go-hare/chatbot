@@ -25,6 +25,7 @@ export interface WorkspaceModalsProps {
   readonly activeGroup: ChatGroup | null;
   readonly railAgents: readonly AgentSender[];
   readonly activeAgents: readonly AgentSender[];
+  readonly onLogout?: () => Promise<void> | void;
 }
 
 export function WorkspaceModals({
@@ -32,6 +33,7 @@ export function WorkspaceModals({
   activeGroup,
   railAgents,
   activeAgents,
+  onLogout,
 }: WorkspaceModalsProps) {
   const currentUser = useSettingsStore((s) => s.currentUser);
   const availableAgents = useAgentStore((s) => s.availableAgents);
@@ -230,6 +232,7 @@ export function WorkspaceModals({
       <SettingsModal
         isOpen={activeModal.kind === 'settings'}
         onOpenChange={closeWhen('settings')}
+        onLogout={onLogout}
       />
     </>
   );

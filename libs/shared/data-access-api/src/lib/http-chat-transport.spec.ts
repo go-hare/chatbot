@@ -11,6 +11,7 @@ interface CapturedCall {
   readonly url: string;
   readonly method: string;
   readonly headers: Record<string, string>;
+  readonly credentials?: RequestCredentials;
   readonly body?: unknown;
 }
 
@@ -40,23 +41,37 @@ function createJsonResponse(
   });
 }
 
+const DEMO_ACCOUNT = {
+  userId: 'user-self',
+  username: 'linshen',
+  email: 'lin@pachat.local',
+  user: { kind: 'human', id: 'user-self', name: '林深', isSelf: true },
+};
+
 describe('HttpChatTransport', () => {
-  it('acquires dev-session JWT once, sends Bearer + X-Workspace-ID headers, and unwraps envelopes', async () => {
+  it('supports cookie-only auth via getAuthSession, sends credentials: include + X-Workspace-ID, and unwraps envelopes', async () => {
     const calls: CapturedCall[] = [];
+    const onUnauthorized = vi.fn();
+
     const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
       const headers = (init?.headers ?? {}) as Record<string, string>;
       const body =
         typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
-      calls.push({ url, method, headers, body });
+      calls.push({
+        url,
+        method,
+        headers,
+        credentials: init?.credentials,
+        body,
+      });
 
-      if (url.endsWith('/api/v1/auth/dev-session')) {
+      if (url.endsWith('/api/v1/auth/me')) {
         return createJsonResponse({
           code: 200,
           data: {
-            token: 'jwt-test-token',
-            user: { kind: 'human', id: 'user-self', name: '林深', isSelf: true },
+            account: DEMO_ACCOUNT,
             workspaces: [],
           },
         });
@@ -116,7 +131,11 @@ describe('HttpChatTransport', () => {
       baseUrl: 'http://127.0.0.1:8888',
       workspaceId: 'ws-alpha',
       fetchImpl: fetchMock,
+      onUnauthorized,
     });
+
+    const session = await transport.getAuthSession();
+    expect(session?.account.email).toBe('lin@pachat.local');
 
     const [groups, env, created] = await Promise.all([
       transport.listGroups(),
@@ -131,24 +150,184 @@ describe('HttpChatTransport', () => {
     expect(groups).toEqual([]);
     expect(env).toEqual({ API_MODE: 'strict' });
     expect(created.issue.identifier).toBe('TASK-1');
+    expect(onUnauthorized).not.toHaveBeenCalled();
 
-    // Concurrent calls share a single dev-session request
-    const sessionCalls = calls.filter((c) =>
-      c.url.endsWith('/api/v1/auth/dev-session')
-    );
-    expect(sessionCalls).toHaveLength(1);
-
-    const apiCalls = calls.filter(
-      (c) => !c.url.endsWith('/api/v1/auth/dev-session')
-    );
-    expect(apiCalls).toHaveLength(3);
-    expect(apiCalls.map((c) => c.url)).toContain(
-      'http://127.0.0.1:8888/api/v1/groups?scope=all'
-    );
-    for (const call of apiCalls) {
-      expect(call.headers['Authorization']).toBe('Bearer jwt-test-token');
+    expect(calls).toHaveLength(4);
+    for (const call of calls) {
+      expect(call.credentials).toBe('include');
       expect(call.headers['X-Workspace-ID']).toBe('ws-alpha');
+      expect(call.headers['Authorization']).toBeUndefined();
     }
+  });
+
+  it('handles login, register, changePassword, PAT CRUD, and logout', async () => {
+    const calls: CapturedCall[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({
+        url,
+        method,
+        headers,
+        credentials: init?.credentials,
+        body,
+      });
+
+      if (url.endsWith('/api/v1/auth/login')) {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            token: 'jwt-login-token',
+            account: DEMO_ACCOUNT,
+            workspaces: [],
+          },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/register')) {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            token: 'jwt-register-token',
+            account: {
+              ...DEMO_ACCOUNT,
+              username: 'alice',
+              email: 'alice@pachat.local',
+            },
+            workspaces: [],
+          },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/tokens') && method === 'POST') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            token: {
+              id: 'pat-1',
+              userId: 'user-self',
+              name: 'MacBook Daemon',
+              tokenPrefix: 'pat_abc12345',
+              createdAt: '2026-12-09T00:00:00Z',
+            },
+            plainToken: 'pat_abc12345_secret',
+          },
+        });
+      }
+      if (url.endsWith('/api/v1/auth/tokens') && method === 'GET') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            tokens: [
+              {
+                id: 'pat-1',
+                userId: 'user-self',
+                name: 'MacBook Daemon',
+                tokenPrefix: 'pat_abc12345',
+                createdAt: '2026-12-09T00:00:00Z',
+              },
+            ],
+          },
+        });
+      }
+      return createJsonResponse({ code: 200, data: { ok: true } });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:8888',
+      fetchImpl: fetchMock,
+    });
+
+    const loggedIn = await transport.login('lin@pachat.local', 'password123');
+    expect(loggedIn.token).toBe('jwt-login-token');
+
+    await transport.changePassword('password123', 'newpass456');
+    const createdPat = await transport.createPersonalAccessToken(
+      'MacBook Daemon',
+      30
+    );
+    expect(createdPat.plainToken).toBe('pat_abc12345_secret');
+
+    const tokens = await transport.listPersonalAccessTokens();
+    expect(tokens).toHaveLength(1);
+    expect(tokens[0]?.name).toBe('MacBook Daemon');
+
+    await transport.revokePersonalAccessToken('pat-1');
+    await transport.logout();
+
+    const registered = await transport.register({
+      username: 'alice',
+      email: 'alice@pachat.local',
+      password: 'password123',
+      displayName: 'Alice',
+    });
+    expect(registered.account.username).toBe('alice');
+
+    expect(calls[1]?.headers['Authorization']).toBe('Bearer jwt-login-token');
+    expect(calls[2]?.body).toEqual({
+      name: 'MacBook Daemon',
+      expiresInDays: 30,
+    });
+    expect(calls[4]?.method).toBe('DELETE');
+    expect(calls[4]?.url).toBe(
+      'http://127.0.0.1:8888/api/v1/auth/tokens/pat-1'
+    );
+    expect(calls[6]?.headers['Authorization']).toBeUndefined();
+    expect(calls.every((c) => c.credentials === 'include')).toBe(true);
+  });
+
+  it('returns null from getAuthSession on 401 without firing onUnauthorized, and fires onUnauthorized on protected 401', async () => {
+    const onUnauthorized = vi.fn();
+    const createdSources: FakeEventSource[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      if (url.endsWith('/api/v1/auth/login')) {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            token: 'jwt-valid',
+            account: DEMO_ACCOUNT,
+            workspaces: [],
+          },
+        });
+      }
+      return createJsonResponse(
+        { code: 401, reason: 'UNAUTHORIZED', msg: '需要有效的 Bearer token' },
+        401
+      );
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:8888',
+      fetchImpl: fetchMock,
+      onUnauthorized,
+      eventSourceFactory: (url) => {
+        const src = new FakeEventSource(url);
+        createdSources.push(src);
+        return src;
+      },
+    });
+
+    // Unauthenticated /auth/me returns null cleanly without invoking onUnauthorized
+    const session = await transport.getAuthSession();
+    expect(session).toBeNull();
+    expect(onUnauthorized).not.toHaveBeenCalled();
+
+    // Login + open SSE, then hit a 401 on a protected endpoint
+    await transport.login('lin@pachat.local', 'password123');
+    const unsubscribe = transport.subscribe(() => undefined);
+    expect(createdSources).toHaveLength(1);
+    expect(createdSources[0]?.closed).toBe(false);
+
+    await expect(transport.listGroups()).rejects.toMatchObject({
+      name: 'HttpTransportError',
+      httpStatus: 401,
+    });
+    expect(onUnauthorized).toHaveBeenCalledTimes(1);
+    expect(createdSources[0]?.closed).toBe(true);
+
+    unsubscribe();
   });
 
   it('supports scoped listGroups/listAvailableAgents and workspace agent mount/unmount endpoints', async () => {
@@ -157,18 +336,8 @@ describe('HttpChatTransport', () => {
       const url = typeof input === 'string' ? input : input.toString();
       const method = init?.method ?? 'GET';
       const headers = (init?.headers ?? {}) as Record<string, string>;
-      calls.push({ url, method, headers });
+      calls.push({ url, method, headers, credentials: init?.credentials });
 
-      if (url.endsWith('/api/v1/auth/dev-session')) {
-        return createJsonResponse({
-          code: 200,
-          data: {
-            token: 'jwt-mount',
-            user: { kind: 'human', id: 'user-self', name: '林深', isSelf: true },
-            workspaces: [],
-          },
-        });
-      }
       if (url.includes('/workspaces/ws-lab/agents/agent-claude')) {
         return createJsonResponse({
           code: 200,
@@ -179,7 +348,8 @@ describe('HttpChatTransport', () => {
             platform: 'claude',
             badge: 'Claude',
             wakeState: 'online',
-            mountedWorkspaceIds: method === 'POST' ? ['ws-default', 'ws-lab'] : ['ws-default'],
+            mountedWorkspaceIds:
+              method === 'POST' ? ['ws-default', 'ws-lab'] : ['ws-default'],
           },
         });
       }
@@ -196,14 +366,19 @@ describe('HttpChatTransport', () => {
     await transport.listGroups('ws-lab');
     await transport.listAvailableAgents();
     await transport.listAvailableAgents('ws-lab');
-    const mounted = await transport.mountAgentToWorkspace('ws-lab', 'agent-claude');
-    const unmounted = await transport.unmountAgentFromWorkspace('ws-lab', 'agent-claude');
+    const mounted = await transport.mountAgentToWorkspace(
+      'ws-lab',
+      'agent-claude'
+    );
+    const unmounted = await transport.unmountAgentFromWorkspace(
+      'ws-lab',
+      'agent-claude'
+    );
 
     expect(mounted.mountedWorkspaceIds).toEqual(['ws-default', 'ws-lab']);
     expect(unmounted.mountedWorkspaceIds).toEqual(['ws-default']);
 
-    const apiCalls = calls.filter((c) => !c.url.endsWith('/api/v1/auth/dev-session'));
-    expect(apiCalls.map((c) => `${c.method} ${c.url}`)).toEqual([
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
       'GET http://127.0.0.1:8888/api/v1/groups?scope=all',
       'GET http://127.0.0.1:8888/api/v1/groups?workspaceId=ws-lab',
       'GET http://127.0.0.1:8888/api/v1/agents?scope=all',
@@ -214,19 +389,12 @@ describe('HttpChatTransport', () => {
   });
 
   it('throws HttpTransportError when response envelope code is non-200', async () => {
-    const fetchMock = vi.fn<typeof fetch>(async (input) => {
-      const url = typeof input === 'string' ? input : input.toString();
-      if (url.endsWith('/api/v1/auth/dev-session')) {
-        return createJsonResponse({
-          code: 200,
-          data: { token: 'jwt-err', user: { kind: 'human', id: 'u', name: 'u' }, workspaces: [] },
-        });
-      }
-      return createJsonResponse(
+    const fetchMock = vi.fn<typeof fetch>(async () =>
+      createJsonResponse(
         { code: 403, reason: 'FORBIDDEN', msg: '无权修改该 Agent 环境变量' },
         403
-      );
-    });
+      )
+    );
 
     const transport = new HttpChatTransport({ fetchImpl: fetchMock });
 
@@ -241,14 +409,14 @@ describe('HttpChatTransport', () => {
     );
   });
 
-  it('subscribes globally via EventSource with workspaceId=all, keeps stream open on workspace switch, and closes cleanly', async () => {
+  it('subscribes via EventSource with cookie-only URL by default, appends token after login, keeps stream open on workspace switch, and closes cleanly', async () => {
     const createdSources: FakeEventSource[] = [];
     const fetchMock = vi.fn<typeof fetch>(async () =>
       createJsonResponse({
         code: 200,
         data: {
           token: 'jwt-sse+1',
-          user: { kind: 'human', id: 'user-self', name: '林深' },
+          account: DEMO_ACCOUNT,
           workspaces: [],
         },
       })
@@ -270,21 +438,28 @@ describe('HttpChatTransport', () => {
       received.push(event);
     });
 
-    await vi.waitFor(() => {
-      expect(createdSources).toHaveLength(1);
-    });
+    // Cookie-only subscription opens immediately without any token query param
+    expect(createdSources).toHaveLength(1);
     expect(createdSources[0]?.url).toBe(
-      'http://localhost:8888/api/v1/events/stream?token=jwt-sse%2B1&workspaceId=all'
+      'http://localhost:8888/api/v1/events/stream?workspaceId=all'
     );
 
-    createdSources[0]?.emit({
+    // Logging in reconnects SSE with optional token query parameter
+    await transport.login('lin@pachat.local', 'password123');
+    expect(createdSources).toHaveLength(2);
+    expect(createdSources[0]?.closed).toBe(true);
+    expect(createdSources[1]?.url).toBe(
+      'http://localhost:8888/api/v1/events/stream?workspaceId=all&token=jwt-sse%2B1'
+    );
+
+    createdSources[1]?.emit({
       type: 'message.part.delta',
       groupId: 'grp-1',
       messageId: 'msg-1',
       partType: 'reasoning',
       textDelta: '核对边界',
     });
-    createdSources[0]?.emit({
+    createdSources[1]?.emit({
       type: 'message.part.delta',
       groupId: 'grp-1',
       messageId: 'msg-1',
@@ -293,7 +468,7 @@ describe('HttpChatTransport', () => {
       toolName: 'inspect_workspace_context',
       argsText: '{"groupId":"grp-1"}',
     });
-    createdSources[0]?.emit({
+    createdSources[1]?.emit({
       type: 'message.completed',
       groupId: 'grp-1',
       messageId: 'msg-1',
@@ -337,16 +512,18 @@ describe('HttpChatTransport', () => {
     // Switching workspace updates X-Workspace-ID without disconnecting global SSE stream
     transport.setWorkspaceId('ws-design');
     expect(transport.getWorkspaceId()).toBe('ws-design');
-    expect(createdSources).toHaveLength(1);
-    expect(createdSources[0]?.closed).toBe(false);
+    expect(createdSources).toHaveLength(2);
+    expect(createdSources[1]?.closed).toBe(false);
 
     unsubscribe();
-    expect(createdSources[0]?.closed).toBe(true);
+    expect(createdSources[1]?.closed).toBe(true);
   });
 
   it('safely ignores malformed or unknown SSE event payloads', () => {
     expect(parseRealtimeEventPayload('not-json')).toBeNull();
-    expect(parseRealtimeEventPayload(JSON.stringify({ type: 'unknown' }))).toBeNull();
+    expect(
+      parseRealtimeEventPayload(JSON.stringify({ type: 'unknown' }))
+    ).toBeNull();
     expect(
       parseRealtimeEventPayload(
         JSON.stringify({ type: 'issue.statuses.updated', statuses: [] })

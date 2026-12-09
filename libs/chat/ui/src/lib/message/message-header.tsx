@@ -13,6 +13,7 @@ export interface MessageHeaderProps {
   readonly chatMessage: ChatMessage;
   readonly isRightAligned: boolean;
   readonly isAgent: boolean;
+  readonly isOwnAgent?: boolean;
   readonly isViewingAgentPerspective: boolean;
   readonly viewingAgent?: AgentSender | null;
   readonly collabRoleLabel: string | null;
@@ -147,6 +148,7 @@ export function MessageHeader({
   chatMessage,
   isRightAligned,
   isAgent,
+  isOwnAgent = true,
   isViewingAgentPerspective,
   viewingAgent,
   collabRoleLabel,
@@ -229,9 +231,17 @@ export function MessageHeader({
             真人
           </span>
         ) : isAgent ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-brand-violet-soft px-2 py-[1px] text-2xs font-medium text-brand-violet">
-            你的 agent
-          </span>
+          isOwnAgent ? (
+            <span className="inline-flex shrink-0 items-center rounded-full bg-brand-violet-soft px-2 py-[1px] text-2xs font-medium text-brand-violet">
+              你的 agent
+            </span>
+          ) : (
+            <span className="inline-flex shrink-0 items-center rounded-full bg-surface-hover px-2 py-[1px] text-2xs font-medium text-ink-secondary">
+              {chatMessage.sender.kind === 'agent' && chatMessage.sender.ownerName
+                ? `${chatMessage.sender.ownerName}的 agent`
+                : 'agent'}
+            </span>
+          )
         ) : null}
         {collabRoleLabel ? (
           <span className="inline-flex shrink-0 items-center rounded-full bg-surface-hover px-[7px] py-[1px] text-2xs font-semibold text-ink-secondary">

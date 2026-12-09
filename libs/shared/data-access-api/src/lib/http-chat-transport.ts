@@ -4,9 +4,11 @@ import type {
   AgentProfilePatch,
   AgentSender,
   AgentSkillsBundle,
+  AuthSessionPayload,
   ChatGroup,
   ChatMessage,
   ContactsBundle,
+  CreatedPersonalAccessToken,
   CreateGroupInput,
   CreateIssueInput,
   CreateIssueResponse,
@@ -22,7 +24,9 @@ import type {
   MessageStatus,
   PairAgentInput,
   PairingCode,
+  PersonalAccessToken,
   RealtimeEvent,
+  RegisterUserInput,
   SendMessageInput,
   Sender,
   SkillEntry,
@@ -49,18 +53,12 @@ export interface EventSourceLike {
   close(): void;
 }
 
-export interface DevSessionPayload {
-  readonly token: string;
-  readonly user: HumanSender;
-  readonly workspaces: Workspace[];
-}
-
 export interface HttpChatTransportOptions {
   readonly baseUrl?: string;
   readonly workspaceId?: string;
-  readonly defaultUserId?: string;
   readonly fetchImpl?: typeof fetch;
   readonly eventSourceFactory?: (url: string) => EventSourceLike;
+  readonly onUnauthorized?: () => void;
 }
 
 interface ApiEnvelope<T> {
@@ -336,23 +334,21 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
 
 export class HttpChatTransport implements ChatTransport {
   private readonly baseUrl: string;
-  private readonly defaultUserId?: string;
   private readonly fetchImpl: typeof fetch;
   private readonly eventSourceFactory?: (url: string) => EventSourceLike;
+  private readonly onUnauthorized?: () => void;
   private readonly listeners = new Set<RealtimeEventListener>();
 
   private workspaceId: string;
   private token: string | null = null;
-  private sessionPromise: Promise<DevSessionPayload> | null = null;
   private eventSource: EventSourceLike | null = null;
-  private streamEpoch = 0;
 
   constructor(options: HttpChatTransportOptions = {}) {
     this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
     this.workspaceId = options.workspaceId ?? DEFAULT_WORKSPACE_ID;
-    this.defaultUserId = options.defaultUserId;
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.eventSourceFactory = options.eventSourceFactory;
+    this.onUnauthorized = options.onUnauthorized;
   }
 
   getWorkspaceId(): string {
@@ -365,62 +361,6 @@ export class HttpChatTransport implements ChatTransport {
       return;
     }
     this.workspaceId = trimmed;
-  }
-
-  async ensureSession(userId?: string): Promise<DevSessionPayload> {
-    const requestedUserId = userId ?? this.defaultUserId;
-    if (this.token && !userId) {
-      return {
-        token: this.token,
-        user: await this.getCurrentUser(),
-        workspaces: await this.listWorkspaces(),
-      };
-    }
-    if (!userId && this.sessionPromise) {
-      return this.sessionPromise;
-    }
-
-    const run = async (): Promise<DevSessionPayload> => {
-      const response = await this.fetchImpl(
-        `${this.baseUrl}/api/v1/auth/dev-session`,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(
-            requestedUserId ? { userId: requestedUserId } : {}
-          ),
-        }
-      );
-      const data = await this.unwrapResponse<DevSessionPayload>(response);
-      this.token = data.token;
-      return data;
-    };
-
-    const promise = run().finally(() => {
-      if (this.sessionPromise === promise) {
-        this.sessionPromise = null;
-      }
-    });
-    if (!userId) {
-      this.sessionPromise = promise;
-    }
-    const session = await promise;
-    if (userId && this.listeners.size > 0) {
-      this.reconnectEventSource();
-    }
-    return session;
-  }
-
-  private async ensureToken(): Promise<string> {
-    if (this.token) {
-      return this.token;
-    }
-    if (this.sessionPromise) {
-      const session = await this.sessionPromise;
-      return session.token;
-    }
-    const session = await this.ensureSession();
-    return session.token;
   }
 
   private async unwrapResponse<T>(response: Response): Promise<T> {
@@ -448,20 +388,149 @@ export class HttpChatTransport implements ChatTransport {
   private async request<T>(
     method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
     path: string,
-    body?: unknown
+    body?: unknown,
+    options?: { readonly skipUnauthorizedHandler?: boolean }
   ): Promise<T> {
-    const token = await this.ensureToken();
     const headers: Record<string, string> = {
-      Authorization: `Bearer ${token}`,
       'X-Workspace-ID': this.workspaceId,
     };
-    const init: RequestInit = { method, headers };
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+    const init: RequestInit = {
+      method,
+      headers,
+      credentials: 'include',
+    };
     if (body !== undefined) {
       headers['Content-Type'] = 'application/json';
       init.body = JSON.stringify(body);
     }
     const response = await this.fetchImpl(`${this.baseUrl}${path}`, init);
-    return this.unwrapResponse<T>(response);
+    try {
+      return await this.unwrapResponse<T>(response);
+    } catch (error) {
+      if (
+        error instanceof HttpTransportError &&
+        (error.httpStatus === 401 || error.code === 401)
+      ) {
+        this.token = null;
+        if (!options?.skipUnauthorizedHandler) {
+          this.closeEventSource();
+          this.onUnauthorized?.();
+        }
+      }
+      throw error;
+    }
+  }
+
+  // ============================================================================
+  // Auth & Personal Access Tokens
+  // ============================================================================
+
+  async getAuthSession(): Promise<AuthSessionPayload | null> {
+    try {
+      return await this.request<AuthSessionPayload>(
+        'GET',
+        '/api/v1/auth/me',
+        undefined,
+        { skipUnauthorizedHandler: true }
+      );
+    } catch (error) {
+      if (
+        error instanceof HttpTransportError &&
+        (error.httpStatus === 401 || error.code === 401)
+      ) {
+        return null;
+      }
+      throw error;
+    }
+  }
+
+  async login(
+    identifier: string,
+    password: string
+  ): Promise<AuthSessionPayload> {
+    const payload = await this.request<AuthSessionPayload>(
+      'POST',
+      '/api/v1/auth/login',
+      { identifier, password },
+      { skipUnauthorizedHandler: true }
+    );
+    this.token = payload.token ?? null;
+    if (this.listeners.size > 0) {
+      this.reconnectEventSource();
+    }
+    return payload;
+  }
+
+  async register(input: RegisterUserInput): Promise<AuthSessionPayload> {
+    const body: Record<string, string> = {
+      username: input.username,
+      email: input.email,
+      password: input.password,
+    };
+    if (input.displayName !== undefined && input.displayName.trim() !== '') {
+      body['displayName'] = input.displayName.trim();
+    }
+    const payload = await this.request<AuthSessionPayload>(
+      'POST',
+      '/api/v1/auth/register',
+      body,
+      { skipUnauthorizedHandler: true }
+    );
+    this.token = payload.token ?? null;
+    if (this.listeners.size > 0) {
+      this.reconnectEventSource();
+    }
+    return payload;
+  }
+
+  async logout(): Promise<void> {
+    try {
+      await this.request<{ readonly ok: boolean }>(
+        'POST',
+        '/api/v1/auth/logout',
+        undefined,
+        { skipUnauthorizedHandler: true }
+      );
+    } finally {
+      this.token = null;
+      this.closeEventSource();
+    }
+  }
+
+  async changePassword(oldPassword: string, newPassword: string): Promise<void> {
+    await this.request<{ readonly ok: boolean }>(
+      'POST',
+      '/api/v1/auth/password',
+      { oldPassword, newPassword }
+    );
+  }
+
+  async listPersonalAccessTokens(): Promise<PersonalAccessToken[]> {
+    const resp = await this.request<{
+      readonly tokens: PersonalAccessToken[];
+    }>('GET', '/api/v1/auth/tokens');
+    return resp.tokens ?? [];
+  }
+
+  createPersonalAccessToken(
+    name: string,
+    expiresInDays?: number
+  ): Promise<CreatedPersonalAccessToken> {
+    return this.request<CreatedPersonalAccessToken>(
+      'POST',
+      '/api/v1/auth/tokens',
+      expiresInDays !== undefined ? { name, expiresInDays } : { name }
+    );
+  }
+
+  async revokePersonalAccessToken(tokenId: string): Promise<void> {
+    await this.request<{ readonly ok: boolean }>(
+      'DELETE',
+      `/api/v1/auth/tokens/${encodeURIComponent(tokenId)}`
+    );
   }
 
   // ============================================================================
@@ -985,7 +1054,6 @@ export class HttpChatTransport implements ChatTransport {
   }
 
   private closeEventSource(): void {
-    this.streamEpoch += 1;
     if (this.eventSource) {
       this.eventSource.onmessage = null;
       this.eventSource.onerror = null;
@@ -996,32 +1064,29 @@ export class HttpChatTransport implements ChatTransport {
 
   private reconnectEventSource(): void {
     this.closeEventSource();
-    const epoch = this.streamEpoch;
+    if (this.listeners.size === 0) {
+      return;
+    }
 
-    void this.ensureToken()
-      .then((token) => {
-        if (epoch !== this.streamEpoch || this.listeners.size === 0) {
-          return;
-        }
-        const url = `${this.baseUrl}/api/v1/events/stream?token=${encodeURIComponent(token)}&workspaceId=all`;
-        const source = this.createEventSource(url);
-        if (!source) {
-          return;
-        }
-        source.onmessage = (msgEvent) => {
-          const parsed = parseRealtimeEventPayload(msgEvent.data);
-          if (!parsed) {
-            return;
-          }
-          for (const listener of [...this.listeners]) {
-            listener(parsed);
-          }
-        };
-        this.eventSource = source;
-      })
-      .catch(() => {
-        // Ignore startup session failure on background SSE open; REST callers surface errors directly.
-      });
+    const params = new URLSearchParams({ workspaceId: 'all' });
+    if (this.token) {
+      params.set('token', this.token);
+    }
+    const url = `${this.baseUrl}/api/v1/events/stream?${params.toString()}`;
+    const source = this.createEventSource(url);
+    if (!source) {
+      return;
+    }
+    source.onmessage = (msgEvent) => {
+      const parsed = parseRealtimeEventPayload(msgEvent.data);
+      if (!parsed) {
+        return;
+      }
+      for (const listener of [...this.listeners]) {
+        listener(parsed);
+      }
+    };
+    this.eventSource = source;
   }
 
   private createEventSource(url: string): EventSourceLike | null {
@@ -1031,7 +1096,7 @@ export class HttpChatTransport implements ChatTransport {
     if (typeof EventSource === 'undefined') {
       return null;
     }
-    const nativeSource = new EventSource(url);
+    const nativeSource = new EventSource(url, { withCredentials: true });
     const adapter: EventSourceLike = {
       onmessage: null,
       onerror: null,

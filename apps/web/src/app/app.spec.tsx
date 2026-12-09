@@ -4,7 +4,7 @@ import { useSettingsStore } from '@chatbot/settings-data-access';
 import { MockChatTransport } from '@chatbot/shared-data-access-api';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
-import { bootstrapWorkspace } from './bootstrap-workspace';
+import { bootstrapWorkspace, resetWorkspaceStores } from './bootstrap-workspace';
 
 describe('App', () => {
   afterEach(() => {
@@ -802,5 +802,40 @@ describe('App', () => {
         '产品体验实验室'
       );
     });
+  });
+
+  it('renders AuthView when unauthenticated, hydrates workspace on login, and returns to AuthView on logout', async () => {
+    resetWorkspaceStores();
+    useSettingsStore.getState().setAuthStatus('unauthenticated');
+
+    render(<App />);
+
+    expect(screen.getByRole('heading', { name: 'Pachat' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '登录' })).toBeInTheDocument();
+    expect(screen.queryByRole('navigation', { name: '身份与 Agent 导航' })).toBeNull();
+
+    // Login via demo quick-login button
+    fireEvent.click(
+      screen.getByRole('button', { name: '林深 (lin@pachat.local)' })
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Open SettingsModal via Cmd+, and click 退出登录
+    fireEvent.keyDown(window, { key: ',', metaKey: true });
+    expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
+    expect(screen.getByText('lin@pachat.local · @linshen')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Pachat' })).toBeInTheDocument();
+    });
+    expect(useSettingsStore.getState().authStatus).toBe('unauthenticated');
+    resetWorkspaceStores();
   });
 });

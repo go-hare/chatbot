@@ -4,9 +4,11 @@ import type {
   AgentProfilePatch,
   AgentSender,
   AgentSkillsBundle,
+  AuthSessionPayload,
   ChatGroup,
   ChatMessage,
   ContactsBundle,
+  CreatedPersonalAccessToken,
   CreateGroupInput,
   CreateIssueInput,
   CreateIssueResponse,
@@ -19,7 +21,9 @@ import type {
   KnowledgeFile,
   PairAgentInput,
   PairingCode,
+  PersonalAccessToken,
   RealtimeEvent,
+  RegisterUserInput,
   SendMessageInput,
   Sender,
   SkillEntry,
@@ -41,6 +45,19 @@ import type {
 export type RealtimeEventListener = (event: RealtimeEvent) => void;
 
 export interface ChatTransport {
+  // Auth & Personal Access Tokens
+  getAuthSession(): Promise<AuthSessionPayload | null>;
+  login(identifier: string, password: string): Promise<AuthSessionPayload>;
+  register(input: RegisterUserInput): Promise<AuthSessionPayload>;
+  logout(): Promise<void>;
+  changePassword(oldPassword: string, newPassword: string): Promise<void>;
+  listPersonalAccessTokens(): Promise<PersonalAccessToken[]>;
+  createPersonalAccessToken(
+    name: string,
+    expiresInDays?: number
+  ): Promise<CreatedPersonalAccessToken>;
+  revokePersonalAccessToken(tokenId: string): Promise<void>;
+
   // Workspace context
   getWorkspaceId(): string;
   setWorkspaceId(workspaceId: string): void;

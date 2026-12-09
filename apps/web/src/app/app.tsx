@@ -14,6 +14,7 @@ import { useIssueStore } from '@chatbot/issue-data-access';
 import { IssueBoardView } from '@chatbot/issue-feature';
 import { KnowledgeBaseView } from '@chatbot/knowledge-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
+import { AuthView } from '@chatbot/settings-feature';
 import { AvatarThemeProvider, PACHAT_TOKENS } from '@chatbot/shared-ui';
 import type {
   AgentSender,
@@ -21,8 +22,11 @@ import type {
   UpdateWorkspaceInput,
 } from '@chatbot/shared-util-domain';
 import { AnimatePresence, motion } from 'framer-motion';
+import { Loader2 } from 'lucide-react';
 import {
   bootstrapAppTransport,
+  completeAuthentication,
+  logoutCurrentUser,
   refreshGlobalInbox,
   switchWorkspace,
 } from './bootstrap-workspace';
@@ -32,6 +36,8 @@ import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state'
 import { WorkspaceModals } from './workspace-modals';
 
 export function App() {
+  const authStatus = useSettingsStore((s) => s.authStatus);
+  const initialized = useSettingsStore((s) => s.initialized);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
   const ui = useWorkspaceUiState(activeGroupId);
   const view = useWorkspaceView(ui.selectedIdentityId);
@@ -40,6 +46,13 @@ export function App() {
   useEffect(() => {
     void bootstrapAppTransport();
   }, []);
+
+  const handleLogout = async () => {
+    ui.closeModal();
+    ui.closeAddMembersAnchor();
+    ui.resetToSelfChat();
+    await logoutCurrentUser();
+  };
 
   const handleSelectIdentity = (id: 'self' | string) => {
     ui.setActiveView('chats');
@@ -150,6 +163,25 @@ export function App() {
     !ui.bannerDismissed && view.activeGroup && view.selectedRailAgent === null ? (
       <OnboardingBanner availableAgents={view.availableAgents} onOpenPairing={ui.openPairingPick} onDismiss={ui.dismissBanner} />
     ) : null;
+
+  if (authStatus === 'checking' && !initialized) {
+    return (
+      <div
+        role="status"
+        aria-label="正在验证登录状态"
+        className="flex h-screen w-screen items-center justify-center bg-surface text-ink"
+      >
+        <div className="flex items-center gap-2.5 text-ui text-ink-muted">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          <span>正在加载工作台...</span>
+        </div>
+      </div>
+    );
+  }
+
+  if (authStatus === 'unauthenticated') {
+    return <AuthView onAuthenticated={completeAuthentication} />;
+  }
 
   return (
     <AvatarThemeProvider value={view.avatarTheme}>
@@ -308,7 +340,13 @@ export function App() {
           </>
         )}
 
-        <WorkspaceModals ui={ui} activeGroup={view.activeGroup} railAgents={view.railAgents} activeAgents={view.activeAgents} />
+        <WorkspaceModals
+          ui={ui}
+          activeGroup={view.activeGroup}
+          railAgents={view.railAgents}
+          activeAgents={view.activeAgents}
+          onLogout={handleLogout}
+        />
       </div>
     </AvatarThemeProvider>
   );

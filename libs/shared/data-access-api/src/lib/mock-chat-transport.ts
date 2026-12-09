@@ -10,9 +10,12 @@ import {
   type AgentProfilePatch,
   type AgentSender,
   type AgentSkillsBundle,
+  type AuthAccount,
+  type AuthSessionPayload,
   type ChatGroup,
   type ChatMessage,
   type ContactsBundle,
+  type CreatedPersonalAccessToken,
   type CreateGroupInput,
   type CreateIssueInput,
   type CreateIssueResponse,
@@ -27,7 +30,9 @@ import {
   type KnowledgeFile,
   type PairAgentInput,
   type PairingCode,
+  type PersonalAccessToken,
   type RealtimeEvent,
+  type RegisterUserInput,
   type SendMessageInput,
   type Sender,
   type SkillEntry,
@@ -187,6 +192,10 @@ export class MockChatTransport implements ChatTransport {
   private workspaces: Workspace[];
   private membersByWorkspace: Record<string, WorkspaceMember[]>;
   private currentUser: HumanSender;
+  private authAccount: AuthAccount;
+  private authenticated = true;
+  private password = 'password123';
+  private personalAccessTokens: PersonalAccessToken[] = [];
   private userSettings: UserSettings;
   private groups: ChatGroup[];
   private availableAgents: AgentSender[];
@@ -228,6 +237,12 @@ export class MockChatTransport implements ChatTransport {
       ],
     };
     this.currentUser = { ...SELF_USER };
+    this.authAccount = {
+      userId: SELF_USER.id,
+      username: 'linshen',
+      email: 'lin@pachat.local',
+      user: { ...SELF_USER },
+    };
     this.userSettings = { ...DEFAULT_USER_SETTINGS };
     this.groups = createInitialGroups();
     this.availableAgents = AVAILABLE_AGENTS.map((agent) => ({
@@ -290,6 +305,163 @@ export class MockChatTransport implements ChatTransport {
         })
       );
     }
+  }
+
+  // ============================================================================
+  // Auth & Personal Access Tokens
+  // ============================================================================
+
+  async getAuthSession(): Promise<AuthSessionPayload | null> {
+    if (!this.authenticated) {
+      return null;
+    }
+    return {
+      account: {
+        ...this.authAccount,
+        user: { ...this.currentUser },
+      },
+      workspaces: this.workspaces.map((ws) => ({ ...ws })),
+    };
+  }
+
+  async login(
+    identifier: string,
+    password: string
+  ): Promise<AuthSessionPayload> {
+    const trimmed = identifier.trim().toLowerCase();
+    if (!trimmed || !password) {
+      throw new Error('请输入邮箱/用户名和密码');
+    }
+    if (password !== this.password && password !== 'password123') {
+      throw new Error('账号或密码不正确');
+    }
+    if (trimmed === 'zhou@pachat.local' || trimmed === 'zhouyun') {
+      const zhouContact = SEED_HUMAN_CONTACTS.find((c) => c.name === '周云');
+      this.currentUser = zhouContact
+        ? { ...zhouContact, isSelf: true }
+        : {
+            kind: 'human',
+            id: 'user-yun',
+            name: '周云',
+            isSelf: true,
+          };
+      this.authAccount = {
+        userId: this.currentUser.id,
+        username: 'zhouyun',
+        email: 'zhou@pachat.local',
+        user: { ...this.currentUser },
+      };
+    } else if (trimmed === 'lin@pachat.local' || trimmed === 'linshen') {
+      this.currentUser = { ...SELF_USER };
+      this.authAccount = {
+        userId: SELF_USER.id,
+        username: 'linshen',
+        email: 'lin@pachat.local',
+        user: { ...SELF_USER },
+      };
+    }
+    this.authenticated = true;
+    return {
+      token: 'mock-session-token',
+      account: {
+        ...this.authAccount,
+        user: { ...this.currentUser },
+      },
+      workspaces: this.workspaces.map((ws) => ({ ...ws })),
+    };
+  }
+
+  async register(input: RegisterUserInput): Promise<AuthSessionPayload> {
+    const username = input.username.trim().toLowerCase();
+    const email = input.email.trim().toLowerCase();
+    if (!username || !email) {
+      throw new Error('请填写用户名和邮箱');
+    }
+    if (input.password.length < 6) {
+      throw new Error('密码至少需要 6 位');
+    }
+    const displayName = input.displayName?.trim() || username;
+    const userId = `user-${++this.idCounter}`;
+    this.currentUser = {
+      kind: 'human',
+      id: userId,
+      name: displayName,
+      isSelf: true,
+    };
+    this.authAccount = {
+      userId,
+      username,
+      email,
+      user: { ...this.currentUser },
+    };
+    this.password = input.password;
+    this.authenticated = true;
+    return {
+      token: 'mock-session-token',
+      account: {
+        ...this.authAccount,
+        user: { ...this.currentUser },
+      },
+      workspaces: this.workspaces.map((ws) => ({ ...ws })),
+    };
+  }
+
+  async logout(): Promise<void> {
+    this.authenticated = false;
+  }
+
+  async changePassword(oldPassword: string, newPassword: string): Promise<void> {
+    if (oldPassword !== this.password) {
+      throw new Error('当前密码不正确');
+    }
+    if (newPassword.length < 6) {
+      throw new Error('新密码至少需要 6 位');
+    }
+    this.password = newPassword;
+  }
+
+  async listPersonalAccessTokens(): Promise<PersonalAccessToken[]> {
+    return this.personalAccessTokens.map((t) => ({ ...t }));
+  }
+
+  async createPersonalAccessToken(
+    name: string,
+    expiresInDays?: number
+  ): Promise<CreatedPersonalAccessToken> {
+    const trimmed = name.trim();
+    if (!trimmed) {
+      throw new Error('令牌名称不能为空');
+    }
+    const now = Date.now();
+    const seq = ++this.idCounter;
+    const plainToken = `pat_mock_${seq}_${Math.random().toString(36).slice(2, 14)}`;
+    const token: PersonalAccessToken = {
+      id: `pat-${seq}`,
+      userId: this.currentUser.id,
+      name: trimmed,
+      tokenPrefix: plainToken.slice(0, 12),
+      createdAt: new Date(now).toISOString(),
+      ...(expiresInDays && expiresInDays > 0
+        ? {
+            expiresAt: new Date(
+              now + expiresInDays * 24 * 60 * 60 * 1000
+            ).toISOString(),
+          }
+        : {}),
+    };
+    this.personalAccessTokens = [token, ...this.personalAccessTokens];
+    return { token: { ...token }, plainToken };
+  }
+
+  async revokePersonalAccessToken(tokenId: string): Promise<void> {
+    const exists = this.personalAccessTokens.some((t) => t.id === tokenId);
+    if (!exists) {
+      throw new Error(`Unknown token: ${tokenId}`);
+    }
+    const now = new Date().toISOString();
+    this.personalAccessTokens = this.personalAccessTokens.map((t) =>
+      t.id === tokenId ? { ...t, revokedAt: t.revokedAt ?? now } : t
+    );
   }
 
   // ============================================================================
@@ -415,6 +587,10 @@ export class MockChatTransport implements ChatTransport {
       ...(patch.acceptFriendRequests !== undefined
         ? { acceptFriendRequests: patch.acceptFriendRequests }
         : {}),
+    };
+    this.authAccount = {
+      ...this.authAccount,
+      user: { ...this.currentUser },
     };
     return { ...this.currentUser };
   }

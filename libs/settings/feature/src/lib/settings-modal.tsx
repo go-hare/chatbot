@@ -3,15 +3,32 @@ import { useSettingsStore } from '@chatbot/settings-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   DEFAULT_USER_SETTINGS,
+  type AuthAccount,
   type AvatarTheme,
   type HumanSender,
   type LocalePreference,
   type UserSettings,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, Modal, ToggleSwitch } from '@chatbot/shared-ui';
-import { ArrowLeft, Check, ChevronRight, Globe, Palette } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronRight,
+  Globe,
+  KeyRound,
+  Lock,
+  LogOut,
+  Palette,
+} from 'lucide-react';
+import { SettingsPasswordPage } from './settings-password-page';
+import { SettingsTokensPage } from './settings-tokens-page';
 
-export type SettingsPage = 'main' | 'languages' | 'avatarTheme';
+export type SettingsPage =
+  | 'main'
+  | 'languages'
+  | 'avatarTheme'
+  | 'tokens'
+  | 'password';
 
 export interface SettingsModalProps {
   readonly isOpen: boolean;
@@ -19,12 +36,16 @@ export interface SettingsModalProps {
   readonly settings?: UserSettings;
   readonly onUpdateSettings?: (partial: Partial<UserSettings>) => void;
   readonly currentUser?: HumanSender | null;
+  readonly authAccount?: AuthAccount | null;
+  readonly onLogout?: () => Promise<void> | void;
 }
 
 const PAGE_TITLES: Record<SettingsPage, string> = {
   main: '偏好设置',
   languages: '语言',
   avatarTheme: '形象风格',
+  tokens: '访问令牌（Daemon PAT）',
+  password: '修改密码',
 };
 
 const LOCALE_OPTIONS: ReadonlyArray<{
@@ -62,22 +83,39 @@ export function SettingsModal({
   settings: settingsProp,
   onUpdateSettings: onUpdateSettingsProp,
   currentUser: currentUserProp,
+  authAccount: authAccountProp,
+  onLogout,
 }: SettingsModalProps) {
   const storeSettings = useSettingsStore((s) => s.settings);
   const storeCurrentUser = useSettingsStore((s) => s.currentUser);
+  const storeAuthAccount = useSettingsStore((s) => s.authAccount);
   const storeUpdateSettings = useSettingsStore((s) => s.updateSettings);
 
   const settings = settingsProp ?? storeSettings;
   const currentUser =
     currentUserProp !== undefined ? currentUserProp : storeCurrentUser;
+  const authAccount =
+    authAccountProp !== undefined ? authAccountProp : storeAuthAccount;
   const onUpdateSettings = onUpdateSettingsProp ?? storeUpdateSettings;
 
   const [page, setPage] = useState<SettingsPage>('main');
+  const [isLoggingOut, setIsLoggingOut] = useState(false);
   const capabilities = getDesktopBridge().getCapabilities();
 
   useEffect(() => {
     setPage('main');
+    setIsLoggingOut(false);
   }, [isOpen]);
+
+  const handleLogoutClick = async () => {
+    setIsLoggingOut(true);
+    try {
+      onOpenChange(false);
+      await onLogout?.();
+    } finally {
+      setIsLoggingOut(false);
+    }
+  };
 
   const currentLocale: LocalePreference =
     settings.locale ?? DEFAULT_USER_SETTINGS.locale ?? 'zh-CN';
@@ -138,7 +176,9 @@ export function SettingsModal({
                         {currentUser.name}
                       </div>
                       <div className="mt-0.5 truncate text-ui-xs text-ink-muted">
-                        个人账号 · 所有群聊
+                        {authAccount
+                          ? `${authAccount.email} · @${authAccount.username}`
+                          : '个人账号 · 所有群聊'}
                       </div>
                     </div>
                   </div>
@@ -258,6 +298,53 @@ export function SettingsModal({
                   </div>
                 </section>
 
+                <section className="space-y-2">
+                  <h3 className="px-1 text-ui font-medium text-ink-muted">
+                    账号与安全
+                  </h3>
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      onClick={() => setPage('tokens')}
+                      className={ROW_BASE_CLASS}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <KeyRound className="h-4 w-4 shrink-0 text-ink-muted" />
+                        <span className="text-ui-base font-medium text-ink">
+                          访问令牌（Daemon PAT）
+                        </span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-ink-subtle" />
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => setPage('password')}
+                      className={ROW_BASE_CLASS}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Lock className="h-4 w-4 shrink-0 text-ink-muted" />
+                        <span className="text-ui-base font-medium text-ink">
+                          修改密码
+                        </span>
+                      </span>
+                      <ChevronRight className="h-4 w-4 shrink-0 text-ink-subtle" />
+                    </button>
+                  </div>
+                </section>
+
+                <div className="pt-1">
+                  <button
+                    type="button"
+                    disabled={isLoggingOut}
+                    onClick={() => void handleLogoutClick()}
+                    className="ui-btn-danger flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-card px-4 py-2.5 text-ui-base font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                  >
+                    <LogOut className="h-4 w-4" aria-hidden="true" />
+                    <span>{isLoggingOut ? '正在退出...' : '退出登录'}</span>
+                  </button>
+                </div>
+
                 <p className="pt-1 text-center text-ui-xs text-ink-muted">
                   Chatbot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）
                 </p>
@@ -340,6 +427,10 @@ export function SettingsModal({
                 </p>
               </div>
             ) : null}
+
+            {page === 'tokens' ? <SettingsTokensPage /> : null}
+
+            {page === 'password' ? <SettingsPasswordPage /> : null}
           </Modal.Body>
         </Modal.Dialog>
       </Modal.Container>

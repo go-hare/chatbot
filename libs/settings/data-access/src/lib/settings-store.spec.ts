@@ -131,4 +131,52 @@ describe('useSettingsStore', () => {
       useSettingsStore.getState().joinWorkspace('   ')
     ).rejects.toThrow('Invite code is required');
   });
+
+  it('manages auth status, account hydration, password changes, and PAT CRUD', async () => {
+    setChatTransport(new MockChatTransport());
+
+    expect(useSettingsStore.getState().authStatus).toBe('checking');
+    expect(useSettingsStore.getState().authAccount).toBeNull();
+    expect(useSettingsStore.getState().personalAccessTokens).toEqual([]);
+
+    const payload = await useSettingsStore
+      .getState()
+      .loginWithPassword('lin@pachat.local', 'password123');
+    useSettingsStore.getState().setAuthStatus('authenticated');
+
+    expect(useSettingsStore.getState().authStatus).toBe('authenticated');
+    expect(useSettingsStore.getState().authAccount?.email).toBe(
+      'lin@pachat.local'
+    );
+    expect(payload.account.username).toBe('linshen');
+
+    const created = await useSettingsStore
+      .getState()
+      .createPersonalAccessToken('MacBook Daemon', 30);
+    expect(created.plainToken).toMatch(/^pat_mock_/);
+    expect(useSettingsStore.getState().personalAccessTokens).toHaveLength(1);
+
+    const listed = await useSettingsStore.getState().loadPersonalAccessTokens();
+    expect(listed).toHaveLength(1);
+    expect(listed[0]?.name).toBe('MacBook Daemon');
+
+    await useSettingsStore
+      .getState()
+      .revokePersonalAccessToken(created.token.id);
+    expect(
+      useSettingsStore.getState().personalAccessTokens[0]?.revokedAt
+    ).toBeTruthy();
+
+    await useSettingsStore
+      .getState()
+      .changePassword('password123', 'updatedpass');
+    await expect(
+      useSettingsStore.getState().changePassword('wrongpass', 'anotherpass')
+    ).rejects.toThrow();
+
+    resetSettingsStore();
+    expect(useSettingsStore.getState().authStatus).toBe('checking');
+    expect(useSettingsStore.getState().authAccount).toBeNull();
+    expect(useSettingsStore.getState().personalAccessTokens).toEqual([]);
+  });
 });

@@ -9,9 +9,12 @@ import { useSettingsStore } from '@chatbot/settings-data-access';
 import {
   MockChatTransport,
   PERSONAL_WORKSPACE_ID,
+  getChatTransport,
 } from '@chatbot/shared-data-access-api';
 import {
   bootstrapWorkspace,
+  completeAuthentication,
+  logoutCurrentUser,
   resetWorkspaceStores,
   switchWorkspace,
 } from './bootstrap-workspace';
@@ -138,5 +141,37 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
     expect(useGroupStore.getState().activeGroupId).toBe(activeGroupBefore);
     expect(useAgentStore.getState().availableAgents).toBe(agentsBefore);
     expect(useContactsStore.getState().friendRequests).toBe(friendReqsBefore);
+  });
+
+  it('logoutCurrentUser resets domain stores while preserving transport, and completeAuthentication re-hydrates workspace', async () => {
+    const transport = new MockChatTransport();
+    await bootstrapWorkspace(transport);
+
+    expect(useSettingsStore.getState().authStatus).toBe('authenticated');
+    expect(useSettingsStore.getState().authAccount?.email).toBe(
+      'lin@pachat.local'
+    );
+    expect(useGroupStore.getState().groups.length).toBeGreaterThan(0);
+
+    await logoutCurrentUser();
+
+    expect(getChatTransport()).toBe(transport);
+    expect(useSettingsStore.getState().authStatus).toBe('unauthenticated');
+    expect(useSettingsStore.getState().authAccount).toBeNull();
+    expect(useSettingsStore.getState().initialized).toBe(false);
+    expect(useGroupStore.getState().groups).toEqual([]);
+    expect(useAgentStore.getState().availableAgents).toEqual([]);
+    expect(useIssueStore.getState().issues).toEqual([]);
+    expect(await transport.getAuthSession()).toBeNull();
+
+    const payload = await transport.login('zhou@pachat.local', 'password123');
+    await completeAuthentication(payload);
+
+    expect(useSettingsStore.getState().authStatus).toBe('authenticated');
+    expect(useSettingsStore.getState().authAccount?.email).toBe(
+      'zhou@pachat.local'
+    );
+    expect(useSettingsStore.getState().currentUser?.name).toBe('周云');
+    expect(useGroupStore.getState().groups.length).toBeGreaterThan(0);
   });
 });

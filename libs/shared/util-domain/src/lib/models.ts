@@ -211,6 +211,44 @@ export interface HumanSender {
   readonly cardCode?: string;
 }
 
+export interface AuthAccount {
+  readonly userId: string;
+  readonly username: string;
+  readonly email: string;
+  readonly user: HumanSender;
+}
+
+export interface PersonalAccessToken {
+  readonly id: string;
+  readonly userId: string;
+  readonly name: string;
+  readonly tokenPrefix: string;
+  readonly lastUsedAt?: string;
+  readonly expiresAt?: string;
+  readonly revokedAt?: string;
+  readonly createdAt: string;
+}
+
+export interface CreatedPersonalAccessToken {
+  readonly token: PersonalAccessToken;
+  readonly plainToken: string;
+}
+
+export interface AuthSessionPayload {
+  readonly token?: string;
+  readonly account: AuthAccount;
+  readonly workspaces: readonly Workspace[];
+}
+
+export interface RegisterUserInput {
+  readonly username: string;
+  readonly email: string;
+  readonly password: string;
+  readonly displayName?: string;
+}
+
+export type AuthStatus = 'checking' | 'authenticated' | 'unauthenticated';
+
 export interface UserProfilePatch {
   readonly name?: string;
   readonly avatar?: string | undefined;

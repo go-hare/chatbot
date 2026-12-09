@@ -106,6 +106,13 @@ function ChatMessageItemBody({
     ? chatMessage.sender.kind === 'human'
     : messageState.role === 'user';
   const isAgent = Boolean(chatMessage && isAgentSender(chatMessage.sender));
+  const selfHuman = members.find((m) => m.kind === 'human' && m.isSelf);
+  const isOwnAgent =
+    chatMessage && isAgentSender(chatMessage.sender)
+      ? !chatMessage.sender.ownerId || !selfHuman
+        ? true
+        : chatMessage.sender.ownerId === selfHuman.id
+      : false;
 
   if (chatMessage?.status === 'recalled') {
     return (
@@ -225,6 +232,7 @@ function ChatMessageItemBody({
               chatMessage={chatMessage}
               isRightAligned={isRightAligned}
               isAgent={isAgent}
+              isOwnAgent={isOwnAgent}
               isViewingAgentPerspective={isViewingAgentPerspective}
               viewingAgent={viewingAgent}
               collabRoleLabel={collabRoleLabel}
