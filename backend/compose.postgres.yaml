@@ -13,8 +13,11 @@ services:
       POSTGRES_DB: im
       POSTGRES_USER: im
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?请设置本地Postgres密码}
+    ports:
+      - "127.0.0.1:5432:5432"
     volumes:
       - im-postgres:/var/lib/postgresql/data
+      - ./services/im/model/sql/im.sql:/docker-entrypoint-initdb.d/01_im.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U im -d im"]
       interval: 5s

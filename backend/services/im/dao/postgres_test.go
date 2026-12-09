@@ -1,0 +1,457 @@
+package dao_test
+
+import (
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"chatbot/backend/pkg/boot"
+	"chatbot/backend/pkg/errno"
+	"chatbot/backend/services/im/dao"
+	"chatbot/backend/services/im/model"
+)
+
+func openTestPostgres(t *testing.T) boot.Database {
+	t.Helper()
+	dsn := strings.TrimSpace(os.Getenv("TEST_DATABASE_DSN"))
+	if dsn == "" {
+		t.Skip("TEST_DATABASE_DSN 未设置，跳过真实 PostgreSQL 集成测试")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	db, err := boot.InitDB(ctx, boot.DatabaseConf{
+		DSN:                    dsn,
+		MaxOpenConns:           5,
+		MaxIdleConns:           2,
+		ConnMaxLifetimeSeconds: 300,
+		SQLLogLevel:            "warn",
+	})
+	if err != nil {
+		t.Fatalf("boot.InitDB 失败: %v", err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	return db
+}
+
+func resetAndApplySchema(t *testing.T, db boot.Database) {
+	t.Helper()
+	sqlBytes, err := os.ReadFile(filepath.Join("..", "model", "sql", "im.sql"))
+	if err != nil {
+		t.Fatalf("读取 im.sql 失败: %v", err)
+	}
+	if err := db.GORM().Exec(string(sqlBytes)).Error; err != nil {
+		t.Fatalf("应用 im.sql 失败: %v", err)
+	}
+	truncate := `TRUNCATE TABLE
+		workspaces, workspace_members, workspace_invites, users,
+		agents, workspace_agent_bindings, pairing_codes,
+		groups, messages, issue_statuses, issues,
+		user_contacts, knowledge_files, workspace_skills;`
+	if err := db.GORM().Exec(truncate).Error; err != nil {
+		t.Fatalf("清空测试表失败: %v", err)
+	}
+}
+
+func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
+	db := openTestPostgres(t)
+	resetAndApplySchema(t, db)
+	t.Cleanup(func() {
+		resetAndApplySchema(t, db)
+		_, _ = dao.NewPostgresStore(db)
+	})
+
+	ctx := context.Background()
+	stores, err := dao.Init("postgres", db)
+	if err != nil {
+		t.Fatalf("dao.Init(postgres) 失败: %v", err)
+	}
+	store := stores.IM
+
+	// 1. Seed verification + idempotency check
+	workspaces, err := store.ListWorkspaces(ctx, "user-self")
+	if err != nil || len(workspaces) != 3 {
+		t.Fatalf("seed workspaces = %d, err = %v; want 3", len(workspaces), err)
+	}
+	if workspaces[0].ID != "ws-personal" || workspaces[1].ID != "ws-default" || workspaces[2].ID != "ws-lab" {
+		t.Fatalf("unexpected workspace order: %+v", workspaces)
+	}
+
+	// Re-initializing PostgresStore on non-empty DB must be a no-op
+	if _, err := dao.NewPostgresStore(db); err != nil {
+		t.Fatalf("idempotent NewPostgresStore 失败: %v", err)
+	}
+	workspacesAgain, err := store.ListWorkspaces(ctx, "user-self")
+	if err != nil || len(workspacesAgain) != 3 {
+		t.Fatalf("re-init altered workspaces: %d, %v", len(workspacesAgain), err)
+	}
+
+	// 2. Workspaces: create, update, invite, join, members
+	createdWS, err := store.CreateWorkspace(ctx, "user-self", "测试团队空间", "Postgres 持久化空间", "PG")
+	if err != nil || createdWS.IssuePrefix != "PG" || createdWS.Kind != "team" {
+		t.Fatalf("CreateWorkspace failed: %+v %v", createdWS, err)
+	}
+	newDesc := "更新后的描述"
+	updatedWS, err := store.UpdateWorkspace(ctx, createdWS.ID, dao.UpdateWorkspacePatch{Description: &newDesc})
+	if err != nil || updatedWS.Description != newDesc {
+		t.Fatalf("UpdateWorkspace failed: %+v %v", updatedWS, err)
+	}
+	if ok, err := store.IsWorkspaceMember(ctx, createdWS.ID, "user-self"); err != nil || !ok {
+		t.Fatalf("owner should be member: ok=%v err=%v", ok, err)
+	}
+	if ok, err := store.IsWorkspaceMember(ctx, createdWS.ID, "user-zhou"); err != nil || ok {
+		t.Fatalf("user-zhou should not be member yet: ok=%v err=%v", ok, err)
+	}
+	inv, err := store.CreateWorkspaceInvite(ctx, createdWS.ID)
+	if err != nil || inv.Code == "" {
+		t.Fatalf("CreateWorkspaceInvite failed: %+v %v", inv, err)
+	}
+	joinedWS, member, err := store.JoinWorkspace(ctx, "user-zhou", inv.Code)
+	if err != nil || joinedWS.ID != createdWS.ID || member.UserID != "user-zhou" {
+		t.Fatalf("JoinWorkspace failed: ws=%+v member=%+v err=%v", joinedWS, member, err)
+	}
+	// Idempotent join
+	_, member2, err := store.JoinWorkspace(ctx, "user-zhou", inv.Code)
+	if err != nil || member2.ID != member.ID {
+		t.Fatalf("idempotent JoinWorkspace failed: %+v %v", member2, err)
+	}
+	members, err := store.ListWorkspaceMembers(ctx, createdWS.ID)
+	if err != nil || len(members) != 2 {
+		t.Fatalf("ListWorkspaceMembers = %d, err=%v", len(members), err)
+	}
+	wsStatuses, err := store.ListIssueStatuses(ctx, createdWS.ID, false)
+	if err != nil || len(wsStatuses) != 5 {
+		t.Fatalf("new workspace should have 5 default statuses, got %d (%v)", len(wsStatuses), err)
+	}
+	wsSkills, err := store.ListWorkspaceSkills(ctx, createdWS.ID)
+	if err != nil || len(wsSkills) != 3 {
+		t.Fatalf("new workspace should have 3 default skills, got %d (%v)", len(wsSkills), err)
+	}
+
+	// 3. User profile & settings (including zero-value bools)
+	u, err := store.GetUser(ctx, "user-self")
+	if err != nil || u.Name != "林深" || !u.IsSelf {
+		t.Fatalf("GetUser failed: %+v %v", u, err)
+	}
+	newIntro := "Postgres 测试简介"
+	acceptFR := false
+	u, err = store.UpdateUserProfile(ctx, "user-self", dao.UpdateUserProfilePatch{
+		Intro:                &newIntro,
+		AcceptFriendRequests: &acceptFR,
+	})
+	if err != nil || u.Intro != newIntro || u.AcceptFriendRequests {
+		t.Fatalf("UpdateUserProfile failed: %+v %v", u, err)
+	}
+	themeDark := "dark"
+	notifOff := false
+	settings, err := store.UpdateUserSettings(ctx, "user-self", dao.UpdateUserSettingsPatch{
+		Theme:                &themeDark,
+		NotificationsEnabled: &notifOff,
+	})
+	if err != nil || settings.Theme != "dark" || settings.NotificationsEnabled {
+		t.Fatalf("UpdateUserSettings failed: %+v %v", settings, err)
+	}
+	settingsRead, err := store.GetUserSettings(ctx, "user-self")
+	if err != nil || settingsRead.Theme != "dark" || settingsRead.NotificationsEnabled {
+		t.Fatalf("GetUserSettings after update failed: %+v %v", settingsRead, err)
+	}
+
+	// 4. Groups: global inbox, create, update (bool false), add/remove member, mark read, dissolve
+	globalGroups, err := store.ListGroups(ctx, "all", "user-self")
+	if err != nil || len(globalGroups) != 7 {
+		t.Fatalf("global groups = %d, err=%v; want 7", len(globalGroups), err)
+	}
+	zhouGroups, err := store.ListGroups(ctx, "", "user-zhou")
+	if err != nil || len(zhouGroups) != 5 {
+		t.Fatalf("zhou global groups = %d, err=%v; want 5", len(zhouGroups), err)
+	}
+	grp, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Name:        "PG 联调群",
+		Topic:       "持久化验证",
+		Category:    "研发",
+		AgentIDs:    []string{"agent-claude"},
+	})
+	if err != nil || len(grp.Members) != 2 {
+		t.Fatalf("CreateGroup failed: %+v %v", grp, err)
+	}
+	pinnedTrue := true
+	grp, err = store.UpdateGroup(ctx, "ws-default", grp.ID, "user-self", dao.UpdateGroupPatch{Pinned: &pinnedTrue})
+	if err != nil || !grp.Pinned {
+		t.Fatalf("UpdateGroup pinned=true failed: %+v %v", grp, err)
+	}
+	pinnedFalse := false
+	grp, err = store.UpdateGroup(ctx, "ws-default", grp.ID, "user-self", dao.UpdateGroupPatch{Pinned: &pinnedFalse})
+	if err != nil || grp.Pinned {
+		t.Fatalf("UpdateGroup pinned=false failed: %+v %v", grp, err)
+	}
+	grp, err = store.AddGroupMember(ctx, "ws-default", grp.ID, "agent-codex", "user-self")
+	if err != nil || len(grp.Members) != 3 {
+		t.Fatalf("AddGroupMember failed: %+v %v", grp, err)
+	}
+	grp, err = store.RemoveGroupMember(ctx, "ws-default", grp.ID, "agent-codex", "user-self")
+	if err != nil || len(grp.Members) != 2 {
+		t.Fatalf("RemoveGroupMember failed: %+v %v", grp, err)
+	}
+
+	// 5. Messages: idempotent SendMessage, streaming create/finalize, reaction toggle, recall, mark read
+	msg1, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		ActorID:     "user-self",
+		Text:        "第一条持久化消息",
+		OpKey:       "pg-op-1",
+	})
+	if err != nil || msg1.Seq != 1 {
+		t.Fatalf("SendMessage 1 failed: %+v %v", msg1, err)
+	}
+	msg1Dup, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		ActorID:     "user-self",
+		Text:        "第一条持久化消息",
+		OpKey:       "pg-op-1",
+	})
+	if err != nil || msg1Dup.ID != msg1.ID || msg1Dup.Seq != msg1.Seq {
+		t.Fatalf("SendMessage idempotency failed: first=%+v second=%+v err=%v", msg1, msg1Dup, err)
+	}
+	replySeq := msg1.Seq
+	streamMsg, err := store.CreateStreamingMessage(ctx, "ws-default", grp.ID, "agent-claude", "user-self", &replySeq)
+	if err != nil || streamMsg.Seq != 2 || streamMsg.Status != "streaming" {
+		t.Fatalf("CreateStreamingMessage failed: %+v %v", streamMsg, err)
+	}
+	finalMsg, err := store.FinalizeStreamingMessage(ctx, dao.FinalizeStreamingInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		MessageID:   streamMsg.ID,
+		Text:        "流式落库完成",
+		Reasoning:   "思考链路",
+		Summary:     "摘要",
+		Parts:       []model.ContentPart{{Type: "text", Text: "流式落库完成"}},
+		Status:      "sent",
+	}, "user-self")
+	if err != nil || finalMsg.Status != "sent" || finalMsg.Text != "流式落库完成" || len(finalMsg.Parts) != 1 {
+		t.Fatalf("FinalizeStreamingMessage failed: %+v %v", finalMsg, err)
+	}
+	reacted, err := store.ToggleReaction(ctx, "ws-default", grp.ID, "user-self", finalMsg.Seq, "🚀")
+	if err != nil || len(reacted.Reactions) != 1 || reacted.Reactions[0].Emoji != "🚀" {
+		t.Fatalf("ToggleReaction add failed: %+v %v", reacted, err)
+	}
+	unreacted, err := store.ToggleReaction(ctx, "ws-default", grp.ID, "user-self", finalMsg.Seq, "🚀")
+	if err != nil || len(unreacted.Reactions) != 0 {
+		t.Fatalf("ToggleReaction remove failed: %+v %v", unreacted, err)
+	}
+	recalled, err := store.RecallMessage(ctx, "ws-default", grp.ID, "user-self", msg1.Seq)
+	if err != nil || recalled.Status != "recalled" || recalled.Text != "" {
+		t.Fatalf("RecallMessage failed: %+v %v", recalled, err)
+	}
+	grpRead, err := store.MarkGroupRead(ctx, "ws-default", grp.ID, "user-self", 2)
+	if err != nil || grpRead.ReadSeq != 2 || grpRead.UnreadCount != 0 {
+		t.Fatalf("MarkGroupRead failed: %+v %v", grpRead, err)
+	}
+
+	// Knowledge files on grp, then dissolve grp
+	kf, err := store.AddKnowledgeFile(ctx, "ws-default", grp.ID, "user-self", "spec.md", 1024, "text/markdown", "data:text/markdown,ok")
+	if err != nil || kf.Name != "spec.md" {
+		t.Fatalf("AddKnowledgeFile failed: %+v %v", kf, err)
+	}
+	kfs, err := store.ListKnowledgeFiles(ctx, "ws-default", grp.ID, "user-self")
+	if err != nil || len(kfs) != 1 {
+		t.Fatalf("ListKnowledgeFiles = %d, err=%v", len(kfs), err)
+	}
+	if err := store.DeleteKnowledgeFile(ctx, "ws-default", grp.ID, kf.ID); err != nil {
+		t.Fatalf("DeleteKnowledgeFile failed: %v", err)
+	}
+	if err := store.DissolveGroup(ctx, "ws-default", grp.ID); err != nil {
+		t.Fatalf("DissolveGroup failed: %v", err)
+	}
+	if _, err := store.GetGroup(ctx, "ws-default", grp.ID, "user-self"); errno.Code(err) != http.StatusNotFound {
+		t.Fatalf("dissolved group should return 404, got %v", err)
+	}
+
+	// 6. Issue Statuses & Issues: custom status, atomic issue creation, update status system message, delete status migration
+	customSt, err := store.CreateIssueStatus(ctx, dao.CreateIssueStatusInput{
+		WorkspaceID: "ws-default",
+		Key:         "started_qa",
+		Name:        "待验收",
+		Description: "等待验收",
+		Category:    "started",
+		Color:       "#f59e0b",
+		Icon:        "three_quarters",
+	})
+	if err != nil || customSt.Key != "started_qa" {
+		t.Fatalf("CreateIssueStatus failed: %+v %v", customSt, err)
+	}
+	// Duplicate key -> 409
+	if _, err := store.CreateIssueStatus(ctx, dao.CreateIssueStatusInput{
+		WorkspaceID: "ws-default", Key: "started_qa", Name: "重复", Category: "started", Color: "#000000", Icon: "circle",
+	}); errno.Code(err) != http.StatusConflict {
+		t.Fatalf("duplicate status key should return 409, got %v", err)
+	}
+	// Reorder
+	reordered, err := store.ReorderIssueStatuses(ctx, "ws-default", []string{customSt.ID, "ws-default-st-todo"})
+	if err != nil || reordered[0].ID != customSt.ID || reordered[0].Position != 0 {
+		t.Fatalf("ReorderIssueStatuses failed: %+v %v", reordered, err)
+	}
+	// Create issue with custom status (1 assignee -> direct)
+	issueRes, err := store.CreateIssue(ctx, dao.CreateIssueInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Title:       "PG 持久化任务",
+		Description: "验证重启后保留",
+		Status:      customSt.Key,
+		Priority:    "high",
+		AssigneeIDs: []string{"agent-codex"},
+	})
+	if err != nil || issueRes.Issue.ChatMode != "direct" || !issueRes.Group.IsDirect || issueRes.OpeningMessage.Seq != 1 {
+		t.Fatalf("CreateIssue failed: %+v %v", issueRes, err)
+	}
+	// Update issue status -> appends system message
+	nextSt := "in_review"
+	nextAssignees := []string{"agent-codex", "agent-claude"}
+	updRes, err := store.UpdateIssue(ctx, "ws-default", issueRes.Issue.ID, "user-self", dao.UpdateIssuePatch{
+		Status:      &nextSt,
+		AssigneeIDs: &nextAssignees,
+	})
+	if err != nil || updRes.SystemMessage == nil || updRes.SystemMessage.Kind != "system" {
+		t.Fatalf("UpdateIssue failed: %+v %v", updRes, err)
+	}
+	// Create a second issue on customSt, then delete customSt -> migrates to in_progress
+	issueToMigrate, err := store.CreateIssue(ctx, dao.CreateIssueInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Title:       "待迁移任务",
+		Status:      customSt.Key,
+		Priority:    "medium",
+		AssigneeIDs: []string{"user-zhou", "agent-claude"},
+	})
+	if err != nil || issueToMigrate.Issue.ChatMode != "group" {
+		t.Fatalf("CreateIssue(group) failed: %+v %v", issueToMigrate, err)
+	}
+	if err := store.DeleteIssueStatus(ctx, "ws-default", "ws-default-st-todo", "in_progress"); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("deleting system status should return 400, got %v", err)
+	}
+	if err := store.DeleteIssueStatus(ctx, "ws-default", customSt.ID, "in_progress"); err != nil {
+		t.Fatalf("DeleteIssueStatus failed: %v", err)
+	}
+	issues, err := store.ListIssues(ctx, "ws-default")
+	if err != nil {
+		t.Fatalf("ListIssues failed: %v", err)
+	}
+	migratedOK := false
+	for _, it := range issues {
+		if it.ID == issueToMigrate.Issue.ID && it.Status == "in_progress" {
+			migratedOK = true
+		}
+	}
+	if !migratedOK {
+		t.Fatalf("issue was not migrated to in_progress after DeleteIssueStatus")
+	}
+	if err := store.DeleteIssue(ctx, "ws-default", issueToMigrate.Issue.ID); err != nil {
+		t.Fatalf("DeleteIssue failed: %v", err)
+	}
+
+	// 7. Agents, Env, WakeMode, Mount/Unmount, Pairing, Skills
+	mountedCodex, err := store.MountAgentToWorkspace(ctx, "ws-lab", "agent-codex")
+	if err != nil || !slices.Contains(mountedCodex.MountedWorkspaceIDs, "ws-lab") {
+		t.Fatalf("MountAgentToWorkspace failed: %+v %v", mountedCodex, err)
+	}
+	unmountedCodex, err := store.UnmountAgentFromWorkspace(ctx, "ws-lab", "agent-codex")
+	if err != nil || slices.Contains(unmountedCodex.MountedWorkspaceIDs, "ws-lab") {
+		t.Fatalf("UnmountAgentFromWorkspace failed: %+v %v", unmountedCodex, err)
+	}
+	env, err := store.PutAgentEnv(ctx, "ws-default", "agent-codex", map[string]string{"KEY_A": "1", "KEY_B": "2"})
+	if err != nil || len(env) != 2 {
+		t.Fatalf("PutAgentEnv failed: %+v %v", env, err)
+	}
+	agCodex, err := store.GetAgent(ctx, "ws-default", "agent-codex")
+	if err != nil || !agCodex.HasCustomEnv || agCodex.CustomEnvKeyCount != 2 {
+		t.Fatalf("GetAgent env counts wrong: %+v %v", agCodex, err)
+	}
+	agCodex, err = store.UpdateAgentWakeMode(ctx, "ws-default", "agent-codex", "checkin", 15)
+	if err != nil || agCodex.WakeState != "fallback" || agCodex.WakeIntervalMinutes != 15 {
+		t.Fatalf("UpdateAgentWakeMode failed: %+v %v", agCodex, err)
+	}
+	pc, err := store.CreatePairingCode(ctx, "ws-default", "grp-arch")
+	if err != nil || pc.Code == "" {
+		t.Fatalf("CreatePairingCode failed: %+v %v", pc, err)
+	}
+	paired, err := store.PairAgent(ctx, "ws-default", "user-self", pc.Code, "本地配对助手", "claude", "")
+	if err != nil || !slices.Contains(paired.MountedWorkspaceIDs, "ws-personal") || !slices.Contains(paired.MountedWorkspaceIDs, "ws-default") {
+		t.Fatalf("PairAgent failed: %+v %v", paired, err)
+	}
+	// Reusing consumed code must fail
+	if _, err := store.PairAgent(ctx, "ws-default", "user-self", pc.Code, "重复", "claude", ""); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("consumed pairing code should fail 400, got %v", err)
+	}
+	_, rskills, err := store.SyncAgentSkills(ctx, "ws-default", paired.ID)
+	if err != nil || len(rskills) != 3 {
+		t.Fatalf("SyncAgentSkills failed: len=%d err=%v", len(rskills), err)
+	}
+	skills, _, err := store.ImportAgentSkill(ctx, "ws-default", paired.ID, "universal-git-diff", "universal")
+	if err != nil || len(skills) != 1 {
+		t.Fatalf("ImportAgentSkill failed: len=%d err=%v", len(skills), err)
+	}
+	skills, _, err = store.ToggleAgentSkill(ctx, "ws-default", paired.ID, "universal-git-diff", "universal", false)
+	if err != nil || skills[0].Enabled {
+		t.Fatalf("ToggleAgentSkill failed: %+v %v", skills, err)
+	}
+
+	// 8. Contacts: accept friend request + accept group invitation (with external peer sender!)
+	if err := store.RespondFriendRequest(ctx, "ws-default", "user-self", "fr-seed-1", true); err != nil {
+		t.Fatalf("RespondFriendRequest failed: %v", err)
+	}
+	contacts, err := store.ListContacts(ctx, "ws-default", "user-self")
+	if err != nil || len(contacts.Friends) != 3 || len(contacts.FriendRequests) != 1 {
+		t.Fatalf("ListContacts after accept failed: %+v %v", contacts, err)
+	}
+	invGrp, err := store.RespondGroupInvitation(ctx, "all", "user-self", "gi-seed-1", true)
+	if err != nil || invGrp == nil || len(invGrp.Members) != 4 {
+		t.Fatalf("RespondGroupInvitation failed: %+v %v", invGrp, err)
+	}
+	// Verify external peer sender (agent-suhang-glm) is preserved when reading group back from Postgres!
+	invGrpReload, err := store.GetGroup(ctx, "ws-default", invGrp.ID, "user-self")
+	if err != nil || len(invGrpReload.Members) != 4 {
+		t.Fatalf("GetGroup after RespondGroupInvitation lost peer sender: %+v %v", invGrpReload, err)
+	}
+
+	// 9. Restart persistence: open a brand-new boot.Database + PostgresStore and verify all writes survived!
+	persistentMsg, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     issueRes.Group.ID,
+		ActorID:     "user-self",
+		Text:        "重启持久化验证消息",
+		OpKey:       "pg-restart-msg",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage for restart check failed: %v", err)
+	}
+
+	db2 := openTestPostgres(t)
+	stores2, err := dao.Init("postgres", db2)
+	if err != nil {
+		t.Fatalf("second dao.Init(postgres) failed: %v", err)
+	}
+	msgsAfterRestart, err := stores2.IM.ListMessages(ctx, "ws-default", issueRes.Group.ID, "user-self")
+	if err != nil {
+		t.Fatalf("ListMessages after restart failed: %v", err)
+	}
+	foundPersistent := false
+	for _, m := range msgsAfterRestart {
+		if m.ID == persistentMsg.ID && m.Text == "重启持久化验证消息" {
+			foundPersistent = true
+		}
+	}
+	if !foundPersistent {
+		t.Fatalf("message did not survive PostgresStore re-initialization: %+v", msgsAfterRestart)
+	}
+	agentsAfterRestart, err := stores2.IM.ListAgents(ctx, "all", "user-self")
+	if err != nil || len(agentsAfterRestart) != 6 {
+		t.Fatalf("paired agent did not survive restart: len=%d err=%v", len(agentsAfterRestart), err)
+	}
+}

@@ -18,8 +18,11 @@ func Init(driver string, db boot.Database) (Stores, error) {
 		if db == nil {
 			return Stores{}, fmt.Errorf("postgres 驱动缺少已初始化数据库")
 		}
-		// Phase 1 uses MemoryStore; Postgres persistence hooks in Phase 2 via the same Store interface.
-		return Stores{IM: NewMemoryStore()}, nil
+		store, err := NewPostgresStore(db)
+		if err != nil {
+			return Stores{}, err
+		}
+		return Stores{IM: store}, nil
 	default:
 		return Stores{}, fmt.Errorf("不支持的存储驱动: %s", driver)
 	}

@@ -1,0 +1,1205 @@
+package dao
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+
+	"chatbot/backend/pkg/boot"
+	"chatbot/backend/pkg/errno"
+	"chatbot/backend/services/im/model"
+)
+
+const pgSeedAdvisoryLockID int64 = 70421001
+
+type PostgresStore struct {
+	db *gorm.DB
+}
+
+var _ Store = (*PostgresStore)(nil)
+
+func NewPostgresStore(db boot.Database) (*PostgresStore, error) {
+	if db == nil || db.GORM() == nil {
+		return nil, fmt.Errorf("postgres 驱动缺少已初始化数据库")
+	}
+	s := &PostgresStore{db: db.GORM()}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := s.seedIfEmpty(ctx); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", pgSeedAdvisoryLockID).Error; err != nil {
+			return fmt.Errorf("获取初始化锁失败: %w", err)
+		}
+		var count int64
+		if err := tx.Model(&workspaceRow{}).Count(&count).Error; err != nil {
+			return fmt.Errorf("检查 workspaces 表失败，请确认已应用 services/im/model/sql/im.sql: %w", err)
+		}
+		if count > 0 {
+			return nil
+		}
+
+		ds := buildSeedDataset()
+
+		for _, u := range ds.users {
+			st, ok := ds.settings[u.ID]
+			if !ok {
+				st = defaultUserSettings()
+			}
+			row := userRow{
+				ID:                   u.ID,
+				Name:                 u.Name,
+				Avatar:               u.Avatar,
+				Intro:                u.Intro,
+				AcceptFriendRequests: u.AcceptFriendRequests,
+				CardCode:             u.CardCode,
+				SettingsJSON:         mustJSON(st, "{}"),
+			}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+		}
+
+		for _, ws := range ds.workspaces {
+			row := workspaceRow{
+				ID:          ws.ID,
+				Name:        ws.Name,
+				Slug:        ws.Slug,
+				Description: ws.Description,
+				IssuePrefix: ws.IssuePrefix,
+				AvatarURL:   ws.AvatarURL,
+				Kind:        ws.Kind,
+				IssueSeq:    ds.issueSeq[ws.ID],
+				CreatedAt:   ws.CreatedAt,
+			}
+			if err := tx.Create(&row).Error; err != nil {
+				return err
+			}
+			for _, m := range ds.workspaceMembers[ws.ID] {
+				mrow := workspaceMemberRow{
+					ID:          m.ID,
+					WorkspaceID: m.WorkspaceID,
+					UserID:      m.UserID,
+					Name:        m.Name,
+					Avatar:      m.Avatar,
+					Role:        m.Role,
+					CreatedAt:   m.CreatedAt,
+				}
+				if err := tx.Create(&mrow).Error; err != nil {
+					return err
+				}
+			}
+			for _, st := range ds.issueStatuses[ws.ID] {
+				srow := issueStatusRowFromModel(st)
+				if err := tx.Create(&srow).Error; err != nil {
+					return err
+				}
+			}
+			for _, sk := range ds.workspaceSkills[ws.ID] {
+				krow := workspaceSkillRowFromModel(ws.ID, sk)
+				if err := tx.Create(&krow).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		for idx, ag := range ds.agents {
+			arow := agentRowFromModel(ag, ds.agentEnvs[ag.ID], int32(idx), fmt.Sprintf("2026-12-01T09:00:%02dZ", idx))
+			if err := tx.Create(&arow).Error; err != nil {
+				return err
+			}
+			for bIdx, wsID := range ag.MountedWorkspaceIDs {
+				brow := workspaceAgentBindingRow{
+					WorkspaceID: wsID,
+					AgentID:     ag.ID,
+					CreatedAt:   fmt.Sprintf("2026-12-01T09:%02d:%02dZ", idx, bIdx),
+				}
+				if err := tx.Create(&brow).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		groupWorkspace := make(map[string]string, len(ds.groups))
+		for _, g := range ds.groups {
+			groupWorkspace[g.ID] = g.WorkspaceID
+			grow := groupRowFromModel(g)
+			if err := tx.Create(&grow).Error; err != nil {
+				return err
+			}
+		}
+
+		for _, issue := range ds.issues {
+			irow := issueRowFromModel(issue)
+			if err := tx.Create(&irow).Error; err != nil {
+				return err
+			}
+		}
+
+		for grpID, msgs := range ds.messages {
+			wsID := groupWorkspace[grpID]
+			for _, msg := range msgs {
+				mrow := messageRowFromModel(wsID, msg)
+				if err := tx.Create(&mrow).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		contactUsers := make(map[string]bool)
+		for uid := range ds.friendsByUser {
+			contactUsers[uid] = true
+		}
+		for uid := range ds.friendRequests {
+			contactUsers[uid] = true
+		}
+		for uid := range ds.groupInvitations {
+			contactUsers[uid] = true
+		}
+		for uid := range contactUsers {
+			crow := userContactsRow{
+				UserID:               uid,
+				FriendsJSON:          mustJSON(ds.friendsByUser[uid], "[]"),
+				FriendRequestsJSON:   mustJSON(ds.friendRequests[uid], "[]"),
+				GroupInvitationsJSON: mustJSON(ds.groupInvitations[uid], "[]"),
+			}
+			if err := tx.Create(&crow).Error; err != nil {
+				return err
+			}
+		}
+
+		for grpID, files := range ds.knowledgeFiles {
+			wsID := groupWorkspace[grpID]
+			for _, f := range files {
+				frow := knowledgeFileRowFromModel(wsID, f)
+				if err := tx.Create(&frow).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		return nil
+	})
+}
+
+// ============================================================================
+// Internal Helpers
+// ============================================================================
+
+func (s *PostgresStore) ensureWorkspace(tx *gorm.DB, workspaceID string) (workspaceRow, error) {
+	if workspaceID == "" {
+		workspaceID = "ws-default"
+	}
+	var row workspaceRow
+	if err := tx.Where("id = ?", workspaceID).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return workspaceRow{}, errno.New(http.StatusNotFound, "NOT_FOUND", "工作空间不存在")
+		}
+		return workspaceRow{}, err
+	}
+	return row, nil
+}
+
+func (s *PostgresStore) ensureUser(tx *gorm.DB, userID string) (userRow, error) {
+	if userID == "" {
+		userID = "user-self"
+	}
+	var row userRow
+	err := tx.Where("id = ?", userID).First(&row).Error
+	if err == nil {
+		return row, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return userRow{}, err
+	}
+	row = userRow{
+		ID:                   userID,
+		Name:                 userID,
+		AcceptFriendRequests: true,
+		CardCode:             "u-" + shortID(),
+		SettingsJSON:         mustJSON(defaultUserSettings(), "{}"),
+	}
+	if err := tx.Clauses(clause.OnConflict{Columns: []clause.Column{{Name: "id"}}, DoNothing: true}).Create(&row).Error; err != nil {
+		return userRow{}, err
+	}
+	if err := tx.Where("id = ?", userID).First(&row).Error; err != nil {
+		return userRow{}, err
+	}
+	return row, nil
+}
+
+func (s *PostgresStore) resolveSender(tx *gorm.DB, id, viewerID string) (model.Sender, bool, error) {
+	var u userRow
+	err := tx.Where("id = ?", id).First(&u).Error
+	if err == nil {
+		return model.SenderFromHuman(u.toModel(u.ID == viewerID), viewerID), true, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.Sender{}, false, err
+	}
+	var ag agentRow
+	err = tx.Where("id = ?", id).First(&ag).Error
+	if err == nil {
+		return model.SenderFromAgent(ag.toModel(nil)), true, nil
+	}
+	if !errors.Is(err, gorm.ErrRecordNotFound) {
+		return model.Sender{}, false, err
+	}
+	return model.Sender{}, false, nil
+}
+
+func (s *PostgresStore) userWorkspaceIDs(tx *gorm.DB, actorID string) ([]string, error) {
+	var ids []string
+	if actorID == "" {
+		if err := tx.Model(&workspaceRow{}).Order("created_at ASC, id ASC").Pluck("id", &ids).Error; err != nil {
+			return nil, err
+		}
+		return ids, nil
+	}
+	err := tx.Table("workspaces").
+		Select("workspaces.id").
+		Joins("INNER JOIN workspace_members ON workspace_members.workspace_id = workspaces.id").
+		Where("workspace_members.user_id = ?", actorID).
+		Order("workspaces.created_at ASC, workspaces.id ASC").
+		Pluck("workspaces.id", &ids).Error
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		var exists int64
+		if err := tx.Model(&workspaceRow{}).Where("id = ?", "ws-default").Count(&exists).Error; err != nil {
+			return nil, err
+		}
+		if exists > 0 {
+			ids = append(ids, "ws-default")
+		}
+	}
+	return ids, nil
+}
+
+func (s *PostgresStore) resolveGroup(tx *gorm.DB, workspaceID, groupID string, forUpdate bool) (groupRow, error) {
+	if !isGlobalScope(workspaceID) {
+		ws, err := s.ensureWorkspace(tx, workspaceID)
+		if err != nil {
+			return groupRow{}, err
+		}
+		workspaceID = ws.ID
+	}
+	q := tx
+	if forUpdate {
+		q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+	}
+	var row groupRow
+	if err := q.Where("id = ?", groupID).First(&row).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return groupRow{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+		}
+		return groupRow{}, err
+	}
+	if !isGlobalScope(workspaceID) && row.WorkspaceID != workspaceID {
+		return groupRow{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	return row, nil
+}
+
+func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID string) ([]model.ChatGroup, error) {
+	if len(rows) == 0 {
+		return []model.ChatGroup{}, nil
+	}
+	idSet := make(map[string]struct{})
+	memberIDLists := make([][]string, len(rows))
+	snapshotMaps := make([]map[string]model.Sender, len(rows))
+	for i, r := range rows {
+		ids := unmarshalJSONSlice[string](r.MemberIDsJSON)
+		snaps := unmarshalJSONSlice[model.Sender](r.MemberSnapshotsJSON)
+		snapMap := make(map[string]model.Sender, len(snaps))
+		for _, sn := range snaps {
+			snapMap[sn.ID] = sn
+		}
+		if len(ids) == 0 && len(snaps) > 0 {
+			ids = make([]string, len(snaps))
+			for j, sn := range snaps {
+				ids[j] = sn.ID
+			}
+		}
+		memberIDLists[i] = ids
+		snapshotMaps[i] = snapMap
+		for _, id := range ids {
+			idSet[id] = struct{}{}
+		}
+	}
+
+	allIDs := make([]string, 0, len(idSet))
+	for id := range idSet {
+		allIDs = append(allIDs, id)
+	}
+	usersByID := make(map[string]userRow)
+	agentsByID := make(map[string]agentRow)
+	if len(allIDs) > 0 {
+		var urows []userRow
+		if err := tx.Where("id IN ?", allIDs).Find(&urows).Error; err != nil {
+			return nil, err
+		}
+		for _, u := range urows {
+			usersByID[u.ID] = u
+		}
+		var arows []agentRow
+		if err := tx.Where("id IN ?", allIDs).Find(&arows).Error; err != nil {
+			return nil, err
+		}
+		for _, a := range arows {
+			agentsByID[a.ID] = a
+		}
+	}
+
+	out := make([]model.ChatGroup, len(rows))
+	for i, r := range rows {
+		ids := memberIDLists[i]
+		snapMap := snapshotMaps[i]
+		members := make([]model.Sender, 0, len(ids))
+		for _, id := range ids {
+			if u, ok := usersByID[id]; ok {
+				members = append(members, model.SenderFromHuman(u.toModel(u.ID == viewerID), viewerID))
+			} else if a, ok := agentsByID[id]; ok {
+				members = append(members, model.SenderFromAgent(a.toModel(nil)))
+			} else if sn, ok := snapMap[id]; ok {
+				if sn.Kind == "human" {
+					sn.IsSelf = sn.ID == viewerID
+				}
+				members = append(members, sn)
+			}
+		}
+		out[i] = r.toModel(members)
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) hydrateGroup(tx *gorm.DB, row groupRow, viewerID string) (model.ChatGroup, error) {
+	list, err := s.hydrateGroups(tx, []groupRow{row}, viewerID)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	return list[0], nil
+}
+
+func appendMemberToGroupRow(row *groupRow, sender model.Sender) bool {
+	ids := unmarshalJSONSlice[string](row.MemberIDsJSON)
+	if slices.Contains(ids, sender.ID) {
+		return false
+	}
+	ids = append(ids, sender.ID)
+	snaps := unmarshalJSONSlice[model.Sender](row.MemberSnapshotsJSON)
+	snaps = append(snaps, sender)
+	row.MemberIDsJSON = mustJSON(ids, "[]")
+	row.MemberSnapshotsJSON = mustJSON(snaps, "[]")
+	return true
+}
+
+func removeMemberFromGroupRow(row *groupRow, memberID string) {
+	ids := unmarshalJSONSlice[string](row.MemberIDsJSON)
+	nextIDs := make([]string, 0, len(ids))
+	for _, id := range ids {
+		if id != memberID {
+			nextIDs = append(nextIDs, id)
+		}
+	}
+	snaps := unmarshalJSONSlice[model.Sender](row.MemberSnapshotsJSON)
+	nextSnaps := make([]model.Sender, 0, len(snaps))
+	for _, sn := range snaps {
+		if sn.ID != memberID {
+			nextSnaps = append(nextSnaps, sn)
+		}
+	}
+	row.MemberIDsJSON = mustJSON(nextIDs, "[]")
+	row.MemberSnapshotsJSON = mustJSON(nextSnaps, "[]")
+}
+
+// ============================================================================
+// Workspaces
+// ============================================================================
+
+func (s *PostgresStore) ListWorkspaces(ctx context.Context, actorID string) ([]model.Workspace, error) {
+	tx := s.db.WithContext(ctx)
+	wsIDs, err := s.userWorkspaceIDs(tx, actorID)
+	if err != nil {
+		return nil, err
+	}
+	if len(wsIDs) == 0 {
+		return []model.Workspace{}, nil
+	}
+	var rows []workspaceRow
+	if err := tx.Where("id IN ?", wsIDs).Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]model.Workspace, len(rows))
+	for i, r := range rows {
+		out[i] = r.toModel()
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) IsWorkspaceMember(ctx context.Context, workspaceID, userID string) (bool, error) {
+	tx := s.db.WithContext(ctx)
+	ws, err := s.ensureWorkspace(tx, workspaceID)
+	if err != nil {
+		return false, err
+	}
+	var count int64
+	if err := tx.Model(&workspaceMemberRow{}).Where("workspace_id = ? AND user_id = ?", ws.ID, userID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (s *PostgresStore) CreateWorkspace(ctx context.Context, actorID, name, description, issuePrefix string) (model.Workspace, error) {
+	var created model.Workspace
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		user, err := s.ensureUser(tx, actorID)
+		if err != nil {
+			return err
+		}
+		id := "ws-" + shortID()
+		slug := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), " ", "-"))
+		if slug == "" {
+			slug = id
+		}
+		now := nowISO()
+		ws := workspaceRow{
+			ID:          id,
+			Name:        name,
+			Slug:        slug,
+			Description: description,
+			IssuePrefix: issuePrefix,
+			Kind:        "team",
+			IssueSeq:    0,
+			CreatedAt:   now,
+		}
+		if err := tx.Create(&ws).Error; err != nil {
+			return err
+		}
+		member := workspaceMemberRow{
+			ID:          "wm-" + shortID(),
+			WorkspaceID: id,
+			UserID:      user.ID,
+			Name:        user.Name,
+			Avatar:      user.Avatar,
+			Role:        "owner",
+			CreatedAt:   now,
+		}
+		if err := tx.Create(&member).Error; err != nil {
+			return err
+		}
+		for _, st := range defaultStatusesForWorkspace(id) {
+			srow := issueStatusRowFromModel(st)
+			if err := tx.Create(&srow).Error; err != nil {
+				return err
+			}
+		}
+		for _, sk := range defaultWorkspaceSkills(id) {
+			krow := workspaceSkillRowFromModel(id, sk)
+			if err := tx.Create(&krow).Error; err != nil {
+				return err
+			}
+		}
+		created = ws.toModel()
+		return nil
+	})
+	return created, err
+}
+
+func (s *PostgresStore) UpdateWorkspace(ctx context.Context, workspaceID string, patch UpdateWorkspacePatch) (model.Workspace, error) {
+	var updated model.Workspace
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		ws, err := s.ensureWorkspace(tx, workspaceID)
+		if err != nil {
+			return err
+		}
+		if patch.Name != nil {
+			ws.Name = *patch.Name
+		}
+		if patch.Description != nil {
+			ws.Description = *patch.Description
+		}
+		if patch.IssuePrefix != nil {
+			ws.IssuePrefix = *patch.IssuePrefix
+		}
+		if err := tx.Save(&ws).Error; err != nil {
+			return err
+		}
+		updated = ws.toModel()
+		return nil
+	})
+	return updated, err
+}
+
+func (s *PostgresStore) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]model.WorkspaceMember, error) {
+	tx := s.db.WithContext(ctx)
+	ws, err := s.ensureWorkspace(tx, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	var rows []workspaceMemberRow
+	if err := tx.Where("workspace_id = ?", ws.ID).Order("created_at ASC, id ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	userIDs := make([]string, len(rows))
+	for i, r := range rows {
+		userIDs[i] = r.UserID
+	}
+	usersByID := make(map[string]userRow)
+	if len(userIDs) > 0 {
+		var urows []userRow
+		if err := tx.Where("id IN ?", userIDs).Find(&urows).Error; err != nil {
+			return nil, err
+		}
+		for _, u := range urows {
+			usersByID[u.ID] = u
+		}
+	}
+	out := make([]model.WorkspaceMember, len(rows))
+	for i, r := range rows {
+		m := r.toModel()
+		if u, ok := usersByID[m.UserID]; ok {
+			m.Name = u.Name
+			m.Avatar = u.Avatar
+		}
+		out[i] = m
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) CreateWorkspaceInvite(ctx context.Context, workspaceID string) (model.WorkspaceInvite, error) {
+	tx := s.db.WithContext(ctx)
+	ws, err := s.ensureWorkspace(tx, workspaceID)
+	if err != nil {
+		return model.WorkspaceInvite{}, err
+	}
+	inv := workspaceInviteRow{
+		Code:        "INV-" + strings.ToUpper(shortID()[:6]),
+		WorkspaceID: ws.ID,
+		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano),
+	}
+	if err := tx.Create(&inv).Error; err != nil {
+		return model.WorkspaceInvite{}, err
+	}
+	return inv.toModel(), nil
+}
+
+func (s *PostgresStore) JoinWorkspace(ctx context.Context, actorID, code string) (model.Workspace, model.WorkspaceMember, error) {
+	var outWS model.Workspace
+	var outMember model.WorkspaceMember
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var inv workspaceInviteRow
+		if err := tx.Where("code = ?", strings.TrimSpace(code)).First(&inv).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "邀请码无效或已过期")
+			}
+			return err
+		}
+		ws, err := s.ensureWorkspace(tx, inv.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		user, err := s.ensureUser(tx, actorID)
+		if err != nil {
+			return err
+		}
+		var existing workspaceMemberRow
+		err = tx.Where("workspace_id = ? AND user_id = ?", ws.ID, user.ID).First(&existing).Error
+		if err == nil {
+			outWS = ws.toModel()
+			outMember = existing.toModel()
+			return nil
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+		member := workspaceMemberRow{
+			ID:          "wm-" + shortID(),
+			WorkspaceID: ws.ID,
+			UserID:      user.ID,
+			Name:        user.Name,
+			Avatar:      user.Avatar,
+			Role:        "member",
+			CreatedAt:   nowISO(),
+		}
+		if err := tx.Create(&member).Error; err != nil {
+			return err
+		}
+		outWS = ws.toModel()
+		outMember = member.toModel()
+		return nil
+	})
+	return outWS, outMember, err
+}
+
+// ============================================================================
+// User & Settings
+// ============================================================================
+
+func (s *PostgresStore) GetUser(ctx context.Context, userID string) (model.HumanSender, error) {
+	u, err := s.ensureUser(s.db.WithContext(ctx), userID)
+	if err != nil {
+		return model.HumanSender{}, err
+	}
+	return u.toModel(true), nil
+}
+
+func (s *PostgresStore) UpdateUserProfile(ctx context.Context, userID string, patch UpdateUserProfilePatch) (model.HumanSender, error) {
+	var out model.HumanSender
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		u, err := s.ensureUser(tx, userID)
+		if err != nil {
+			return err
+		}
+		if patch.Name != nil {
+			u.Name = *patch.Name
+		}
+		if patch.Avatar != nil {
+			u.Avatar = *patch.Avatar
+		}
+		if patch.Intro != nil {
+			u.Intro = *patch.Intro
+		}
+		if patch.AcceptFriendRequests != nil {
+			u.AcceptFriendRequests = *patch.AcceptFriendRequests
+		}
+		if err := tx.Save(&u).Error; err != nil {
+			return err
+		}
+		out = u.toModel(true)
+		return nil
+	})
+	return out, err
+}
+
+func (s *PostgresStore) GetUserSettings(ctx context.Context, userID string) (model.UserSettings, error) {
+	u, err := s.ensureUser(s.db.WithContext(ctx), userID)
+	if err != nil {
+		return model.UserSettings{}, err
+	}
+	return u.settings(), nil
+}
+
+func (s *PostgresStore) UpdateUserSettings(ctx context.Context, userID string, patch UpdateUserSettingsPatch) (model.UserSettings, error) {
+	var out model.UserSettings
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		u, err := s.ensureUser(tx, userID)
+		if err != nil {
+			return err
+		}
+		st := u.settings()
+		if patch.NotificationsEnabled != nil {
+			st.NotificationsEnabled = *patch.NotificationsEnabled
+		}
+		if patch.SoundEnabled != nil {
+			st.SoundEnabled = *patch.SoundEnabled
+		}
+		if patch.VoiceDictationEnabled != nil {
+			st.VoiceDictationEnabled = *patch.VoiceDictationEnabled
+		}
+		if patch.Density != nil {
+			st.Density = *patch.Density
+		}
+		if patch.Theme != nil {
+			st.Theme = *patch.Theme
+		}
+		if patch.AvatarTheme != nil {
+			st.AvatarTheme = *patch.AvatarTheme
+		}
+		if patch.LocalAgentFallbackConsent != nil {
+			st.LocalAgentFallbackConsent = *patch.LocalAgentFallbackConsent
+		}
+		if patch.Locale != nil {
+			st.Locale = *patch.Locale
+		}
+		if patch.ExpandLongMessages != nil {
+			st.ExpandLongMessages = *patch.ExpandLongMessages
+		}
+		u.SettingsJSON = mustJSON(st, "{}")
+		if err := tx.Save(&u).Error; err != nil {
+			return err
+		}
+		out = st
+		return nil
+	})
+	return out, err
+}
+
+// ============================================================================
+// Groups
+// ============================================================================
+
+func (s *PostgresStore) ListGroups(ctx context.Context, workspaceID, viewerID string) ([]model.ChatGroup, error) {
+	tx := s.db.WithContext(ctx)
+	var rows []groupRow
+	if isGlobalScope(workspaceID) {
+		wsIDs, err := s.userWorkspaceIDs(tx, viewerID)
+		if err != nil {
+			return nil, err
+		}
+		if len(wsIDs) == 0 {
+			return []model.ChatGroup{}, nil
+		}
+		if err := tx.Where("workspace_id IN ?", wsIDs).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+	} else {
+		ws, err := s.ensureWorkspace(tx, workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		if err := tx.Where("workspace_id = ?", ws.ID).Find(&rows).Error; err != nil {
+			return nil, err
+		}
+	}
+	out, err := s.hydrateGroups(tx, rows, viewerID)
+	if err != nil {
+		return nil, err
+	}
+	sortGroupsByUpdatedAtDesc(out)
+	return out, nil
+}
+
+func (s *PostgresStore) GetGroup(ctx context.Context, workspaceID, groupID, viewerID string) (model.ChatGroup, error) {
+	tx := s.db.WithContext(ctx)
+	row, err := s.resolveGroup(tx, workspaceID, groupID, false)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	return s.hydrateGroup(tx, row, viewerID)
+}
+
+func (s *PostgresStore) CreateGroup(ctx context.Context, in CreateGroupInput) (model.ChatGroup, error) {
+	var out model.ChatGroup
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		ws, err := s.ensureWorkspace(tx, in.WorkspaceID)
+		if err != nil {
+			return err
+		}
+		actor, err := s.ensureUser(tx, in.ActorID)
+		if err != nil {
+			return err
+		}
+		seen := map[string]bool{actor.ID: true}
+		members := []model.Sender{model.SenderFromHuman(actor.toModel(true), actor.ID)}
+		for _, id := range append(slices.Clone(in.MemberIDs), in.AgentIDs...) {
+			if id == "" || seen[id] {
+				continue
+			}
+			sender, ok, err := s.resolveSender(tx, id, actor.ID)
+			if err != nil {
+				return err
+			}
+			if ok {
+				seen[id] = true
+				members = append(members, sender)
+			}
+		}
+		now := nowISO()
+		collab := in.Collab
+		if collab == nil {
+			collab = &model.GroupCollabConfig{Mode: "none"}
+		}
+		g := model.ChatGroup{
+			ID:          "grp-" + shortID(),
+			WorkspaceID: ws.ID,
+			Name:        in.Name,
+			Topic:       in.Topic,
+			Category:    in.Category,
+			Members:     members,
+			Visibility:  "private",
+			CreatedAt:   now,
+			OwnerID:     actor.ID,
+			IsDirect:    in.IsDirect,
+			Collab:      collab,
+			UpdatedAt:   now,
+		}
+		row := groupRowFromModel(g)
+		if err := tx.Create(&row).Error; err != nil {
+			return err
+		}
+		out = cloneGroup(g, actor.ID)
+		return nil
+	})
+	return out, err
+}
+
+func (s *PostgresStore) UpdateGroup(ctx context.Context, workspaceID, groupID, viewerID string, patch UpdateGroupPatch) (model.ChatGroup, error) {
+	var out model.ChatGroup
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
+		if err != nil {
+			return err
+		}
+		if patch.Name != nil {
+			row.Name = *patch.Name
+		}
+		if patch.Topic != nil {
+			row.Topic = *patch.Topic
+		}
+		if patch.Rules != nil {
+			row.Rules = *patch.Rules
+		}
+		if patch.Category != nil {
+			row.Category = *patch.Category
+		}
+		if patch.Visibility != nil {
+			row.Visibility = *patch.Visibility
+		}
+		if patch.Pinned != nil {
+			row.Pinned = *patch.Pinned
+		}
+		if patch.Muted != nil {
+			row.Muted = *patch.Muted
+		}
+		if patch.JoinEmails != nil {
+			row.JoinEmails = *patch.JoinEmails
+		}
+		if patch.Collab != nil {
+			raw := mustJSON(patch.Collab, "{}")
+			row.CollabJSON = &raw
+		}
+		row.UpdatedAt = nowISO()
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		out, err = s.hydrateGroup(tx, row, viewerID)
+		return err
+	})
+	return out, err
+}
+
+func (s *PostgresStore) AddGroupMember(ctx context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error) {
+	var out model.ChatGroup
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
+		if err != nil {
+			return err
+		}
+		sender, ok, err := s.resolveSender(tx, memberID, viewerID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errno.New(http.StatusNotFound, "NOT_FOUND", "成员不存在")
+		}
+		if appendMemberToGroupRow(&row, sender) {
+			row.UpdatedAt = nowISO()
+			if err := tx.Save(&row).Error; err != nil {
+				return err
+			}
+		}
+		out, err = s.hydrateGroup(tx, row, viewerID)
+		return err
+	})
+	return out, err
+}
+
+func (s *PostgresStore) RemoveGroupMember(ctx context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error) {
+	var out model.ChatGroup
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
+		if err != nil {
+			return err
+		}
+		removeMemberFromGroupRow(&row, memberID)
+		row.UpdatedAt = nowISO()
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		out, err = s.hydrateGroup(tx, row, viewerID)
+		return err
+	})
+	return out, err
+}
+
+func (s *PostgresStore) DissolveGroup(ctx context.Context, workspaceID, groupID string) error {
+	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
+		if err != nil {
+			return err
+		}
+		if err := tx.Where("group_id = ?", row.ID).Delete(&messageRow{}).Error; err != nil {
+			return err
+		}
+		if err := tx.Where("group_id = ?", row.ID).Delete(&knowledgeFileRow{}).Error; err != nil {
+			return err
+		}
+		return tx.Where("id = ?", row.ID).Delete(&groupRow{}).Error
+	})
+}
+
+func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID, viewerID string, readSeq int64) (model.ChatGroup, error) {
+	var out model.ChatGroup
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
+		if err != nil {
+			return err
+		}
+		if readSeq > row.ReadSeq {
+			row.ReadSeq = readSeq
+		}
+		if row.ReadSeq > row.LastSeq {
+			row.ReadSeq = row.LastSeq
+		}
+		unread := row.LastSeq - row.ReadSeq
+		if unread < 0 {
+			unread = 0
+		}
+		row.UnreadCount = int32(unread)
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		out, err = s.hydrateGroup(tx, row, viewerID)
+		return err
+	})
+	return out, err
+}
+
+// ============================================================================
+// Messages
+// ============================================================================
+
+func (s *PostgresStore) ListMessages(ctx context.Context, workspaceID, groupID, viewerID string) ([]model.ChatMessage, error) {
+	tx := s.db.WithContext(ctx)
+	if _, err := s.resolveGroup(tx, workspaceID, groupID, false); err != nil {
+		return nil, err
+	}
+	var rows []messageRow
+	if err := tx.Where("group_id = ?", groupID).Order("seq ASC").Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]model.ChatMessage, len(rows))
+	for i, r := range rows {
+		out[i] = r.toModel(viewerID)
+	}
+	return out, nil
+}
+
+func (s *PostgresStore) SendMessage(ctx context.Context, in SendMessageInput) (model.ChatMessage, error) {
+	var out model.ChatMessage
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		grp, err := s.resolveGroup(tx, in.WorkspaceID, in.GroupID, true)
+		if err != nil {
+			return err
+		}
+		if in.OpKey != "" {
+			var existing messageRow
+			err := tx.Where("group_id = ? AND op_key = ?", grp.ID, in.OpKey).First(&existing).Error
+			if err == nil {
+				out = existing.toModel(in.ActorID)
+				return nil
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
+		actor, err := s.ensureUser(tx, in.ActorID)
+		if err != nil {
+			return err
+		}
+		sender := model.SenderFromHuman(actor.toModel(true), actor.ID)
+		nextSeq := grp.LastSeq + 1
+		now := nowISO()
+		opKey := in.OpKey
+		if opKey == "" {
+			opKey = "op-" + shortID()
+		}
+		msg := model.ChatMessage{
+			ID:          "msg-" + shortID(),
+			GroupID:     grp.ID,
+			Seq:         nextSeq,
+			OpKey:       opKey,
+			Kind:        "message",
+			Sender:      sender,
+			Text:        in.Text,
+			Attachments: slices.Clone(in.Attachments),
+			ReplyToSeq:  in.ReplyToSeq,
+			ReadByIDs:   []string{actor.ID},
+			CreatedAt:   now,
+			Status:      "sent",
+		}
+		mrow := messageRowFromModel(grp.WorkspaceID, msg)
+		if err := tx.Create(&mrow).Error; err != nil {
+			return err
+		}
+		grp.LastSeq = nextSeq
+		grp.ReadSeq = nextSeq
+		grp.UnreadCount = 0
+		grp.LastMessagePreview = previewOf(sender.Name, in.Text)
+		grp.UpdatedAt = now
+		if err := tx.Save(&grp).Error; err != nil {
+			return err
+		}
+		out = cloneMessage(msg, in.ActorID)
+		return nil
+	})
+	return out, err
+}
+
+func (s *PostgresStore) CreateStreamingMessage(ctx context.Context, workspaceID, groupID, senderID, viewerID string, replyToSeq *int64) (model.ChatMessage, error) {
+	var out model.ChatMessage
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		grp, err := s.resolveGroup(tx, workspaceID, groupID, true)
+		if err != nil {
+			return err
+		}
+		sender, ok, err := s.resolveSender(tx, senderID, viewerID)
+		if err != nil {
+			return err
+		}
+		if !ok {
+			return errno.New(http.StatusNotFound, "NOT_FOUND", "发送者不存在")
+		}
+		nextSeq := grp.LastSeq + 1
+		now := nowISO()
+		msg := model.ChatMessage{
+			ID:         "msg-" + shortID(),
+			GroupID:    grp.ID,
+			Seq:        nextSeq,
+			OpKey:      "stream-" + shortID(),
+			Kind:       "message",
+			Sender:     sender,
+			ReplyToSeq: replyToSeq,
+			CreatedAt:  now,
+			Status:     "streaming",
+		}
+		mrow := messageRowFromModel(grp.WorkspaceID, msg)
+		if err := tx.Create(&mrow).Error; err != nil {
+			return err
+		}
+		grp.LastSeq = nextSeq
+		grp.UpdatedAt = now
+		if err := tx.Save(&grp).Error; err != nil {
+			return err
+		}
+		out = cloneMessage(msg, viewerID)
+		return nil
+	})
+	return out, err
+}
+
+func (s *PostgresStore) FinalizeStreamingMessage(ctx context.Context, in FinalizeStreamingInput, viewerID string) (model.ChatMessage, error) {
+	var out model.ChatMessage
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		grp, err := s.resolveGroup(tx, in.WorkspaceID, in.GroupID, true)
+		if err != nil {
+			return err
+		}
+		var mrow messageRow
+		if err := tx.Where("id = ? AND group_id = ?", in.MessageID, grp.ID).First(&mrow).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
+			}
+			return err
+		}
+		mrow.Text = in.Text
+		mrow.Reasoning = in.Reasoning
+		mrow.Summary = in.Summary
+		mrow.PartsJSON = mustJSON(in.Parts, "[]")
+		mrow.Status = in.Status
+		if err := tx.Save(&mrow).Error; err != nil {
+			return err
+		}
+		msg := mrow.toModel(viewerID)
+		if in.Text != "" {
+			grp.LastMessagePreview = previewOf(msg.Sender.Name, in.Text)
+		}
+		grp.UpdatedAt = nowISO()
+		if err := tx.Save(&grp).Error; err != nil {
+			return err
+		}
+		out = msg
+		return nil
+	})
+	return out, err
+}
+
+func (s *PostgresStore) RecallMessage(ctx context.Context, workspaceID, groupID, viewerID string, seq int64) (model.ChatMessage, error) {
+	var out model.ChatMessage
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
+		if err != nil {
+			return err
+		}
+		var mrow messageRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("group_id = ? AND seq = ?", grp.ID, seq).First(&mrow).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
+			}
+			return err
+		}
+		mrow.Status = "recalled"
+		mrow.Text = ""
+		mrow.Reasoning = ""
+		mrow.Summary = ""
+		mrow.PartsJSON = "[]"
+		mrow.AttachmentsJSON = "[]"
+		if err := tx.Save(&mrow).Error; err != nil {
+			return err
+		}
+		out = mrow.toModel(viewerID)
+		return nil
+	})
+	return out, err
+}
+
+func (s *PostgresStore) ToggleReaction(ctx context.Context, workspaceID, groupID, actorID string, seq int64, emoji string) (model.ChatMessage, error) {
+	var out model.ChatMessage
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
+		if err != nil {
+			return err
+		}
+		var mrow messageRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("group_id = ? AND seq = ?", grp.ID, seq).First(&mrow).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
+			}
+			return err
+		}
+		reactions := unmarshalJSONSlice[model.MessageReaction](mrow.ReactionsJSON)
+		found := false
+		for j := range reactions {
+			if reactions[j].Emoji == emoji {
+				found = true
+				idx := slices.Index(reactions[j].MemberIDs, actorID)
+				if idx >= 0 {
+					reactions[j].MemberIDs = slices.Delete(reactions[j].MemberIDs, idx, idx+1)
+					if len(reactions[j].MemberIDs) == 0 {
+						reactions = slices.Delete(reactions, j, j+1)
+					}
+				} else {
+					reactions[j].MemberIDs = append(reactions[j].MemberIDs, actorID)
+				}
+				break
+			}
+		}
+		if !found {
+			reactions = append(reactions, model.MessageReaction{
+				Emoji:     emoji,
+				MemberIDs: []string{actorID},
+			})
+		}
+		mrow.ReactionsJSON = mustJSON(reactions, "[]")
+		if err := tx.Save(&mrow).Error; err != nil {
+			return err
+		}
+		out = mrow.toModel(actorID)
+		return nil
+	})
+	return out, err
+}

@@ -126,7 +126,40 @@ func defaultWorkspaceSkills(workspaceID string) []model.SkillEntry {
 	}
 }
 
-func (s *MemoryStore) seedLocked() {
+type seedDataset struct {
+	users            []model.HumanSender
+	settings         map[string]model.UserSettings
+	workspaces       []model.Workspace
+	workspaceMembers map[string][]model.WorkspaceMember
+	issueStatuses    map[string][]model.IssueStatusEntry
+	workspaceSkills  map[string][]model.SkillEntry
+	agents           []model.AgentSender
+	agentEnvs        map[string]map[string]string
+	groups           []model.ChatGroup
+	issues           []model.TeamIssue
+	issueSeq         map[string]int
+	messages         map[string][]model.ChatMessage
+	friendsByUser    map[string][]model.Sender
+	friendRequests   map[string][]model.FriendRequest
+	groupInvitations map[string][]model.GroupInvitation
+	knowledgeFiles   map[string][]model.KnowledgeFile
+}
+
+func buildSeedDataset() seedDataset {
+	ds := seedDataset{
+		settings:         make(map[string]model.UserSettings),
+		workspaceMembers: make(map[string][]model.WorkspaceMember),
+		issueStatuses:    make(map[string][]model.IssueStatusEntry),
+		workspaceSkills:  make(map[string][]model.SkillEntry),
+		agentEnvs:        make(map[string]map[string]string),
+		issueSeq:         make(map[string]int),
+		messages:         make(map[string][]model.ChatMessage),
+		friendsByUser:    make(map[string][]model.Sender),
+		friendRequests:   make(map[string][]model.FriendRequest),
+		groupInvitations: make(map[string][]model.GroupInvitation),
+		knowledgeFiles:   make(map[string][]model.KnowledgeFile),
+	}
+
 	// Users
 	userSelf := model.HumanSender{
 		ID:                   "user-self",
@@ -157,15 +190,12 @@ func (s *MemoryStore) seedLocked() {
 		AcceptFriendRequests: true,
 		CardCode:             "cn5w8q",
 	}
-	s.users[userSelf.ID] = userSelf
-	s.users[userZhou.ID] = userZhou
-	s.users[userSuhang.ID] = userSuhang
-	s.users[userChennian.ID] = userChennian
+	ds.users = []model.HumanSender{userSelf, userZhou, userSuhang, userChennian}
 
-	s.settings[userSelf.ID] = defaultUserSettings()
-	s.settings[userZhou.ID] = defaultUserSettings()
-	s.settings[userSuhang.ID] = defaultUserSettings()
-	s.settings[userChennian.ID] = defaultUserSettings()
+	ds.settings[userSelf.ID] = defaultUserSettings()
+	ds.settings[userZhou.ID] = defaultUserSettings()
+	ds.settings[userSuhang.ID] = defaultUserSettings()
+	ds.settings[userChennian.ID] = defaultUserSettings()
 
 	// Workspaces (1 personal + 2 team)
 	wsPersonal := model.Workspace{
@@ -195,32 +225,29 @@ func (s *MemoryStore) seedLocked() {
 		CreatedAt:   "2026-12-03T10:00:00Z",
 		Kind:        "team",
 	}
-	s.workspaces[wsPersonal.ID] = wsPersonal
-	s.workspaces[wsDefault.ID] = wsDefault
-	s.workspaces[wsLab.ID] = wsLab
-	s.workspaceOrder = []string{wsPersonal.ID, wsDefault.ID, wsLab.ID}
+	ds.workspaces = []model.Workspace{wsPersonal, wsDefault, wsLab}
 
-	s.workspaceMembers[wsPersonal.ID] = []model.WorkspaceMember{
+	ds.workspaceMembers[wsPersonal.ID] = []model.WorkspaceMember{
 		{ID: "wm-per-1", WorkspaceID: wsPersonal.ID, UserID: userSelf.ID, Name: userSelf.Name, Role: "owner", CreatedAt: "2026-12-01T08:00:00Z"},
 	}
-	s.workspaceMembers[wsDefault.ID] = []model.WorkspaceMember{
+	ds.workspaceMembers[wsDefault.ID] = []model.WorkspaceMember{
 		{ID: "wm-def-1", WorkspaceID: wsDefault.ID, UserID: userSelf.ID, Name: userSelf.Name, Role: "owner", CreatedAt: "2026-12-01T09:00:00Z"},
 		{ID: "wm-def-2", WorkspaceID: wsDefault.ID, UserID: userZhou.ID, Name: userZhou.Name, Role: "member", CreatedAt: "2026-12-01T09:05:00Z"},
 	}
-	s.workspaceMembers[wsLab.ID] = []model.WorkspaceMember{
+	ds.workspaceMembers[wsLab.ID] = []model.WorkspaceMember{
 		{ID: "wm-lab-1", WorkspaceID: wsLab.ID, UserID: userSelf.ID, Name: userSelf.Name, Role: "owner", CreatedAt: "2026-12-03T10:00:00Z"},
 		{ID: "wm-lab-2", WorkspaceID: wsLab.ID, UserID: userZhou.ID, Name: userZhou.Name, Role: "admin", CreatedAt: "2026-12-03T10:10:00Z"},
 	}
 
 	// Status catalogs
-	s.issueStatuses[wsPersonal.ID] = defaultStatusesForWorkspace(wsPersonal.ID)
-	s.issueStatuses[wsDefault.ID] = defaultStatusesForWorkspace(wsDefault.ID)
-	s.issueStatuses[wsLab.ID] = defaultStatusesForWorkspace(wsLab.ID)
+	ds.issueStatuses[wsPersonal.ID] = defaultStatusesForWorkspace(wsPersonal.ID)
+	ds.issueStatuses[wsDefault.ID] = defaultStatusesForWorkspace(wsDefault.ID)
+	ds.issueStatuses[wsLab.ID] = defaultStatusesForWorkspace(wsLab.ID)
 
 	// Workspace skills
-	s.workspaceSkills[wsPersonal.ID] = defaultWorkspaceSkills(wsPersonal.ID)
-	s.workspaceSkills[wsDefault.ID] = defaultWorkspaceSkills(wsDefault.ID)
-	s.workspaceSkills[wsLab.ID] = defaultWorkspaceSkills(wsLab.ID)
+	ds.workspaceSkills[wsPersonal.ID] = defaultWorkspaceSkills(wsPersonal.ID)
+	ds.workspaceSkills[wsDefault.ID] = defaultWorkspaceSkills(wsDefault.ID)
+	ds.workspaceSkills[wsLab.ID] = defaultWorkspaceSkills(wsLab.ID)
 
 	// Personal-rooted Agents (globally owned by owner_id, mounted into workspaces)
 	agentClaude := model.AgentSender{
@@ -409,22 +436,16 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	for _, ag := range []model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentGemini, agentKimi} {
-		s.agents[ag.ID] = ag
-		s.allAgentOrder = append(s.allAgentOrder, ag.ID)
-		for _, wsID := range ag.MountedWorkspaceIDs {
-			s.agentOrder[wsID] = append(s.agentOrder[wsID], ag.ID)
-		}
-	}
+	ds.agents = []model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentGemini, agentKimi}
 
-	s.agentEnvs[agentClaude.ID] = map[string]string{
+	ds.agentEnvs[agentClaude.ID] = map[string]string{
 		"ANTHROPIC_BASE_URL": "https://api.anthropic.com",
 		"GITHUB_TOKEN":       "ghp_demo_claude_local",
 	}
-	s.agentEnvs[agentCodex.ID] = map[string]string{
+	ds.agentEnvs[agentCodex.ID] = map[string]string{
 		"OPENAI_API_BASE": "https://api.openai.com/v1",
 	}
-	s.agentEnvs[agentKimi.ID] = map[string]string{
+	ds.agentEnvs[agentKimi.ID] = map[string]string{
 		"KIMI_API_KEY": "sk-zhou-private-secret",
 	}
 
@@ -574,80 +595,75 @@ func (s *MemoryStore) seedLocked() {
 		UpdatedAt:          "2026-12-09T08:00:00Z",
 	}
 
-	for _, g := range []model.ChatGroup{grpArch, grpDMClaude, grpMultiDemo, grpPersonalIssue, grpGrowth, grpLabSandbox, grpIssueDirect} {
-		s.groups[g.ID] = g
-		s.groupOrder[g.WorkspaceID] = append(s.groupOrder[g.WorkspaceID], g.ID)
-	}
+	ds.groups = []model.ChatGroup{grpArch, grpDMClaude, grpMultiDemo, grpPersonalIssue, grpGrowth, grpLabSandbox, grpIssueDirect}
 
-	// Seeded Issue in ws-personal
-	s.issues["issue-my-1"] = model.TeamIssue{
-		ID:          "issue-my-1",
-		WorkspaceID: wsPersonal.ID,
-		Identifier:  "MY-1",
-		Title:       "个人效率：整理每周复盘模板",
-		Description: "与 Claude 架构师 1 对 1 沉淀每周技术复盘与下周优先级清单模板，统一输入输出格式。",
-		Status:      "in_progress",
-		Priority:    "medium",
-		AssigneeIDs: []string{agentClaude.ID},
-		GroupID:     grpPersonalIssue.ID,
-		ChatMode:    "direct",
-		CreatedAt:   "2026-12-09T09:10:00Z",
-		UpdatedAt:   "2026-12-09T09:10:00Z",
+	// Seeded Issues
+	ds.issues = []model.TeamIssue{
+		{
+			ID:          "issue-my-1",
+			WorkspaceID: wsPersonal.ID,
+			Identifier:  "MY-1",
+			Title:       "个人效率：整理每周复盘模板",
+			Description: "与 Claude 架构师 1 对 1 沉淀每周技术复盘与下周优先级清单模板，统一输入输出格式。",
+			Status:      "in_progress",
+			Priority:    "medium",
+			AssigneeIDs: []string{agentClaude.ID},
+			GroupID:     grpPersonalIssue.ID,
+			ChatMode:    "direct",
+			CreatedAt:   "2026-12-09T09:10:00Z",
+			UpdatedAt:   "2026-12-09T09:10:00Z",
+		},
+		{
+			ID:          "issue-1",
+			WorkspaceID: wsDefault.ID,
+			Identifier:  "TASK-1",
+			Title:       "多 Agent 联调：流式消息协议",
+			Description: "统一 Hertz SSE 增量事件协议（reasoning / tool-call / text）并支持前端一键取消生成。",
+			Status:      "in_progress",
+			Priority:    "high",
+			AssigneeIDs: []string{agentClaude.ID, agentCodex.ID, agentGemini.ID},
+			GroupID:     grpMultiDemo.ID,
+			ChatMode:    "group",
+			CreatedAt:   "2026-12-03T10:00:00Z",
+			UpdatedAt:   "2026-12-09T09:20:00Z",
+		},
+		{
+			ID:          "issue-2",
+			WorkspaceID: wsDefault.ID,
+			Identifier:  "TASK-2",
+			Title:       "增长与内容运营",
+			Description: "联合周云与 DeepSeek、Kimi 调研员输出本周发布节奏与竞品亮点分析。",
+			Status:      "in_review",
+			Priority:    "medium",
+			AssigneeIDs: []string{userZhou.ID, agentDeepSeek.ID, agentKimi.ID},
+			GroupID:     grpGrowth.ID,
+			ChatMode:    "group",
+			CreatedAt:   "2026-12-05T10:00:00Z",
+			UpdatedAt:   "2026-12-09T08:50:00Z",
+		},
+		{
+			ID:          "issue-3",
+			WorkspaceID: wsDefault.ID,
+			Identifier:  "TASK-3",
+			Title:       "单聊任务：验证自定义状态列",
+			Description: "验证自定义中文状态（如「待验收」）自动推导不可变 key，并在删除状态时迁移已有任务。",
+			Status:      "todo",
+			Priority:    "medium",
+			AssigneeIDs: []string{agentCodex.ID},
+			GroupID:     grpIssueDirect.ID,
+			ChatMode:    "direct",
+			CreatedAt:   "2026-12-08T14:00:00Z",
+			UpdatedAt:   "2026-12-08T14:00:00Z",
+		},
 	}
-	s.issueOrder[wsPersonal.ID] = []string{"issue-my-1"}
-	s.issueSeq[wsPersonal.ID] = 1
-
-	// Seeded Issues in ws-default
-	s.issues["issue-1"] = model.TeamIssue{
-		ID:          "issue-1",
-		WorkspaceID: wsDefault.ID,
-		Identifier:  "TASK-1",
-		Title:       "多 Agent 联调：流式消息协议",
-		Description: "统一 Hertz SSE 增量事件协议（reasoning / tool-call / text）并支持前端一键取消生成。",
-		Status:      "in_progress",
-		Priority:    "high",
-		AssigneeIDs: []string{agentClaude.ID, agentCodex.ID, agentGemini.ID},
-		GroupID:     grpMultiDemo.ID,
-		ChatMode:    "group",
-		CreatedAt:   "2026-12-03T10:00:00Z",
-		UpdatedAt:   "2026-12-09T09:20:00Z",
-	}
-	s.issues["issue-2"] = model.TeamIssue{
-		ID:          "issue-2",
-		WorkspaceID: wsDefault.ID,
-		Identifier:  "TASK-2",
-		Title:       "增长与内容运营",
-		Description: "联合周云与 DeepSeek、Kimi 调研员输出本周发布节奏与竞品亮点分析。",
-		Status:      "in_review",
-		Priority:    "medium",
-		AssigneeIDs: []string{userZhou.ID, agentDeepSeek.ID, agentKimi.ID},
-		GroupID:     grpGrowth.ID,
-		ChatMode:    "group",
-		CreatedAt:   "2026-12-05T10:00:00Z",
-		UpdatedAt:   "2026-12-09T08:50:00Z",
-	}
-	s.issues["issue-3"] = model.TeamIssue{
-		ID:          "issue-3",
-		WorkspaceID: wsDefault.ID,
-		Identifier:  "TASK-3",
-		Title:       "单聊任务：验证自定义状态列",
-		Description: "验证自定义中文状态（如「待验收」）自动推导不可变 key，并在删除状态时迁移已有任务。",
-		Status:      "todo",
-		Priority:    "medium",
-		AssigneeIDs: []string{agentCodex.ID},
-		GroupID:     grpIssueDirect.ID,
-		ChatMode:    "direct",
-		CreatedAt:   "2026-12-08T14:00:00Z",
-		UpdatedAt:   "2026-12-08T14:00:00Z",
-	}
-	s.issueOrder[wsDefault.ID] = []string{"issue-1", "issue-2", "issue-3"}
-	s.issueSeq[wsDefault.ID] = 3
-	s.issueSeq[wsLab.ID] = 0
+	ds.issueSeq[wsPersonal.ID] = 1
+	ds.issueSeq[wsDefault.ID] = 3
+	ds.issueSeq[wsLab.ID] = 0
 
 	// Seeded Messages
 	seq1 := int64(1)
 	seq3 := int64(3)
-	s.messages[grpArch.ID] = []model.ChatMessage{
+	ds.messages[grpArch.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-arch-0",
 			GroupID:   grpArch.ID,
@@ -770,7 +786,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.messages[grpDMClaude.ID] = []model.ChatMessage{
+	ds.messages[grpDMClaude.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-dm-1",
 			GroupID:   grpDMClaude.ID,
@@ -797,7 +813,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.messages[grpMultiDemo.ID] = []model.ChatMessage{
+	ds.messages[grpMultiDemo.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-multi-1",
 			GroupID:   grpMultiDemo.ID,
@@ -842,7 +858,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.messages[grpGrowth.ID] = []model.ChatMessage{
+	ds.messages[grpGrowth.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-growth-1",
 			GroupID:   grpGrowth.ID,
@@ -870,7 +886,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.messages[grpIssueDirect.ID] = []model.ChatMessage{
+	ds.messages[grpIssueDirect.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-direct-1",
 			GroupID:   grpIssueDirect.ID,
@@ -885,7 +901,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.messages[grpPersonalIssue.ID] = []model.ChatMessage{
+	ds.messages[grpPersonalIssue.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-my-1",
 			GroupID:   grpPersonalIssue.ID,
@@ -900,7 +916,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.messages[grpLabSandbox.ID] = []model.ChatMessage{
+	ds.messages[grpLabSandbox.ID] = []model.ChatMessage{
 		{
 			ID:        "msg-lab-1",
 			GroupID:   grpLabSandbox.ID,
@@ -945,10 +961,10 @@ func (s *MemoryStore) seedLocked() {
 		OwnerID:              userChennian.ID,
 		OwnerName:            userChennian.Name,
 	}
-	s.friendsByUser[userSelf.ID] = []model.Sender{sZhou, sChennian}
-	s.friendsByUser[userZhou.ID] = []model.Sender{sSelf, sSuhang}
+	ds.friendsByUser[userSelf.ID] = []model.Sender{sZhou, sChennian}
+	ds.friendsByUser[userZhou.ID] = []model.Sender{sSelf, sSuhang}
 
-	s.friendRequests[userSelf.ID] = []model.FriendRequest{
+	ds.friendRequests[userSelf.ID] = []model.FriendRequest{
 		{
 			ID:        "fr-seed-1",
 			From:      peerGLM,
@@ -965,7 +981,7 @@ func (s *MemoryStore) seedLocked() {
 		},
 	}
 
-	s.groupInvitations[userSelf.ID] = []model.GroupInvitation{
+	ds.groupInvitations[userSelf.ID] = []model.GroupInvitation{
 		{
 			ID:           "gi-seed-1",
 			Inviters:     []model.Sender{sZhou},
@@ -977,7 +993,7 @@ func (s *MemoryStore) seedLocked() {
 	}
 
 	// Knowledge files
-	s.knowledgeFiles[grpArch.ID] = []model.KnowledgeFile{
+	ds.knowledgeFiles[grpArch.ID] = []model.KnowledgeFile{
 		{
 			ID:         "kb-arch-1",
 			GroupID:    grpArch.ID,
@@ -1009,7 +1025,7 @@ func (s *MemoryStore) seedLocked() {
 			URL:        "data:application/pdf;base64,JVBERi0xLjQK",
 		},
 	}
-	s.knowledgeFiles[grpGrowth.ID] = []model.KnowledgeFile{
+	ds.knowledgeFiles[grpGrowth.ID] = []model.KnowledgeFile{
 		{
 			ID:         "kb-growth-1",
 			GroupID:    grpGrowth.ID,
@@ -1020,5 +1036,66 @@ func (s *MemoryStore) seedLocked() {
 			UploadedAt: "2026-12-09T08:50:00Z",
 			URL:        "data:text/markdown;charset=utf-8,%23%20Weekly%20Launch%20Plan%0A",
 		},
+	}
+
+	return ds
+}
+
+func (s *MemoryStore) seedLocked() {
+	ds := buildSeedDataset()
+	for _, u := range ds.users {
+		s.users[u.ID] = u
+	}
+	for id, st := range ds.settings {
+		s.settings[id] = st
+	}
+	for _, ws := range ds.workspaces {
+		s.workspaces[ws.ID] = ws
+		s.workspaceOrder = append(s.workspaceOrder, ws.ID)
+	}
+	for wsID, members := range ds.workspaceMembers {
+		s.workspaceMembers[wsID] = members
+	}
+	for wsID, statuses := range ds.issueStatuses {
+		s.issueStatuses[wsID] = statuses
+	}
+	for wsID, skills := range ds.workspaceSkills {
+		s.workspaceSkills[wsID] = skills
+	}
+	for _, ag := range ds.agents {
+		s.agents[ag.ID] = ag
+		s.allAgentOrder = append(s.allAgentOrder, ag.ID)
+		for _, wsID := range ag.MountedWorkspaceIDs {
+			s.agentOrder[wsID] = append(s.agentOrder[wsID], ag.ID)
+		}
+	}
+	for agID, env := range ds.agentEnvs {
+		s.agentEnvs[agID] = env
+	}
+	for _, g := range ds.groups {
+		s.groups[g.ID] = g
+		s.groupOrder[g.WorkspaceID] = append(s.groupOrder[g.WorkspaceID], g.ID)
+	}
+	for _, issue := range ds.issues {
+		s.issues[issue.ID] = issue
+		s.issueOrder[issue.WorkspaceID] = append(s.issueOrder[issue.WorkspaceID], issue.ID)
+	}
+	for wsID, seq := range ds.issueSeq {
+		s.issueSeq[wsID] = seq
+	}
+	for grpID, msgs := range ds.messages {
+		s.messages[grpID] = msgs
+	}
+	for uid, friends := range ds.friendsByUser {
+		s.friendsByUser[uid] = friends
+	}
+	for uid, reqs := range ds.friendRequests {
+		s.friendRequests[uid] = reqs
+	}
+	for uid, invs := range ds.groupInvitations {
+		s.groupInvitations[uid] = invs
+	}
+	for grpID, files := range ds.knowledgeFiles {
+		s.knowledgeFiles[grpID] = files
 	}
 }
