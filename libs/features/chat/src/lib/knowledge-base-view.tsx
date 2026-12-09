@@ -12,91 +12,14 @@ import {
   type ChatGroup,
   type KnowledgeFile,
 } from '@chatbot/shared-domain';
-import { AgentAvatar, AppDropdown, AppModal, cn } from '@chatbot/ui';
+import {
+  AgentAvatar,
+  AppDropdown,
+  AppModal,
+  FileTypeBadge,
+  cn,
+} from '@chatbot/ui';
 import { Download, MoreHorizontal, Trash2, Upload, X } from 'lucide-react';
-
-interface FileBadgeSpec {
-  readonly label: string;
-  readonly className: string;
-}
-
-const FILE_BADGE_REGISTRY: Readonly<Record<string, FileBadgeSpec>> = {
-  pdf: {
-    label: 'PDF',
-    className: 'bg-[#ffeef0] text-[#d6336c]',
-  },
-  md: {
-    label: 'MD',
-    className: 'bg-[#eef0ff] text-[#4c5fd5]',
-  },
-  markdown: {
-    label: 'MD',
-    className: 'bg-[#eef0ff] text-[#4c5fd5]',
-  },
-  json: {
-    label: 'JSON',
-    className: 'bg-[#e8f4ff] text-[#0c7cd5]',
-  },
-  csv: {
-    label: 'CSV',
-    className: 'bg-[#e7f8ef] text-[#0f8a5f]',
-  },
-  xls: {
-    label: 'XLS',
-    className: 'bg-[#e7f8ef] text-[#0f8a5f]',
-  },
-  xlsx: {
-    label: 'XLS',
-    className: 'bg-[#e7f8ef] text-[#0f8a5f]',
-  },
-  png: {
-    label: 'IMG',
-    className: 'bg-[#fcebf5] text-[#c2257c]',
-  },
-  jpg: {
-    label: 'IMG',
-    className: 'bg-[#fcebf5] text-[#c2257c]',
-  },
-  jpeg: {
-    label: 'IMG',
-    className: 'bg-[#fcebf5] text-[#c2257c]',
-  },
-  webp: {
-    label: 'IMG',
-    className: 'bg-[#fcebf5] text-[#c2257c]',
-  },
-  gif: {
-    label: 'IMG',
-    className: 'bg-[#fcebf5] text-[#c2257c]',
-  },
-  svg: {
-    label: 'IMG',
-    className: 'bg-[#fcebf5] text-[#c2257c]',
-  },
-};
-
-const DEFAULT_BADGE_CLASS = 'bg-[#f1f2f5] text-[#525660]';
-
-function resolveFileBadge(file: KnowledgeFile): FileBadgeSpec {
-  const ext = file.name.includes('.')
-    ? file.name.slice(file.name.lastIndexOf('.') + 1).toLowerCase()
-    : '';
-
-  const mapped = FILE_BADGE_REGISTRY[ext];
-  if (mapped) {
-    return mapped;
-  }
-
-  if (file.mimeType.startsWith('image/')) {
-    return FILE_BADGE_REGISTRY.png;
-  }
-
-  const fallbackLabel = ext ? ext.slice(0, 4).toUpperCase() : 'FILE';
-  return {
-    label: fallbackLabel,
-    className: DEFAULT_BADGE_CLASS,
-  };
-}
 
 export function formatKnowledgeBytes(bytes: number): string {
   if (bytes < 1024) {
@@ -590,7 +513,6 @@ export function KnowledgeBaseView({
 
           <div className="kb-list -mx-2.5 divide-y divide-[#00000012]">
             {files.map((file) => {
-              const badge = resolveFileBadge(file);
               const shortTime = formatShortTime(file.uploadedAt);
 
               return (
@@ -609,14 +531,11 @@ export function KnowledgeBaseView({
                     }}
                     className="kb-open flex min-w-0 flex-1 items-center gap-3 px-2.5 py-2.5 text-left"
                   >
-                    <span
-                      className={cn(
-                        'flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] font-mono text-[10px] font-bold tracking-tight',
-                        badge.className
-                      )}
-                    >
-                      {badge.label}
-                    </span>
+                    <FileTypeBadge
+                      filename={file.name}
+                      mimeType={file.mimeType}
+                      variant="soft"
+                    />
 
                     <div className="kb-meta min-w-0 flex-1">
                       <div className="truncate text-[14px] font-semibold text-[#141414]">

@@ -19,5 +19,7 @@ export * from './lib/agent-avatar';
 export * from './lib/group-mosaic-avatar';
 export * from './lib/app-tooltip';
 export * from './lib/app-switch';
+export * from './lib/toggle-switch';
+export * from './lib/file-type-badge';
 export * from './lib/app-badge';
 export * from './lib/scroll-area';

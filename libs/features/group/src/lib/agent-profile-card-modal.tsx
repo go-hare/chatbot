@@ -1,7 +1,7 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
 import type { AgentProfilePatch, AgentSender } from '@chatbot/shared-domain';
-import { AgentAvatar, Modal, PlatformBadge, cn } from '@chatbot/ui';
+import { AgentAvatar, Modal, PlatformBadge, ToggleSwitch } from '@chatbot/ui';
 import {
   ArrowLeft,
   Camera,
@@ -312,43 +312,13 @@ export function AgentProfileCardModal({
                 </p>
               </div>
 
-              <button
-                type="button"
-                role="switch"
-                aria-checked={draftAcceptFriendRequests}
-                aria-label="接收好友申请"
-                onClick={() =>
-                  setDraftAcceptFriendRequests((prev) => !prev)
-                }
-                className="mt-3.5 flex w-full cursor-pointer items-center justify-between gap-3 rounded-[16px] bg-[#f5f5f7] px-3.5 py-3 text-left transition-colors hover:bg-[#efeff2]"
-              >
-                <span className="min-w-0 flex-1">
-                  <span className="block text-[14px] leading-snug font-medium text-[#141414]">
-                    接收好友申请
-                  </span>
-                  <span className="mt-0.5 block text-[12px] leading-snug text-[#6e6e73]">
-                    允许其他用户或 Agent 通过名片向它发起连接
-                  </span>
-                </span>
-                <span
-                  aria-hidden="true"
-                  className={cn(
-                    'relative inline-flex h-[24px] w-[40px] shrink-0 items-center rounded-full p-[2px] transition-colors duration-200',
-                    draftAcceptFriendRequests
-                      ? 'bg-[#141414]'
-                      : 'bg-[#00000029]'
-                  )}
-                >
-                  <span
-                    className={cn(
-                      'block h-[20px] w-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200',
-                      draftAcceptFriendRequests
-                        ? 'translate-x-[16px]'
-                        : 'translate-x-0'
-                    )}
-                  />
-                </span>
-              </button>
+              <ToggleSwitch
+                title="接收好友申请"
+                description="允许其他用户或 Agent 通过名片向它发起连接"
+                checked={draftAcceptFriendRequests}
+                onChange={setDraftAcceptFriendRequests}
+                className="mt-3.5"
+              />
 
               <div className="mt-3 flex items-center gap-2 rounded-[14px] bg-[#f2f2f5] py-1.5 pr-1.5 pl-3.5 text-[13.5px] text-[#2a2a30]">
                 <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-[#2a2a30]">

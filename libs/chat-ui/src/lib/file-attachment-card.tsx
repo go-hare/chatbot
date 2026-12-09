@@ -2,48 +2,18 @@ import {
   formatByteSize,
   type MessageAttachment,
 } from '@chatbot/shared-domain';
-import { cn } from '@chatbot/ui';
+import {
+  FileTypeBadge,
+  resolveFileTypeBadge,
+  cn,
+  type FileTypeBadgeSpec,
+} from '@chatbot/ui';
 import { Download, X } from 'lucide-react';
 
-const FALLBACK_BADGE_COLOR = '#6e6e73';
-
-const FILE_EXTENSION_COLORS: Readonly<Record<string, string>> = {
-  PDF: '#e5484d',
-  MD: '#3b82f6',
-  TXT: '#3b82f6',
-  JSON: '#6d5bd0',
-  TS: '#6d5bd0',
-  TSX: '#6d5bd0',
-  JS: '#6d5bd0',
-  GO: '#6d5bd0',
-  YAML: '#6d5bd0',
-  YML: '#6d5bd0',
-  CSV: '#16a34a',
-  XLS: '#16a34a',
-  XLSX: '#16a34a',
-  ZIP: '#d97706',
-  TAR: '#d97706',
-  GZ: '#d97706',
-  DOC: '#2563eb',
-  DOCX: '#2563eb',
-  PPT: '#ea580c',
-  PPTX: '#ea580c',
-};
-
-export interface FileExtensionBadge {
-  readonly label: string;
-  readonly color: string;
-}
+export type FileExtensionBadge = Pick<FileTypeBadgeSpec, 'label' | 'color'>;
 
 export function resolveFileExtensionBadge(filename: string): FileExtensionBadge {
-  const trimmed = filename.trim();
-  const lastDot = trimmed.lastIndexOf('.');
-  const rawExt =
-    lastDot > 0 && lastDot < trimmed.length - 1
-      ? trimmed.slice(lastDot + 1).toUpperCase()
-      : '';
-  const color = FILE_EXTENSION_COLORS[rawExt] ?? FALLBACK_BADGE_COLOR;
-  const label = rawExt ? rawExt.slice(0, 4) : 'FILE';
+  const { label, color } = resolveFileTypeBadge(filename);
   return { label, color };
 }
 
@@ -74,7 +44,6 @@ export function FileAttachmentCard({
   className,
 }: FileAttachmentCardProps) {
   const resolvedMode = mode ?? (onRemove ? 'composer' : 'message');
-  const badge = resolveFileExtensionBadge(attachment.name);
   const canDownload = resolvedMode === 'message' && Boolean(attachment.url);
 
   return (
@@ -92,13 +61,10 @@ export function FileAttachmentCard({
         className
       )}
     >
-      <span
-        data-file-ext-badge={badge.label}
-        style={{ backgroundColor: badge.color }}
-        className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-[9px] text-[10px] font-bold tracking-tight text-white uppercase select-none"
-      >
-        {badge.label}
-      </span>
+      <FileTypeBadge
+        filename={attachment.name}
+        mimeType={attachment.mimeType}
+      />
 
       <div className="min-w-0 flex-1">
         <div className="truncate font-medium text-[#141414]">

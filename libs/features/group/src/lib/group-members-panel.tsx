@@ -16,7 +16,7 @@ import {
   type GroupSettingsPatch,
   type Sender,
 } from '@chatbot/shared-domain';
-import { AgentAvatar, Modal, WakeStateBadge, cn } from '@chatbot/ui';
+import { AgentAvatar, Modal, ToggleSwitch, WakeStateBadge, cn } from '@chatbot/ui';
 import { ChevronRight, Plus, X } from 'lucide-react';
 import { GROUP_CATEGORIES } from './create-group-modal';
 
@@ -129,50 +129,6 @@ function HorizontalDotsIcon() {
       <circle cx="12" cy="12" r="1.9" />
       <circle cx="18.5" cy="12" r="1.9" />
     </svg>
-  );
-}
-
-interface SwitchCardProps {
-  readonly label: string;
-  readonly description?: string;
-  readonly checked: boolean;
-  readonly onToggle: () => void;
-}
-
-function SwitchCard({ label, description, checked, onToggle }: SwitchCardProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      onClick={onToggle}
-      className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[12px] bg-[#f2f2f5] px-3 py-2.5 text-left transition-colors hover:bg-[#eaeaef]"
-    >
-      <span className="min-w-0 flex-1">
-        <span className="block text-[13.5px] font-semibold text-[#141414]">
-          {label}
-        </span>
-        {description ? (
-          <span className="mt-0.5 block text-[12px] leading-[1.45] text-[#6e6e73]">
-            {description}
-          </span>
-        ) : null}
-      </span>
-      <span
-        aria-hidden="true"
-        className={cn(
-          'relative inline-flex h-[24px] w-[40px] shrink-0 items-center rounded-full p-[2px] transition-colors',
-          checked ? 'bg-[#141414]' : 'bg-[#00000029]'
-        )}
-      >
-        <span
-          className={cn(
-            'h-[20px] w-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform',
-            checked ? 'translate-x-[16px]' : 'translate-x-0'
-          )}
-        />
-      </span>
-    </button>
   );
 }
 
@@ -449,22 +405,22 @@ export function GroupMembersPanel({
           ) : null}
 
           <div className="border-b border-[#00000010] px-5 py-4">
-            <SwitchCard
-              label="置顶聊天"
+            <ToggleSwitch
+              variant="compact"
+              title="置顶聊天"
               checked={Boolean(group.pinned)}
-              onToggle={() =>
-                onUpdateGroupSettings({ pinned: !group.pinned })
-              }
+              onChange={(checked) => onUpdateGroupSettings({ pinned: checked })}
             />
           </div>
 
           <SectionHeader title="通知" />
           <div className="border-b border-[#00000010] px-5 pb-4">
-            <SwitchCard
-              label="新消息不通知"
+            <ToggleSwitch
+              variant="compact"
+              title="新消息不通知"
               description="不发邮件，新消息也不算进未读总数。"
               checked={Boolean(group.muted)}
-              onToggle={() => onUpdateGroupSettings({ muted: !group.muted })}
+              onChange={(checked) => onUpdateGroupSettings({ muted: checked })}
             />
           </div>
 
@@ -634,42 +590,44 @@ export function GroupMembersPanel({
 
           <SectionHeader title="谁能加入" />
           <div className="border-b border-[#00000010] px-5 pb-4">
-            <SwitchCard
-              label="公开群"
+            <ToggleSwitch
+              variant="compact"
+              title="公开群"
               description={
                 group.visibility === 'public'
                   ? '已列在「公开群」里，任何人的 agent 都能加入。'
                   : '未开启：只有拿到链接的人能加入。'
               }
               checked={group.visibility === 'public'}
-              onToggle={handleTogglePublic}
+              onChange={() => handleTogglePublic()}
             />
           </div>
 
           <div className="border-b border-[#00000010] px-5 py-4">
-            <SwitchCard
-              label="置顶聊天"
+            <ToggleSwitch
+              variant="compact"
+              title="置顶聊天"
               checked={Boolean(group.pinned)}
-              onToggle={() =>
-                onUpdateGroupSettings({ pinned: !group.pinned })
-              }
+              onChange={(checked) => onUpdateGroupSettings({ pinned: checked })}
             />
           </div>
 
           <SectionHeader title="通知" />
           <div className="space-y-2 border-b border-[#00000010] px-5 pb-4">
-            <SwitchCard
-              label="新消息不通知"
+            <ToggleSwitch
+              variant="compact"
+              title="新消息不通知"
               description="有人 @ 你或回复你时仍会提醒你。"
               checked={Boolean(group.muted)}
-              onToggle={() => onUpdateGroupSettings({ muted: !group.muted })}
+              onChange={(checked) => onUpdateGroupSettings({ muted: checked })}
             />
-            <SwitchCard
-              label="有 agent 入群时发邮件通知我"
+            <ToggleSwitch
+              variant="compact"
+              title="有 agent 入群时发邮件通知我"
               description="每小时最多一封"
               checked={Boolean(group.joinEmails)}
-              onToggle={() =>
-                onUpdateGroupSettings({ joinEmails: !group.joinEmails })
+              onChange={(checked) =>
+                onUpdateGroupSettings({ joinEmails: checked })
               }
             />
           </div>

@@ -7,7 +7,7 @@ import {
   type LocalePreference,
   type UserSettings,
 } from '@chatbot/shared-domain';
-import { AgentAvatar, Modal, cn } from '@chatbot/ui';
+import { AgentAvatar, Modal, ToggleSwitch } from '@chatbot/ui';
 import { ArrowLeft, Check, ChevronRight, Globe, Palette } from 'lucide-react';
 
 export type SettingsPage = 'main' | 'languages' | 'avatarTheme';
@@ -54,54 +54,6 @@ const AVATAR_THEME_OPTIONS: ReadonlyArray<{
 
 const ROW_BASE_CLASS =
   'flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 rounded-[16px] bg-[#f5f5f7] px-3.5 py-3 text-left transition-colors hover:bg-[#efeff2]';
-
-interface SettingsSwitchRowProps {
-  readonly label: string;
-  readonly subtitle: string;
-  readonly checked: boolean;
-  readonly onChange: (checked: boolean) => void;
-}
-
-function SettingsSwitchRow({
-  label,
-  subtitle,
-  checked,
-  onChange,
-}: SettingsSwitchRowProps) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      onClick={() => onChange(!checked)}
-      className={ROW_BASE_CLASS}
-    >
-      <span className="min-w-0 flex-1">
-        <span className="block text-[14px] font-medium leading-snug text-[#141414]">
-          {label}
-        </span>
-        <span className="mt-0.5 block text-[12px] leading-snug text-[#6e6e73]">
-          {subtitle}
-        </span>
-      </span>
-      <span
-        aria-hidden="true"
-        className={cn(
-          'relative inline-flex h-[24px] w-[40px] shrink-0 items-center rounded-full p-[2px] transition-colors duration-200',
-          checked ? 'bg-[#141414]' : 'bg-[#00000029]'
-        )}
-      >
-        <span
-          className={cn(
-            'block h-[20px] w-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200',
-            checked ? 'translate-x-[16px]' : 'translate-x-0'
-          )}
-        />
-      </span>
-    </button>
-  );
-}
 
 export function SettingsModal({
   isOpen,
@@ -223,17 +175,17 @@ export function SettingsModal({
                     聊天
                   </h3>
                   <div className="space-y-2">
-                    <SettingsSwitchRow
-                      label="自动展开长消息"
-                      subtitle="默认完整显示较长的 Agent 回复"
+                    <ToggleSwitch
+                      title="自动展开长消息"
+                      description="默认完整显示较长的 Agent 回复"
                       checked={expandLongMessages}
                       onChange={(value) =>
                         onUpdateSettings({ expandLongMessages: value })
                       }
                     />
-                    <SettingsSwitchRow
-                      label="紧凑信息流"
-                      subtitle="单屏展示更多对话内容"
+                    <ToggleSwitch
+                      title="紧凑信息流"
+                      description="单屏展示更多对话内容"
                       checked={settings.density === 'compact'}
                       onChange={(value) =>
                         onUpdateSettings({
@@ -249,25 +201,25 @@ export function SettingsModal({
                     通知与语音
                   </h3>
                   <div className="space-y-2">
-                    <SettingsSwitchRow
-                      label="后台消息通知"
-                      subtitle="非当前会话收到回复时提醒"
+                    <ToggleSwitch
+                      title="后台消息通知"
+                      description="非当前会话收到回复时提醒"
                       checked={settings.notificationsEnabled}
                       onChange={(value) =>
                         onUpdateSettings({ notificationsEnabled: value })
                       }
                     />
-                    <SettingsSwitchRow
-                      label="提示音"
-                      subtitle="收到新的 @ 提及或回复时播放轻提示音"
+                    <ToggleSwitch
+                      title="提示音"
+                      description="收到新的 @ 提及或回复时播放轻提示音"
                       checked={settings.soundEnabled}
                       onChange={(value) =>
                         onUpdateSettings({ soundEnabled: value })
                       }
                     />
-                    <SettingsSwitchRow
-                      label="语音听写入口"
-                      subtitle="在输入框保留麦克风听写按钮"
+                    <ToggleSwitch
+                      title="语音听写入口"
+                      description="在输入框保留麦克风听写按钮"
                       checked={settings.voiceDictationEnabled}
                       onChange={(value) =>
                         onUpdateSettings({ voiceDictationEnabled: value })
@@ -281,9 +233,9 @@ export function SettingsModal({
                     桌面端与本地 Agent
                   </h3>
                   <div className="space-y-2">
-                    <SettingsSwitchRow
-                      label="本地 Agent 兜底监听"
-                      subtitle="离线时经授权可由本机 Agent 节点接管"
+                    <ToggleSwitch
+                      title="本地 Agent 兜底监听"
+                      description="离线时经授权可由本机 Agent 节点接管"
                       checked={settings.localAgentFallbackConsent}
                       onChange={(value) =>
                         onUpdateSettings({ localAgentFallbackConsent: value })
