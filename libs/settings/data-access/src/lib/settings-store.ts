@@ -9,6 +9,7 @@ import {
   type AuthSessionPayload,
   type AuthStatus,
   type CreatedPersonalAccessToken,
+  type DaemonRuntimeStatus,
   type HumanSender,
   type JoinWorkspaceResponse,
   type PersonalAccessToken,
@@ -34,6 +35,8 @@ export interface SettingsStoreState {
   readonly authStatus: AuthStatus;
   readonly authAccount: AuthAccount | null;
   readonly personalAccessTokens: readonly PersonalAccessToken[];
+  readonly daemonRuntimes: readonly DaemonRuntimeStatus[];
+  readonly daemonRuntimesLoading: boolean;
   readonly currentUser: HumanSender | null;
   readonly settings: UserSettings;
   readonly workspaces: readonly Workspace[];
@@ -54,6 +57,7 @@ export interface SettingsStoreState {
     expiresInDays?: number
   ) => Promise<CreatedPersonalAccessToken>;
   readonly revokePersonalAccessToken: (tokenId: string) => Promise<void>;
+  readonly loadDaemonRuntimes: () => Promise<DaemonRuntimeStatus[]>;
   readonly changePassword: (
     oldPassword: string,
     newPassword: string
@@ -89,6 +93,8 @@ const INITIAL_STATE = {
   authStatus: 'checking' as AuthStatus,
   authAccount: null as AuthAccount | null,
   personalAccessTokens: [] as readonly PersonalAccessToken[],
+  daemonRuntimes: [] as readonly DaemonRuntimeStatus[],
+  daemonRuntimesLoading: false,
   currentUser: null as HumanSender | null,
   settings: DEFAULT_USER_SETTINGS,
   workspaces: [] as readonly Workspace[],
@@ -148,6 +154,18 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
     await transport.revokePersonalAccessToken(tokenId);
     const tokens = await transport.listPersonalAccessTokens();
     set({ personalAccessTokens: tokens });
+  },
+
+  async loadDaemonRuntimes() {
+    set({ daemonRuntimesLoading: true });
+    try {
+      const runtimes = await getChatTransport().listDaemonStatus();
+      set({ daemonRuntimes: runtimes, daemonRuntimesLoading: false });
+      return runtimes;
+    } catch {
+      set({ daemonRuntimes: [], daemonRuntimesLoading: false });
+      return [];
+    }
   },
 
   async changePassword(oldPassword: string, newPassword: string) {

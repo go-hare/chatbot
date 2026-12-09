@@ -1,9 +1,13 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resetSettingsStore } from '@chatbot/settings-data-access';
+import {
+  resetSettingsStore,
+  useSettingsStore,
+} from '@chatbot/settings-data-access';
 import {
   DEFAULT_USER_SETTINGS,
   type AuthAccount,
+  type DaemonRuntimeStatus,
   type HumanSender,
 } from '@chatbot/shared-util-domain';
 import { SettingsModal } from './settings-modal';
@@ -25,6 +29,7 @@ const AUTH_ACCOUNT: AuthAccount = {
 describe('SettingsModal', () => {
   afterEach(() => {
     resetSettingsStore();
+    vi.restoreAllMocks();
   });
   it('renders single-column grouped list without horizontal tabs and toggles switches', () => {
     const onUpdateSettings = vi.fn();
@@ -200,5 +205,161 @@ describe('SettingsModal', () => {
       expect(onOpenChange).toHaveBeenCalledWith(false);
       expect(onLogout).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('displays live runtime status on main row, renders grouped runtimes with refresh, and generates one-click PAT CLI commands', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const liveRuntimes: DaemonRuntimeStatus[] = [
+      {
+        runtimeId: 'rt-claude-01',
+        agentId: 'agent-claude',
+        platform: 'claude',
+        daemonId: 'daemon-macbook-pro-abcdef123456',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-codex-02',
+        agentId: 'agent-codex',
+        platform: 'codex',
+        daemonId: 'daemon-macbook-pro-abcdef123456',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-antigravity-03',
+        agentId: 'agent-antigravity',
+        platform: 'antigravity',
+        daemonId: 'daemon-macbook-pro-abcdef123456',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-opencode-04',
+        agentId: 'agent-opencode',
+        platform: 'opencode',
+        daemonId: 'daemon-macbook-pro-abcdef123456',
+        online: true,
+      },
+    ];
+
+    let callCount = 0;
+    const loadRuntimesSpy = vi
+      .spyOn(useSettingsStore.getState(), 'loadDaemonRuntimes')
+      .mockImplementation(async () => {
+        callCount += 1;
+        const next = callCount === 1 ? [] : liveRuntimes;
+        useSettingsStore.setState({
+          daemonRuntimes: next,
+          daemonRuntimesLoading: false,
+        });
+        return next;
+      });
+
+    const createPatSpy = vi
+      .spyOn(useSettingsStore.getState(), 'createPersonalAccessToken')
+      .mockResolvedValue({
+        token: {
+          id: 'pat-rt-1',
+          userId: 'user-self',
+          name: 'Runtime Daemon',
+          tokenPrefix: 'pat_live_rt1',
+          createdAt: '2026-12-09T12:00:00.000Z',
+        },
+        plainToken: 'pat_live_rt1_secret_token',
+      });
+
+    render(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        authAccount={AUTH_ACCOUNT}
+      />
+    );
+
+    const runtimesRow = screen.getByRole('button', { name: /运行时/ });
+    await waitFor(() => {
+      expect(loadRuntimesSpy).toHaveBeenCalledTimes(1);
+      expect(runtimesRow.textContent).toContain('未连接');
+    });
+
+    // Open Runtimes subpage (initially empty)
+    fireEvent.click(runtimesRow);
+    expect(screen.getByRole('heading', { name: '运行时' })).toBeTruthy();
+    expect(screen.getByTestId('runtimes-online-count').textContent).toContain(
+      '0 个在线'
+    );
+    expect(screen.getByText('暂未检测到在线运行环境')).toBeTruthy();
+
+    // Refresh loads 4 live runtimes grouped under friendly host name
+    fireEvent.click(screen.getByRole('button', { name: '刷新' }));
+
+    await waitFor(() => {
+      expect(loadRuntimesSpy).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('runtimes-online-count').textContent).toContain(
+        '4 个在线'
+      );
+    });
+
+    const hostCard = screen.getByTestId(
+      'runtime-host-daemon-macbook-pro-abcdef123456'
+    );
+    expect(hostCard.textContent).toContain('macbook-pro');
+    expect(hostCard.textContent).toContain('在线');
+    expect(hostCard.textContent).toContain('Claude');
+    expect(hostCard.textContent).toContain('Codex');
+    expect(hostCard.textContent).toContain('Antigravity');
+    expect(hostCard.textContent).toContain('OpenCode');
+    expect(hostCard.textContent).toContain('rt-claude-01');
+    expect(hostCard.textContent).toContain('rt-opencode-04');
+
+    // Navigate back to main page and confirm live count badge on row
+    fireEvent.click(screen.getByRole('button', { name: '返回偏好设置' }));
+    expect(screen.getByRole('button', { name: /运行时/ }).textContent).toContain(
+      '4 个在线'
+    );
+
+    // Re-enter Runtimes and generate one-click PAT CLI commands
+    fireEvent.click(screen.getByRole('button', { name: /运行时/ }));
+    fireEvent.click(
+      screen.getByRole('button', { name: /生成接入命令（自动签发 PAT）/ })
+    );
+
+    await waitFor(() => {
+      expect(createPatSpy).toHaveBeenCalledWith('Runtime Daemon');
+      const commandBlock = screen.getByTestId('runtime-cli-commands');
+      expect(commandBlock.textContent).toContain(
+        'pachat-daemon login --server'
+      );
+      expect(commandBlock.textContent).toContain(
+        '--token pat_live_rt1_secret_token'
+      );
+      expect(commandBlock.textContent).toContain('\npachat-daemon start');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '复制命令' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining(
+          '--token pat_live_rt1_secret_token\npachat-daemon start'
+        )
+      );
+      expect(screen.getByText('已复制命令')).toBeTruthy();
+    });
+
+    // Jump to PAT management page from amber notice link
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /前往「访问令牌（Daemon PAT）」管理或吊销/,
+      })
+    );
+    expect(
+      screen.getByRole('heading', { name: '访问令牌（Daemon PAT）' })
+    ).toBeTruthy();
   });
 });

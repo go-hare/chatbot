@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
 import {
   AVAILABLE_AGENTS,
   MockChatTransport,
@@ -91,30 +91,5 @@ describe('useAgentStore', () => {
     ).toBe(true);
 
     expect(emitted.filter((e) => e.type === 'agent.updated')).toHaveLength(2);
-  });
-
-  it('refreshes live daemon runtimes and creates daemon pairing PATs via transport', async () => {
-    const transport = new MockChatTransport();
-    setChatTransport(transport);
-    vi.spyOn(transport, 'listDaemonStatus').mockResolvedValue([
-      {
-        runtimeId: 'rt-claude',
-        agentId: 'agent-claude',
-        platform: 'claude',
-        daemonId: 'daemon-local',
-        online: true,
-      },
-    ]);
-
-    const runtimes = await useAgentStore.getState().refreshDaemonStatus();
-    expect(runtimes).toHaveLength(1);
-    expect(useAgentStore.getState().daemonStatusLoaded).toBe(true);
-    expect(useAgentStore.getState().daemonRuntimes[0]?.platform).toBe('claude');
-
-    const created = await useAgentStore
-      .getState()
-      .createDaemonPairingToken('Daemon - Claude Code');
-    expect(created.token.name).toBe('Daemon - Claude Code');
-    expect(created.plainToken).toMatch(/^pat_/);
   });
 });

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_WORKSPACE_ID,
   MockChatTransport,
@@ -178,5 +178,50 @@ describe('useSettingsStore', () => {
     expect(useSettingsStore.getState().authStatus).toBe('checking');
     expect(useSettingsStore.getState().authAccount).toBeNull();
     expect(useSettingsStore.getState().personalAccessTokens).toEqual([]);
+  });
+
+  it('loads daemon runtimes from transport, handles errors gracefully, and resets cleanly', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+
+    expect(useSettingsStore.getState().daemonRuntimes).toEqual([]);
+    expect(useSettingsStore.getState().daemonRuntimesLoading).toBe(false);
+
+    const sampleRuntimes = [
+      {
+        runtimeId: 'rt-claude-1',
+        agentId: 'agent-claude',
+        platform: 'claude',
+        daemonId: 'daemon-macbook-a1b2c3d4e5f6',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-codex-1',
+        agentId: 'agent-codex',
+        platform: 'codex',
+        daemonId: 'daemon-macbook-a1b2c3d4e5f6',
+        online: true,
+      },
+    ];
+    vi.spyOn(transport, 'listDaemonStatus').mockResolvedValueOnce(
+      sampleRuntimes
+    );
+
+    const loaded = await useSettingsStore.getState().loadDaemonRuntimes();
+    expect(loaded).toEqual(sampleRuntimes);
+    expect(useSettingsStore.getState().daemonRuntimes).toEqual(sampleRuntimes);
+    expect(useSettingsStore.getState().daemonRuntimesLoading).toBe(false);
+
+    resetSettingsStore();
+    expect(useSettingsStore.getState().daemonRuntimes).toEqual([]);
+    expect(useSettingsStore.getState().daemonRuntimesLoading).toBe(false);
+
+    vi.spyOn(transport, 'listDaemonStatus').mockRejectedValueOnce(
+      new Error('network error')
+    );
+    const fallback = await useSettingsStore.getState().loadDaemonRuntimes();
+    expect(fallback).toEqual([]);
+    expect(useSettingsStore.getState().daemonRuntimes).toEqual([]);
+    expect(useSettingsStore.getState().daemonRuntimesLoading).toBe(false);
   });
 });

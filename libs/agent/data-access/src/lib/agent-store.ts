@@ -8,8 +8,6 @@ import type {
   AgentProfilePatch,
   AgentSender,
   AgentSkillsBundle,
-  CreatedPersonalAccessToken,
-  DaemonRuntimeStatus,
   PairingCode,
   SkillRoot,
   WakeMode,
@@ -35,8 +33,6 @@ export function applyAgentProfilePatch(
 
 export interface AgentStoreState {
   readonly availableAgents: readonly AgentSender[];
-  readonly daemonRuntimes: readonly DaemonRuntimeStatus[];
-  readonly daemonStatusLoaded: boolean;
   readonly hydrateAgents: (agents: readonly AgentSender[]) => void;
   readonly upsertAgent: (agent: AgentSender) => void;
   readonly updateAgentWakeMode: (
@@ -83,17 +79,11 @@ export interface AgentStoreState {
     root: SkillRoot
   ) => Promise<AgentSkillsBundle>;
   readonly createPairingCode: (groupId: string) => Promise<PairingCode>;
-  readonly refreshDaemonStatus: () => Promise<DaemonRuntimeStatus[]>;
-  readonly createDaemonPairingToken: (
-    name: string
-  ) => Promise<CreatedPersonalAccessToken>;
   readonly resetAgentStore: () => void;
 }
 
 export const useAgentStore = create<AgentStoreState>()((set, get) => ({
   availableAgents: [],
-  daemonRuntimes: [],
-  daemonStatusLoaded: false,
 
   hydrateAgents(agents: readonly AgentSender[]) {
     set({ availableAgents: agents });
@@ -283,27 +273,8 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
     return getChatTransport().createPairingCode(groupId);
   },
 
-  async refreshDaemonStatus() {
-    try {
-      const runtimes = await getChatTransport().listDaemonStatus();
-      set({ daemonRuntimes: runtimes, daemonStatusLoaded: true });
-      return runtimes;
-    } catch {
-      set({ daemonRuntimes: [], daemonStatusLoaded: true });
-      return [];
-    }
-  },
-
-  async createDaemonPairingToken(name: string) {
-    return getChatTransport().createPersonalAccessToken(name);
-  },
-
   resetAgentStore() {
-    set({
-      availableAgents: [],
-      daemonRuntimes: [],
-      daemonStatusLoaded: false,
-    });
+    set({ availableAgents: [] });
   },
 }));
 

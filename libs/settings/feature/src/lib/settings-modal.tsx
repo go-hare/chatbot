@@ -14,6 +14,7 @@ import {
   ArrowLeft,
   Check,
   ChevronRight,
+  Cpu,
   Globe,
   KeyRound,
   Lock,
@@ -21,12 +22,14 @@ import {
   Palette,
 } from 'lucide-react';
 import { SettingsPasswordPage } from './settings-password-page';
+import { SettingsRuntimesPage } from './settings-runtimes-page';
 import { SettingsTokensPage } from './settings-tokens-page';
 
 export type SettingsPage =
   | 'main'
   | 'languages'
   | 'avatarTheme'
+  | 'runtimes'
   | 'tokens'
   | 'password';
 
@@ -44,6 +47,7 @@ const PAGE_TITLES: Record<SettingsPage, string> = {
   main: '偏好设置',
   languages: '语言',
   avatarTheme: '形象风格',
+  runtimes: '运行时',
   tokens: '访问令牌（Daemon PAT）',
   password: '修改密码',
 };
@@ -90,6 +94,8 @@ export function SettingsModal({
   const storeCurrentUser = useSettingsStore((s) => s.currentUser);
   const storeAuthAccount = useSettingsStore((s) => s.authAccount);
   const storeUpdateSettings = useSettingsStore((s) => s.updateSettings);
+  const daemonRuntimes = useSettingsStore((s) => s.daemonRuntimes);
+  const loadDaemonRuntimes = useSettingsStore((s) => s.loadDaemonRuntimes);
 
   const settings = settingsProp ?? storeSettings;
   const currentUser =
@@ -101,11 +107,17 @@ export function SettingsModal({
   const [page, setPage] = useState<SettingsPage>('main');
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const capabilities = getDesktopBridge().getCapabilities();
+  const onlineRuntimeCount = daemonRuntimes.filter(
+    (runtime) => runtime.online
+  ).length;
 
   useEffect(() => {
     setPage('main');
     setIsLoggingOut(false);
-  }, [isOpen]);
+    if (isOpen) {
+      void loadDaemonRuntimes();
+    }
+  }, [isOpen, loadDaemonRuntimes]);
 
   const handleLogoutClick = async () => {
     setIsLoggingOut(true);
@@ -305,6 +317,33 @@ export function SettingsModal({
                   <div className="space-y-2">
                     <button
                       type="button"
+                      onClick={() => setPage('runtimes')}
+                      className={ROW_BASE_CLASS}
+                    >
+                      <span className="flex min-w-0 items-center gap-2.5">
+                        <Cpu className="h-4 w-4 shrink-0 text-ink-muted" />
+                        <span className="text-ui-base font-medium text-ink">
+                          运行时
+                        </span>
+                      </span>
+                      <span className="flex shrink-0 items-center gap-1.5 text-ui">
+                        {onlineRuntimeCount > 0 ? (
+                          <span className="inline-flex items-center gap-1.5 font-medium text-status-online-ink">
+                            <span
+                              aria-hidden="true"
+                              className="h-2 w-2 rounded-full bg-status-online"
+                            />
+                            <span>{onlineRuntimeCount} 个在线</span>
+                          </span>
+                        ) : (
+                          <span className="text-ink-muted">未连接</span>
+                        )}
+                        <ChevronRight className="h-4 w-4 text-ink-subtle" />
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
                       onClick={() => setPage('tokens')}
                       className={ROW_BASE_CLASS}
                     >
@@ -426,6 +465,10 @@ export function SettingsModal({
                   lokicorvus/crosspet）
                 </p>
               </div>
+            ) : null}
+
+            {page === 'runtimes' ? (
+              <SettingsRuntimesPage onManageTokens={() => setPage('tokens')} />
             ) : null}
 
             {page === 'tokens' ? <SettingsTokensPage /> : null}
