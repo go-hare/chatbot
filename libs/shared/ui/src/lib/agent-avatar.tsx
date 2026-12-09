@@ -21,9 +21,9 @@ export interface AgentAvatarProps {
 
 const SIZE_CLASSES: Record<AgentAvatarSize, string> = {
   xs: 'h-5 w-5 text-[10px]',
-  sm: 'h-7 w-7 text-[11px]',
-  md: 'h-9 w-9 text-[13px]',
-  lg: 'h-11 w-11 text-[15px]',
+  sm: 'h-7 w-7 text-2xs',
+  md: 'h-9 w-9 text-ui',
+  lg: 'h-11 w-11 text-ui-lg',
   xl: 'h-16 w-16 text-[20px]',
 };
 
@@ -127,7 +127,7 @@ export function AgentAvatar({
         <span
           title={wakeMeta.label}
           className={cn(
-            'absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-white',
+            'absolute -right-0.5 -bottom-0.5 h-2.5 w-2.5 rounded-full ring-2 ring-surface',
             wakeMeta.dotClass
           )}
         />

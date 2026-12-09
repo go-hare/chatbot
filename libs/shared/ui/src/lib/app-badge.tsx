@@ -17,7 +17,7 @@ export function PlatformBadge({ label, className }: PlatformBadgeProps) {
       size="sm"
       variant="soft"
       className={cn(
-        'h-5 rounded-full border px-2 text-[11px] font-medium tracking-tight',
+        'h-5 rounded-full border px-2 text-2xs font-medium tracking-tight',
         pickPlatformBadgeTone(label),
         className
       )}
@@ -67,7 +67,7 @@ export function WakeStateBadge({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-[11px] font-medium',
+        'inline-flex items-center gap-1.5 rounded-full px-2 py-0.5 text-2xs font-medium',
         meta.pillClass,
         className
       )}

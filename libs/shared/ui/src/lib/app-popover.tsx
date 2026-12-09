@@ -23,7 +23,7 @@ export function AppPopover({
       <Popover.Trigger>{trigger}</Popover.Trigger>
       <Popover.Content
         className={cn(
-          'rounded-2xl border border-[#00000012] bg-white/92 p-1.5 shadow-[0_16px_40px_-12px_rgba(0,0,0,0.14)] backdrop-blur-xl',
+          'rounded-card border border-line bg-surface/92 p-1.5 shadow-popover backdrop-blur-xl',
           className
         )}
       >
@@ -92,7 +92,7 @@ export function ContextMenu({
           exit={{ opacity: 0, scale: 0.96, y: -4 }}
           transition={{ duration: 0.16, ease: PACHAT_TOKENS.easing }}
           style={{ left: x, top: y }}
-          className="fixed z-50 min-w-[168px] rounded-2xl border border-[#00000014] bg-white/94 p-1.5 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.18)] backdrop-blur-xl"
+          className="fixed z-50 min-w-[168px] rounded-card border border-line bg-surface/94 p-1.5 shadow-popover backdrop-blur-xl"
         >
           {items.map((item) => (
             <button
@@ -105,10 +105,10 @@ export function ContextMenu({
                 onClose();
               }}
               className={cn(
-                'flex w-full items-center gap-2.5 rounded-xl px-3 py-2 text-left text-[13px] transition-colors',
+                'flex w-full items-center gap-2.5 rounded-item px-3 py-2 text-left text-ui transition-colors',
                 item.destructive
-                  ? 'text-rose-600 hover:bg-rose-50'
-                  : 'text-[#000000db] hover:bg-black/[0.05]',
+                  ? 'text-danger hover:bg-danger-bg'
+                  : 'text-ink hover:bg-line-subtle',
                 item.disabled && 'cursor-not-allowed opacity-40'
               )}
             >

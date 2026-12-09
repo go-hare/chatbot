@@ -19,7 +19,7 @@ export function AppTooltip({
       <Tooltip.Trigger className="inline-flex">{children}</Tooltip.Trigger>
       <Tooltip.Content
         className={cn(
-          'rounded-xl bg-[#1d1d1f] px-2.5 py-1.5 text-[12px] font-normal text-white shadow-lg',
+          'rounded-item bg-surface-inverse px-2.5 py-1.5 text-ui-xs font-normal text-white shadow-lg',
           className
         )}
       >

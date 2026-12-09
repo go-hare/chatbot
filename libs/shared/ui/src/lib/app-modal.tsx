@@ -27,7 +27,7 @@ export function AppModal({
       isOpen={isOpen}
       onOpenChange={onOpenChange}
       variant="blur"
-      className="bg-black/20 backdrop-blur-md transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container
         size={size}
@@ -37,29 +37,29 @@ export function AppModal({
       >
         <Modal.Dialog
           className={cn(
-            'flex max-h-[min(100%,calc(100dvh-32px))] flex-col overflow-hidden rounded-[26px] border border-[#00000012] bg-white/92 p-0 shadow-[0_24px_64px_-16px_rgba(0,0,0,0.18)] backdrop-blur-xl',
+            'ui-modal-dialog flex max-h-[min(100%,calc(100dvh-32px))] flex-col overflow-hidden p-0 backdrop-blur-xl',
             className
           )}
         >
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-4 right-4 z-10 rounded-full text-black/50 transition-colors hover:bg-black/[0.05] hover:text-black"
+            className="top-4 right-4 z-10 rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
           />
-          <Modal.Header className="shrink-0 border-b border-[#00000010] px-6 pt-6 pb-4">
-            <Modal.Heading className="text-[17px] font-medium tracking-[-0.015em] text-[#000000db]">
+          <Modal.Header className="shrink-0 border-b border-line px-6 pt-6 pb-4">
+            <Modal.Heading className="text-[17px] font-medium tracking-[-0.015em] text-ink">
               {title}
             </Modal.Heading>
             {description ? (
-              <p className="mt-1 text-[13px] leading-relaxed text-[#00000078]">
+              <p className="mt-1 text-ui leading-relaxed text-ink-muted">
                 {description}
               </p>
             ) : null}
           </Modal.Header>
-          <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5 text-[#000000db]">
+          <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 py-5 text-ink">
             {children}
           </Modal.Body>
           {footer ? (
-            <Modal.Footer className="flex shrink-0 items-center justify-end gap-2.5 border-t border-[#00000010] px-6 py-4">
+            <Modal.Footer className="flex shrink-0 items-center justify-end gap-2.5 border-t border-line px-6 py-4">
               {footer}
             </Modal.Footer>
           ) : null}

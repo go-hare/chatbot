@@ -61,7 +61,7 @@ export function App() {
     <AvatarThemeProvider value={view.avatarTheme}>
       <div
         data-find={ui.activeView === 'find' ? '' : undefined}
-        className="flex h-screen w-screen overflow-hidden bg-white text-[#141414] select-none"
+        className="flex h-screen w-screen overflow-hidden bg-surface text-ink select-none"
       >
         <IdentityRail
           currentUser={view.currentUser}
@@ -105,7 +105,7 @@ export function App() {
               onOpenAgentSettings={(agent) => ui.openAgentSettings(agent.id)}
             />
 
-            <main className="flex min-w-0 flex-1 flex-col bg-white select-text">
+            <main className="flex min-w-0 flex-1 flex-col bg-surface select-text">
               <ChatHeader
                 activeGroup={view.activeGroup}
                 title={view.chatHeaderTitle}

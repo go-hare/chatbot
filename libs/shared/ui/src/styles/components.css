@@ -1,0 +1,83 @@
+@layer components {
+  .ui-modal-backdrop {
+    background-color: color-mix(in srgb, var(--ui-surface-backdrop) 30%, transparent);
+    backdrop-filter: blur(10px);
+  }
+
+  .ui-modal-dialog {
+    border-radius: var(--radius-modal);
+    border: 1px solid var(--ui-line);
+    background-color: var(--ui-surface);
+    box-shadow: var(--shadow-modal);
+  }
+
+  .ui-modal-close {
+    display: inline-flex;
+    height: 32px;
+    width: 32px;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background-color: var(--ui-surface-muted);
+    color: var(--ui-ink-muted);
+    transition: background-color 150ms ease, color 150ms ease;
+  }
+
+  .ui-modal-close:hover {
+    background-color: var(--ui-surface-hover);
+    color: var(--ui-ink);
+  }
+
+  .ui-btn-primary {
+    background-color: var(--ui-surface-inverse);
+    color: #ffffff;
+    transition: background-color 150ms ease;
+  }
+
+  .ui-btn-primary:hover {
+    background-color: var(--ui-surface-inverse-hover);
+  }
+
+  .ui-btn-secondary {
+    background-color: var(--ui-surface-muted);
+    color: var(--ui-ink);
+    transition: background-color 150ms ease;
+  }
+
+  .ui-btn-secondary:hover {
+    background-color: var(--ui-surface-hover);
+  }
+
+  .ui-btn-danger {
+    background-color: var(--ui-danger-bg);
+    color: var(--ui-danger);
+    transition: background-color 150ms ease;
+  }
+
+  .ui-input {
+    border-radius: var(--radius-control);
+    border: 1px solid var(--ui-line);
+    background-color: var(--ui-surface-muted);
+    color: var(--ui-ink);
+    transition: border-color 150ms ease, background-color 150ms ease;
+  }
+
+  .ui-input:focus {
+    border-color: var(--ui-line-strong);
+    background-color: var(--ui-surface);
+    outline: none;
+  }
+
+  .ui-card-muted {
+    border-radius: var(--radius-card);
+    background-color: var(--ui-surface-muted);
+  }
+
+  .ui-rail-gradient {
+    background: linear-gradient(180deg, #fff0e7 0%, #feeef2 34%, #f4edfc 64%, #eaedff 100%);
+  }
+
+  .ui-list-gradient {
+    background: linear-gradient(180deg, #fff7f1 0, #fcfafb 150px, #fafafb 100%);
+  }
+}

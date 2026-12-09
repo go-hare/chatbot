@@ -23,14 +23,14 @@ export function AppSwitch({
       onChange={onChange}
       isDisabled={isDisabled}
       className={cn(
-        'flex w-full items-center justify-between gap-4 rounded-2xl border border-[#0000000f] bg-[#f5f5f7]/70 px-4 py-3.5 transition-colors hover:bg-[#f5f5f7]',
+        'flex w-full items-center justify-between gap-4 rounded-card border border-line bg-surface-muted/70 px-4 py-3.5 transition-colors hover:bg-surface-muted',
         className
       )}
     >
       <Switch.Content className="flex flex-1 flex-col gap-0.5 text-left">
-        <span className="text-[14px] font-medium text-[#000000db]">{label}</span>
+        <span className="text-ui-base font-medium text-ink">{label}</span>
         {description ? (
-          <span className="text-[12px] leading-relaxed text-[#00000075]">
+          <span className="text-ui-xs leading-relaxed text-ink-muted">
             {description}
           </span>
         ) : null}

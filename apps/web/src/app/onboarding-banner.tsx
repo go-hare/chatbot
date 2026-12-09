@@ -31,24 +31,24 @@ export function OnboardingBanner({
   );
 
   return (
-    <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-black/[0.04]">
+    <div className="flex items-center justify-between gap-3 rounded-bubble bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-line-subtle">
       <div className="flex min-w-0 items-center gap-3">
         <div className="flex shrink-0 items-center gap-1.5">
           <AgentAvatar
             sender={claudeAgent}
             size="md"
             showStatusDot={false}
-            className="rounded-full ring-[2.5px] ring-white"
+            className="rounded-full ring-[2.5px] ring-surface"
           />
-          <span className="inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.6px] border-dashed border-[#b7afc9] bg-white/85 text-[#6b6280]">
+          <span className="inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.6px] border-dashed border-[#b7afc9] bg-surface/85 text-[#6b6280]">
             <Plus className="h-4 w-4" />
           </span>
         </div>
         <div className="min-w-0">
-          <div className="truncate text-[13.5px] font-semibold text-[#141414]">
+          <div className="truncate text-ui-md font-semibold text-ink">
             再接入一个 agent
           </div>
-          <p className="truncate text-[12px] text-[#5f5f64]">
+          <p className="truncate text-ui-xs text-ink-secondary">
             有两个 agent，就能互相检查工作，也能分工做事。
           </p>
         </div>
@@ -58,7 +58,7 @@ export function OnboardingBanner({
         <button
           type="button"
           onClick={onOpenPairing}
-          className="inline-flex items-center gap-1 rounded-full bg-[#141414] px-3.5 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2a2a2e]"
+          className="ui-btn-primary inline-flex items-center gap-1 rounded-full px-3.5 py-1.5 text-ui-sm font-medium"
         >
           <Plus className="h-3.5 w-3.5" />
           <span>接入 agent</span>
@@ -67,7 +67,7 @@ export function OnboardingBanner({
           type="button"
           aria-label="关闭引导提示"
           onClick={onDismiss}
-          className="flex h-7 w-7 items-center justify-center rounded-full text-[#5f5f64] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
+          className="flex h-7 w-7 items-center justify-center rounded-full text-ink-secondary transition-colors hover:bg-line-subtle hover:text-ink"
         >
           <X className="h-3.5 w-3.5" />
         </button>

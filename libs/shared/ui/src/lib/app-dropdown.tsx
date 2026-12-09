@@ -27,13 +27,13 @@ export function AppDropdown({
       <Dropdown.Trigger
         aria-label={ariaLabel}
         className={cn(
-          'inline-flex items-center justify-center rounded-xl transition-colors outline-none',
+          'inline-flex items-center justify-center rounded-item transition-colors outline-none',
           triggerClassName
         )}
       >
         {trigger}
       </Dropdown.Trigger>
-      <Dropdown.Popover className="min-w-[176px] rounded-2xl border border-[#00000012] bg-white/94 p-1.5 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.16)] backdrop-blur-xl">
+      <Dropdown.Popover className="min-w-[176px] rounded-card border border-line bg-surface/94 p-1.5 shadow-popover backdrop-blur-xl">
         <Dropdown.Menu
           aria-label={ariaLabel}
           onAction={(key) => {
@@ -47,10 +47,10 @@ export function AppDropdown({
               id={item.id}
               textValue={item.label}
               className={cn(
-                'flex items-center gap-2 rounded-xl px-3 py-2 text-[13px] outline-none',
+                'flex items-center gap-2 rounded-item px-3 py-2 text-ui outline-none',
                 item.destructive
-                  ? 'text-rose-600 data-[hovered]:bg-rose-50'
-                  : 'text-[#000000db] data-[hovered]:bg-black/[0.05]'
+                  ? 'text-danger data-[hovered]:bg-danger-bg'
+                  : 'text-ink data-[hovered]:bg-line-subtle'
               )}
             >
               {item.icon ? (

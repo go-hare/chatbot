@@ -120,7 +120,7 @@ export function GroupMosaicAvatar({
     <div
       aria-hidden="true"
       className={cn(
-        'grid h-10 w-10 shrink-0 grid-cols-2 place-items-center gap-[2px] overflow-hidden rounded-full bg-[#efeff2] p-[2px] shadow-[0_0_0_1px_#0000000f,0_1px_2px_#0000000a]',
+        'grid h-10 w-10 shrink-0 grid-cols-2 place-items-center gap-[2px] overflow-hidden rounded-full bg-surface-subtle p-[2px] shadow-[0_0_0_1px_#0000000f,0_1px_2px_#0000000a]',
         count === 2 && 'content-center',
         className
       )}

@@ -1,0 +1,110 @@
+:root {
+  /* Surfaces */
+  --ui-surface: #ffffff;
+  --ui-surface-muted: #f5f5f7;
+  --ui-surface-subtle: #f2f2f5;
+  --ui-surface-hover: #eaeaee;
+  --ui-surface-active: #e5e5ea;
+  --ui-surface-inverse: #141414;
+  --ui-surface-inverse-hover: #2a2a2e;
+  --ui-surface-backdrop: #181428;
+  --ui-surface-tint: #faf9fc;
+
+  /* Ink (Text) */
+  --ui-ink: #141414;
+  --ui-ink-strong: #2a2a30;
+  --ui-ink-secondary: #5f5f64;
+  --ui-ink-muted: #6e6e73;
+  --ui-ink-subtle: #8e8e93;
+  --ui-ink-faint: rgba(0, 0, 0, 0.4);
+
+  /* Borders / Lines */
+  --ui-line: rgba(0, 0, 0, 0.07);
+  --ui-line-subtle: rgba(0, 0, 0, 0.05);
+  --ui-line-strong: rgba(0, 0, 0, 0.14);
+  --ui-line-ink: #141414;
+
+  /* Semantic & Accent */
+  --ui-bubble-self: #e3f3ec;
+  --ui-bubble-peer: #f5f5f7;
+  --ui-brand-human: #17614a;
+  --ui-brand-violet: #5b47c9;
+  --ui-brand-violet-soft: #eeeaff;
+  --ui-status-online: #22a25a;
+  --ui-status-online-bg: #e6f9ef;
+  --ui-status-online-ink: #15803d;
+  --ui-status-warn: #e2a300;
+  --ui-status-warn-bg: #fef3c7;
+  --ui-status-warn-ink: #b45309;
+  --ui-danger: #c9372c;
+  --ui-danger-bg: #fff2f1;
+
+  /* Motion & Scheme */
+  --pachat-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  color-scheme: light;
+}
+
+@theme {
+  /* Surfaces */
+  --color-surface: var(--ui-surface);
+  --color-surface-muted: var(--ui-surface-muted);
+  --color-surface-subtle: var(--ui-surface-subtle);
+  --color-surface-hover: var(--ui-surface-hover);
+  --color-surface-active: var(--ui-surface-active);
+  --color-surface-inverse: var(--ui-surface-inverse);
+  --color-surface-inverse-hover: var(--ui-surface-inverse-hover);
+  --color-surface-backdrop: var(--ui-surface-backdrop);
+  --color-surface-tint: var(--ui-surface-tint);
+
+  /* Ink (Text) */
+  --color-ink: var(--ui-ink);
+  --color-ink-strong: var(--ui-ink-strong);
+  --color-ink-secondary: var(--ui-ink-secondary);
+  --color-ink-muted: var(--ui-ink-muted);
+  --color-ink-subtle: var(--ui-ink-subtle);
+  --color-ink-faint: var(--ui-ink-faint);
+
+  /* Borders / Lines */
+  --color-line: var(--ui-line);
+  --color-line-subtle: var(--ui-line-subtle);
+  --color-line-strong: var(--ui-line-strong);
+  --color-line-ink: var(--ui-line-ink);
+
+  /* Semantic & Accent */
+  --color-bubble-self: var(--ui-bubble-self);
+  --color-bubble-peer: var(--ui-bubble-peer);
+  --color-brand-human: var(--ui-brand-human);
+  --color-brand-violet: var(--ui-brand-violet);
+  --color-brand-violet-soft: var(--ui-brand-violet-soft);
+  --color-status-online: var(--ui-status-online);
+  --color-status-online-bg: var(--ui-status-online-bg);
+  --color-status-online-ink: var(--ui-status-online-ink);
+  --color-status-warn: var(--ui-status-warn);
+  --color-status-warn-bg: var(--ui-status-warn-bg);
+  --color-status-warn-ink: var(--ui-status-warn-ink);
+  --color-danger: var(--ui-danger);
+  --color-danger-bg: var(--ui-danger-bg);
+
+  /* Radii */
+  --radius-modal: 28px;
+  --radius-panel: 20px;
+  --radius-bubble: 18px;
+  --radius-card: 16px;
+  --radius-control: 14px;
+  --radius-item: 12px;
+  --radius-chip: 10px;
+
+  /* Shadows */
+  --shadow-modal: 0 40px 100px rgba(30, 20, 70, 0.12);
+  --shadow-popover: 0 18px 46px rgba(20, 18, 38, 0.14);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.04);
+
+  /* Typography */
+  --text-2xs: 11px;
+  --text-ui-xs: 12px;
+  --text-ui-sm: 12.5px;
+  --text-ui: 13px;
+  --text-ui-md: 13.5px;
+  --text-ui-base: 14px;
+  --text-ui-lg: 15px;
+}
