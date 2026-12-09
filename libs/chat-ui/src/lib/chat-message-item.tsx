@@ -580,27 +580,25 @@ function ChatMessageItemBody({
 
             <div
               className={cn(
-                'flex max-w-full items-end gap-[5px]',
-                isRightAligned
-                  ? 'flex-row justify-end'
-                  : 'flex-row justify-start'
+                'flex max-w-full flex-col',
+                isRightAligned ? 'items-end' : 'items-start'
               )}
             >
-              {isRightAligned && hasReadReceiptPeers ? (
-                <MessageReadReceipt
-                  readMembers={readMembers}
-                  unreadMembers={unreadMembers}
-                  align="right"
-                />
-              ) : null}
+              {hasTextBody ? (
+                <div
+                  className={cn(
+                    'flex max-w-full items-end gap-[5px]',
+                    isRightAligned ? 'justify-end' : 'justify-start'
+                  )}
+                >
+                  {isRightAligned && hasReadReceiptPeers ? (
+                    <MessageReadReceipt
+                      readMembers={readMembers}
+                      unreadMembers={unreadMembers}
+                      align="right"
+                    />
+                  ) : null}
 
-              <div
-                className={cn(
-                  'flex min-w-0 max-w-full flex-col',
-                  isRightAligned ? 'items-end' : 'items-start'
-                )}
-              >
-                {hasTextBody ? (
                   <div
                     className={cn(
                       'relative min-w-0 px-[14px] py-[9px] text-[15px] leading-[1.45] text-[#141414]',
@@ -719,51 +717,80 @@ function ChatMessageItemBody({
                       </div>
                     ) : null}
                   </div>
-                ) : null}
 
-                {hasAttachments && chatMessage ? (
+                  {!isRightAligned && hasReadReceiptPeers ? (
+                    <MessageReadReceipt
+                      readMembers={readMembers}
+                      unreadMembers={unreadMembers}
+                      align="left"
+                    />
+                  ) : null}
+                </div>
+              ) : null}
+
+              {hasAttachments && chatMessage ? (
+                hasTextBody ? (
                   <AttachmentCards
                     variant="message"
                     align={isRightAligned ? 'end' : 'start'}
                     attachments={chatMessage.attachments}
-                    className={hasTextBody ? 'mt-1.5' : undefined}
+                    className="mt-1.5"
                   />
-                ) : null}
-
-                {!hasTextBody && reactions.length > 0 ? (
+                ) : (
                   <div
                     className={cn(
-                      'mt-1.5 flex flex-wrap gap-1.5',
-                      isRightAligned && 'justify-end'
+                      'flex max-w-full items-end gap-[5px]',
+                      isRightAligned ? 'justify-end' : 'justify-start'
                     )}
                   >
-                    {reactions.map((item) => (
-                      <button
-                        key={item.emoji}
-                        type="button"
-                        disabled={isViewingAgentPerspective}
-                        onClick={() => toggleReaction(item.emoji)}
-                        className={cn(
-                          'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[13px] font-medium transition-colors disabled:cursor-default',
-                          item.mine
-                            ? 'bg-[#e4e0fb] text-[#4a39b8] hover:bg-[#d9d3f8] disabled:hover:bg-[#e4e0fb]'
-                            : 'bg-[#0000000e] text-[#000000b8] hover:bg-[#00000017] disabled:hover:bg-[#0000000e]'
-                        )}
-                      >
-                        <span>{item.emoji}</span>
-                        <span>{item.count}</span>
-                      </button>
-                    ))}
+                    {isRightAligned && hasReadReceiptPeers ? (
+                      <MessageReadReceipt
+                        readMembers={readMembers}
+                        unreadMembers={unreadMembers}
+                        align="right"
+                      />
+                    ) : null}
+                    <AttachmentCards
+                      variant="message"
+                      align={isRightAligned ? 'end' : 'start'}
+                      attachments={chatMessage.attachments}
+                    />
+                    {!isRightAligned && hasReadReceiptPeers ? (
+                      <MessageReadReceipt
+                        readMembers={readMembers}
+                        unreadMembers={unreadMembers}
+                        align="left"
+                      />
+                    ) : null}
                   </div>
-                ) : null}
-              </div>
+                )
+              ) : null}
 
-              {!isRightAligned && hasReadReceiptPeers ? (
-                <MessageReadReceipt
-                  readMembers={readMembers}
-                  unreadMembers={unreadMembers}
-                  align="left"
-                />
+              {!hasTextBody && reactions.length > 0 ? (
+                <div
+                  className={cn(
+                    'mt-1.5 flex flex-wrap gap-1.5',
+                    isRightAligned && 'justify-end'
+                  )}
+                >
+                  {reactions.map((item) => (
+                    <button
+                      key={item.emoji}
+                      type="button"
+                      disabled={isViewingAgentPerspective}
+                      onClick={() => toggleReaction(item.emoji)}
+                      className={cn(
+                        'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[13px] font-medium transition-colors disabled:cursor-default',
+                        item.mine
+                          ? 'bg-[#e4e0fb] text-[#4a39b8] hover:bg-[#d9d3f8] disabled:hover:bg-[#e4e0fb]'
+                          : 'bg-[#0000000e] text-[#000000b8] hover:bg-[#00000017] disabled:hover:bg-[#0000000e]'
+                      )}
+                    >
+                      <span>{item.emoji}</span>
+                      <span>{item.count}</span>
+                    </button>
+                  ))}
+                </div>
               ) : null}
             </div>
           </div>
