@@ -5,6 +5,16 @@ export type AgentWakeState =
   | 'yielded'
   | 'offline';
 
+export type CheckInIntervalMinutes = 5 | 15 | 30 | 60;
+
+export type WakeMode =
+  | { readonly kind: 'oncall' }
+  | {
+      readonly kind: 'checkin';
+      readonly intervalMinutes: CheckInIntervalMinutes;
+    }
+  | { readonly kind: 'paused' };
+
 export interface HumanSender {
   readonly kind: 'human';
   readonly id: string;
@@ -21,6 +31,7 @@ export interface AgentSender {
   readonly platform: string;
   readonly badge: string;
   readonly wakeState: AgentWakeState;
+  readonly wakeMode?: WakeMode;
 }
 
 export type Sender = HumanSender | AgentSender;
@@ -58,6 +69,7 @@ export interface ChatGroup {
   readonly id: string;
   readonly name: string;
   readonly topic: string;
+  readonly category?: string;
   readonly unreadCount: number;
   readonly lastSeq: number;
   readonly readSeq: number;
@@ -110,6 +122,7 @@ export interface SendMessageInput {
 export interface CreateGroupInput {
   readonly name: string;
   readonly topic: string;
+  readonly category?: string;
   readonly agentIds: readonly string[];
 }
 

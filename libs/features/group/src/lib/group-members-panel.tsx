@@ -11,13 +11,14 @@ import {
   ScrollArea,
   WakeStateBadge,
 } from '@chatbot/ui';
-import { AtSign, KeyRound, Users, X } from 'lucide-react';
+import { AtSign, KeyRound, Settings2, Users, X } from 'lucide-react';
 
 export interface GroupMembersPanelProps {
   readonly group: ChatGroup;
   readonly onClose: () => void;
   readonly onMentionAgent: (agent: AgentSender) => void;
   readonly onOpenPairingModal: () => void;
+  readonly onOpenWakeSettings?: (agent: AgentSender) => void;
 }
 
 export function GroupMembersPanel({
@@ -25,6 +26,7 @@ export function GroupMembersPanel({
   onClose,
   onMentionAgent,
   onOpenPairingModal,
+  onOpenWakeSettings,
 }: GroupMembersPanelProps) {
   const agents = group.members.filter(isAgentSender);
   const humans = group.members.filter((member) => member.kind === 'human');
@@ -84,21 +86,52 @@ export function GroupMembersPanel({
                       {agent.name}
                     </span>
                   </div>
-                  <div className="mt-1 flex items-center gap-1.5">
+                  <div className="mt-1 flex flex-wrap items-center gap-1.5">
                     <PlatformBadge label={agent.badge} />
-                    <WakeStateBadge state={agent.wakeState} />
+                    {onOpenWakeSettings ? (
+                      <button
+                        type="button"
+                        aria-label={`调整 ${agent.name} 唤醒模式`}
+                        onClick={() => onOpenWakeSettings(agent)}
+                        className="cursor-pointer rounded-full transition-opacity hover:opacity-80"
+                      >
+                        <WakeStateBadge
+                          state={agent.wakeState}
+                          wakeMode={agent.wakeMode}
+                        />
+                      </button>
+                    ) : (
+                      <WakeStateBadge
+                        state={agent.wakeState}
+                        wakeMode={agent.wakeMode}
+                      />
+                    )}
                   </div>
                 </div>
-                <AppTooltip label={`@${agent.name}`}>
-                  <button
-                    type="button"
-                    aria-label={`提及 ${agent.name}`}
-                    onClick={() => onMentionAgent(agent)}
-                    className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#5f5f64] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
-                  >
-                    <AtSign className="h-3.5 w-3.5" />
-                  </button>
-                </AppTooltip>
+                <div className="flex shrink-0 items-center gap-0.5">
+                  {onOpenWakeSettings ? (
+                    <AppTooltip label="唤醒设置">
+                      <button
+                        type="button"
+                        aria-label={`设置 ${agent.name} 唤醒模式`}
+                        onClick={() => onOpenWakeSettings(agent)}
+                        className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[#5f5f64] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
+                      >
+                        <Settings2 className="h-3.5 w-3.5" />
+                      </button>
+                    </AppTooltip>
+                  ) : null}
+                  <AppTooltip label={`@${agent.name}`}>
+                    <button
+                      type="button"
+                      aria-label={`提及 ${agent.name}`}
+                      onClick={() => onMentionAgent(agent)}
+                      className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-[#5f5f64] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
+                    >
+                      <AtSign className="h-3.5 w-3.5" />
+                    </button>
+                  </AppTooltip>
+                </div>
               </div>
             ))}
           </div>

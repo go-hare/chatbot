@@ -1,4 +1,8 @@
-import type { AgentWakeState } from '@chatbot/shared-domain';
+import {
+  formatWakeModeLabel,
+  type AgentWakeState,
+  type WakeMode,
+} from '@chatbot/shared-domain';
 import { Chip, cn } from '@heroui/react';
 import { WAKE_STATE_META, pickPlatformBadgeTone } from './tokens';
 
@@ -48,11 +52,18 @@ export function UnreadBadge({ count, className }: UnreadBadgeProps) {
 
 export interface WakeStateBadgeProps {
   readonly state: AgentWakeState;
+  readonly wakeMode?: WakeMode;
   readonly className?: string;
 }
 
-export function WakeStateBadge({ state, className }: WakeStateBadgeProps) {
+export function WakeStateBadge({
+  state,
+  wakeMode,
+  className,
+}: WakeStateBadgeProps) {
   const meta = WAKE_STATE_META[state];
+  const displayLabel =
+    state !== 'thinking' && wakeMode ? formatWakeModeLabel(wakeMode) : meta.label;
   return (
     <span
       className={cn(
@@ -62,7 +73,7 @@ export function WakeStateBadge({ state, className }: WakeStateBadgeProps) {
       )}
     >
       <span className={cn('h-1.5 w-1.5 rounded-full', meta.dotClass)} />
-      <span>{meta.label}</span>
+      <span>{displayLabel}</span>
     </span>
   );
 }

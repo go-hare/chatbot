@@ -3,6 +3,7 @@ import {
   applyRealtimeEventToMessages,
   extractMentionedAgentIds,
   isAgentSender,
+  wakeStateForMode,
   type AgentSender,
   type ChatGroup,
   type ChatMessage,
@@ -11,6 +12,8 @@ import {
   type PairingCode,
   type RealtimeEvent,
   type SendMessageInput,
+  type Sender,
+  type WakeMode,
 } from '@chatbot/shared-domain';
 import type { ChatTransport, RealtimeEventListener } from './chat-transport';
 import {
@@ -129,6 +132,7 @@ export class MockChatTransport implements ChatTransport {
   private readonly listeners = new Set<RealtimeEventListener>();
   private readonly activeStreams = new Map<string, ActiveStreamHandle[]>();
   private groups: ChatGroup[];
+  private availableAgents: AgentSender[];
   private messagesByGroup: Record<string, ChatMessage[]>;
   private idCounter = 100;
 
@@ -136,6 +140,7 @@ export class MockChatTransport implements ChatTransport {
     this.chunkDelayMs = options.chunkDelayMs ?? 24;
     this.thinkingDelayMs = options.thinkingDelayMs ?? 260;
     this.groups = createInitialGroups();
+    this.availableAgents = AVAILABLE_AGENTS.map((agent) => ({ ...agent }));
     this.messagesByGroup = createInitialMessagesByGroup();
   }
 
@@ -151,7 +156,7 @@ export class MockChatTransport implements ChatTransport {
   }
 
   async listAvailableAgents(): Promise<AgentSender[]> {
-    return AVAILABLE_AGENTS.map((agent) => ({ ...agent }));
+    return this.availableAgents.map((agent) => ({ ...agent }));
   }
 
   async listMessages(groupId: string): Promise<ChatMessage[]> {
@@ -211,11 +216,11 @@ export class MockChatTransport implements ChatTransport {
 
   async createGroup(input: CreateGroupInput): Promise<ChatGroup> {
     const id = `grp-${++this.idCounter}`;
-    const selectedAgents = AVAILABLE_AGENTS.filter((agent) =>
+    const selectedAgents = this.availableAgents.filter((agent) =>
       input.agentIds.includes(agent.id)
     );
     const agents =
-      selectedAgents.length > 0 ? selectedAgents : [AVAILABLE_AGENTS[0]];
+      selectedAgents.length > 0 ? selectedAgents : [this.availableAgents[0]];
     const now = new Date().toISOString();
 
     const welcomeMessage: ChatMessage = {
@@ -234,6 +239,7 @@ export class MockChatTransport implements ChatTransport {
       id,
       name: input.name.trim(),
       topic: input.topic.trim() || '多 Agent 协作空间',
+      category: input.category?.trim() || undefined,
       unreadCount: 0,
       lastSeq: 1,
       readSeq: 1,
@@ -246,6 +252,81 @@ export class MockChatTransport implements ChatTransport {
     this.groups = [group, ...this.groups];
     this.messagesByGroup[id] = [welcomeMessage];
     return { ...group, members: [...group.members] };
+  }
+
+  async addMemberToGroup(groupId: string, member: Sender): Promise<ChatGroup> {
+    const index = this.groups.findIndex((group) => group.id === groupId);
+    if (index < 0) {
+      throw new Error(`Unknown group: ${groupId}`);
+    }
+
+    const current = this.groups[index];
+    const alreadyMember = current.members.some(
+      (existing) => existing.id === member.id
+    );
+    const nextMembers = alreadyMember
+      ? current.members
+      : [...current.members, member];
+
+    const updated: ChatGroup = {
+      ...current,
+      members: nextMembers,
+    };
+
+    this.groups = this.groups.map((group) =>
+      group.id === groupId ? updated : group
+    );
+
+    if (
+      member.kind === 'agent' &&
+      !this.availableAgents.some((existing) => existing.id === member.id)
+    ) {
+      this.availableAgents = [...this.availableAgents, { ...member }];
+    }
+
+    return { ...updated, members: [...updated.members] };
+  }
+
+  async updateAgentWakeMode(
+    agentId: string,
+    mode: WakeMode
+  ): Promise<AgentSender> {
+    const nextWakeState = wakeStateForMode(mode);
+    const existingAvailable = this.availableAgents.find(
+      (agent) => agent.id === agentId
+    );
+    const existingInGroups = this.groups
+      .flatMap((group) => group.members)
+      .find(
+        (member): member is AgentSender =>
+          member.kind === 'agent' && member.id === agentId
+      );
+
+    const baseAgent = existingAvailable ?? existingInGroups;
+    if (!baseAgent) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+
+    const updatedAgent: AgentSender = {
+      ...baseAgent,
+      wakeMode: mode,
+      wakeState: nextWakeState,
+    };
+
+    this.availableAgents = this.availableAgents.map((agent) =>
+      agent.id === agentId ? updatedAgent : agent
+    );
+
+    this.groups = this.groups.map((group) => ({
+      ...group,
+      members: group.members.map((member) =>
+        member.kind === 'agent' && member.id === agentId
+          ? { ...member, wakeMode: mode, wakeState: nextWakeState }
+          : member
+      ),
+    }));
+
+    return { ...updatedAgent };
   }
 
   async createPairingCode(groupId: string): Promise<PairingCode> {

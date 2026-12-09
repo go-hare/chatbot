@@ -25,16 +25,23 @@ function wakePillConfig(agent: AgentSender): {
       pillClass: 'bg-[#e0f2fe] text-[#0369a1]',
     };
   }
-  if (agent.wakeState === 'offline') {
+  if (agent.wakeMode?.kind === 'paused' || agent.wakeState === 'offline') {
     return {
-      label: '离线',
-      dotClass: 'bg-slate-400',
+      label: agent.wakeMode?.kind === 'paused' ? '已暂停' : '离线',
+      dotClass: 'bg-[#8e8e93]',
       pillClass: 'bg-[#f3f4f6] text-[#6b7280]',
+    };
+  }
+  if (agent.wakeMode?.kind === 'checkin' || agent.wakeState === 'fallback') {
+    return {
+      label: '定时巡检',
+      dotClass: 'bg-[#e2a300]',
+      pillClass: 'bg-[#fef3c7] text-[#b45309]',
     };
   }
   return {
     label: '随时待命',
-    dotClass: 'bg-emerald-500',
+    dotClass: 'bg-[#22a25a]',
     pillClass: 'bg-[#e6f9ef] text-[#15803d]',
   };
 }

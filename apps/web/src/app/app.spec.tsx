@@ -36,12 +36,24 @@ describe('App', () => {
     fireEvent.click(screen.getByLabelText('关闭引导提示'));
     expect(screen.queryByText('再接入一个 agent')).toBeNull();
 
-    // Clicking "+ 添加成员" opens the on-demand members drawer with CrossPet full-body sprites
-    fireEvent.click(screen.getByRole('button', { name: /添加成员/ }));
+    // Clicking the member count opens the on-demand members drawer with CrossPet full-body sprites
+    fireEvent.click(screen.getByRole('button', { name: '查看群成员与 Agent 状态' }));
     expect(screen.getByText('成员与 Agent 状态')).toBeInTheDocument();
     expect(
       document.querySelector('img[data-crosspet-pose="idle"]')
     ).not.toBeNull();
+
+    // Clicking an Agent's wake settings button opens AgentWakeModal and saves a new wake mode
+    fireEvent.click(
+      screen.getByRole('button', { name: '设置 Claude 架构师 唤醒模式' })
+    );
+    expect(screen.getByRole('radiogroup', { name: '选择唤醒模式' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('radio', { name: /定时巡检/ }));
+    fireEvent.click(screen.getByRole('button', { name: '30 分钟' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存唤醒设置' }));
+    await waitFor(() => {
+      expect(screen.getByText('每 30 分钟巡检')).toBeInTheDocument();
+    });
 
     // Switching to "知识库" renders the group's knowledge base view
     fireEvent.click(screen.getByRole('tab', { name: '知识库' }));

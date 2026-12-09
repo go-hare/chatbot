@@ -17,7 +17,9 @@ import {
   type MessageAttachment,
   type PairingCode,
   type RealtimeEvent,
+  type Sender,
   type UserSettings,
+  type WakeMode,
 } from '@chatbot/shared-domain';
 
 export interface UnreadBoundarySnapshot {
@@ -48,6 +50,14 @@ export interface ChatStoreState {
   readonly recallMessage: (groupId: string, seq: number) => Promise<void>;
   readonly cancelResponse: (groupId: string) => Promise<void>;
   readonly createGroup: (input: CreateGroupInput) => Promise<ChatGroup>;
+  readonly addMemberToGroup: (
+    groupId: string,
+    member: Sender
+  ) => Promise<void>;
+  readonly updateAgentWakeMode: (
+    agentId: string,
+    mode: WakeMode
+  ) => Promise<void>;
   readonly createPairingCode: (groupId: string) => Promise<PairingCode>;
   readonly setReplyTarget: (
     groupId: string,
@@ -268,6 +278,45 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }));
 
     return created;
+  },
+
+  async addMemberToGroup(groupId: string, member: Sender) {
+    const updatedGroup = await get().transport.addMemberToGroup(
+      groupId,
+      member
+    );
+
+    set((state) => ({
+      groups: state.groups.map((group) =>
+        group.id === groupId ? updatedGroup : group
+      ),
+      availableAgents:
+        member.kind === 'agent' &&
+        !state.availableAgents.some((existing) => existing.id === member.id)
+          ? [...state.availableAgents, member]
+          : state.availableAgents,
+    }));
+  },
+
+  async updateAgentWakeMode(agentId: string, mode: WakeMode) {
+    const updatedAgent = await get().transport.updateAgentWakeMode(
+      agentId,
+      mode
+    );
+
+    set((state) => ({
+      availableAgents: state.availableAgents.map((agent) =>
+        agent.id === agentId ? updatedAgent : agent
+      ),
+      groups: state.groups.map((group) => ({
+        ...group,
+        members: group.members.map((member) =>
+          member.kind === 'agent' && member.id === agentId
+            ? updatedAgent
+            : member
+        ),
+      })),
+    }));
   },
 
   async createPairingCode(groupId: string) {

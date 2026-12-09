@@ -1,7 +1,9 @@
 import { useMemo, useState } from 'react';
 import {
   doesMessageMentionHuman,
+  formatWakeModeLabel,
   isAgentSender,
+  resolveAgentWakeMode,
   type AgentSender,
   type ChatGroup,
   type HumanSender,
@@ -11,10 +13,11 @@ import {
   AppTooltip,
   GroupMosaicAvatar,
   UnreadBadge,
+  WAKE_STATE_META,
   WakeStateBadge,
   cn,
 } from '@chatbot/ui';
-import { AtSign, Plus, Settings } from 'lucide-react';
+import { AtSign, ChevronDown, Plus, Settings } from 'lucide-react';
 
 export interface GroupSidebarProps {
   readonly currentUser: HumanSender | null;
@@ -26,6 +29,7 @@ export interface GroupSidebarProps {
   readonly onOpenCreateGroup: () => void;
   readonly onOpenSettings: () => void;
   readonly onContactAgent?: (agent: AgentSender) => void;
+  readonly onOpenWakeSettings?: (agent: AgentSender) => void;
 }
 
 type SidebarTab = 'chats' | 'contacts';
@@ -52,6 +56,7 @@ export function GroupSidebar({
   onOpenCreateGroup,
   onOpenSettings,
   onContactAgent,
+  onOpenWakeSettings,
 }: GroupSidebarProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
 
@@ -213,9 +218,38 @@ export function GroupSidebar({
               <div className="truncate text-[15px] leading-tight font-bold tracking-[-0.015em] text-[#141414]">
                 {headerName}
               </div>
-              <div className="mt-0.5 truncate text-[12px] text-[#6e6e73]">
-                {headerSubtitle}
-              </div>
+              {selectedAgent ? (
+                <div className="mt-1 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    aria-label={`设置 ${selectedAgent.name} 的唤醒模式`}
+                    onClick={() => onOpenWakeSettings?.(selectedAgent)}
+                    className={cn(
+                      'inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-80',
+                      WAKE_STATE_META[selectedAgent.wakeState].pillClass
+                    )}
+                  >
+                    <span
+                      className={cn(
+                        'h-1.5 w-1.5 rounded-full',
+                        WAKE_STATE_META[selectedAgent.wakeState].dotClass
+                      )}
+                    />
+                    <span>
+                      {selectedAgent.wakeState === 'thinking'
+                        ? '思考中'
+                        : formatWakeModeLabel(
+                            resolveAgentWakeMode(selectedAgent)
+                          )}
+                    </span>
+                    <ChevronDown className="h-3 w-3 opacity-70" />
+                  </button>
+                </div>
+              ) : (
+                <div className="mt-0.5 truncate text-[12px] text-[#6e6e73]">
+                  {headerSubtitle}
+                </div>
+              )}
             </div>
           </div>
 
@@ -317,7 +351,10 @@ export function GroupSidebar({
                     {agent.name}
                   </div>
                   <div className="mt-0.5 flex items-center gap-1.5">
-                    <WakeStateBadge state={agent.wakeState} />
+                    <WakeStateBadge
+                      state={agent.wakeState}
+                      wakeMode={agent.wakeMode}
+                    />
                   </div>
                 </div>
                 <AtSign className="h-3.5 w-3.5 shrink-0 text-[#0000004d]" />

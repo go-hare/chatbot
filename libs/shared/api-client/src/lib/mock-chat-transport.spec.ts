@@ -77,14 +77,44 @@ describe('MockChatTransport', () => {
     const created = await transport.createGroup({
       name: '前端规范小组',
       topic: '审查组件封装',
+      category: '研发架构',
       agentIds: ['agent-claude', 'agent-gemini'],
     });
 
     expect(created.name).toBe('前端规范小组');
+    expect(created.category).toBe('研发架构');
     expect(created.members.filter((m) => m.kind === 'agent')).toHaveLength(2);
 
     const pairing = await transport.createPairingCode(created.id);
     expect(pairing.code).toMatch(/^\d{3}-\d{3}$/);
     expect(pairing.commandHint).toContain(created.id);
+  });
+
+  it('adds members idempotently and updates agent wake modes across groups', async () => {
+    const transport = new MockChatTransport();
+    const agents = await transport.listAvailableAgents();
+    const kimi = agents.find((agent) => agent.id === 'agent-kimi');
+    expect(kimi).toBeDefined();
+
+    const updatedGroup = await transport.addMemberToGroup('grp-arch', kimi!);
+    expect(updatedGroup.members.some((m) => m.id === 'agent-kimi')).toBe(true);
+
+    // Adding the same member again is idempotent
+    const secondAdd = await transport.addMemberToGroup('grp-arch', kimi!);
+    expect(
+      secondAdd.members.filter((m) => m.id === 'agent-kimi')
+    ).toHaveLength(1);
+
+    const pausedClaude = await transport.updateAgentWakeMode('agent-claude', {
+      kind: 'paused',
+    });
+    expect(pausedClaude.wakeState).toBe('offline');
+    expect(pausedClaude.wakeMode).toEqual({ kind: 'paused' });
+
+    const groups = await transport.listGroups();
+    const archClaude = groups
+      .find((g) => g.id === 'grp-arch')
+      ?.members.find((m) => m.id === 'agent-claude');
+    expect(archClaude?.kind === 'agent' && archClaude.wakeState).toBe('offline');
   });
 });

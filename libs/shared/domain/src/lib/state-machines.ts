@@ -6,6 +6,7 @@ import type {
   HumanSender,
   RealtimeEvent,
   Sender,
+  WakeMode,
 } from './models';
 
 export function isAgentSender(sender: Sender): sender is AgentSender {
@@ -54,6 +55,43 @@ export function canRecallMessage(message: ChatMessage): boolean {
     message.status !== 'recalled' &&
     message.status !== 'streaming'
   );
+}
+
+export function wakeStateForMode(mode: WakeMode): AgentWakeState {
+  switch (mode.kind) {
+    case 'oncall':
+      return 'online';
+    case 'checkin':
+      return 'fallback';
+    case 'paused':
+      return 'offline';
+  }
+}
+
+export function formatWakeModeLabel(mode: WakeMode): string {
+  switch (mode.kind) {
+    case 'oncall':
+      return '随时待命';
+    case 'checkin':
+      return `每 ${mode.intervalMinutes} 分钟巡检`;
+    case 'paused':
+      return '已暂停';
+  }
+}
+
+export function resolveAgentWakeMode(
+  agent: Pick<AgentSender, 'wakeMode' | 'wakeState'>
+): WakeMode {
+  if (agent.wakeMode) {
+    return agent.wakeMode;
+  }
+  if (agent.wakeState === 'offline') {
+    return { kind: 'paused' };
+  }
+  if (agent.wakeState === 'fallback') {
+    return { kind: 'checkin', intervalMinutes: 15 };
+  }
+  return { kind: 'oncall' };
 }
 
 export function transitionAgentWakeState(

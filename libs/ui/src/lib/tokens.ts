@@ -31,9 +31,9 @@ export const WAKE_STATE_META: Record<
   }
 > = {
   online: {
-    label: '在线',
-    dotClass: 'bg-emerald-500',
-    pillClass: 'bg-emerald-500/12 text-emerald-700',
+    label: '随时待命',
+    dotClass: 'bg-[#22a25a]',
+    pillClass: 'bg-[#e6f9ef] text-[#15803d]',
   },
   thinking: {
     label: '思考中',
@@ -41,9 +41,9 @@ export const WAKE_STATE_META: Record<
     pillClass: 'bg-sky-500/12 text-sky-700',
   },
   fallback: {
-    label: '本地待命',
-    dotClass: 'bg-violet-500',
-    pillClass: 'bg-violet-500/12 text-violet-700',
+    label: '定时巡检',
+    dotClass: 'bg-[#e2a300]',
+    pillClass: 'bg-[#fef3c7] text-[#b45309]',
   },
   yielded: {
     label: '已让权',
@@ -51,9 +51,9 @@ export const WAKE_STATE_META: Record<
     pillClass: 'bg-amber-500/12 text-amber-700',
   },
   offline: {
-    label: '离线',
-    dotClass: 'bg-slate-300',
-    pillClass: 'bg-slate-200/70 text-slate-500',
+    label: '已暂停',
+    dotClass: 'bg-[#8e8e93]',
+    pillClass: 'bg-[#f3f4f6] text-[#6b7280]',
   },
 };
 

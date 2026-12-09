@@ -2,7 +2,15 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
 import type { AgentSender, PairingCode } from '@chatbot/shared-domain';
 import { AgentAvatar, Modal, cn } from '@chatbot/ui';
-import { ArrowLeft, Check, ChevronDown, Copy, Terminal } from 'lucide-react';
+import {
+  ArrowLeft,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Plus,
+  Terminal,
+} from 'lucide-react';
 
 export interface AgentPlatformOption {
   readonly id: string;
@@ -12,6 +20,7 @@ export interface AgentPlatformOption {
 }
 
 export type ConnectStep =
+  | { readonly kind: 'list' }
   | { readonly kind: 'pick' }
   | { readonly kind: 'picked'; readonly platform: AgentPlatformOption }
   | { readonly kind: 'done'; readonly platform: AgentPlatformOption };
@@ -77,6 +86,9 @@ export interface AgentPairingModalProps {
   readonly onOpenChange: (isOpen: boolean) => void;
   readonly groupId: string | null;
   readonly groupName: string;
+  readonly initialMode?: 'own-list' | 'pick';
+  readonly ownAgentsNotInGroup?: readonly AgentSender[];
+  readonly onAddOwnAgent?: (agent: AgentSender) => Promise<void>;
   readonly onGenerateCode: (groupId: string) => Promise<PairingCode>;
   readonly onMockConnected?: (platform: AgentPlatformOption) => void;
 }
@@ -86,10 +98,24 @@ export function AgentPairingModal({
   onOpenChange,
   groupId,
   groupName,
+  initialMode = 'pick',
+  ownAgentsNotInGroup = [],
+  onAddOwnAgent,
   onGenerateCode,
   onMockConnected,
 }: AgentPairingModalProps) {
-  const [step, setStep] = useState<ConnectStep>({ kind: 'pick' });
+  const [step, setStep] = useState<ConnectStep>(() =>
+    initialMode === 'own-list' && ownAgentsNotInGroup.length > 0
+      ? { kind: 'list' }
+      : { kind: 'pick' }
+  );
+  const [listSnapshot, setListSnapshot] = useState<readonly AgentSender[]>(
+    () => (initialMode === 'own-list' ? ownAgentsNotInGroup : [])
+  );
+  const [joinedIds, setJoinedIds] = useState<ReadonlySet<string>>(
+    () => new Set()
+  );
+  const [joiningId, setJoiningId] = useState<string | null>(null);
   const [moreExpanded, setMoreExpanded] = useState(false);
   const [promptExpanded, setPromptExpanded] = useState(false);
   const [helpOpen, setHelpOpen] = useState(false);
@@ -97,6 +123,10 @@ export function AgentPairingModal({
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const ownAgentsRef = useRef(ownAgentsNotInGroup);
+  ownAgentsRef.current = ownAgentsNotInGroup;
+
+  const canReturnToList = initialMode === 'own-list' && listSnapshot.length > 0;
 
   const clearCopyState = useCallback(() => {
     if (copyTimerRef.current !== null) {
@@ -120,7 +150,16 @@ export function AgentPairingModal({
   }, [groupId, onGenerateCode]);
 
   useEffect(() => {
-    setStep({ kind: 'pick' });
+    const snapshot =
+      initialMode === 'own-list' ? [...ownAgentsRef.current] : [];
+    setListSnapshot(snapshot);
+    setJoinedIds(new Set());
+    setJoiningId(null);
+    setStep(
+      initialMode === 'own-list' && snapshot.length > 0
+        ? { kind: 'list' }
+        : { kind: 'pick' }
+    );
     setMoreExpanded(false);
     setPromptExpanded(false);
     setHelpOpen(false);
@@ -147,7 +186,7 @@ export function AgentPairingModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, groupId, onGenerateCode, clearCopyState]);
+  }, [isOpen, groupId, initialMode, onGenerateCode, clearCopyState]);
 
   useEffect(() => {
     return () => {
@@ -156,6 +195,23 @@ export function AgentPairingModal({
       }
     };
   }, []);
+
+  const handleJoinOwnAgent = async (agent: AgentSender) => {
+    if (!onAddOwnAgent || joiningId || joinedIds.has(agent.id)) {
+      return;
+    }
+    setJoiningId(agent.id);
+    try {
+      await onAddOwnAgent(agent);
+      setJoinedIds((prev) => {
+        const next = new Set(prev);
+        next.add(agent.id);
+        return next;
+      });
+    } finally {
+      setJoiningId(null);
+    }
+  };
 
   const handleSelectPlatform = (platform: AgentPlatformOption) => {
     clearCopyState();
@@ -172,6 +228,14 @@ export function AgentPairingModal({
     setPromptExpanded(false);
     setHelpOpen(false);
     setStep({ kind: 'pick' });
+  };
+
+  const handleBackToList = () => {
+    clearCopyState();
+    setMoreExpanded(false);
+    setPromptExpanded(false);
+    setHelpOpen(false);
+    setStep({ kind: 'list' });
   };
 
   const handleConnectAnother = () => {
@@ -228,12 +292,94 @@ export function AgentPairingModal({
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
+          ) : step.kind === 'pick' && canReturnToList ? (
+            <button
+              type="button"
+              aria-label="返回已有 agent 列表"
+              onClick={handleBackToList}
+              className="absolute top-[18px] left-[18px] z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
           ) : null}
 
           <Modal.CloseTrigger
             aria-label="关闭"
             className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
           />
+
+          {step.kind === 'list' ? (
+            <div className="pt-1">
+              <div className="px-9 text-center">
+                <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-[#141414]">
+                  拉自己的 agent 进群
+                </Modal.Heading>
+                <p className="mt-1.5 text-[14px] leading-relaxed text-[#5f5f64]">
+                  把你已接入的 agent 直接加入「{groupName || '当前群聊'}」，或接入新的 agent。
+                </p>
+              </div>
+
+              <div className="mt-5 space-y-2">
+                {listSnapshot.map((agent) => {
+                  const isJoined = joinedIds.has(agent.id);
+                  const isJoining = joiningId === agent.id;
+                  return (
+                    <div
+                      key={agent.id}
+                      className="flex min-h-[56px] items-center gap-3 rounded-[16px] bg-[#f5f5f7] px-3 py-2"
+                    >
+                      <AgentAvatar
+                        sender={agent}
+                        size="md"
+                        showStatusDot={false}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-[14px] font-semibold text-[#141414]">
+                          {agent.name}
+                        </div>
+                        <div className="truncate text-[12px] text-[#6e6e73]">
+                          {agent.badge} · {agent.platform}
+                        </div>
+                      </div>
+                      {isJoined ? (
+                        <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e6f9ef] px-3 py-1.5 text-[12.5px] font-semibold text-[#15803d]">
+                          <Check className="h-3.5 w-3.5" />
+                          <span>已加入</span>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={isJoining}
+                          onClick={() => {
+                            void handleJoinOwnAgent(agent);
+                          }}
+                          className="shrink-0 cursor-pointer rounded-full bg-[#141414] px-3.5 py-1.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e] disabled:opacity-60"
+                        >
+                          {isJoining ? '加入中…' : '加入群聊'}
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              <div className="mt-4 border-t border-[#0000000f] pt-3">
+                <button
+                  type="button"
+                  onClick={() => setStep({ kind: 'pick' })}
+                  className="flex min-h-[48px] w-full cursor-pointer items-center justify-between rounded-[14px] px-3 text-[14px] font-semibold text-[#141414] transition-colors hover:bg-[#f5f5f7]"
+                >
+                  <span className="inline-flex items-center gap-2.5">
+                    <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f5f5f7] text-[#141414]">
+                      <Plus className="h-4 w-4" />
+                    </span>
+                    <span>接入新 agent</span>
+                  </span>
+                  <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
+                </button>
+              </div>
+            </div>
+          ) : null}
 
           {step.kind === 'pick' ? (
             <div className="pt-1">

@@ -6,18 +6,22 @@ import {
 } from '@chatbot/feature-chat';
 import {
   AgentPairingModal,
+  AgentWakeModal,
   CreateGroupModal,
   FindPeopleView,
   GroupMembersPanel,
   GroupSidebar,
   IdentityRail,
+  InviteOthersModal,
   type FindMatchCard,
 } from '@chatbot/feature-group';
 import { SettingsModal } from '@chatbot/feature-settings';
+import { SEED_HUMAN_CONTACTS } from '@chatbot/shared-api-client';
 import {
   isAgentSender,
   type AgentSender,
   type CreateGroupInput,
+  type Sender,
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
@@ -29,11 +33,13 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   BookOpen,
+  Bot,
   KeyRound,
   MessageCircle,
   MoreHorizontal,
   Plus,
   Settings,
+  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -60,6 +66,8 @@ export function App() {
   const settings = useChatStore((s) => s.settings);
   const selectGroup = useChatStore((s) => s.selectGroup);
   const createGroup = useChatStore((s) => s.createGroup);
+  const addMemberToGroup = useChatStore((s) => s.addMemberToGroup);
+  const updateAgentWakeMode = useChatStore((s) => s.updateAgentWakeMode);
   const createPairingCode = useChatStore((s) => s.createPairingCode);
   const updateSettings = useChatStore((s) => s.updateSettings);
 
@@ -71,7 +79,12 @@ export function App() {
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
-  const [pairingModalOpen, setPairingModalOpen] = useState(false);
+  const [pairingModal, setPairingModal] = useState<{
+    readonly isOpen: boolean;
+    readonly initialMode: 'own-list' | 'pick';
+  }>({ isOpen: false, initialMode: 'pick' });
+  const [inviteOthersOpen, setInviteOthersOpen] = useState(false);
+  const [wakeModalAgentId, setWakeModalAgentId] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pendingMentionRequest, setPendingMentionRequest] = useState<{
     readonly name: string;
@@ -104,22 +117,17 @@ export function App() {
   );
 
   const railAgents = useMemo(() => {
-    const liveWakeById = new Map<string, AgentSender['wakeState']>();
+    const thinkingIds = new Set<string>();
     for (const group of groups) {
       for (const member of group.members) {
-        if (member.kind === 'agent') {
-          if (
-            member.wakeState === 'thinking' ||
-            !liveWakeById.has(member.id)
-          ) {
-            liveWakeById.set(member.id, member.wakeState);
-          }
+        if (member.kind === 'agent' && member.wakeState === 'thinking') {
+          thinkingIds.add(member.id);
         }
       }
     }
-    return availableAgents.slice(0, 4).map((agent) => ({
+    return availableAgents.map((agent) => ({
       ...agent,
-      wakeState: liveWakeById.get(agent.id) ?? agent.wakeState,
+      wakeState: thinkingIds.has(agent.id) ? 'thinking' : agent.wakeState,
     }));
   }, [availableAgents, groups]);
 
@@ -127,9 +135,54 @@ export function App() {
     () =>
       selectedIdentityId === 'self'
         ? null
-        : (availableAgents.find((agent) => agent.id === selectedIdentityId) ??
-          null),
-    [availableAgents, selectedIdentityId]
+        : (railAgents.find((agent) => agent.id === selectedIdentityId) ?? null),
+    [railAgents, selectedIdentityId]
+  );
+
+  const ownAgentsNotInGroup = useMemo(() => {
+    if (!activeGroup) {
+      return [];
+    }
+    const memberIds = new Set(activeGroup.members.map((member) => member.id));
+    return availableAgents.filter((agent) => !memberIds.has(agent.id));
+  }, [activeGroup, availableAgents]);
+
+  const inviteCandidates = useMemo<readonly Sender[]>(() => {
+    if (!activeGroup) {
+      return [];
+    }
+    const memberIds = new Set(activeGroup.members.map((member) => member.id));
+    const allCandidates: Sender[] = [...SEED_HUMAN_CONTACTS, ...availableAgents];
+    return allCandidates.filter((candidate) => !memberIds.has(candidate.id));
+  }, [activeGroup, availableAgents]);
+
+  const wakeModalAgent = useMemo(() => {
+    if (!wakeModalAgentId) {
+      return null;
+    }
+    return (
+      railAgents.find((agent) => agent.id === wakeModalAgentId) ??
+      activeAgents.find((agent) => agent.id === wakeModalAgentId) ??
+      null
+    );
+  }, [wakeModalAgentId, railAgents, activeAgents]);
+
+  const openPairingPick = useCallback(() => {
+    setPairingModal({ isOpen: true, initialMode: 'pick' });
+  }, []);
+
+  const openPairingOwnList = useCallback(() => {
+    setPairingModal({ isOpen: true, initialMode: 'own-list' });
+  }, []);
+
+  const handleAddMemberToActiveGroup = useCallback(
+    async (member: Sender) => {
+      if (!activeGroup) {
+        return;
+      }
+      await addMemberToGroup(activeGroup.id, member);
+    },
+    [activeGroup, addMemberToGroup]
   );
 
   const handleSelectIdentity = useCallback(
@@ -252,7 +305,7 @@ export function App() {
         <div className="flex shrink-0 items-center gap-2">
           <button
             type="button"
-            onClick={() => setPairingModalOpen(true)}
+            onClick={openPairingPick}
             className="inline-flex items-center gap-1 rounded-full bg-[#141414] px-3.5 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2a2a2e]"
           >
             <Plus className="h-3.5 w-3.5" />
@@ -282,7 +335,7 @@ export function App() {
           selectedIdentityId={selectedIdentityId}
           isFindActive={activeView === 'find'}
           onSelectIdentity={handleSelectIdentity}
-          onOpenPairingModal={() => setPairingModalOpen(true)}
+          onOpenPairingModal={openPairingPick}
           onOpenFindPeople={() => {
             setMembersDrawerOpen(false);
             setActiveView('find');
@@ -293,20 +346,21 @@ export function App() {
           <FindPeopleView
             availableAgents={availableAgents}
             onStartMatchGroup={handleStartMatchGroup}
-            onOpenPairingModal={() => setPairingModalOpen(true)}
+            onOpenPairingModal={openPairingPick}
           />
         ) : (
           <>
             <GroupSidebar
               currentUser={currentUser}
               selectedAgent={selectedRailAgent}
-              availableAgents={availableAgents}
+              availableAgents={railAgents}
               groups={groups}
               activeGroupId={activeGroupId}
               onSelectGroup={handleSelectGroup}
               onOpenCreateGroup={() => setCreateGroupOpen(true)}
               onOpenSettings={() => setSettingsModalOpen(true)}
               onContactAgent={handleContactAgent}
+              onOpenWakeSettings={(agent) => setWakeModalAgentId(agent.id)}
             />
 
             <main className="flex min-w-0 flex-1 flex-col bg-white select-text">
@@ -337,14 +391,30 @@ export function App() {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setMembersDrawerOpen((prev) => !prev)}
-                className="inline-flex items-center gap-1.5 rounded-full bg-[#f3f4f6] px-3.5 py-1.5 text-[13px] font-medium text-[#141414] transition-colors hover:bg-[#e9ebef]"
-              >
-                <Plus className="h-3.5 w-3.5" />
-                <span>添加成员</span>
-              </button>
+              <AppDropdown
+                ariaLabel="添加成员"
+                triggerClassName="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#f3f4f6] px-3.5 py-1.5 text-[13px] font-medium text-[#141414] transition-colors hover:bg-[#e9ebef]"
+                trigger={
+                  <>
+                    <Plus className="h-3.5 w-3.5" />
+                    <span>添加成员</span>
+                  </>
+                }
+                items={[
+                  {
+                    id: 'add-own-agent',
+                    label: '拉自己的 Agent',
+                    icon: <Bot className="h-4 w-4" />,
+                    onAction: openPairingOwnList,
+                  },
+                  {
+                    id: 'invite-others',
+                    label: '邀请其他人',
+                    icon: <UserPlus className="h-4 w-4" />,
+                    onAction: () => setInviteOthersOpen(true),
+                  },
+                ]}
+              />
 
               <AppDropdown
                 ariaLabel="群聊更多操作"
@@ -353,7 +423,7 @@ export function App() {
                 items={[
                   {
                     id: 'members',
-                    label: membersDrawerOpen ? '收起成员面板' : '成员与 Agent 状态',
+                    label: membersDrawerOpen ? '收起群成员与信息' : '群成员与信息',
                     icon: <Users className="h-3.5 w-3.5" />,
                     onAction: () => setMembersDrawerOpen((prev) => !prev),
                   },
@@ -361,7 +431,7 @@ export function App() {
                     id: 'pairing',
                     label: '生成 Agent 配对码',
                     icon: <KeyRound className="h-3.5 w-3.5" />,
-                    onAction: () => setPairingModalOpen(true),
+                    onAction: openPairingPick,
                   },
                   {
                     id: 'new-group',
@@ -462,8 +532,9 @@ export function App() {
                     onMentionAgent={handleMentionAgent}
                     onOpenPairingModal={() => {
                       setMembersDrawerOpen(false);
-                      setPairingModalOpen(true);
+                      openPairingPick();
                     }}
+                    onOpenWakeSettings={(agent) => setWakeModalAgentId(agent.id)}
                   />
                 </motion.div>
               </>
@@ -477,16 +548,41 @@ export function App() {
       <CreateGroupModal
         isOpen={createGroupOpen}
         onOpenChange={setCreateGroupOpen}
-        availableAgents={availableAgents}
+        availableAgents={railAgents}
         onCreateGroup={handleCreateGroup}
       />
 
       <AgentPairingModal
-        isOpen={pairingModalOpen}
-        onOpenChange={setPairingModalOpen}
+        isOpen={pairingModal.isOpen}
+        onOpenChange={(isOpen) =>
+          setPairingModal((prev) => ({ ...prev, isOpen }))
+        }
         groupId={activeGroup?.id ?? null}
         groupName={activeGroup?.name ?? ''}
+        initialMode={pairingModal.initialMode}
+        ownAgentsNotInGroup={ownAgentsNotInGroup}
+        onAddOwnAgent={handleAddMemberToActiveGroup}
         onGenerateCode={createPairingCode}
+      />
+
+      <InviteOthersModal
+        isOpen={inviteOthersOpen}
+        onOpenChange={setInviteOthersOpen}
+        groupId={activeGroup?.id ?? null}
+        groupName={activeGroup?.name ?? ''}
+        candidates={inviteCandidates}
+        onAddMember={handleAddMemberToActiveGroup}
+      />
+
+      <AgentWakeModal
+        isOpen={wakeModalAgent !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setWakeModalAgentId(null);
+          }
+        }}
+        agent={wakeModalAgent}
+        onSaveWakeMode={updateAgentWakeMode}
       />
 
       <SettingsModal

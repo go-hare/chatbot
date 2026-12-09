@@ -6,7 +6,10 @@ import {
   canRecallMessage,
   extractMentionedAgentIds,
   formatByteSize,
+  formatWakeModeLabel,
+  resolveAgentWakeMode,
   transitionAgentWakeState,
+  wakeStateForMode,
 } from './state-machines';
 
 const selfUser: Sender = {
@@ -185,6 +188,20 @@ describe('domain state machines', () => {
     expect(transitionAgentWakeState('offline', true)).toBe('offline');
     expect(transitionAgentWakeState('online', true)).toBe('thinking');
     expect(transitionAgentWakeState('thinking', false)).toBe('online');
+    expect(wakeStateForMode({ kind: 'oncall' })).toBe('online');
+    expect(wakeStateForMode({ kind: 'checkin', intervalMinutes: 30 })).toBe(
+      'fallback'
+    );
+    expect(wakeStateForMode({ kind: 'paused' })).toBe('offline');
+    expect(formatWakeModeLabel({ kind: 'oncall' })).toBe('随时待命');
+    expect(formatWakeModeLabel({ kind: 'checkin', intervalMinutes: 15 })).toBe(
+      '每 15 分钟巡检'
+    );
+    expect(formatWakeModeLabel({ kind: 'paused' })).toBe('已暂停');
+    expect(resolveAgentWakeMode({ wakeState: 'fallback' })).toEqual({
+      kind: 'checkin',
+      intervalMinutes: 15,
+    });
     expect(formatByteSize(512)).toBe('512 B');
     expect(formatByteSize(2048)).toBe('2.0 KB');
   });

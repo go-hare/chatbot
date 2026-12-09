@@ -213,4 +213,48 @@ describe('AgentPairingModal', () => {
       expect(onGenerateCode).toHaveBeenCalledTimes(2);
     });
   });
+
+  it('opens on the own-agent list step when initialMode is own-list, joins an existing agent, and jumps to pick step', async () => {
+    const onGenerateCode = vi.fn().mockResolvedValue(SAMPLE_PAIRING);
+    const onAddOwnAgent = vi.fn().mockResolvedValue(undefined);
+    const kimiAgent = {
+      kind: 'agent' as const,
+      id: 'agent-kimi',
+      name: 'Kimi 助手',
+      platform: 'kimi',
+      badge: 'Kimi',
+      wakeState: 'fallback' as const,
+      wakeMode: { kind: 'checkin' as const, intervalMinutes: 15 as const },
+    };
+
+    render(
+      <AvatarThemeProvider value="crosspet">
+        <AgentPairingModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          groupId="grp-1"
+          groupName="架构评审室"
+          initialMode="own-list"
+          ownAgentsNotInGroup={[kimiAgent]}
+          onAddOwnAgent={onAddOwnAgent}
+          onGenerateCode={onGenerateCode}
+        />
+      </AvatarThemeProvider>
+    );
+
+    expect(screen.getByText('拉自己的 agent 进群')).toBeTruthy();
+    expect(screen.getByText('Kimi 助手')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '加入群聊' }));
+    await waitFor(() => {
+      expect(onAddOwnAgent).toHaveBeenCalledWith(kimiAgent);
+      expect(screen.getByText('已加入')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: /接入新 agent/ }));
+    expect(screen.getByText('接入新 agent')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回已有 agent 列表' }));
+    expect(screen.getByText('拉自己的 agent 进群')).toBeTruthy();
+  });
 });

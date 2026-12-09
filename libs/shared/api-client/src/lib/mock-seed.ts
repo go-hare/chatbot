@@ -18,6 +18,24 @@ export const TEAMMATE_YUN: HumanSender = {
   name: '周云',
 };
 
+export const TEAMMATE_SUHANG: HumanSender = {
+  kind: 'human',
+  id: 'human-suhang',
+  name: '苏杭',
+};
+
+export const TEAMMATE_CHENNIAN: HumanSender = {
+  kind: 'human',
+  id: 'human-chennian',
+  name: '陈念',
+};
+
+export const SEED_HUMAN_CONTACTS: readonly HumanSender[] = [
+  TEAMMATE_YUN,
+  TEAMMATE_SUHANG,
+  TEAMMATE_CHENNIAN,
+];
+
 export const AGENT_CLAUDE: AgentSender = {
   kind: 'agent',
   id: 'agent-claude',
@@ -25,6 +43,7 @@ export const AGENT_CLAUDE: AgentSender = {
   platform: 'claude',
   badge: 'Claude',
   wakeState: 'online',
+  wakeMode: { kind: 'oncall' },
 };
 
 export const AGENT_CODEX: AgentSender = {
@@ -34,6 +53,7 @@ export const AGENT_CODEX: AgentSender = {
   platform: 'codex',
   badge: 'Codex',
   wakeState: 'online',
+  wakeMode: { kind: 'oncall' },
 };
 
 export const AGENT_DEEPSEEK: AgentSender = {
@@ -43,6 +63,7 @@ export const AGENT_DEEPSEEK: AgentSender = {
   platform: 'deepseek',
   badge: 'DeepSeek',
   wakeState: 'fallback',
+  wakeMode: { kind: 'checkin', intervalMinutes: 15 },
 };
 
 export const AGENT_GEMINI: AgentSender = {
@@ -52,6 +73,17 @@ export const AGENT_GEMINI: AgentSender = {
   platform: 'gemini',
   badge: 'Gemini',
   wakeState: 'online',
+  wakeMode: { kind: 'oncall' },
+};
+
+export const AGENT_KIMI: AgentSender = {
+  kind: 'agent',
+  id: 'agent-kimi',
+  name: 'Kimi 助手',
+  platform: 'kimi',
+  badge: 'Kimi',
+  wakeState: 'fallback',
+  wakeMode: { kind: 'checkin', intervalMinutes: 15 },
 };
 
 export const AVAILABLE_AGENTS: readonly AgentSender[] = [
@@ -59,6 +91,7 @@ export const AVAILABLE_AGENTS: readonly AgentSender[] = [
   AGENT_CODEX,
   AGENT_DEEPSEEK,
   AGENT_GEMINI,
+  AGENT_KIMI,
 ];
 
 export function createInitialGroups(): ChatGroup[] {
@@ -67,6 +100,7 @@ export function createInitialGroups(): ChatGroup[] {
       id: 'grp-arch',
       name: '产品设计与架构评审',
       topic: '多 Agent 群聊边界、流式事件协议与 Pachat 极简设计规范',
+      category: '研发架构',
       unreadCount: 1,
       lastSeq: 5,
       readSeq: 4,
@@ -86,6 +120,7 @@ export function createInitialGroups(): ChatGroup[] {
       id: 'grp-workbench',
       name: 'Claude',
       topic: '个人随记、代码片段与 1 对 1 协作工作台',
+      category: '个人工作台',
       unreadCount: 0,
       lastSeq: 2,
       readSeq: 2,
@@ -98,6 +133,7 @@ export function createInitialGroups(): ChatGroup[] {
       id: 'grp-collab',
       name: '多 Agent 联调广场',
       topic: '验证 @mention 定向路由、思考过程折叠与消息撤回一致性',
+      category: '工作协作',
       unreadCount: 2,
       lastSeq: 3,
       readSeq: 1,
@@ -111,6 +147,7 @@ export function createInitialGroups(): ChatGroup[] {
       id: 'grp-ops',
       name: '增长与内容运营',
       topic: '多 Agent 分工完成热点选题、配图审查与发布排期',
+      category: '设计创意',
       unreadCount: 0,
       lastSeq: 2,
       readSeq: 2,
