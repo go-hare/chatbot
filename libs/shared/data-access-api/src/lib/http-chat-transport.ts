@@ -1,0 +1,1014 @@
+import type {
+  AddKnowledgeFileInput,
+  AgentConfigPatch,
+  AgentProfilePatch,
+  AgentSender,
+  AgentSkillsBundle,
+  ChatGroup,
+  ChatMessage,
+  ContactsBundle,
+  CreateGroupInput,
+  CreateIssueInput,
+  CreateIssueResponse,
+  CreateIssueStatusInput,
+  CreateWorkspaceInput,
+  GroupSettingsPatch,
+  HumanSender,
+  IssueStatusEntry,
+  JoinWorkspaceResponse,
+  KnowledgeFile,
+  MessagePartDeltaType,
+  MessageReaction,
+  MessageStatus,
+  PairAgentInput,
+  PairingCode,
+  RealtimeEvent,
+  SendMessageInput,
+  Sender,
+  SkillEntry,
+  SkillRoot,
+  TeamIssue,
+  UpdateIssueInput,
+  UpdateIssueResponse,
+  UpdateIssueStatusInput,
+  UpdateWorkspaceInput,
+  UserProfilePatch,
+  UserSettings,
+  UserSettingsPatch,
+  WakeMode,
+  Workspace,
+  WorkspaceInvite,
+  WorkspaceMember,
+} from '@chatbot/shared-util-domain';
+import type { ChatTransport, RealtimeEventListener } from './chat-transport';
+import { DEFAULT_WORKSPACE_ID } from './mock-seed';
+
+export interface EventSourceLike {
+  onmessage: ((event: { readonly data: string }) => void) | null;
+  onerror: ((event: unknown) => void) | null;
+  close(): void;
+}
+
+export interface DevSessionPayload {
+  readonly token: string;
+  readonly user: HumanSender;
+  readonly workspaces: Workspace[];
+}
+
+export interface HttpChatTransportOptions {
+  readonly baseUrl?: string;
+  readonly workspaceId?: string;
+  readonly defaultUserId?: string;
+  readonly fetchImpl?: typeof fetch;
+  readonly eventSourceFactory?: (url: string) => EventSourceLike;
+}
+
+interface ApiEnvelope<T> {
+  readonly code: number;
+  readonly msg?: string;
+  readonly reason?: string;
+  readonly data: T;
+}
+
+export class HttpTransportError extends Error {
+  readonly code: number;
+  readonly reason?: string;
+  readonly httpStatus: number;
+
+  constructor(
+    message: string,
+    options: { readonly code: number; readonly reason?: string; readonly httpStatus: number }
+  ) {
+    super(message);
+    this.name = 'HttpTransportError';
+    this.code = options.code;
+    this.reason = options.reason;
+    this.httpStatus = options.httpStatus;
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null;
+}
+
+function isPartDeltaType(value: unknown): value is MessagePartDeltaType {
+  return (
+    value === 'reasoning' ||
+    value === 'text' ||
+    value === 'tool-call-start' ||
+    value === 'tool-call-delta' ||
+    value === 'tool-call-result'
+  );
+}
+
+function isMessageStatus(value: unknown): value is MessageStatus {
+  return (
+    value === 'sending' ||
+    value === 'streaming' ||
+    value === 'sent' ||
+    value === 'cancelled' ||
+    value === 'error' ||
+    value === 'recalled'
+  );
+}
+
+export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(rawData);
+  } catch {
+    return null;
+  }
+  if (!isRecord(parsed) || typeof parsed['type'] !== 'string') {
+    return null;
+  }
+
+  const eventType = parsed['type'];
+  switch (eventType) {
+    case 'message.created': {
+      if (!isRecord(parsed['message'])) {
+        return null;
+      }
+      return {
+        type: 'message.created',
+        message: parsed['message'] as unknown as ChatMessage,
+      };
+    }
+
+    case 'message.delta': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        typeof parsed['messageId'] !== 'string'
+      ) {
+        return null;
+      }
+      return {
+        type: 'message.delta',
+        groupId: parsed['groupId'],
+        messageId: parsed['messageId'],
+        textDelta:
+          typeof parsed['textDelta'] === 'string'
+            ? parsed['textDelta']
+            : undefined,
+        reasoningDelta:
+          typeof parsed['reasoningDelta'] === 'string'
+            ? parsed['reasoningDelta']
+            : undefined,
+      };
+    }
+
+    case 'message.part.delta': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        typeof parsed['messageId'] !== 'string' ||
+        !isPartDeltaType(parsed['partType'])
+      ) {
+        return null;
+      }
+      const delta =
+        typeof parsed['delta'] === 'string'
+          ? parsed['delta']
+          : typeof parsed['textDelta'] === 'string'
+            ? parsed['textDelta']
+            : undefined;
+      return {
+        type: 'message.part.delta',
+        groupId: parsed['groupId'],
+        messageId: parsed['messageId'],
+        partType: parsed['partType'],
+        delta,
+        toolCallId:
+          typeof parsed['toolCallId'] === 'string'
+            ? parsed['toolCallId']
+            : undefined,
+        toolName:
+          typeof parsed['toolName'] === 'string'
+            ? parsed['toolName']
+            : undefined,
+        argsText:
+          typeof parsed['argsText'] === 'string'
+            ? parsed['argsText']
+            : undefined,
+        result:
+          typeof parsed['result'] === 'string' ? parsed['result'] : undefined,
+        isError:
+          typeof parsed['isError'] === 'boolean'
+            ? parsed['isError']
+            : undefined,
+      };
+    }
+
+    case 'message.completed': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        typeof parsed['messageId'] !== 'string'
+      ) {
+        return null;
+      }
+      return {
+        type: 'message.completed',
+        groupId: parsed['groupId'],
+        messageId: parsed['messageId'],
+        status: isMessageStatus(parsed['status']) ? parsed['status'] : undefined,
+        message: isRecord(parsed['message'])
+          ? (parsed['message'] as unknown as ChatMessage)
+          : undefined,
+      };
+    }
+
+    case 'message.recalled': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        typeof parsed['seq'] !== 'number'
+      ) {
+        return null;
+      }
+      return {
+        type: 'message.recalled',
+        groupId: parsed['groupId'],
+        seq: parsed['seq'],
+      };
+    }
+
+    case 'message.reaction': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        typeof parsed['seq'] !== 'number' ||
+        !Array.isArray(parsed['reactions'])
+      ) {
+        return null;
+      }
+      return {
+        type: 'message.reaction',
+        groupId: parsed['groupId'],
+        seq: parsed['seq'],
+        reactions: parsed['reactions'] as readonly MessageReaction[],
+      };
+    }
+
+    case 'agent.thinking': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        typeof parsed['agentId'] !== 'string' ||
+        typeof parsed['thinking'] !== 'boolean'
+      ) {
+        return null;
+      }
+      return {
+        type: 'agent.thinking',
+        groupId: parsed['groupId'],
+        agentId: parsed['agentId'],
+        thinking: parsed['thinking'],
+      };
+    }
+
+    case 'group.read': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        typeof parsed['readSeq'] !== 'number'
+      ) {
+        return null;
+      }
+      return {
+        type: 'group.read',
+        groupId: parsed['groupId'],
+        readSeq: parsed['readSeq'],
+      };
+    }
+
+    case 'group.updated': {
+      if (!isRecord(parsed['group'])) {
+        return null;
+      }
+      return {
+        type: 'group.updated',
+        group: parsed['group'] as unknown as ChatGroup,
+      };
+    }
+
+    case 'agent.updated': {
+      if (!isRecord(parsed['agent'])) {
+        return null;
+      }
+      return {
+        type: 'agent.updated',
+        agent: parsed['agent'] as unknown as AgentSender,
+      };
+    }
+
+    case 'issue.created': {
+      if (!isRecord(parsed['issue'])) {
+        return null;
+      }
+      return {
+        type: 'issue.created',
+        issue: parsed['issue'] as unknown as TeamIssue,
+        group: isRecord(parsed['group'])
+          ? (parsed['group'] as unknown as ChatGroup)
+          : undefined,
+      };
+    }
+
+    case 'issue.updated': {
+      if (!isRecord(parsed['issue'])) {
+        return null;
+      }
+      return {
+        type: 'issue.updated',
+        issue: parsed['issue'] as unknown as TeamIssue,
+      };
+    }
+
+    case 'issue.statuses.updated': {
+      if (!Array.isArray(parsed['statuses'])) {
+        return null;
+      }
+      return {
+        type: 'issue.statuses.updated',
+        statuses: parsed['statuses'] as readonly IssueStatusEntry[],
+      };
+    }
+
+    default:
+      return null;
+  }
+}
+
+export class HttpChatTransport implements ChatTransport {
+  private readonly baseUrl: string;
+  private readonly defaultUserId?: string;
+  private readonly fetchImpl: typeof fetch;
+  private readonly eventSourceFactory?: (url: string) => EventSourceLike;
+  private readonly listeners = new Set<RealtimeEventListener>();
+
+  private workspaceId: string;
+  private token: string | null = null;
+  private sessionPromise: Promise<DevSessionPayload> | null = null;
+  private eventSource: EventSourceLike | null = null;
+  private streamEpoch = 0;
+
+  constructor(options: HttpChatTransportOptions = {}) {
+    this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
+    this.workspaceId = options.workspaceId ?? DEFAULT_WORKSPACE_ID;
+    this.defaultUserId = options.defaultUserId;
+    this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
+    this.eventSourceFactory = options.eventSourceFactory;
+  }
+
+  getWorkspaceId(): string {
+    return this.workspaceId;
+  }
+
+  setWorkspaceId(workspaceId: string): void {
+    const trimmed = workspaceId.trim();
+    if (!trimmed || trimmed === this.workspaceId) {
+      return;
+    }
+    this.workspaceId = trimmed;
+    if (this.listeners.size > 0) {
+      this.reconnectEventSource();
+    }
+  }
+
+  async ensureSession(userId?: string): Promise<DevSessionPayload> {
+    const requestedUserId = userId ?? this.defaultUserId;
+    if (this.token && !userId) {
+      return {
+        token: this.token,
+        user: await this.getCurrentUser(),
+        workspaces: await this.listWorkspaces(),
+      };
+    }
+    if (!userId && this.sessionPromise) {
+      return this.sessionPromise;
+    }
+
+    const run = async (): Promise<DevSessionPayload> => {
+      const response = await this.fetchImpl(
+        `${this.baseUrl}/api/v1/auth/dev-session`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(
+            requestedUserId ? { userId: requestedUserId } : {}
+          ),
+        }
+      );
+      const data = await this.unwrapResponse<DevSessionPayload>(response);
+      this.token = data.token;
+      return data;
+    };
+
+    const promise = run().finally(() => {
+      if (this.sessionPromise === promise) {
+        this.sessionPromise = null;
+      }
+    });
+    if (!userId) {
+      this.sessionPromise = promise;
+    }
+    const session = await promise;
+    if (userId && this.listeners.size > 0) {
+      this.reconnectEventSource();
+    }
+    return session;
+  }
+
+  private async ensureToken(): Promise<string> {
+    if (this.token) {
+      return this.token;
+    }
+    if (this.sessionPromise) {
+      const session = await this.sessionPromise;
+      return session.token;
+    }
+    const session = await this.ensureSession();
+    return session.token;
+  }
+
+  private async unwrapResponse<T>(response: Response): Promise<T> {
+    let envelope: ApiEnvelope<T> | null;
+    try {
+      envelope = (await response.json()) as ApiEnvelope<T>;
+    } catch {
+      envelope = null;
+    }
+    if (!response.ok || !envelope || envelope.code !== 200) {
+      const code = envelope?.code ?? response.status;
+      const msg =
+        envelope?.msg ||
+        response.statusText ||
+        `HTTP request failed with status ${response.status}`;
+      throw new HttpTransportError(msg, {
+        code,
+        reason: envelope?.reason,
+        httpStatus: response.status,
+      });
+    }
+    return envelope.data;
+  }
+
+  private async request<T>(
+    method: 'GET' | 'POST' | 'PATCH' | 'PUT' | 'DELETE',
+    path: string,
+    body?: unknown
+  ): Promise<T> {
+    const token = await this.ensureToken();
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${token}`,
+      'X-Workspace-ID': this.workspaceId,
+    };
+    const init: RequestInit = { method, headers };
+    if (body !== undefined) {
+      headers['Content-Type'] = 'application/json';
+      init.body = JSON.stringify(body);
+    }
+    const response = await this.fetchImpl(`${this.baseUrl}${path}`, init);
+    return this.unwrapResponse<T>(response);
+  }
+
+  // ============================================================================
+  // Workspaces
+  // ============================================================================
+
+  listWorkspaces(): Promise<Workspace[]> {
+    return this.request<Workspace[]>('GET', '/api/v1/workspaces');
+  }
+
+  createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
+    return this.request<Workspace>('POST', '/api/v1/workspaces', {
+      name: input.name,
+      description: input.description ?? '',
+      issuePrefix: input.issuePrefix ?? '',
+    });
+  }
+
+  updateWorkspace(
+    workspaceId: string,
+    patch: UpdateWorkspaceInput
+  ): Promise<Workspace> {
+    return this.request<Workspace>(
+      'PATCH',
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}`,
+      patch
+    );
+  }
+
+  listWorkspaceMembers(workspaceId?: string): Promise<WorkspaceMember[]> {
+    const id = workspaceId ?? this.workspaceId;
+    return this.request<WorkspaceMember[]>(
+      'GET',
+      `/api/v1/workspaces/${encodeURIComponent(id)}/members`
+    );
+  }
+
+  createWorkspaceInvite(workspaceId?: string): Promise<WorkspaceInvite> {
+    const id = workspaceId ?? this.workspaceId;
+    return this.request<WorkspaceInvite>(
+      'POST',
+      `/api/v1/workspaces/${encodeURIComponent(id)}/invites`
+    );
+  }
+
+  joinWorkspace(code: string): Promise<JoinWorkspaceResponse> {
+    return this.request<JoinWorkspaceResponse>('POST', '/api/v1/workspaces/join', {
+      code,
+    });
+  }
+
+  // ============================================================================
+  // User & Settings
+  // ============================================================================
+
+  getCurrentUser(): Promise<HumanSender> {
+    return this.request<HumanSender>('GET', '/api/v1/me');
+  }
+
+  updateUserProfile(patch: UserProfilePatch): Promise<HumanSender> {
+    return this.request<HumanSender>('PATCH', '/api/v1/me', patch);
+  }
+
+  getUserSettings(): Promise<UserSettings> {
+    return this.request<UserSettings>('GET', '/api/v1/me/settings');
+  }
+
+  updateUserSettings(patch: UserSettingsPatch): Promise<UserSettings> {
+    return this.request<UserSettings>('PATCH', '/api/v1/me/settings', patch);
+  }
+
+  // ============================================================================
+  // Groups
+  // ============================================================================
+
+  listGroups(): Promise<ChatGroup[]> {
+    return this.request<ChatGroup[]>('GET', '/api/v1/groups');
+  }
+
+  getGroup(groupId: string): Promise<ChatGroup> {
+    return this.request<ChatGroup>(
+      'GET',
+      `/api/v1/groups/${encodeURIComponent(groupId)}`
+    );
+  }
+
+  createGroup(input: CreateGroupInput): Promise<ChatGroup> {
+    const isDirect = Boolean(input.directPeer);
+    const agentIds = input.directPeer
+      ? input.directPeer.kind === 'agent'
+        ? [input.directPeer.id]
+        : []
+      : [...input.agentIds];
+    const memberIds = input.directPeer
+      ? [input.directPeer.id]
+      : (input.extraMembers ?? []).map((m) => m.id);
+
+    return this.request<ChatGroup>('POST', '/api/v1/groups', {
+      name: input.name,
+      topic: input.topic,
+      category: input.category ?? '',
+      agentIds,
+      memberIds,
+      isDirect,
+      collab: input.collab,
+    });
+  }
+
+  updateGroup(groupId: string, patch: GroupSettingsPatch): Promise<ChatGroup> {
+    return this.request<ChatGroup>(
+      'PATCH',
+      `/api/v1/groups/${encodeURIComponent(groupId)}`,
+      patch
+    );
+  }
+
+  addMemberToGroup(groupId: string, member: Sender): Promise<ChatGroup> {
+    return this.request<ChatGroup>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/members`,
+      { memberId: member.id }
+    );
+  }
+
+  removeGroupMember(groupId: string, memberId: string): Promise<ChatGroup> {
+    return this.request<ChatGroup>(
+      'DELETE',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/members/${encodeURIComponent(memberId)}`
+    );
+  }
+
+  async dissolveGroup(groupId: string): Promise<void> {
+    await this.request<{ readonly dissolved: boolean }>(
+      'DELETE',
+      `/api/v1/groups/${encodeURIComponent(groupId)}`
+    );
+  }
+
+  async markGroupRead(groupId: string, readSeq: number): Promise<void> {
+    await this.request<ChatGroup>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/read`,
+      { readSeq }
+    );
+  }
+
+  // ============================================================================
+  // Messages
+  // ============================================================================
+
+  listMessages(groupId: string): Promise<ChatMessage[]> {
+    return this.request<ChatMessage[]>(
+      'GET',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages`
+    );
+  }
+
+  sendMessage(input: SendMessageInput): Promise<ChatMessage> {
+    return this.request<ChatMessage>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(input.groupId)}/messages`,
+      {
+        text: input.text,
+        attachments: input.attachments ? [...input.attachments] : [],
+        replyToSeq: input.replyToSeq,
+        opKey: input.opKey ?? '',
+      }
+    );
+  }
+
+  async recallMessage(groupId: string, seq: number): Promise<void> {
+    await this.request<ChatMessage>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${seq}/recall`
+    );
+  }
+
+  toggleReaction(
+    groupId: string,
+    seq: number,
+    emoji: string
+  ): Promise<ChatMessage> {
+    return this.request<ChatMessage>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/${seq}/reactions`,
+      { emoji }
+    );
+  }
+
+  async cancelActiveResponse(groupId: string): Promise<void> {
+    await this.request<{ readonly cancelled: boolean }>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/cancel`
+    );
+  }
+
+  // ============================================================================
+  // Team Issues & Customizable Status Catalog
+  // ============================================================================
+
+  listIssueStatuses(includeArchived = false): Promise<IssueStatusEntry[]> {
+    const query = includeArchived ? '?includeArchived=true' : '';
+    return this.request<IssueStatusEntry[]>(
+      'GET',
+      `/api/v1/issue-statuses${query}`
+    );
+  }
+
+  createIssueStatus(input: CreateIssueStatusInput): Promise<IssueStatusEntry> {
+    return this.request<IssueStatusEntry>('POST', '/api/v1/issue-statuses', {
+      key: input.key ?? '',
+      name: input.name,
+      description: input.description ?? '',
+      category: input.category,
+      color: input.color,
+      icon: input.icon,
+    });
+  }
+
+  updateIssueStatus(
+    statusId: string,
+    patch: UpdateIssueStatusInput
+  ): Promise<IssueStatusEntry> {
+    return this.request<IssueStatusEntry>(
+      'PATCH',
+      `/api/v1/issue-statuses/${encodeURIComponent(statusId)}`,
+      patch
+    );
+  }
+
+  reorderIssueStatuses(
+    statusIds: readonly string[]
+  ): Promise<IssueStatusEntry[]> {
+    return this.request<IssueStatusEntry[]>(
+      'POST',
+      '/api/v1/issue-statuses/reorder',
+      { statusIds: [...statusIds] }
+    );
+  }
+
+  async deleteIssueStatus(
+    statusId: string,
+    fallbackStatusKey?: string
+  ): Promise<void> {
+    const query = fallbackStatusKey
+      ? `?fallbackStatusKey=${encodeURIComponent(fallbackStatusKey)}`
+      : '';
+    await this.request<{ readonly deleted: boolean }>(
+      'DELETE',
+      `/api/v1/issue-statuses/${encodeURIComponent(statusId)}${query}`,
+      fallbackStatusKey ? { fallbackStatusKey } : undefined
+    );
+  }
+
+  listIssues(): Promise<TeamIssue[]> {
+    return this.request<TeamIssue[]>('GET', '/api/v1/issues');
+  }
+
+  createIssue(input: CreateIssueInput): Promise<CreateIssueResponse> {
+    return this.request<CreateIssueResponse>('POST', '/api/v1/issues', {
+      title: input.title,
+      description: input.description ?? '',
+      status: input.status ?? '',
+      priority: input.priority ?? 'medium',
+      assigneeIds: [...input.assigneeIds],
+      collab: input.collab,
+    });
+  }
+
+  updateIssue(
+    issueId: string,
+    patch: UpdateIssueInput
+  ): Promise<UpdateIssueResponse> {
+    return this.request<UpdateIssueResponse>(
+      'PATCH',
+      `/api/v1/issues/${encodeURIComponent(issueId)}`,
+      patch
+    );
+  }
+
+  async deleteIssue(issueId: string): Promise<void> {
+    await this.request<{ readonly deleted: boolean }>(
+      'DELETE',
+      `/api/v1/issues/${encodeURIComponent(issueId)}`
+    );
+  }
+
+  // ============================================================================
+  // Agents, Config, Env & Three-Root Skills
+  // ============================================================================
+
+  listAvailableAgents(): Promise<AgentSender[]> {
+    return this.request<AgentSender[]>('GET', '/api/v1/agents');
+  }
+
+  updateAgent(agentId: string, patch: AgentProfilePatch): Promise<AgentSender> {
+    return this.request<AgentSender>(
+      'PATCH',
+      `/api/v1/agents/${encodeURIComponent(agentId)}`,
+      patch
+    );
+  }
+
+  updateAgentConfig(
+    agentId: string,
+    patch: AgentConfigPatch
+  ): Promise<AgentSender> {
+    return this.request<AgentSender>(
+      'PATCH',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/config`,
+      patch
+    );
+  }
+
+  async getAgentEnv(agentId: string): Promise<Record<string, string>> {
+    const resp = await this.request<{ readonly env: Record<string, string> }>(
+      'GET',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/env`
+    );
+    return resp.env ?? {};
+  }
+
+  async putAgentEnv(
+    agentId: string,
+    env: Record<string, string>
+  ): Promise<Record<string, string>> {
+    const resp = await this.request<{ readonly env: Record<string, string> }>(
+      'PUT',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/env`,
+      { env }
+    );
+    return resp.env ?? {};
+  }
+
+  updateAgentWakeMode(agentId: string, mode: WakeMode): Promise<AgentSender> {
+    return this.request<AgentSender>(
+      'PATCH',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/wake-mode`,
+      mode.kind === 'checkin'
+        ? { kind: mode.kind, intervalMinutes: mode.intervalMinutes }
+        : { kind: mode.kind, intervalMinutes: 0 }
+    );
+  }
+
+  createPairingCode(groupId: string): Promise<PairingCode> {
+    return this.request<PairingCode>('POST', '/api/v1/agents/pairing-codes', {
+      groupId,
+    });
+  }
+
+  pairAgent(input: PairAgentInput): Promise<AgentSender> {
+    return this.request<AgentSender>('POST', '/api/v1/agents/pair', {
+      code: input.code,
+      name: input.name,
+      platform: input.platform,
+      groupId: input.groupId ?? '',
+    });
+  }
+
+  listWorkspaceSkills(): Promise<SkillEntry[]> {
+    return this.request<SkillEntry[]>('GET', '/api/v1/skills');
+  }
+
+  listAgentSkills(agentId: string): Promise<AgentSkillsBundle> {
+    return this.request<AgentSkillsBundle>(
+      'GET',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/skills`
+    );
+  }
+
+  syncAgentSkills(agentId: string): Promise<AgentSkillsBundle> {
+    return this.request<AgentSkillsBundle>(
+      'POST',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/skills/sync`
+    );
+  }
+
+  toggleAgentSkill(
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot,
+    enabled: boolean
+  ): Promise<AgentSkillsBundle> {
+    return this.request<AgentSkillsBundle>(
+      'PATCH',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/skills/toggle`,
+      { skillKey, root, enabled }
+    );
+  }
+
+  importAgentSkill(
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot
+  ): Promise<AgentSkillsBundle> {
+    return this.request<AgentSkillsBundle>(
+      'POST',
+      `/api/v1/agents/${encodeURIComponent(agentId)}/skills/import`,
+      { skillKey, root }
+    );
+  }
+
+  // ============================================================================
+  // Contacts & Knowledge
+  // ============================================================================
+
+  listContacts(): Promise<ContactsBundle> {
+    return this.request<ContactsBundle>('GET', '/api/v1/contacts');
+  }
+
+  async respondFriendRequest(
+    requestId: string,
+    accept: boolean
+  ): Promise<void> {
+    await this.request<{ readonly handled: boolean }>(
+      'POST',
+      `/api/v1/contacts/friend-requests/${encodeURIComponent(requestId)}/respond`,
+      { accept }
+    );
+  }
+
+  async respondGroupInvitation(
+    invitationId: string,
+    accept: boolean
+  ): Promise<ChatGroup | null> {
+    const resp = await this.request<{ readonly group: ChatGroup | null }>(
+      'POST',
+      `/api/v1/contacts/group-invitations/${encodeURIComponent(invitationId)}/respond`,
+      { accept }
+    );
+    return resp.group ?? null;
+  }
+
+  listKnowledgeFiles(groupId: string): Promise<KnowledgeFile[]> {
+    return this.request<KnowledgeFile[]>(
+      'GET',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/knowledge`
+    );
+  }
+
+  addKnowledgeFile(
+    groupId: string,
+    input: AddKnowledgeFileInput
+  ): Promise<KnowledgeFile> {
+    return this.request<KnowledgeFile>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/knowledge`,
+      {
+        name: input.name,
+        bytes: input.bytes,
+        mimeType: input.mimeType,
+        url: input.url ?? '',
+      }
+    );
+  }
+
+  async deleteKnowledgeFile(groupId: string, fileId: string): Promise<void> {
+    await this.request<{ readonly deleted: boolean }>(
+      'DELETE',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/knowledge/${encodeURIComponent(fileId)}`
+    );
+  }
+
+  // ============================================================================
+  // SSE EventSource Subscription
+  // ============================================================================
+
+  subscribe(listener: RealtimeEventListener): () => void {
+    this.listeners.add(listener);
+    if (!this.eventSource) {
+      this.reconnectEventSource();
+    }
+    return () => {
+      this.listeners.delete(listener);
+      if (this.listeners.size === 0) {
+        this.closeEventSource();
+      }
+    };
+  }
+
+  private closeEventSource(): void {
+    this.streamEpoch += 1;
+    if (this.eventSource) {
+      this.eventSource.onmessage = null;
+      this.eventSource.onerror = null;
+      this.eventSource.close();
+      this.eventSource = null;
+    }
+  }
+
+  private reconnectEventSource(): void {
+    this.closeEventSource();
+    const epoch = this.streamEpoch;
+    const targetWorkspaceId = this.workspaceId;
+
+    void this.ensureToken()
+      .then((token) => {
+        if (epoch !== this.streamEpoch || this.listeners.size === 0) {
+          return;
+        }
+        const url = `${this.baseUrl}/api/v1/events/stream?token=${encodeURIComponent(token)}&workspaceId=${encodeURIComponent(targetWorkspaceId)}`;
+        const source = this.createEventSource(url);
+        if (!source) {
+          return;
+        }
+        source.onmessage = (msgEvent) => {
+          const parsed = parseRealtimeEventPayload(msgEvent.data);
+          if (!parsed) {
+            return;
+          }
+          for (const listener of [...this.listeners]) {
+            listener(parsed);
+          }
+        };
+        this.eventSource = source;
+      })
+      .catch(() => {
+        // Ignore startup session failure on background SSE open; REST callers surface errors directly.
+      });
+  }
+
+  private createEventSource(url: string): EventSourceLike | null {
+    if (this.eventSourceFactory) {
+      return this.eventSourceFactory(url);
+    }
+    if (typeof EventSource === 'undefined') {
+      return null;
+    }
+    const nativeSource = new EventSource(url);
+    const adapter: EventSourceLike = {
+      onmessage: null,
+      onerror: null,
+      close() {
+        nativeSource.close();
+      },
+    };
+    nativeSource.onmessage = (event) => {
+      if (typeof event.data === 'string') {
+        adapter.onmessage?.({ data: event.data });
+      }
+    };
+    nativeSource.onerror = (event) => {
+      adapter.onerror?.(event);
+    };
+    return adapter;
+  }
+}

@@ -144,4 +144,82 @@ describe('useMessageStore', () => {
     domainEventBus.emit({ type: 'group.removed', groupId: 'grp-arch' });
     expect(useMessageStore.getState().messagesByGroup['grp-arch']).toBeUndefined();
   });
+
+  it('streams message.part.delta into parts[], text, reasoning, and sets final completion status', async () => {
+    await hydrateArchGroup();
+
+    const store = useMessageStore.getState();
+    store.applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-stream-1',
+        groupId: 'grp-arch',
+        seq: 99,
+        opKey: 'op-stream-1',
+        sender: AGENT_CLAUDE,
+        text: '',
+        attachments: [],
+        createdAt: '2026-12-09T10:15:00.000Z',
+        status: 'streaming',
+      },
+    });
+
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-stream-1',
+      partType: 'reasoning',
+      delta: '正在检查任务状态',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-stream-1',
+      partType: 'tool-call-start',
+      toolCallId: 'tc-1',
+      toolName: 'inspect_workspace_context',
+      argsText: '{"groupId":"grp-arch"}',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-stream-1',
+      partType: 'tool-call-result',
+      toolCallId: 'tc-1',
+      result: '{"status":"ok"}',
+      isError: false,
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-stream-1',
+      partType: 'text',
+      delta: '核查完成。',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.completed',
+      groupId: 'grp-arch',
+      messageId: 'msg-stream-1',
+      status: 'cancelled',
+    });
+
+    const streamed = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-stream-1');
+    expect(streamed?.status).toBe('cancelled');
+    expect(streamed?.reasoning).toBe('正在检查任务状态');
+    expect(streamed?.text).toBe('核查完成。');
+    expect(streamed?.parts).toEqual([
+      { type: 'reasoning', text: '正在检查任务状态' },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-1',
+        toolName: 'inspect_workspace_context',
+        argsText: '{"groupId":"grp-arch"}',
+        result: '{"status":"ok"}',
+        isError: false,
+      },
+      { type: 'text', text: '核查完成。' },
+    ]);
+  });
 });

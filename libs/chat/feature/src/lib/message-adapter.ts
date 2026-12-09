@@ -30,12 +30,44 @@ function mapMessageStatus(
     case 'streaming':
     case 'sending':
       return { type: 'running' };
+    case 'cancelled':
+      return { type: 'incomplete', reason: 'cancelled' };
     case 'error':
       return { type: 'incomplete', reason: 'error' };
     case 'sent':
     case 'recalled':
       return { type: 'complete', reason: 'stop' };
   }
+}
+
+type ReadonlyJsonValue =
+  | string
+  | number
+  | boolean
+  | null
+  | readonly ReadonlyJsonValue[]
+  | { readonly [key: string]: ReadonlyJsonValue };
+
+type ReadonlyJsonObject = { readonly [key: string]: ReadonlyJsonValue };
+
+function parseToolArgsObject(argsText: string): ReadonlyJsonObject {
+  const trimmed = argsText.trim();
+  if (!trimmed) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed)
+    ) {
+      return parsed as ReadonlyJsonObject;
+    }
+  } catch {
+    // Partial JSON while streaming tool args; assistant-ui still receives raw argsText.
+  }
+  return {};
 }
 
 function buildReplyQuote(
@@ -77,22 +109,57 @@ export function convertChatMessageToThreadMessageLike(
 
   const parts: Array<
     | { readonly type: 'reasoning'; readonly text: string }
+    | {
+        readonly type: 'tool-call';
+        readonly toolCallId: string;
+        readonly toolName: string;
+        readonly args: ReadonlyJsonObject;
+        readonly argsText: string;
+        readonly result?: unknown;
+        readonly isError?: boolean;
+      }
     | { readonly type: 'text'; readonly text: string }
   > = [];
 
   if (
     !isSystem &&
     role === 'assistant' &&
-    message.reasoning &&
-    message.status !== 'recalled'
+    message.status !== 'recalled' &&
+    message.parts &&
+    message.parts.length > 0
   ) {
-    parts.push({ type: 'reasoning', text: message.reasoning });
-  }
+    for (const part of message.parts) {
+      if (part.type === 'reasoning') {
+        parts.push({ type: 'reasoning', text: part.text });
+      } else if (part.type === 'tool-call') {
+        parts.push({
+          type: 'tool-call',
+          toolCallId: part.toolCallId,
+          toolName: part.toolName,
+          argsText: part.argsText,
+          args: parseToolArgsObject(part.argsText),
+          ...(part.result !== undefined ? { result: part.result } : {}),
+          ...(part.isError !== undefined ? { isError: part.isError } : {}),
+        });
+      } else if (part.type === 'text') {
+        parts.push({ type: 'text', text: part.text });
+      }
+    }
+  } else {
+    if (
+      !isSystem &&
+      role === 'assistant' &&
+      message.reasoning &&
+      message.status !== 'recalled'
+    ) {
+      parts.push({ type: 'reasoning', text: message.reasoning });
+    }
 
-  parts.push({
-    type: 'text',
-    text: message.status === 'recalled' ? '' : message.text,
-  });
+    parts.push({
+      type: 'text',
+      text: message.status === 'recalled' ? '' : message.text,
+    });
+  }
 
   const replyTo = isSystem ? undefined : buildReplyQuote(message, allMessages);
   const unreadBoundarySeq = options?.unreadBoundarySeq;

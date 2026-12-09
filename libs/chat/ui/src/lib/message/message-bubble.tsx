@@ -10,6 +10,7 @@ import { MarkdownText } from '../markdown-text';
 import type { ReplyQuoteMetadata } from '../message-metadata';
 import { MessageReadReceipt } from '../message-read-receipt';
 import { ReasoningBlock } from '../reasoning-block';
+import { ToolCallCard } from '../tool-call-card';
 import { MessageReactions, type ReactionEntry } from './message-reactions';
 import { MessageTldrCard } from './message-tldr-card';
 
@@ -91,7 +92,8 @@ export function MessageBubble({
   const hasTextBody = chatMessage
     ? Boolean(chatMessage.text.trim()) ||
       Boolean(replyTo) ||
-      Boolean(chatMessage.reasoning)
+      Boolean(chatMessage.reasoning) ||
+      Boolean(chatMessage.parts && chatMessage.parts.length > 0)
     : true;
 
   const bubbleCornerClass = isRightAligned
@@ -159,6 +161,7 @@ export function MessageBubble({
                 components={{
                   Text: BubbleMarkdown,
                   Reasoning: ReasoningBlock,
+                  tools: { Fallback: ToolCallCard },
                 }}
               />
             )}

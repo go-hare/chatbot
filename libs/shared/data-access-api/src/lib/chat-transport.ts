@@ -1,30 +1,154 @@
 import type {
+  AddKnowledgeFileInput,
+  AgentConfigPatch,
+  AgentProfilePatch,
   AgentSender,
+  AgentSkillsBundle,
   ChatGroup,
   ChatMessage,
+  ContactsBundle,
   CreateGroupInput,
+  CreateIssueInput,
+  CreateIssueResponse,
+  CreateIssueStatusInput,
+  CreateWorkspaceInput,
+  GroupSettingsPatch,
   HumanSender,
+  IssueStatusEntry,
+  JoinWorkspaceResponse,
+  KnowledgeFile,
+  PairAgentInput,
   PairingCode,
   RealtimeEvent,
   SendMessageInput,
   Sender,
+  SkillEntry,
+  SkillRoot,
+  TeamIssue,
+  UpdateIssueInput,
+  UpdateIssueResponse,
+  UpdateIssueStatusInput,
+  UpdateWorkspaceInput,
+  UserProfilePatch,
+  UserSettings,
+  UserSettingsPatch,
   WakeMode,
+  Workspace,
+  WorkspaceInvite,
+  WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 
 export type RealtimeEventListener = (event: RealtimeEvent) => void;
 
 export interface ChatTransport {
+  // Workspace context
+  getWorkspaceId(): string;
+  setWorkspaceId(workspaceId: string): void;
+
+  // Workspaces
+  listWorkspaces(): Promise<Workspace[]>;
+  createWorkspace(input: CreateWorkspaceInput): Promise<Workspace>;
+  updateWorkspace(
+    workspaceId: string,
+    patch: UpdateWorkspaceInput
+  ): Promise<Workspace>;
+  listWorkspaceMembers(workspaceId?: string): Promise<WorkspaceMember[]>;
+  createWorkspaceInvite(workspaceId?: string): Promise<WorkspaceInvite>;
+  joinWorkspace(code: string): Promise<JoinWorkspaceResponse>;
+
+  // User & Settings
   getCurrentUser(): Promise<HumanSender>;
+  updateUserProfile(patch: UserProfilePatch): Promise<HumanSender>;
+  getUserSettings(): Promise<UserSettings>;
+  updateUserSettings(patch: UserSettingsPatch): Promise<UserSettings>;
+
+  // Groups
   listGroups(): Promise<ChatGroup[]>;
-  listAvailableAgents(): Promise<AgentSender[]>;
+  getGroup(groupId: string): Promise<ChatGroup>;
+  createGroup(input: CreateGroupInput): Promise<ChatGroup>;
+  updateGroup(groupId: string, patch: GroupSettingsPatch): Promise<ChatGroup>;
+  addMemberToGroup(groupId: string, member: Sender): Promise<ChatGroup>;
+  removeGroupMember(groupId: string, memberId: string): Promise<ChatGroup>;
+  dissolveGroup(groupId: string): Promise<void>;
+  markGroupRead(groupId: string, readSeq: number): Promise<void>;
+
+  // Messages
   listMessages(groupId: string): Promise<ChatMessage[]>;
   sendMessage(input: SendMessageInput): Promise<ChatMessage>;
   recallMessage(groupId: string, seq: number): Promise<void>;
-  markGroupRead(groupId: string, readSeq: number): Promise<void>;
-  createGroup(input: CreateGroupInput): Promise<ChatGroup>;
-  addMemberToGroup(groupId: string, member: Sender): Promise<ChatGroup>;
+  toggleReaction(
+    groupId: string,
+    seq: number,
+    emoji: string
+  ): Promise<ChatMessage>;
+  cancelActiveResponse(groupId: string): Promise<void>;
+
+  // Team Issues & Customizable Status Catalog
+  listIssueStatuses(includeArchived?: boolean): Promise<IssueStatusEntry[]>;
+  createIssueStatus(input: CreateIssueStatusInput): Promise<IssueStatusEntry>;
+  updateIssueStatus(
+    statusId: string,
+    patch: UpdateIssueStatusInput
+  ): Promise<IssueStatusEntry>;
+  reorderIssueStatuses(
+    statusIds: readonly string[]
+  ): Promise<IssueStatusEntry[]>;
+  deleteIssueStatus(
+    statusId: string,
+    fallbackStatusKey?: string
+  ): Promise<void>;
+  listIssues(): Promise<TeamIssue[]>;
+  createIssue(input: CreateIssueInput): Promise<CreateIssueResponse>;
+  updateIssue(
+    issueId: string,
+    patch: UpdateIssueInput
+  ): Promise<UpdateIssueResponse>;
+  deleteIssue(issueId: string): Promise<void>;
+
+  // Agents, Config, Env & Three-Root Skills
+  listAvailableAgents(): Promise<AgentSender[]>;
+  updateAgent(agentId: string, patch: AgentProfilePatch): Promise<AgentSender>;
+  updateAgentConfig(
+    agentId: string,
+    patch: AgentConfigPatch
+  ): Promise<AgentSender>;
+  getAgentEnv(agentId: string): Promise<Record<string, string>>;
+  putAgentEnv(
+    agentId: string,
+    env: Record<string, string>
+  ): Promise<Record<string, string>>;
   updateAgentWakeMode(agentId: string, mode: WakeMode): Promise<AgentSender>;
   createPairingCode(groupId: string): Promise<PairingCode>;
-  cancelActiveResponse(groupId: string): Promise<void>;
+  pairAgent(input: PairAgentInput): Promise<AgentSender>;
+  listWorkspaceSkills(): Promise<SkillEntry[]>;
+  listAgentSkills(agentId: string): Promise<AgentSkillsBundle>;
+  syncAgentSkills(agentId: string): Promise<AgentSkillsBundle>;
+  toggleAgentSkill(
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot,
+    enabled: boolean
+  ): Promise<AgentSkillsBundle>;
+  importAgentSkill(
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot
+  ): Promise<AgentSkillsBundle>;
+
+  // Contacts & Knowledge
+  listContacts(): Promise<ContactsBundle>;
+  respondFriendRequest(requestId: string, accept: boolean): Promise<void>;
+  respondGroupInvitation(
+    invitationId: string,
+    accept: boolean
+  ): Promise<ChatGroup | null>;
+  listKnowledgeFiles(groupId: string): Promise<KnowledgeFile[]>;
+  addKnowledgeFile(
+    groupId: string,
+    input: AddKnowledgeFileInput
+  ): Promise<KnowledgeFile>;
+  deleteKnowledgeFile(groupId: string, fileId: string): Promise<void>;
+
+  // Real-time stream
   subscribe(listener: RealtimeEventListener): () => void;
 }

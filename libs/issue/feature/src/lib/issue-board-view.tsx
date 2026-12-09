@@ -1,0 +1,478 @@
+import { useMemo, useState } from 'react';
+import { useIssueStore } from '@chatbot/issue-data-access';
+import type {
+  AgentSender,
+  CreateIssueInput,
+  CreateIssueStatusInput,
+  IssuePriority,
+  IssueStatusEntry,
+  Sender,
+  TeamIssue,
+  UpdateIssueStatusInput,
+  WorkspaceMember,
+} from '@chatbot/shared-util-domain';
+import { AgentAvatar, cn } from '@chatbot/shared-ui';
+import {
+  ArrowLeft,
+  ArrowRight,
+  Filter,
+  MessageSquare,
+  Pencil,
+  Plus,
+  Trash2,
+  Users,
+} from 'lucide-react';
+import { CreateIssueModal } from './create-issue-modal';
+import { StatusEditorModal } from './status-editor-modal';
+import { IssueStatusIconBadge } from './status-icon';
+
+const PRIORITY_BADGE_MAP: Record<
+  IssuePriority,
+  { readonly label: string; readonly className: string }
+> = {
+  urgent: {
+    label: '紧急',
+    className: 'bg-danger-bg text-danger',
+  },
+  high: {
+    label: '高',
+    className: 'bg-status-warn-bg text-status-warn-ink',
+  },
+  medium: {
+    label: '中',
+    className: 'bg-brand-violet-soft text-brand-violet',
+  },
+  low: {
+    label: '低',
+    className: 'bg-surface-muted text-ink-muted',
+  },
+};
+
+export interface IssueBoardViewProps {
+  readonly workspaceName?: string;
+  readonly members: readonly WorkspaceMember[];
+  readonly availableAgents: readonly AgentSender[];
+  readonly filterAgentId?: string | null;
+  readonly onOpenIssueChat: (groupId: string) => void;
+}
+
+export function IssueBoardView({
+  workspaceName = '核心研发空间',
+  members,
+  availableAgents,
+  filterAgentId = null,
+  onOpenIssueChat,
+}: IssueBoardViewProps) {
+  const statuses = useIssueStore((s) => s.statuses);
+  const issues = useIssueStore((s) => s.issues);
+  const loading = useIssueStore((s) => s.loading);
+  const error = useIssueStore((s) => s.error);
+  const createIssue = useIssueStore((s) => s.createIssue);
+  const updateIssue = useIssueStore((s) => s.updateIssue);
+  const createStatus = useIssueStore((s) => s.createStatus);
+  const updateStatus = useIssueStore((s) => s.updateStatus);
+  const reorderStatuses = useIssueStore((s) => s.reorderStatuses);
+  const deleteStatus = useIssueStore((s) => s.deleteStatus);
+
+  const [showAllDespiteAgentFilter, setShowAllDespiteAgentFilter] =
+    useState(false);
+  const [createIssueOpen, setCreateIssueOpen] = useState(false);
+  const [createDefaultStatusKey, setCreateDefaultStatusKey] = useState<
+    string | undefined
+  >(undefined);
+  const [statusModalOpen, setStatusModalOpen] = useState(false);
+  const [editingStatus, setEditingStatus] = useState<IssueStatusEntry | null>(
+    null
+  );
+
+  const activeStatuses = useMemo(
+    () =>
+      statuses
+        .filter((st) => !st.archivedAt)
+        .sort((a, b) => a.position - b.position),
+    [statuses]
+  );
+
+  const senderDirectory = useMemo(() => {
+    const map = new Map<string, Sender>();
+    for (const member of members) {
+      map.set(member.userId, {
+        kind: 'human',
+        id: member.userId,
+        name: member.name,
+        avatar: member.avatar,
+      });
+    }
+    for (const agent of availableAgents) {
+      map.set(agent.id, agent);
+    }
+    return map;
+  }, [members, availableAgents]);
+
+  const filterAgent = useMemo(
+    () =>
+      filterAgentId
+        ? (availableAgents.find((a) => a.id === filterAgentId) ?? null)
+        : null,
+    [filterAgentId, availableAgents]
+  );
+
+  const isAgentFilterActive = Boolean(
+    filterAgentId && !showAllDespiteAgentFilter
+  );
+
+  const visibleIssues = useMemo(() => {
+    if (!isAgentFilterActive || !filterAgentId) {
+      return issues;
+    }
+    return issues.filter((issue) => issue.assigneeIds.includes(filterAgentId));
+  }, [issues, isAgentFilterActive, filterAgentId]);
+
+  const issuesByStatusKey = useMemo(() => {
+    const map = new Map<string, TeamIssue[]>();
+    for (const st of activeStatuses) {
+      map.set(st.key, []);
+    }
+    for (const issue of visibleIssues) {
+      const bucket = map.get(issue.status);
+      if (bucket) {
+        bucket.push(issue);
+      } else if (activeStatuses[0]) {
+        const fallbackBucket = map.get(activeStatuses[0].key);
+        fallbackBucket?.push(issue);
+      }
+    }
+    return map;
+  }, [activeStatuses, visibleIssues]);
+
+  const handleMoveColumn = async (statusId: string, direction: -1 | 1) => {
+    const idx = activeStatuses.findIndex((st) => st.id === statusId);
+    const targetIdx = idx + direction;
+    if (idx < 0 || targetIdx < 0 || targetIdx >= activeStatuses.length) {
+      return;
+    }
+    const nextIds = activeStatuses.map((st) => st.id);
+    const [moved] = nextIds.splice(idx, 1);
+    if (!moved) {
+      return;
+    }
+    nextIds.splice(targetIdx, 0, moved);
+    await reorderStatuses(nextIds);
+  };
+
+  const handleOpenCreateIssue = (statusKey?: string) => {
+    setCreateDefaultStatusKey(statusKey);
+    setCreateIssueOpen(true);
+  };
+
+  const handleOpenCreateStatus = () => {
+    setEditingStatus(null);
+    setStatusModalOpen(true);
+  };
+
+  const handleOpenEditStatus = (status: IssueStatusEntry) => {
+    setEditingStatus(status);
+    setStatusModalOpen(true);
+  };
+
+  const handleCreateIssueSubmit = async (input: CreateIssueInput) => {
+    await createIssue(input);
+  };
+
+  const handleCreateStatusSubmit = async (input: CreateIssueStatusInput) => {
+    await createStatus(input);
+  };
+
+  const handleUpdateStatusSubmit = async (
+    statusId: string,
+    patch: UpdateIssueStatusInput
+  ) => {
+    await updateStatus(statusId, patch);
+  };
+
+  const handleDeleteStatusSubmit = async (
+    statusId: string,
+    fallbackStatusKey?: string
+  ) => {
+    await deleteStatus(statusId, fallbackStatusKey);
+  };
+
+  return (
+    <section
+      aria-label="团队任务看板"
+      className="flex h-full min-h-0 flex-1 flex-col bg-surface"
+    >
+      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-2.5">
+          <h1 className="text-[18px] font-bold tracking-[-0.015em] text-ink">
+            任务看板
+          </h1>
+          <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-ui-xs font-medium text-ink-secondary">
+            {workspaceName}
+          </span>
+          <span className="text-ui-xs text-ink-muted">
+            {activeStatuses.length} 个状态 · {visibleIssues.length} 项任务
+          </span>
+
+          {filterAgentId ? (
+            <button
+              type="button"
+              onClick={() => setShowAllDespiteAgentFilter((prev) => !prev)}
+              className={cn(
+                'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-ui-xs font-medium transition-colors',
+                isAgentFilterActive
+                  ? 'border-brand-violet/30 bg-brand-violet-soft text-brand-violet'
+                  : 'border-line bg-surface-muted text-ink-secondary hover:bg-surface-hover'
+              )}
+            >
+              <Filter className="h-3 w-3" />
+              <span>
+                {isAgentFilterActive
+                  ? `仅看 ${filterAgent?.name ?? filterAgentId} · 点击显示全部`
+                  : `已显示全部任务 · 点击仅看 ${filterAgent?.name ?? filterAgentId}`}
+              </span>
+            </button>
+          ) : null}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={handleOpenCreateStatus}
+            className="ui-btn-secondary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-medium"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>添加状态</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => handleOpenCreateIssue()}
+            className="ui-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>新建任务</span>
+          </button>
+        </div>
+      </header>
+
+      {error ? (
+        <div
+          role="alert"
+          className="mx-6 mt-3 rounded-item border border-danger/20 bg-danger-bg px-3.5 py-2 text-ui-xs text-danger"
+        >
+          {error}
+        </div>
+      ) : null}
+
+      <div className="min-h-0 flex-1 overflow-x-auto overflow-y-hidden px-6 py-5">
+        {loading && activeStatuses.length === 0 ? (
+          <div className="flex h-full items-center justify-center text-ui text-ink-muted">
+            正在加载任务看板…
+          </div>
+        ) : (
+          <div className="flex h-full items-start gap-4">
+            {activeStatuses.map((status, columnIndex) => {
+              const columnIssues = issuesByStatusKey.get(status.key) ?? [];
+              return (
+                <div
+                  key={status.id}
+                  data-testid={`issue-column-${status.key}`}
+                  className="flex max-h-full w-[304px] shrink-0 flex-col rounded-panel border border-line bg-surface-muted/80"
+                >
+                  <div className="flex items-center gap-2 px-3.5 py-3">
+                    <IssueStatusIconBadge
+                      icon={status.icon}
+                      color={status.color}
+                    />
+                    <span className="truncate text-ui font-semibold text-ink">
+                      {status.name}
+                    </span>
+                    <span className="rounded-full bg-surface px-2 py-0.5 text-2xs font-semibold text-ink-muted">
+                      {columnIssues.length}
+                    </span>
+
+                    <div className="ml-auto flex items-center gap-0.5">
+                      <button
+                        type="button"
+                        aria-label={`编辑状态 ${status.name}`}
+                        onClick={() => handleOpenEditStatus(status)}
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-chip text-ink-muted transition-colors hover:bg-surface hover:text-ink"
+                      >
+                        <Pencil className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`左移状态 ${status.name}`}
+                        disabled={columnIndex === 0}
+                        onClick={() => void handleMoveColumn(status.id, -1)}
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-chip text-ink-muted transition-colors hover:bg-surface hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+                      >
+                        <ArrowLeft className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`右移状态 ${status.name}`}
+                        disabled={columnIndex === activeStatuses.length - 1}
+                        onClick={() => void handleMoveColumn(status.id, 1)}
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-chip text-ink-muted transition-colors hover:bg-surface hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+                      >
+                        <ArrowRight className="h-3 w-3" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label={`归档或删除状态 ${status.name}`}
+                        onClick={() => handleOpenEditStatus(status)}
+                        className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-chip text-ink-muted transition-colors hover:bg-danger-bg hover:text-danger"
+                      >
+                        <Trash2 className="h-3 w-3" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto px-2.5 pb-2.5">
+                    {columnIssues.map((issue) => {
+                      const priorityMeta = PRIORITY_BADGE_MAP[issue.priority];
+                      const assignees = issue.assigneeIds
+                        .map((id) => senderDirectory.get(id))
+                        .filter((s): s is Sender => Boolean(s));
+
+                      return (
+                        <article
+                          key={issue.id}
+                          data-testid={`issue-card-${issue.identifier}`}
+                          className="group rounded-card border border-line bg-surface p-3 shadow-card transition-colors hover:border-line-strong"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-mono text-2xs font-semibold text-ink-muted">
+                              {issue.identifier}
+                            </span>
+                            <div className="flex items-center gap-1.5">
+                              <span
+                                className={cn(
+                                  'rounded-full px-2 py-0.5 text-2xs font-medium',
+                                  priorityMeta.className
+                                )}
+                              >
+                                {priorityMeta.label}
+                              </span>
+                              <span className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-2xs font-medium text-ink-secondary">
+                                {issue.chatMode === 'group' ? (
+                                  <>
+                                    <Users className="h-2.5 w-2.5" />
+                                    <span>群聊</span>
+                                  </>
+                                ) : (
+                                  <>
+                                    <MessageSquare className="h-2.5 w-2.5" />
+                                    <span>单聊</span>
+                                  </>
+                                )}
+                              </span>
+                            </div>
+                          </div>
+
+                          <button
+                            type="button"
+                            onClick={() => onOpenIssueChat(issue.groupId)}
+                            className="mt-2 block w-full cursor-pointer text-left text-ui-md font-semibold leading-snug text-ink transition-colors group-hover:text-brand-violet"
+                          >
+                            {issue.title}
+                          </button>
+
+                          {issue.description ? (
+                            <p className="mt-1 line-clamp-2 text-ui-xs leading-relaxed text-ink-muted">
+                              {issue.description}
+                            </p>
+                          ) : null}
+
+                          <div className="mt-3 flex items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
+                            <div className="flex items-center -space-x-1.5">
+                              {assignees.slice(0, 4).map((assignee) => (
+                                <span
+                                  key={assignee.id}
+                                  title={assignee.name}
+                                  className="inline-flex rounded-full ring-2 ring-surface"
+                                >
+                                  <AgentAvatar
+                                    sender={assignee}
+                                    size="xs"
+                                    showStatusDot={false}
+                                  />
+                                </span>
+                              ))}
+                              {assignees.length > 4 ? (
+                                <span className="inline-flex h-5 w-5 items-center justify-center rounded-full bg-surface-muted text-2xs font-semibold text-ink-muted ring-2 ring-surface">
+                                  +{assignees.length - 4}
+                                </span>
+                              ) : null}
+                              {assignees.length === 0 ? (
+                                <span className="text-2xs text-ink-subtle">
+                                  未指派
+                                </span>
+                              ) : null}
+                            </div>
+
+                            <select
+                              aria-label={`切换任务 ${issue.identifier} 状态`}
+                              value={issue.status}
+                              onClick={(event) => event.stopPropagation()}
+                              onChange={(event) => {
+                                event.stopPropagation();
+                                void updateIssue(issue.id, {
+                                  status: event.target.value,
+                                });
+                              }}
+                              className="cursor-pointer rounded-chip border border-line bg-surface-muted px-2 py-1 text-2xs font-medium text-ink-secondary transition-colors hover:border-line-strong hover:text-ink"
+                            >
+                              {activeStatuses.map((st) => (
+                                <option key={st.id} value={st.key}>
+                                  {st.name}
+                                </option>
+                              ))}
+                            </select>
+                          </div>
+                        </article>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => handleOpenCreateIssue(status.key)}
+                      className="flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-item border border-dashed border-line-strong py-2 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-surface hover:text-ink"
+                    >
+                      <Plus className="h-3.5 w-3.5" />
+                      <span>在「{status.name}」新建任务</span>
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+
+      <CreateIssueModal
+        isOpen={createIssueOpen}
+        onOpenChange={setCreateIssueOpen}
+        statuses={statuses}
+        members={members}
+        availableAgents={availableAgents}
+        defaultStatusKey={createDefaultStatusKey}
+        defaultAssigneeIds={
+          filterAgentId && isAgentFilterActive ? [filterAgentId] : []
+        }
+        onCreateIssue={handleCreateIssueSubmit}
+      />
+
+      <StatusEditorModal
+        isOpen={statusModalOpen}
+        onOpenChange={setStatusModalOpen}
+        editingStatus={editingStatus}
+        allStatuses={statuses}
+        onCreateStatus={handleCreateStatusSubmit}
+        onUpdateStatus={handleUpdateStatusSubmit}
+        onDeleteStatus={handleDeleteStatusSubmit}
+      />
+    </section>
+  );
+}

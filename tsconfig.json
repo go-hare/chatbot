@@ -11,6 +11,7 @@
     { "path": "./libs/agent/data-access" },
     { "path": "./libs/contacts/data-access" },
     { "path": "./libs/knowledge/data-access" },
+    { "path": "./libs/issue/data-access" },
     { "path": "./libs/group/data-access" },
     { "path": "./libs/chat/data-access" },
     { "path": "./libs/chat/ui" },
@@ -19,6 +20,7 @@
     { "path": "./libs/agent/feature" },
     { "path": "./libs/contacts/feature" },
     { "path": "./libs/knowledge/feature" },
+    { "path": "./libs/issue/feature" },
     { "path": "./libs/discover/feature" },
     { "path": "./libs/settings/feature" },
     { "path": "./apps/web" }

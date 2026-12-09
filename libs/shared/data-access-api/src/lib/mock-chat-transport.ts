@@ -1,31 +1,73 @@
 import {
+  DEFAULT_USER_SETTINGS,
   applyRealtimeEventToGroups,
   applyRealtimeEventToMessages,
   extractMentionedAgentIds,
   isAgentSender,
   wakeStateForMode,
+  type AddKnowledgeFileInput,
+  type AgentConfigPatch,
+  type AgentProfilePatch,
   type AgentSender,
+  type AgentSkillsBundle,
   type ChatGroup,
   type ChatMessage,
+  type ContactsBundle,
   type CreateGroupInput,
+  type CreateIssueInput,
+  type CreateIssueResponse,
+  type CreateIssueStatusInput,
+  type CreateWorkspaceInput,
+  type FriendRequest,
+  type GroupInvitation,
+  type GroupSettingsPatch,
   type HumanSender,
+  type IssueStatusEntry,
+  type JoinWorkspaceResponse,
+  type KnowledgeFile,
+  type PairAgentInput,
   type PairingCode,
   type RealtimeEvent,
   type SendMessageInput,
   type Sender,
+  type SkillEntry,
+  type SkillRoot,
+  type TeamIssue,
+  type UpdateIssueInput,
+  type UpdateIssueResponse,
+  type UpdateIssueStatusInput,
+  type UpdateWorkspaceInput,
+  type UserProfilePatch,
+  type UserSettings,
+  type UserSettingsPatch,
   type WakeMode,
+  type Workspace,
+  type WorkspaceInvite,
+  type WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 import type { ChatTransport, RealtimeEventListener } from './chat-transport';
 import {
   AVAILABLE_AGENTS,
-  createInitialGroups,
-  createInitialMessagesByGroup,
+  DEFAULT_WORKSPACE_ID,
+  SEED_HUMAN_CONTACTS,
   SELF_USER,
+  createInitialFriendRequests,
+  createInitialFriendsByMemberId,
+  createInitialGroupInvitations,
+  createInitialGroups,
+  createInitialIssueStatuses,
+  createInitialIssues,
+  createInitialKnowledgeFilesByGroup,
+  createInitialMessagesByGroup,
+  createInitialWorkspaceMembers,
+  createInitialWorkspaceSkills,
+  createInitialWorkspaces,
 } from './mock-seed';
 
 export interface MockChatTransportOptions {
   readonly chunkDelayMs?: number;
   readonly thinkingDelayMs?: number;
+  readonly workspaceId?: string;
 }
 
 interface ActiveStreamHandle {
@@ -38,6 +80,15 @@ function splitIntoChunks(content: string, chunkSize: number): string[] {
     chunks.push(content.slice(i, i + chunkSize));
   }
   return chunks;
+}
+
+function slugify(value: string, fallback: string): string {
+  const normalized = value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '_')
+    .replace(/^_+|_+$/g, '');
+  return normalized || fallback;
 }
 
 function buildAgentResponse(
@@ -131,22 +182,239 @@ export class MockChatTransport implements ChatTransport {
   private readonly thinkingDelayMs: number;
   private readonly listeners = new Set<RealtimeEventListener>();
   private readonly activeStreams = new Map<string, ActiveStreamHandle[]>();
+  private workspaceId: string;
+  private workspaces: Workspace[];
+  private membersByWorkspace: Record<string, WorkspaceMember[]>;
+  private currentUser: HumanSender;
+  private userSettings: UserSettings;
   private groups: ChatGroup[];
   private availableAgents: AgentSender[];
+  private agentEnvById: Record<string, Record<string, string>>;
+  private workspaceSkills: SkillEntry[];
   private messagesByGroup: Record<string, ChatMessage[]>;
+  private statusesByWorkspace: Record<string, IssueStatusEntry[]>;
+  private issuesByWorkspace: Record<string, TeamIssue[]>;
+  private issueCountersByWorkspace: Record<string, number>;
+  private friendRequests: FriendRequest[];
+  private groupInvitations: GroupInvitation[];
+  private friends: Sender[];
+  private knowledgeByGroup: Record<string, KnowledgeFile[]>;
+  private invitesByCode: Record<string, WorkspaceInvite>;
   private idCounter = 100;
 
   constructor(options: MockChatTransportOptions = {}) {
     this.chunkDelayMs = options.chunkDelayMs ?? 24;
     this.thinkingDelayMs = options.thinkingDelayMs ?? 260;
+    this.workspaceId = options.workspaceId ?? DEFAULT_WORKSPACE_ID;
+    this.workspaces = createInitialWorkspaces();
+    this.membersByWorkspace = {
+      [DEFAULT_WORKSPACE_ID]: createInitialWorkspaceMembers(),
+      'ws-design': createInitialWorkspaceMembers().map((m) => ({
+        ...m,
+        id: `${m.id}-design`,
+        workspaceId: 'ws-design',
+      })),
+    };
+    this.currentUser = { ...SELF_USER };
+    this.userSettings = { ...DEFAULT_USER_SETTINGS };
     this.groups = createInitialGroups();
-    this.availableAgents = AVAILABLE_AGENTS.map((agent) => ({ ...agent }));
+    this.availableAgents = AVAILABLE_AGENTS.map((agent) => ({
+      ...agent,
+      skills: agent.skills ? agent.skills.map((s) => ({ ...s })) : [],
+      runtimeSkills: agent.runtimeSkills
+        ? agent.runtimeSkills.map((s) => ({ ...s }))
+        : [],
+    }));
+    this.agentEnvById = {};
+    this.workspaceSkills = createInitialWorkspaceSkills();
     this.messagesByGroup = createInitialMessagesByGroup();
+    this.statusesByWorkspace = {
+      [DEFAULT_WORKSPACE_ID]: createInitialIssueStatuses(DEFAULT_WORKSPACE_ID),
+      'ws-design': createInitialIssueStatuses('ws-design'),
+    };
+    this.issuesByWorkspace = {
+      [DEFAULT_WORKSPACE_ID]: createInitialIssues(DEFAULT_WORKSPACE_ID),
+      'ws-design': [],
+    };
+    this.issueCountersByWorkspace = {
+      [DEFAULT_WORKSPACE_ID]: 3,
+      'ws-design': 0,
+    };
+    this.friendRequests = createInitialFriendRequests();
+    this.groupInvitations = createInitialGroupInvitations();
+    this.friends = [...(createInitialFriendsByMemberId()[SELF_USER.id] ?? [])];
+    this.knowledgeByGroup = createInitialKnowledgeFilesByGroup();
+    this.invitesByCode = {};
   }
 
-  async getCurrentUser(): Promise<HumanSender> {
-    return { ...SELF_USER };
+  getWorkspaceId(): string {
+    return this.workspaceId;
   }
+
+  setWorkspaceId(workspaceId: string): void {
+    const trimmed = workspaceId.trim();
+    if (!trimmed) {
+      return;
+    }
+    this.workspaceId = trimmed;
+    if (!this.statusesByWorkspace[trimmed]) {
+      this.statusesByWorkspace[trimmed] = createInitialIssueStatuses(trimmed);
+    }
+    if (!this.issuesByWorkspace[trimmed]) {
+      this.issuesByWorkspace[trimmed] = [];
+    }
+    if (!this.membersByWorkspace[trimmed]) {
+      this.membersByWorkspace[trimmed] = createInitialWorkspaceMembers().map(
+        (m) => ({
+          ...m,
+          id: `${m.id}-${trimmed}`,
+          workspaceId: trimmed,
+        })
+      );
+    }
+  }
+
+  // ============================================================================
+  // Workspaces
+  // ============================================================================
+
+  async listWorkspaces(): Promise<Workspace[]> {
+    return this.workspaces.map((ws) => ({ ...ws }));
+  }
+
+  async createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
+    const id = `ws-${++this.idCounter}`;
+    const now = new Date().toISOString();
+    const workspace: Workspace = {
+      id,
+      name: input.name.trim(),
+      slug: slugify(input.name, id),
+      description: input.description?.trim() ?? '',
+      issuePrefix: (input.issuePrefix?.trim() || 'TASK').toUpperCase(),
+      createdAt: now,
+    };
+    this.workspaces = [...this.workspaces, workspace];
+    this.statusesByWorkspace[id] = createInitialIssueStatuses(id);
+    this.issuesByWorkspace[id] = [];
+    this.issueCountersByWorkspace[id] = 0;
+    this.membersByWorkspace[id] = [
+      {
+        id: `wm-${++this.idCounter}`,
+        workspaceId: id,
+        userId: this.currentUser.id,
+        name: this.currentUser.name,
+        avatar: this.currentUser.avatar,
+        role: 'owner',
+        createdAt: now,
+      },
+    ];
+    return { ...workspace };
+  }
+
+  async updateWorkspace(
+    workspaceId: string,
+    patch: UpdateWorkspaceInput
+  ): Promise<Workspace> {
+    const target = this.workspaces.find((ws) => ws.id === workspaceId);
+    if (!target) {
+      throw new Error(`Unknown workspace: ${workspaceId}`);
+    }
+    const updated: Workspace = {
+      ...target,
+      name: patch.name !== undefined ? patch.name.trim() || target.name : target.name,
+      description:
+        patch.description !== undefined
+          ? patch.description.trim()
+          : target.description,
+      issuePrefix:
+        patch.issuePrefix !== undefined
+          ? patch.issuePrefix.trim().toUpperCase() || target.issuePrefix
+          : target.issuePrefix,
+    };
+    this.workspaces = this.workspaces.map((ws) =>
+      ws.id === workspaceId ? updated : ws
+    );
+    return { ...updated };
+  }
+
+  async listWorkspaceMembers(workspaceId?: string): Promise<WorkspaceMember[]> {
+    const wsId = workspaceId ?? this.workspaceId;
+    return (this.membersByWorkspace[wsId] ?? []).map((m) => ({ ...m }));
+  }
+
+  async createWorkspaceInvite(workspaceId?: string): Promise<WorkspaceInvite> {
+    const wsId = workspaceId ?? this.workspaceId;
+    const code = `INV-${++this.idCounter}`;
+    const invite: WorkspaceInvite = {
+      code,
+      workspaceId: wsId,
+      expiresAt: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString(),
+    };
+    this.invitesByCode[code] = invite;
+    return { ...invite };
+  }
+
+  async joinWorkspace(code: string): Promise<JoinWorkspaceResponse> {
+    const invite = this.invitesByCode[code.trim()];
+    const ws =
+      this.workspaces.find((w) => w.id === invite?.workspaceId) ??
+      this.workspaces[0];
+    if (!ws) {
+      throw new Error(`Invalid invite code: ${code}`);
+    }
+    const now = new Date().toISOString();
+    const member: WorkspaceMember = {
+      id: `wm-${++this.idCounter}`,
+      workspaceId: ws.id,
+      userId: this.currentUser.id,
+      name: this.currentUser.name,
+      avatar: this.currentUser.avatar,
+      role: 'member',
+      createdAt: now,
+    };
+    const existing = this.membersByWorkspace[ws.id] ?? [];
+    if (!existing.some((m) => m.userId === member.userId)) {
+      this.membersByWorkspace[ws.id] = [...existing, member];
+    }
+    return { workspace: { ...ws }, member };
+  }
+
+  // ============================================================================
+  // User & Settings
+  // ============================================================================
+
+  async getCurrentUser(): Promise<HumanSender> {
+    return { ...this.currentUser };
+  }
+
+  async updateUserProfile(patch: UserProfilePatch): Promise<HumanSender> {
+    this.currentUser = {
+      ...this.currentUser,
+      ...(patch.name !== undefined ? { name: patch.name.trim() || this.currentUser.name } : {}),
+      ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
+      ...(patch.intro !== undefined ? { intro: patch.intro } : {}),
+      ...(patch.acceptFriendRequests !== undefined
+        ? { acceptFriendRequests: patch.acceptFriendRequests }
+        : {}),
+    };
+    return { ...this.currentUser };
+  }
+
+  async getUserSettings(): Promise<UserSettings> {
+    return { ...this.userSettings };
+  }
+
+  async updateUserSettings(patch: UserSettingsPatch): Promise<UserSettings> {
+    this.userSettings = {
+      ...this.userSettings,
+      ...patch,
+    };
+    return { ...this.userSettings };
+  }
+
+  // ============================================================================
+  // Groups
+  // ============================================================================
 
   async listGroups(): Promise<ChatGroup[]> {
     return this.groups.map((group) => ({
@@ -155,63 +423,12 @@ export class MockChatTransport implements ChatTransport {
     }));
   }
 
-  async listAvailableAgents(): Promise<AgentSender[]> {
-    return this.availableAgents.map((agent) => ({ ...agent }));
-  }
-
-  async listMessages(groupId: string): Promise<ChatMessage[]> {
-    return (this.messagesByGroup[groupId] ?? []).map((message) => ({
-      ...message,
-      attachments: [...message.attachments],
-    }));
-  }
-
-  async sendMessage(input: SendMessageInput): Promise<ChatMessage> {
-    const group = this.groups.find((g) => g.id === input.groupId);
+  async getGroup(groupId: string): Promise<ChatGroup> {
+    const group = this.groups.find((g) => g.id === groupId);
     if (!group) {
-      throw new Error(`Unknown group: ${input.groupId}`);
+      throw new Error(`Unknown group: ${groupId}`);
     }
-
-    const existingMessages = this.messagesByGroup[input.groupId] ?? [];
-    const opKey = input.opKey ?? `op-${++this.idCounter}`;
-    const duplicate = existingMessages.find((m) => m.opKey === opKey);
-    if (duplicate) {
-      return duplicate;
-    }
-
-    const nextSeq = group.lastSeq + 1;
-    const message: ChatMessage = {
-      id: `msg-${input.groupId}-${nextSeq}-${++this.idCounter}`,
-      groupId: input.groupId,
-      seq: nextSeq,
-      opKey,
-      sender: SELF_USER,
-      text: input.text,
-      attachments: input.attachments ? [...input.attachments] : [],
-      replyToSeq: input.replyToSeq,
-      createdAt: new Date().toISOString(),
-      status: 'sent',
-    };
-
-    this.emit({ type: 'message.created', message });
-    this.scheduleAgentReplies(group, message);
-    return message;
-  }
-
-  async recallMessage(groupId: string, seq: number): Promise<void> {
-    const list = this.messagesByGroup[groupId];
-    if (!list) {
-      return;
-    }
-    const target = list.find((m) => m.seq === seq);
-    if (!target || target.status === 'recalled') {
-      return;
-    }
-    this.emit({ type: 'message.recalled', groupId, seq });
-  }
-
-  async markGroupRead(groupId: string, readSeq: number): Promise<void> {
-    this.emit({ type: 'group.read', groupId, readSeq });
+    return { ...group, members: [...group.members] };
   }
 
   async createGroup(input: CreateGroupInput): Promise<ChatGroup> {
@@ -220,8 +437,12 @@ export class MockChatTransport implements ChatTransport {
 
     if (input.directPeer) {
       const peer = input.directPeer;
-      const isSelfPeer = peer.kind === 'human' && (peer.id === SELF_USER.id || Boolean(peer.isSelf));
-      const members: Sender[] = isSelfPeer ? [SELF_USER] : [SELF_USER, peer];
+      const isSelfPeer =
+        peer.kind === 'human' &&
+        (peer.id === this.currentUser.id || Boolean(peer.isSelf));
+      const members: Sender[] = isSelfPeer
+        ? [this.currentUser]
+        : [this.currentUser, peer];
       const welcomeText =
         peer.kind === 'agent'
           ? `你好，我是 ${peer.name}。这里是我们的一对一协作窗口，直接发消息就能开始。`
@@ -240,6 +461,7 @@ export class MockChatTransport implements ChatTransport {
       const previewAuthor = peer.kind === 'agent' ? peer.badge : peer.name;
       const group: ChatGroup = {
         id,
+        workspaceId: this.workspaceId,
         name: input.name.trim() || peer.name,
         topic: input.topic.trim() || `与 ${peer.name} 的 1 对 1 对话`,
         category: input.category?.trim() || '私聊',
@@ -251,7 +473,7 @@ export class MockChatTransport implements ChatTransport {
         isDirect: true,
         visibility: 'private',
         createdAt: now,
-        ownerId: SELF_USER.id,
+        ownerId: this.currentUser.id,
         lastMessagePreview: `${previewAuthor}: ${welcomeText}`,
         updatedAt: now,
       };
@@ -264,14 +486,16 @@ export class MockChatTransport implements ChatTransport {
       (member) =>
         !(
           member.kind === 'human' &&
-          (member.id === SELF_USER.id || Boolean(member.isSelf))
+          (member.id === this.currentUser.id || Boolean(member.isSelf))
         )
     );
     const selectedAgents = this.availableAgents.filter((agent) =>
       input.agentIds.includes(agent.id)
     );
 
-    const memberMap = new Map<string, Sender>([[SELF_USER.id, SELF_USER]]);
+    const memberMap = new Map<string, Sender>([
+      [this.currentUser.id, this.currentUser],
+    ]);
     for (const member of extraMembers) {
       if (!memberMap.has(member.id)) {
         memberMap.set(member.id, member);
@@ -291,7 +515,7 @@ export class MockChatTransport implements ChatTransport {
     const agents = members.filter(isAgentSender);
     const welcomeSender =
       agents[0] ??
-      members.find((member) => member.id !== SELF_USER.id) ??
+      members.find((member) => member.id !== this.currentUser.id) ??
       this.availableAgents[0];
 
     const welcomeText =
@@ -316,6 +540,7 @@ export class MockChatTransport implements ChatTransport {
 
     const group: ChatGroup = {
       id,
+      workspaceId: this.workspaceId,
       name: input.name.trim(),
       topic: input.topic.trim() || '多 Agent 协作空间',
       category: input.category?.trim() || undefined,
@@ -326,8 +551,8 @@ export class MockChatTransport implements ChatTransport {
       pinned: false,
       visibility: 'private',
       createdAt: now,
-      ownerId: SELF_USER.id,
-      collab: { mode: 'none' },
+      ownerId: this.currentUser.id,
+      collab: input.collab ?? { mode: 'none' },
       lastMessagePreview: `${previewAuthor}: ${welcomeMessage.text}`,
       updatedAt: now,
     };
@@ -335,6 +560,34 @@ export class MockChatTransport implements ChatTransport {
     this.groups = [group, ...this.groups];
     this.messagesByGroup[id] = [welcomeMessage];
     return { ...group, members: [...group.members] };
+  }
+
+  async updateGroup(
+    groupId: string,
+    patch: GroupSettingsPatch
+  ): Promise<ChatGroup> {
+    const current = this.groups.find((g) => g.id === groupId);
+    if (!current) {
+      throw new Error(`Unknown group: ${groupId}`);
+    }
+    const updated: ChatGroup = {
+      ...current,
+      name: patch.name !== undefined ? patch.name.trim() || current.name : current.name,
+      topic: patch.topic !== undefined ? patch.topic.trim() : current.topic,
+      rules: patch.rules !== undefined ? patch.rules : current.rules,
+      category: patch.category !== undefined ? patch.category : current.category,
+      visibility:
+        patch.visibility !== undefined ? patch.visibility : current.visibility,
+      pinned: patch.pinned !== undefined ? patch.pinned : current.pinned,
+      muted: patch.muted !== undefined ? patch.muted : current.muted,
+      joinEmails:
+        patch.joinEmails !== undefined ? patch.joinEmails : current.joinEmails,
+      collab: patch.collab !== undefined ? patch.collab : current.collab,
+      updatedAt: new Date().toISOString(),
+    };
+    this.groups = this.groups.map((g) => (g.id === groupId ? updated : g));
+    this.emit({ type: 'group.updated', group: updated });
+    return { ...updated, members: [...updated.members] };
   }
 
   async addMemberToGroup(groupId: string, member: Sender): Promise<ChatGroup> {
@@ -370,6 +623,569 @@ export class MockChatTransport implements ChatTransport {
     return { ...updated, members: [...updated.members] };
   }
 
+  async removeGroupMember(
+    groupId: string,
+    memberId: string
+  ): Promise<ChatGroup> {
+    const current = this.groups.find((g) => g.id === groupId);
+    if (!current) {
+      throw new Error(`Unknown group: ${groupId}`);
+    }
+    const updated: ChatGroup = {
+      ...current,
+      members: current.members.filter((m) => m.id !== memberId),
+      updatedAt: new Date().toISOString(),
+    };
+    this.groups = this.groups.map((g) => (g.id === groupId ? updated : g));
+    this.emit({ type: 'group.updated', group: updated });
+    return { ...updated, members: [...updated.members] };
+  }
+
+  async dissolveGroup(groupId: string): Promise<void> {
+    this.groups = this.groups.filter((g) => g.id !== groupId);
+    delete this.messagesByGroup[groupId];
+  }
+
+  async markGroupRead(groupId: string, readSeq: number): Promise<void> {
+    this.emit({ type: 'group.read', groupId, readSeq });
+  }
+
+  // ============================================================================
+  // Messages
+  // ============================================================================
+
+  async listMessages(groupId: string): Promise<ChatMessage[]> {
+    return (this.messagesByGroup[groupId] ?? []).map((message) => ({
+      ...message,
+      attachments: [...message.attachments],
+      ...(message.parts ? { parts: [...message.parts] } : {}),
+    }));
+  }
+
+  async sendMessage(input: SendMessageInput): Promise<ChatMessage> {
+    const group = this.groups.find((g) => g.id === input.groupId);
+    if (!group) {
+      throw new Error(`Unknown group: ${input.groupId}`);
+    }
+
+    const existingMessages = this.messagesByGroup[input.groupId] ?? [];
+    const opKey = input.opKey ?? `op-${++this.idCounter}`;
+    const duplicate = existingMessages.find((m) => m.opKey === opKey);
+    if (duplicate) {
+      return duplicate;
+    }
+
+    const nextSeq = group.lastSeq + 1;
+    const message: ChatMessage = {
+      id: `msg-${input.groupId}-${nextSeq}-${++this.idCounter}`,
+      groupId: input.groupId,
+      seq: nextSeq,
+      opKey,
+      sender: this.currentUser,
+      text: input.text,
+      attachments: input.attachments ? [...input.attachments] : [],
+      replyToSeq: input.replyToSeq,
+      createdAt: new Date().toISOString(),
+      status: 'sent',
+    };
+
+    this.emit({ type: 'message.created', message });
+    this.scheduleAgentReplies(group, message);
+    return message;
+  }
+
+  async recallMessage(groupId: string, seq: number): Promise<void> {
+    const list = this.messagesByGroup[groupId];
+    if (!list) {
+      return;
+    }
+    const target = list.find((m) => m.seq === seq);
+    if (!target || target.status === 'recalled') {
+      return;
+    }
+    this.emit({ type: 'message.recalled', groupId, seq });
+  }
+
+  async toggleReaction(
+    groupId: string,
+    seq: number,
+    emoji: string
+  ): Promise<ChatMessage> {
+    const list = this.messagesByGroup[groupId] ?? [];
+    const target = list.find((m) => m.seq === seq);
+    if (!target) {
+      throw new Error(`Unknown message seq ${seq} in group ${groupId}`);
+    }
+    const currentReactions = target.reactions ?? [];
+    const existing = currentReactions.find((r) => r.emoji === emoji);
+    const uid = this.currentUser.id;
+    let nextReactions: typeof currentReactions;
+    if (existing) {
+      const hasSelf = existing.memberIds.includes(uid);
+      const nextMemberIds = hasSelf
+        ? existing.memberIds.filter((id) => id !== uid)
+        : [...existing.memberIds, uid];
+      nextReactions =
+        nextMemberIds.length === 0
+          ? currentReactions.filter((r) => r.emoji !== emoji)
+          : currentReactions.map((r) =>
+              r.emoji === emoji ? { ...r, memberIds: nextMemberIds } : r
+            );
+    } else {
+      nextReactions = [...currentReactions, { emoji, memberIds: [uid] }];
+    }
+    this.emit({
+      type: 'message.reaction',
+      groupId,
+      seq,
+      reactions: nextReactions,
+    });
+    return { ...target, reactions: nextReactions };
+  }
+
+  async cancelActiveResponse(groupId: string): Promise<void> {
+    const handles = this.activeStreams.get(groupId);
+    if (!handles || handles.length === 0) {
+      return;
+    }
+    this.activeStreams.delete(groupId);
+    for (const handle of handles) {
+      handle.cancel();
+    }
+  }
+
+  // ============================================================================
+  // Team Issues & Customizable Status Catalog
+  // ============================================================================
+
+  async listIssueStatuses(
+    includeArchived = false
+  ): Promise<IssueStatusEntry[]> {
+    const list = this.statusesByWorkspace[this.workspaceId] ?? [];
+    const filtered = includeArchived
+      ? list
+      : list.filter((st) => !st.archivedAt);
+    return filtered
+      .slice()
+      .sort((a, b) => a.position - b.position)
+      .map((st) => ({ ...st }));
+  }
+
+  async createIssueStatus(
+    input: CreateIssueStatusInput
+  ): Promise<IssueStatusEntry> {
+    const current = this.statusesByWorkspace[this.workspaceId] ?? [];
+    const now = new Date().toISOString();
+    const id = `st-${++this.idCounter}`;
+    const key =
+      input.key?.trim() || slugify(input.name, `status_${this.idCounter}`);
+    const maxPos = current.reduce((max, st) => Math.max(max, st.position), -1);
+    const entry: IssueStatusEntry = {
+      id,
+      workspaceId: this.workspaceId,
+      key,
+      name: input.name.trim(),
+      description: input.description?.trim() || undefined,
+      category: input.category,
+      color: input.color,
+      icon: input.icon,
+      isSystem: false,
+      position: maxPos + 1,
+      createdAt: now,
+      updatedAt: now,
+    };
+    const next = [...current, entry];
+    this.statusesByWorkspace[this.workspaceId] = next;
+    this.emit({ type: 'issue.statuses.updated', statuses: next });
+    return { ...entry };
+  }
+
+  async updateIssueStatus(
+    statusId: string,
+    patch: UpdateIssueStatusInput
+  ): Promise<IssueStatusEntry> {
+    const current = this.statusesByWorkspace[this.workspaceId] ?? [];
+    const target = current.find((st) => st.id === statusId);
+    if (!target) {
+      throw new Error(`Unknown issue status: ${statusId}`);
+    }
+    const now = new Date().toISOString();
+    const updated: IssueStatusEntry = {
+      ...target,
+      name:
+        patch.name !== undefined
+          ? patch.name.trim() || target.name
+          : target.name,
+      description:
+        patch.description !== undefined
+          ? patch.description.trim() || undefined
+          : target.description,
+      color: patch.color !== undefined ? patch.color : target.color,
+      icon: patch.icon !== undefined ? patch.icon : target.icon,
+      position: patch.position !== undefined ? patch.position : target.position,
+      archivedAt:
+        patch.archived === undefined
+          ? target.archivedAt
+          : patch.archived
+            ? now
+            : undefined,
+      updatedAt: now,
+    };
+    const next = current.map((st) => (st.id === statusId ? updated : st));
+    this.statusesByWorkspace[this.workspaceId] = next;
+    this.emit({ type: 'issue.statuses.updated', statuses: next });
+    return { ...updated };
+  }
+
+  async reorderIssueStatuses(
+    statusIds: readonly string[]
+  ): Promise<IssueStatusEntry[]> {
+    const current = this.statusesByWorkspace[this.workspaceId] ?? [];
+    const orderMap = new Map(statusIds.map((id, idx) => [id, idx]));
+    const now = new Date().toISOString();
+    const next = current
+      .map((st) => ({
+        ...st,
+        position: orderMap.get(st.id) ?? st.position + statusIds.length,
+        updatedAt: now,
+      }))
+      .sort((a, b) => a.position - b.position)
+      .map((st, idx) => ({ ...st, position: idx }));
+    this.statusesByWorkspace[this.workspaceId] = next;
+    this.emit({ type: 'issue.statuses.updated', statuses: next });
+    return next.map((st) => ({ ...st }));
+  }
+
+  async deleteIssueStatus(
+    statusId: string,
+    fallbackStatusKey?: string
+  ): Promise<void> {
+    const current = this.statusesByWorkspace[this.workspaceId] ?? [];
+    const target = current.find((st) => st.id === statusId);
+    if (!target) {
+      return;
+    }
+    const remaining = current.filter((st) => st.id !== statusId);
+    const fallbackKey =
+      fallbackStatusKey?.trim() ||
+      remaining.find((st) => !st.archivedAt)?.key ||
+      'backlog';
+
+    // Migrate issues currently in this status to fallbackStatusKey
+    const issues = this.issuesByWorkspace[this.workspaceId] ?? [];
+    this.issuesByWorkspace[this.workspaceId] = issues.map((issue) =>
+      issue.status === target.key
+        ? { ...issue, status: fallbackKey, updatedAt: new Date().toISOString() }
+        : issue
+    );
+
+    const next = remaining
+      .sort((a, b) => a.position - b.position)
+      .map((st, idx) => ({ ...st, position: idx }));
+    this.statusesByWorkspace[this.workspaceId] = next;
+    this.emit({ type: 'issue.statuses.updated', statuses: next });
+  }
+
+  async listIssues(): Promise<TeamIssue[]> {
+    return (this.issuesByWorkspace[this.workspaceId] ?? []).map((issue) => ({
+      ...issue,
+      assigneeIds: [...issue.assigneeIds],
+    }));
+  }
+
+  private resolveSenderById(id: string): Sender | null {
+    if (id === this.currentUser.id) {
+      return this.currentUser;
+    }
+    const agent = this.availableAgents.find((a) => a.id === id);
+    if (agent) {
+      return agent;
+    }
+    const humanContact = SEED_HUMAN_CONTACTS.find((h) => h.id === id);
+    if (humanContact) {
+      return humanContact;
+    }
+    const wsMember = (this.membersByWorkspace[this.workspaceId] ?? []).find(
+      (m) => m.userId === id || m.id === id
+    );
+    if (wsMember) {
+      return {
+        kind: 'human',
+        id: wsMember.userId,
+        name: wsMember.name,
+        avatar: wsMember.avatar,
+      };
+    }
+    return null;
+  }
+
+  async createIssue(input: CreateIssueInput): Promise<CreateIssueResponse> {
+    const ws = this.workspaces.find((w) => w.id === this.workspaceId);
+    const prefix = ws?.issuePrefix || 'TASK';
+    const nextNumber = (this.issueCountersByWorkspace[this.workspaceId] ?? 0) + 1;
+    this.issueCountersByWorkspace[this.workspaceId] = nextNumber;
+
+    const now = new Date().toISOString();
+    const issueId = `issue-${++this.idCounter}`;
+    const identifier = `${prefix}-${nextNumber}`;
+    const assigneeIds = Array.from(new Set(input.assigneeIds));
+    const chatMode: 'direct' | 'group' =
+      assigneeIds.length <= 1 ? 'direct' : 'group';
+    const statuses = this.statusesByWorkspace[this.workspaceId] ?? [];
+    const defaultStatus =
+      statuses.find((s) => !s.archivedAt)?.key ?? 'todo';
+    const status = input.status?.trim() || defaultStatus;
+    const priority = input.priority ?? 'medium';
+
+    const groupId = `grp-issue-${++this.idCounter}`;
+    const memberMap = new Map<string, Sender>([
+      [this.currentUser.id, this.currentUser],
+    ]);
+    for (const assigneeId of assigneeIds) {
+      const resolved = this.resolveSenderById(assigneeId);
+      if (resolved) {
+        memberMap.set(resolved.id, resolved);
+      }
+    }
+    const members = Array.from(memberMap.values());
+
+    const openingText = input.description?.trim()
+      ? `创建任务 ${identifier}：${input.title.trim()}\n\n${input.description.trim()}`
+      : `创建任务 ${identifier}：${input.title.trim()}`;
+
+    const openingMessage: ChatMessage = {
+      id: `msg-${groupId}-1`,
+      groupId,
+      seq: 1,
+      opKey: `issue-open-${issueId}`,
+      sender: this.currentUser,
+      text: openingText,
+      attachments: [],
+      createdAt: now,
+      status: 'sent',
+    };
+
+    const group: ChatGroup = {
+      id: groupId,
+      workspaceId: this.workspaceId,
+      name: `${identifier} ${input.title.trim()}`,
+      topic: input.description?.trim() || `任务 ${identifier} 协作讨论`,
+      category: '任务协作',
+      unreadCount: 0,
+      lastSeq: 1,
+      readSeq: 1,
+      members,
+      pinned: false,
+      isDirect: chatMode === 'direct',
+      visibility: 'private',
+      createdAt: now,
+      ownerId: this.currentUser.id,
+      collab: chatMode === 'group' ? (input.collab ?? { mode: 'none' }) : undefined,
+      lastMessagePreview: `${this.currentUser.name}: ${openingText}`,
+      updatedAt: now,
+      issueId,
+      issueIdentifier: identifier,
+    };
+
+    const issue: TeamIssue = {
+      id: issueId,
+      workspaceId: this.workspaceId,
+      identifier,
+      title: input.title.trim(),
+      description: input.description?.trim() ?? '',
+      status,
+      priority,
+      assigneeIds,
+      groupId,
+      chatMode,
+      createdAt: now,
+      updatedAt: now,
+    };
+
+    this.issuesByWorkspace[this.workspaceId] = [
+      issue,
+      ...(this.issuesByWorkspace[this.workspaceId] ?? []),
+    ];
+    this.groups = [group, ...this.groups];
+    this.messagesByGroup[groupId] = [openingMessage];
+
+    this.emit({ type: 'issue.created', issue, group });
+    this.emit({ type: 'group.updated', group });
+    this.emit({ type: 'message.created', message: openingMessage });
+
+    return {
+      issue: { ...issue, assigneeIds: [...issue.assigneeIds] },
+      group: { ...group, members: [...group.members] },
+      openingMessage: { ...openingMessage },
+    };
+  }
+
+  async updateIssue(
+    issueId: string,
+    patch: UpdateIssueInput
+  ): Promise<UpdateIssueResponse> {
+    const list = this.issuesByWorkspace[this.workspaceId] ?? [];
+    const current = list.find((item) => item.id === issueId);
+    if (!current) {
+      throw new Error(`Unknown issue: ${issueId}`);
+    }
+    const now = new Date().toISOString();
+    const nextAssigneeIds =
+      patch.assigneeIds !== undefined
+        ? Array.from(new Set(patch.assigneeIds))
+        : current.assigneeIds;
+    const updated: TeamIssue = {
+      ...current,
+      title:
+        patch.title !== undefined
+          ? patch.title.trim() || current.title
+          : current.title,
+      description:
+        patch.description !== undefined
+          ? patch.description.trim()
+          : current.description,
+      status: patch.status !== undefined ? patch.status : current.status,
+      priority: patch.priority !== undefined ? patch.priority : current.priority,
+      assigneeIds: nextAssigneeIds,
+      chatMode: nextAssigneeIds.length <= 1 ? 'direct' : 'group',
+      updatedAt: now,
+    };
+    this.issuesByWorkspace[this.workspaceId] = list.map((item) =>
+      item.id === issueId ? updated : item
+    );
+
+    let systemMessage: ChatMessage | undefined;
+    if (patch.status && patch.status !== current.status) {
+      const statuses = this.statusesByWorkspace[this.workspaceId] ?? [];
+      const statusLabel =
+        statuses.find((s) => s.key === patch.status)?.name ?? patch.status;
+      const groupMsgs = this.messagesByGroup[current.groupId] ?? [];
+      const nextSeq =
+        groupMsgs.reduce((max, m) => Math.max(max, m.seq), 0) + 1;
+      systemMessage = {
+        id: `sys-issue-${++this.idCounter}`,
+        groupId: current.groupId,
+        seq: nextSeq,
+        opKey: `sys-issue-${this.idCounter}`,
+        kind: 'system',
+        sender: this.currentUser,
+        text: `${this.currentUser.name} 将任务 ${current.identifier} 状态更新为「${statusLabel}」`,
+        attachments: [],
+        createdAt: now,
+        status: 'sent',
+      };
+      this.emit({ type: 'message.created', message: systemMessage });
+    }
+
+    this.emit({ type: 'issue.updated', issue: updated });
+    return {
+      issue: { ...updated, assigneeIds: [...updated.assigneeIds] },
+      ...(systemMessage ? { systemMessage } : {}),
+    };
+  }
+
+  async deleteIssue(issueId: string): Promise<void> {
+    const list = this.issuesByWorkspace[this.workspaceId] ?? [];
+    this.issuesByWorkspace[this.workspaceId] = list.filter(
+      (item) => item.id !== issueId
+    );
+  }
+
+  // ============================================================================
+  // Agents, Config, Env & Three-Root Skills
+  // ============================================================================
+
+  async listAvailableAgents(): Promise<AgentSender[]> {
+    return this.availableAgents.map((agent) => ({ ...agent }));
+  }
+
+  async updateAgent(
+    agentId: string,
+    patch: AgentProfilePatch
+  ): Promise<AgentSender> {
+    const target = this.availableAgents.find((a) => a.id === agentId);
+    if (!target) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+    const updated: AgentSender = {
+      ...target,
+      ...(patch.name !== undefined ? { name: patch.name.trim() || target.name } : {}),
+      ...(patch.avatar !== undefined ? { avatar: patch.avatar } : {}),
+      ...(patch.intro !== undefined ? { intro: patch.intro } : {}),
+      ...(patch.acceptFriendRequests !== undefined
+        ? { acceptFriendRequests: patch.acceptFriendRequests }
+        : {}),
+    };
+    this.replaceAgent(updated);
+    this.emit({ type: 'agent.updated', agent: updated });
+    return { ...updated };
+  }
+
+  async updateAgentConfig(
+    agentId: string,
+    patch: AgentConfigPatch
+  ): Promise<AgentSender> {
+    const target = this.availableAgents.find((a) => a.id === agentId);
+    if (!target) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+    const updated: AgentSender = {
+      ...target,
+      ...(patch.instructions !== undefined ? { instructions: patch.instructions } : {}),
+      ...(patch.conversationStarters !== undefined
+        ? { conversationStarters: [...patch.conversationStarters] }
+        : {}),
+      ...(patch.runtimeId !== undefined ? { runtimeId: patch.runtimeId } : {}),
+      ...(patch.model !== undefined ? { model: patch.model } : {}),
+      ...(patch.thinkingLevel !== undefined
+        ? { thinkingLevel: patch.thinkingLevel }
+        : {}),
+      ...(patch.maxConcurrentTasks !== undefined
+        ? { maxConcurrentTasks: patch.maxConcurrentTasks }
+        : {}),
+      ...(patch.customArgs !== undefined ? { customArgs: [...patch.customArgs] } : {}),
+      ...(patch.mcpConfigJson !== undefined
+        ? { mcpConfigJson: patch.mcpConfigJson }
+        : {}),
+      ...(patch.permissionMode !== undefined
+        ? { permissionMode: patch.permissionMode }
+        : {}),
+      ...(patch.invocationTargets !== undefined
+        ? { invocationTargets: [...patch.invocationTargets] }
+        : {}),
+      ...(patch.toolDetailsVisibility !== undefined
+        ? { toolDetailsVisibility: patch.toolDetailsVisibility }
+        : {}),
+      ...(patch.archived !== undefined
+        ? { archivedAt: patch.archived ? new Date().toISOString() : undefined }
+        : {}),
+    };
+    this.replaceAgent(updated);
+    this.emit({ type: 'agent.updated', agent: updated });
+    return { ...updated };
+  }
+
+  async getAgentEnv(agentId: string): Promise<Record<string, string>> {
+    return { ...(this.agentEnvById[agentId] ?? {}) };
+  }
+
+  async putAgentEnv(
+    agentId: string,
+    env: Record<string, string>
+  ): Promise<Record<string, string>> {
+    this.agentEnvById[agentId] = { ...env };
+    const target = this.availableAgents.find((a) => a.id === agentId);
+    if (target) {
+      const keyCount = Object.keys(env).length;
+      this.replaceAgent({
+        ...target,
+        hasCustomEnv: keyCount > 0,
+        customEnvKeyCount: keyCount,
+      });
+    }
+    return { ...this.agentEnvById[agentId] };
+  }
+
   async updateAgentWakeMode(
     agentId: string,
     mode: WakeMode
@@ -396,19 +1212,7 @@ export class MockChatTransport implements ChatTransport {
       wakeState: nextWakeState,
     };
 
-    this.availableAgents = this.availableAgents.map((agent) =>
-      agent.id === agentId ? updatedAgent : agent
-    );
-
-    this.groups = this.groups.map((group) => ({
-      ...group,
-      members: group.members.map((member) =>
-        member.kind === 'agent' && member.id === agentId
-          ? { ...member, wakeMode: mode, wakeState: nextWakeState }
-          : member
-      ),
-    }));
-
+    this.replaceAgent(updatedAgent);
     return { ...updatedAgent };
   }
 
@@ -422,16 +1226,189 @@ export class MockChatTransport implements ChatTransport {
     };
   }
 
-  async cancelActiveResponse(groupId: string): Promise<void> {
-    const handles = this.activeStreams.get(groupId);
-    if (!handles || handles.length === 0) {
-      return;
+  async pairAgent(input: PairAgentInput): Promise<AgentSender> {
+    const id = `agent-paired-${++this.idCounter}`;
+    const agent: AgentSender = {
+      kind: 'agent',
+      id,
+      workspaceId: this.workspaceId,
+      ownerId: this.currentUser.id,
+      ownerName: this.currentUser.name,
+      name: input.name.trim(),
+      platform: input.platform,
+      badge: input.platform,
+      wakeState: 'online',
+      wakeMode: { kind: 'oncall' },
+      permissionMode: 'public_to',
+      toolDetailsVisibility: 'everyone',
+      acceptFriendRequests: true,
+      skills: [],
+      runtimeSkills: [],
+    };
+    this.availableAgents = [...this.availableAgents, agent];
+    if (input.groupId) {
+      await this.addMemberToGroup(input.groupId, agent);
     }
-    this.activeStreams.delete(groupId);
-    for (const handle of handles) {
-      handle.cancel();
+    this.emit({ type: 'agent.updated', agent });
+    return { ...agent };
+  }
+
+  async listWorkspaceSkills(): Promise<SkillEntry[]> {
+    return this.workspaceSkills.map((sk) => ({ ...sk }));
+  }
+
+  async listAgentSkills(agentId: string): Promise<AgentSkillsBundle> {
+    const agent = this.availableAgents.find((a) => a.id === agentId);
+    if (!agent) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+    return {
+      skills: (agent.skills ?? []).map((s) => ({ ...s })),
+      runtimeSkills: (agent.runtimeSkills ?? []).map((s) => ({ ...s })),
+    };
+  }
+
+  async syncAgentSkills(agentId: string): Promise<AgentSkillsBundle> {
+    return this.listAgentSkills(agentId);
+  }
+
+  async toggleAgentSkill(
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot,
+    enabled: boolean
+  ): Promise<AgentSkillsBundle> {
+    const agent = this.availableAgents.find((a) => a.id === agentId);
+    if (!agent) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+    const updateList = (list: readonly SkillEntry[]) =>
+      list.map((sk) =>
+        sk.key === skillKey && sk.root === root ? { ...sk, enabled } : sk
+      );
+    const updated: AgentSender = {
+      ...agent,
+      skills: updateList(agent.skills ?? []),
+      runtimeSkills: updateList(agent.runtimeSkills ?? []),
+    };
+    this.replaceAgent(updated);
+    return {
+      skills: (updated.skills ?? []).map((s) => ({ ...s })),
+      runtimeSkills: (updated.runtimeSkills ?? []).map((s) => ({ ...s })),
+    };
+  }
+
+  async importAgentSkill(
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot
+  ): Promise<AgentSkillsBundle> {
+    const agent = this.availableAgents.find((a) => a.id === agentId);
+    if (!agent) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+    const source =
+      this.workspaceSkills.find((s) => s.key === skillKey) ?? {
+        id: `sk-${++this.idCounter}`,
+        key: skillKey,
+        name: skillKey,
+        description: '已导入工作空间技能',
+        root,
+        enabled: true,
+      };
+    const existingSkills = agent.skills ?? [];
+    const nextSkills = existingSkills.some(
+      (s) => s.key === skillKey && s.root === root
+    )
+      ? existingSkills
+      : [...existingSkills, { ...source, root, enabled: true }];
+    const updated: AgentSender = { ...agent, skills: nextSkills };
+    this.replaceAgent(updated);
+    return {
+      skills: nextSkills.map((s) => ({ ...s })),
+      runtimeSkills: (updated.runtimeSkills ?? []).map((s) => ({ ...s })),
+    };
+  }
+
+  // ============================================================================
+  // Contacts & Knowledge
+  // ============================================================================
+
+  async listContacts(): Promise<ContactsBundle> {
+    return {
+      friends: [...this.friends],
+      friendRequests: [...this.friendRequests],
+      groupInvitations: [...this.groupInvitations],
+    };
+  }
+
+  async respondFriendRequest(
+    requestId: string,
+    accept: boolean
+  ): Promise<void> {
+    const req = this.friendRequests.find((r) => r.id === requestId);
+    this.friendRequests = this.friendRequests.filter((r) => r.id !== requestId);
+    if (accept && req && !this.friends.some((f) => f.id === req.from.id)) {
+      this.friends = [...this.friends, req.from];
     }
   }
+
+  async respondGroupInvitation(
+    invitationId: string,
+    accept: boolean
+  ): Promise<ChatGroup | null> {
+    const inv = this.groupInvitations.find((i) => i.id === invitationId);
+    this.groupInvitations = this.groupInvitations.filter(
+      (i) => i.id !== invitationId
+    );
+    if (!accept || !inv) {
+      return null;
+    }
+    const group = await this.createGroup({
+      name: inv.groupName,
+      topic: inv.groupTopic,
+      agentIds: inv.groupMembers
+        .filter((m) => m.kind === 'agent')
+        .map((m) => m.id),
+      extraMembers: inv.groupMembers.filter((m) => m.kind === 'human'),
+    });
+    return group;
+  }
+
+  async listKnowledgeFiles(groupId: string): Promise<KnowledgeFile[]> {
+    return (this.knowledgeByGroup[groupId] ?? []).map((f) => ({ ...f }));
+  }
+
+  async addKnowledgeFile(
+    groupId: string,
+    input: AddKnowledgeFileInput
+  ): Promise<KnowledgeFile> {
+    const file: KnowledgeFile = {
+      id: `kb-${++this.idCounter}`,
+      groupId,
+      name: input.name,
+      bytes: input.bytes,
+      mimeType: input.mimeType,
+      uploadedBy: this.currentUser,
+      uploadedAt: new Date().toISOString(),
+      url: input.url,
+    };
+    this.knowledgeByGroup[groupId] = [
+      file,
+      ...(this.knowledgeByGroup[groupId] ?? []),
+    ];
+    return { ...file };
+  }
+
+  async deleteKnowledgeFile(groupId: string, fileId: string): Promise<void> {
+    this.knowledgeByGroup[groupId] = (
+      this.knowledgeByGroup[groupId] ?? []
+    ).filter((f) => f.id !== fileId);
+  }
+
+  // ============================================================================
+  // Subscriptions & Simulated Streaming
+  // ============================================================================
 
   subscribe(listener: RealtimeEventListener): () => void {
     this.listeners.add(listener);
@@ -440,12 +1417,28 @@ export class MockChatTransport implements ChatTransport {
     };
   }
 
+  private replaceAgent(updatedAgent: AgentSender): void {
+    this.availableAgents = this.availableAgents.map((agent) =>
+      agent.id === updatedAgent.id ? updatedAgent : agent
+    );
+    this.groups = this.groups.map((group) => ({
+      ...group,
+      members: group.members.map((member) =>
+        member.kind === 'agent' && member.id === updatedAgent.id
+          ? { ...updatedAgent }
+          : member
+      ),
+    }));
+  }
+
   private emit(event: RealtimeEvent): void {
     if (
       event.type === 'message.created' ||
       event.type === 'message.delta' ||
+      event.type === 'message.part.delta' ||
       event.type === 'message.completed' ||
-      event.type === 'message.recalled'
+      event.type === 'message.recalled' ||
+      event.type === 'message.reaction'
     ) {
       const groupId =
         event.type === 'message.created' ? event.message.groupId : event.groupId;
@@ -519,6 +1512,7 @@ export class MockChatTransport implements ChatTransport {
               type: 'message.completed',
               groupId: group.id,
               messageId: createdMessageId,
+              status: 'cancelled',
             });
           }
         },
@@ -600,6 +1594,7 @@ export class MockChatTransport implements ChatTransport {
             type: 'message.completed',
             groupId: group.id,
             messageId,
+            status: 'sent',
           });
           const remaining = (this.activeStreams.get(group.id) ?? []).filter(
             (h) => h !== handle

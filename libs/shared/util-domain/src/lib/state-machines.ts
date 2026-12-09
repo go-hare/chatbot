@@ -5,6 +5,7 @@ import type {
   ChatMessage,
   GroupCollabConfig,
   HumanSender,
+  MessageContentPart,
   RealtimeEvent,
   Sender,
   WakeMode,
@@ -170,6 +171,140 @@ export function extractMentionedAgentIds(
     .map((agent) => agent.id);
 }
 
+function applyMessagePartDelta(
+  message: ChatMessage,
+  event: Extract<RealtimeEvent, { readonly type: 'message.part.delta' }>
+): ChatMessage {
+  const existingParts: MessageContentPart[] = message.parts
+    ? [...message.parts]
+    : [];
+
+  switch (event.partType) {
+    case 'reasoning': {
+      const chunk = event.delta ?? '';
+      const last = existingParts[existingParts.length - 1];
+      if (last && last.type === 'reasoning') {
+        existingParts[existingParts.length - 1] = {
+          type: 'reasoning',
+          text: last.text + chunk,
+        };
+      } else {
+        existingParts.push({ type: 'reasoning', text: chunk });
+      }
+      return {
+        ...message,
+        parts: existingParts,
+        reasoning: (message.reasoning ?? '') + chunk,
+        status: 'streaming',
+      };
+    }
+
+    case 'text': {
+      const chunk = event.delta ?? '';
+      const last = existingParts[existingParts.length - 1];
+      if (last && last.type === 'text') {
+        existingParts[existingParts.length - 1] = {
+          type: 'text',
+          text: last.text + chunk,
+        };
+      } else {
+        existingParts.push({ type: 'text', text: chunk });
+      }
+      return {
+        ...message,
+        parts: existingParts,
+        text: message.text + chunk,
+        status: 'streaming',
+      };
+    }
+
+    case 'tool-call-start': {
+      const toolCallId = event.toolCallId ?? `tc-${existingParts.length + 1}`;
+      const toolName = event.toolName ?? 'tool';
+      const argsText = event.argsText ?? event.delta ?? '';
+      const existingIndex = existingParts.findIndex(
+        (part) => part.type === 'tool-call' && part.toolCallId === toolCallId
+      );
+      const nextPart: MessageContentPart = {
+        type: 'tool-call',
+        toolCallId,
+        toolName,
+        argsText,
+      };
+      if (existingIndex >= 0) {
+        existingParts[existingIndex] = nextPart;
+      } else {
+        existingParts.push(nextPart);
+      }
+      return {
+        ...message,
+        parts: existingParts,
+        status: 'streaming',
+      };
+    }
+
+    case 'tool-call-delta': {
+      const toolCallId = event.toolCallId ?? '';
+      const chunk = event.delta ?? event.argsText ?? '';
+      const existingIndex = existingParts.findIndex(
+        (part) => part.type === 'tool-call' && part.toolCallId === toolCallId
+      );
+      if (existingIndex >= 0) {
+        const current = existingParts[existingIndex];
+        if (current && current.type === 'tool-call') {
+          existingParts[existingIndex] = {
+            ...current,
+            argsText: current.argsText + chunk,
+          };
+        }
+      } else if (toolCallId) {
+        existingParts.push({
+          type: 'tool-call',
+          toolCallId,
+          toolName: event.toolName ?? 'tool',
+          argsText: chunk,
+        });
+      }
+      return {
+        ...message,
+        parts: existingParts,
+        status: 'streaming',
+      };
+    }
+
+    case 'tool-call-result': {
+      const toolCallId = event.toolCallId ?? '';
+      const existingIndex = existingParts.findIndex(
+        (part) => part.type === 'tool-call' && part.toolCallId === toolCallId
+      );
+      if (existingIndex >= 0) {
+        const current = existingParts[existingIndex];
+        if (current && current.type === 'tool-call') {
+          existingParts[existingIndex] = {
+            ...current,
+            result: event.result,
+            isError: event.isError,
+          };
+        }
+      } else if (toolCallId) {
+        existingParts.push({
+          type: 'tool-call',
+          toolCallId,
+          toolName: event.toolName ?? 'tool',
+          argsText: event.argsText ?? '',
+          result: event.result,
+          isError: event.isError,
+        });
+      }
+      return {
+        ...message,
+        parts: existingParts,
+        status: 'streaming',
+      };
+    }
+  }
+}
+
 export function applyRealtimeEventToMessages(
   messages: readonly ChatMessage[],
   event: RealtimeEvent
@@ -206,6 +341,18 @@ export function applyRealtimeEventToMessages(
       return changed ? next : messages;
     }
 
+    case 'message.part.delta': {
+      let changed = false;
+      const next = messages.map((message) => {
+        if (message.id !== event.messageId) {
+          return message;
+        }
+        changed = true;
+        return applyMessagePartDelta(message, event);
+      });
+      return changed ? next : messages;
+    }
+
     case 'message.completed': {
       let changed = false;
       const next = messages.map((message) => {
@@ -213,12 +360,20 @@ export function applyRealtimeEventToMessages(
           return message;
         }
         changed = true;
+        if (message.status === 'recalled') {
+          return message;
+        }
+        const finalStatus = event.status ?? event.message?.status ?? 'sent';
+        if (event.message) {
+          return {
+            ...message,
+            ...event.message,
+            status: finalStatus,
+          };
+        }
         return {
           ...message,
-          status:
-            message.status === 'recalled'
-              ? ('recalled' as const)
-              : ('sent' as const),
+          status: finalStatus,
         };
       });
       return changed ? next : messages;
@@ -234,6 +389,7 @@ export function applyRealtimeEventToMessages(
         return {
           ...message,
           text: '',
+          parts: undefined,
           reasoning: undefined,
           attachments: [],
           status: 'recalled' as const,
@@ -242,8 +398,28 @@ export function applyRealtimeEventToMessages(
       return changed ? next : messages;
     }
 
+    case 'message.reaction': {
+      let changed = false;
+      const next = messages.map((message) => {
+        if (message.seq !== event.seq) {
+          return message;
+        }
+        changed = true;
+        return {
+          ...message,
+          reactions: event.reactions,
+        };
+      });
+      return changed ? next : messages;
+    }
+
     case 'agent.thinking':
     case 'group.read':
+    case 'group.updated':
+    case 'agent.updated':
+    case 'issue.created':
+    case 'issue.updated':
+    case 'issue.statuses.updated':
       return messages;
   }
 }
@@ -314,9 +490,25 @@ export function applyRealtimeEventToGroups(
       });
     }
 
+    case 'group.updated': {
+      const exists = groups.some((group) => group.id === event.group.id);
+      if (exists) {
+        return groups.map((group) =>
+          group.id === event.group.id ? event.group : group
+        );
+      }
+      return [event.group, ...groups];
+    }
+
     case 'message.delta':
+    case 'message.part.delta':
     case 'message.completed':
     case 'message.recalled':
+    case 'message.reaction':
+    case 'agent.updated':
+    case 'issue.created':
+    case 'issue.updated':
+    case 'issue.statuses.updated':
       return groups;
   }
 }

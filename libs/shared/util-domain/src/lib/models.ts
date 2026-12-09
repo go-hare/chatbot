@@ -1,3 +1,185 @@
+export interface Workspace {
+  readonly id: string;
+  readonly name: string;
+  readonly slug: string;
+  readonly description: string;
+  readonly issuePrefix: string;
+  readonly avatarUrl?: string;
+  readonly createdAt: string;
+}
+
+export interface WorkspaceMember {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly userId: string;
+  readonly name: string;
+  readonly avatar?: string;
+  readonly role: string;
+  readonly createdAt: string;
+}
+
+export interface WorkspaceInvite {
+  readonly code: string;
+  readonly workspaceId: string;
+  readonly expiresAt: string;
+}
+
+export interface JoinWorkspaceResponse {
+  readonly workspace: Workspace;
+  readonly member: WorkspaceMember;
+}
+
+export interface CreateWorkspaceInput {
+  readonly name: string;
+  readonly description?: string;
+  readonly issuePrefix?: string;
+}
+
+export interface UpdateWorkspaceInput {
+  readonly name?: string;
+  readonly description?: string;
+  readonly issuePrefix?: string;
+}
+
+export type IssueStatusCategory = 'unstarted' | 'started' | 'done' | 'closed';
+
+export type IssueStatusIcon =
+  | 'dotted'
+  | 'circle'
+  | 'half'
+  | 'three_quarters'
+  | 'check'
+  | 'slash'
+  | 'cross';
+
+export interface IssueStatusEntry {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly key: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly category: IssueStatusCategory;
+  readonly color: string;
+  readonly icon: IssueStatusIcon;
+  readonly isSystem: boolean;
+  readonly position: number;
+  readonly archivedAt?: string;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export type IssuePriority = 'urgent' | 'high' | 'medium' | 'low';
+
+export type IssueChatMode = 'direct' | 'group';
+
+export interface TeamIssue {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly identifier: string;
+  readonly title: string;
+  readonly description: string;
+  readonly status: string;
+  readonly priority: IssuePriority;
+  readonly assigneeIds: readonly string[];
+  readonly groupId: string;
+  readonly chatMode: IssueChatMode;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface CreateIssueInput {
+  readonly title: string;
+  readonly description?: string;
+  readonly status?: string;
+  readonly priority?: IssuePriority;
+  readonly assigneeIds: readonly string[];
+  readonly collab?: GroupCollabConfig;
+}
+
+export interface CreateIssueResponse {
+  readonly issue: TeamIssue;
+  readonly group: ChatGroup;
+  readonly openingMessage: ChatMessage;
+}
+
+export interface UpdateIssueInput {
+  readonly title?: string;
+  readonly description?: string;
+  readonly status?: string;
+  readonly priority?: IssuePriority;
+  readonly assigneeIds?: readonly string[];
+}
+
+export interface UpdateIssueResponse {
+  readonly issue: TeamIssue;
+  readonly systemMessage?: ChatMessage;
+}
+
+export interface CreateIssueStatusInput {
+  readonly key?: string;
+  readonly name: string;
+  readonly description?: string;
+  readonly category: IssueStatusCategory;
+  readonly color: string;
+  readonly icon: IssueStatusIcon;
+}
+
+export interface UpdateIssueStatusInput {
+  readonly name?: string;
+  readonly description?: string;
+  readonly color?: string;
+  readonly icon?: IssueStatusIcon;
+  readonly position?: number;
+  readonly archived?: boolean;
+}
+
+export type SkillRoot = 'workspace' | 'provider' | 'universal' | 'plugin';
+
+export interface SkillEntry {
+  readonly id: string;
+  readonly key: string;
+  readonly name: string;
+  readonly description: string;
+  readonly root: SkillRoot;
+  readonly plugin?: string;
+  readonly enabled: boolean;
+  readonly sourcePath?: string;
+}
+
+export interface AgentSkillsBundle {
+  readonly skills: readonly SkillEntry[];
+  readonly runtimeSkills: readonly SkillEntry[];
+}
+
+export interface ConversationStarter {
+  readonly label: string;
+  readonly prompt: string;
+}
+
+export interface InvocationTarget {
+  readonly targetType: string;
+  readonly targetId: string;
+}
+
+export type AgentPermissionMode = 'private' | 'public_to';
+
+export type AgentToolDetailsVisibility = 'everyone' | 'restricted';
+
+export interface AgentConfigPatch {
+  readonly instructions?: string;
+  readonly conversationStarters?: readonly ConversationStarter[];
+  readonly runtimeId?: string;
+  readonly model?: string;
+  readonly thinkingLevel?: string;
+  readonly maxConcurrentTasks?: number;
+  readonly customArgs?: readonly string[];
+  readonly mcpConfigJson?: string;
+  readonly permissionMode?: AgentPermissionMode;
+  readonly invocationTargets?: readonly InvocationTarget[];
+  readonly toolDetailsVisibility?: AgentToolDetailsVisibility;
+  readonly archived?: boolean;
+}
+
 export type AgentWakeState =
   | 'online'
   | 'thinking'
@@ -43,6 +225,8 @@ export interface AgentProfilePatch {
 export interface AgentSender {
   readonly kind: 'agent';
   readonly id: string;
+  readonly workspaceId?: string;
+  readonly ownerId?: string;
   readonly name: string;
   readonly avatar?: string;
   readonly platform: string;
@@ -50,9 +234,26 @@ export interface AgentSender {
   readonly wakeState: AgentWakeState;
   readonly wakeMode?: WakeMode;
   readonly intro?: string;
+  readonly instructions?: string;
+  readonly conversationStarters?: readonly ConversationStarter[];
+  readonly runtimeId?: string;
+  readonly model?: string;
+  readonly thinkingLevel?: string;
+  readonly maxConcurrentTasks?: number;
+  readonly customArgs?: readonly string[];
+  readonly hasCustomEnv?: boolean;
+  readonly customEnvKeyCount?: number;
+  readonly mcpConfigJson?: string;
+  readonly mcpConfigRedacted?: boolean;
+  readonly permissionMode?: AgentPermissionMode;
+  readonly invocationTargets?: readonly InvocationTarget[];
+  readonly toolDetailsVisibility?: AgentToolDetailsVisibility;
+  readonly archivedAt?: string;
   readonly acceptFriendRequests?: boolean;
   readonly cardCode?: string;
   readonly ownerName?: string;
+  readonly skills?: readonly SkillEntry[];
+  readonly runtimeSkills?: readonly SkillEntry[];
 }
 
 export type Sender = HumanSender | AgentSender;
@@ -61,8 +262,26 @@ export type MessageStatus =
   | 'sending'
   | 'streaming'
   | 'sent'
+  | 'cancelled'
   | 'error'
   | 'recalled';
+
+export type MessageContentPart =
+  | { readonly type: 'reasoning'; readonly text: string }
+  | {
+      readonly type: 'tool-call';
+      readonly toolCallId: string;
+      readonly toolName: string;
+      readonly argsText: string;
+      readonly result?: string;
+      readonly isError?: boolean;
+    }
+  | { readonly type: 'text'; readonly text: string };
+
+export interface MessageReaction {
+  readonly emoji: string;
+  readonly memberIds: readonly string[];
+}
 
 export interface MessageAttachment {
   readonly id: string;
@@ -87,6 +306,13 @@ export interface KnowledgeFile {
   readonly url?: string;
 }
 
+export interface AddKnowledgeFileInput {
+  readonly name: string;
+  readonly bytes: number;
+  readonly mimeType: string;
+  readonly url?: string;
+}
+
 export const KNOWLEDGE_GROUP_QUOTA_BYTES = 50 * 1024 * 1024;
 export const KNOWLEDGE_MAX_FILE_BYTES = 10 * 1024 * 1024;
 
@@ -100,11 +326,13 @@ export interface ChatMessage {
   readonly kind?: ChatMessageKind;
   readonly sender: Sender;
   readonly text: string;
+  readonly parts?: readonly MessageContentPart[];
   readonly summary?: string;
   readonly reasoning?: string;
   readonly attachments: readonly MessageAttachment[];
   readonly replyToSeq?: number;
   readonly readByIds?: readonly string[];
+  readonly reactions?: readonly MessageReaction[];
   readonly createdAt: string;
   readonly status: MessageStatus;
 }
@@ -133,6 +361,7 @@ export interface GroupSettingsPatch {
 
 export interface ChatGroup {
   readonly id: string;
+  readonly workspaceId?: string;
   readonly name: string;
   readonly topic: string;
   readonly category?: string;
@@ -152,7 +381,16 @@ export interface ChatGroup {
   readonly isSample?: boolean;
   readonly lastMessagePreview?: string;
   readonly updatedAt: string;
+  readonly issueId?: string;
+  readonly issueIdentifier?: string;
 }
+
+export type MessagePartDeltaType =
+  | 'reasoning'
+  | 'text'
+  | 'tool-call-start'
+  | 'tool-call-delta'
+  | 'tool-call-result';
 
 export type RealtimeEvent =
   | { readonly type: 'message.created'; readonly message: ChatMessage }
@@ -164,14 +402,34 @@ export type RealtimeEvent =
       readonly reasoningDelta?: string;
     }
   | {
+      readonly type: 'message.part.delta';
+      readonly groupId: string;
+      readonly messageId: string;
+      readonly partType: MessagePartDeltaType;
+      readonly delta?: string;
+      readonly toolCallId?: string;
+      readonly toolName?: string;
+      readonly argsText?: string;
+      readonly result?: string;
+      readonly isError?: boolean;
+    }
+  | {
       readonly type: 'message.completed';
       readonly groupId: string;
       readonly messageId: string;
+      readonly status?: MessageStatus;
+      readonly message?: ChatMessage;
     }
   | {
       readonly type: 'message.recalled';
       readonly groupId: string;
       readonly seq: number;
+    }
+  | {
+      readonly type: 'message.reaction';
+      readonly groupId: string;
+      readonly seq: number;
+      readonly reactions: readonly MessageReaction[];
     }
   | {
       readonly type: 'agent.thinking';
@@ -183,6 +441,27 @@ export type RealtimeEvent =
       readonly type: 'group.read';
       readonly groupId: string;
       readonly readSeq: number;
+    }
+  | {
+      readonly type: 'group.updated';
+      readonly group: ChatGroup;
+    }
+  | {
+      readonly type: 'agent.updated';
+      readonly agent: AgentSender;
+    }
+  | {
+      readonly type: 'issue.created';
+      readonly issue: TeamIssue;
+      readonly group?: ChatGroup;
+    }
+  | {
+      readonly type: 'issue.updated';
+      readonly issue: TeamIssue;
+    }
+  | {
+      readonly type: 'issue.statuses.updated';
+      readonly statuses: readonly IssueStatusEntry[];
     };
 
 export interface SendMessageInput {
@@ -210,6 +489,12 @@ export interface GroupInvitation {
   readonly createdAt: string;
 }
 
+export interface ContactsBundle {
+  readonly friends: readonly Sender[];
+  readonly friendRequests: readonly FriendRequest[];
+  readonly groupInvitations: readonly GroupInvitation[];
+}
+
 export interface CreateGroupInput {
   readonly name: string;
   readonly topic: string;
@@ -217,12 +502,20 @@ export interface CreateGroupInput {
   readonly agentIds: readonly string[];
   readonly directPeer?: Sender;
   readonly extraMembers?: readonly Sender[];
+  readonly collab?: GroupCollabConfig;
 }
 
 export interface PairingCode {
   readonly code: string;
   readonly expiresAt: string;
   readonly commandHint: string;
+}
+
+export interface PairAgentInput {
+  readonly code: string;
+  readonly name: string;
+  readonly platform: string;
+  readonly groupId?: string;
 }
 
 export type DensityPreference = 'comfortable' | 'compact';
@@ -241,6 +534,8 @@ export interface UserSettings {
   readonly locale?: LocalePreference;
   readonly expandLongMessages?: boolean;
 }
+
+export type UserSettingsPatch = Partial<UserSettings>;
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
   notificationsEnabled: true,

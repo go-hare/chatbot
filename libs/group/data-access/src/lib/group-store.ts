@@ -490,6 +490,19 @@ export function ensureGroupStoreSubscriptions(): void {
         break;
       }
 
+      case 'group.created': {
+        useGroupStore.setState((state) => {
+          const exists = state.groups.some((g) => g.id === event.group.id);
+          if (exists) {
+            return state;
+          }
+          return {
+            groups: [event.group, ...state.groups],
+          };
+        });
+        break;
+      }
+
       case 'group.joined': {
         useGroupStore.setState((state) => {
           const exists = state.groups.some((g) => g.id === event.group.id);

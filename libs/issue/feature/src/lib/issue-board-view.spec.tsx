@@ -1,0 +1,165 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { resetIssueStore, useIssueStore } from '@chatbot/issue-data-access';
+import {
+  AVAILABLE_AGENTS,
+  MockChatTransport,
+  createInitialWorkspaceMembers,
+  resetDomainEventBus,
+  setChatTransport,
+} from '@chatbot/shared-data-access-api';
+import { IssueBoardView } from './issue-board-view';
+
+describe('IssueBoardView', () => {
+  const members = createInitialWorkspaceMembers();
+
+  beforeEach(async () => {
+    setChatTransport(new MockChatTransport());
+    await useIssueStore.getState().hydrate();
+  });
+
+  afterEach(() => {
+    cleanup();
+    resetIssueStore();
+    resetDomainEventBus();
+    setChatTransport(new MockChatTransport());
+  });
+
+  it('renders columns from workspace statuses and opens bound chat when clicking an issue card', () => {
+    const onOpenIssueChat = vi.fn();
+
+    render(
+      <IssueBoardView
+        workspaceName="核心研发空间"
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        onOpenIssueChat={onOpenIssueChat}
+      />
+    );
+
+    expect(screen.getByTestId('issue-column-backlog')).toBeInTheDocument();
+    expect(screen.getByTestId('issue-column-todo')).toBeInTheDocument();
+    expect(screen.getByTestId('issue-column-in_progress')).toBeInTheDocument();
+    expect(screen.getByTestId('issue-column-in_review')).toBeInTheDocument();
+    expect(screen.getByTestId('issue-column-done')).toBeInTheDocument();
+
+    const firstCard = screen.getByTestId('issue-card-TASK-1');
+    expect(firstCard).toBeInTheDocument();
+    fireEvent.click(
+      within(firstCard).getByRole('button', {
+        name: /完成 HttpChatTransport 与 SSE 事件流联调/,
+      })
+    );
+    expect(onOpenIssueChat).toHaveBeenCalledWith('grp-arch');
+  });
+
+  it('creates direct issue for 1 assignee and group issue for 2 mixed human+agent assignees', async () => {
+    render(
+      <IssueBoardView
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    // 1) Create direct issue with 1 agent
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+
+    const titleInput = await screen.findByLabelText('任务标题');
+    fireEvent.change(titleInput, { target: { value: '单聊任务验证' } });
+    fireEvent.click(screen.getByRole('button', { name: /Claude 架构师/ }));
+    expect(screen.getByTestId('issue-chat-mode-badge')).toHaveTextContent(
+      '1 位成员 → 自动创建任务单聊'
+    );
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('单聊任务验证')).toBeInTheDocument();
+    });
+    const directIssue = useIssueStore
+      .getState()
+      .issues.find((i) => i.title === '单聊任务验证');
+    expect(directIssue?.chatMode).toBe('direct');
+
+    // 2) Create group issue with 1 human + 1 agent
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+
+    const titleInput2 = await screen.findByLabelText('任务标题');
+    fireEvent.change(titleInput2, { target: { value: '群聊协作任务验证' } });
+    fireEvent.click(screen.getByRole('button', { name: /周云/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Codex 工程师/ }));
+    expect(screen.getByTestId('issue-chat-mode-badge')).toHaveTextContent(
+      '2 位成员 → 自动创建任务群聊'
+    );
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }));
+
+    await waitFor(() => {
+      expect(screen.getByText('群聊协作任务验证')).toBeInTheDocument();
+    });
+    const groupIssue = useIssueStore
+      .getState()
+      .issues.find((i) => i.title === '群聊协作任务验证');
+    expect(groupIssue?.chatMode).toBe('group');
+    expect(groupIssue?.assigneeIds).toEqual(
+      expect.arrayContaining(['human-yun', 'agent-codex'])
+    );
+  });
+
+  it('creates and edits a custom status column via StatusEditorModal', async () => {
+    render(
+      <IssueBoardView
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    // Create custom status
+    fireEvent.click(screen.getByRole('button', { name: '添加状态' }));
+    const nameInput = await screen.findByLabelText('状态名称');
+    fireEvent.change(nameInput, { target: { value: '待验收' } });
+    fireEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', {
+        name: '添加状态',
+      })
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: '编辑状态 待验收' })
+      ).toBeInTheDocument();
+    });
+
+    // Edit the custom status
+    fireEvent.click(screen.getByRole('button', { name: '编辑状态 待验收' }));
+    const editInput = await screen.findByLabelText('状态名称');
+    fireEvent.change(editInput, { target: { value: '最终验收' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: '编辑状态 最终验收' })
+      ).toBeInTheDocument();
+    });
+  });
+
+  it('filters issues by filterAgentId and toggles to show all issues on click', () => {
+    render(
+      <IssueBoardView
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        filterAgentId="agent-gemini"
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    expect(screen.getByTestId('issue-card-TASK-2')).toBeInTheDocument();
+    expect(screen.queryByTestId('issue-card-TASK-1')).not.toBeInTheDocument();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /仅看 Gemini 设计师/ })
+    );
+    expect(screen.getByTestId('issue-card-TASK-1')).toBeInTheDocument();
+    expect(screen.getByTestId('issue-card-TASK-2')).toBeInTheDocument();
+  });
+});

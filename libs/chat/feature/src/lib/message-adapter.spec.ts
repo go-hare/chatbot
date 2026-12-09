@@ -231,4 +231,64 @@ describe('convertChatMessageToThreadMessageLike', () => {
     );
     expect(realUnreadMeta?.unreadDividerCount).toBe(1);
   });
+
+  it('maps structured message.parts (reasoning, tool-call with parsed args, text) and cancelled status accurately', () => {
+    const structuredMsg: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-parts',
+      seq: 12,
+      status: 'cancelled',
+      text: '部分结论已输出',
+      reasoning: '核对工作空间上下文',
+      parts: [
+        { type: 'reasoning', text: '核对工作空间上下文' },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-42',
+          toolName: 'inspect_workspace_context',
+          argsText: '{"workspaceId":"ws-default","groupId":"grp-1"}',
+          result: '{"status":"ok","memberCount":4}',
+          isError: false,
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-43',
+          toolName: 'run_check',
+          argsText: '{"partial":',
+          result: 'cancelled',
+          isError: true,
+        },
+        { type: 'text', text: '部分结论已输出' },
+      ],
+    };
+
+    const like = convertChatMessageToThreadMessageLike(structuredMsg, [
+      selfMessage,
+      structuredMsg,
+    ]);
+
+    expect(like.status).toEqual({ type: 'incomplete', reason: 'cancelled' });
+    expect(like.content).toEqual([
+      { type: 'reasoning', text: '核对工作空间上下文' },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-42',
+        toolName: 'inspect_workspace_context',
+        argsText: '{"workspaceId":"ws-default","groupId":"grp-1"}',
+        args: { workspaceId: 'ws-default', groupId: 'grp-1' },
+        result: '{"status":"ok","memberCount":4}',
+        isError: false,
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-43',
+        toolName: 'run_check',
+        argsText: '{"partial":',
+        args: {},
+        result: 'cancelled',
+        isError: true,
+      },
+      { type: 'text', text: '部分结论已输出' },
+    ]);
+  });
 });

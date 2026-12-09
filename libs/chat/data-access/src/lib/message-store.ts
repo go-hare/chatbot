@@ -365,8 +365,10 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     if (
       normalizedEvent.type === 'message.created' ||
       normalizedEvent.type === 'message.delta' ||
+      normalizedEvent.type === 'message.part.delta' ||
       normalizedEvent.type === 'message.completed' ||
-      normalizedEvent.type === 'message.recalled'
+      normalizedEvent.type === 'message.recalled' ||
+      normalizedEvent.type === 'message.reaction'
     ) {
       const groupId =
         normalizedEvent.type === 'message.created'
@@ -400,6 +402,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
         });
       } else if (
         normalizedEvent.type === 'message.delta' ||
+        normalizedEvent.type === 'message.part.delta' ||
         normalizedEvent.type === 'message.completed'
       ) {
         const targetMsg = updatedMessages.find(

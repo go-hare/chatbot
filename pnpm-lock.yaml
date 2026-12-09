@@ -319,6 +319,31 @@ importers:
         specifier: workspace:*
         version: link:../../shared/util-domain
 
+  libs/issue/data-access:
+    dependencies:
+      '@chatbot/shared-data-access-api':
+        specifier: workspace:*
+        version: link:../../shared/data-access-api
+      '@chatbot/shared-util-domain':
+        specifier: workspace:*
+        version: link:../../shared/util-domain
+
+  libs/issue/feature:
+    dependencies:
+      '@chatbot/issue-data-access':
+        specifier: workspace:*
+        version: link:../data-access
+      '@chatbot/shared-ui':
+        specifier: workspace:*
+        version: link:../../shared/ui
+      '@chatbot/shared-util-domain':
+        specifier: workspace:*
+        version: link:../../shared/util-domain
+    devDependencies:
+      '@chatbot/shared-data-access-api':
+        specifier: workspace:*
+        version: link:../../shared/data-access-api
+
   libs/knowledge/data-access:
     dependencies:
       '@chatbot/shared-data-access-api':

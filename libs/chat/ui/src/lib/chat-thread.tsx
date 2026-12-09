@@ -86,6 +86,7 @@ export function ChatThread({
 }: ChatThreadProps) {
   const messageContextValue = useMemo(
     () => ({
+      currentUser,
       viewingAgent,
       members,
       groupCollab,
@@ -95,6 +96,7 @@ export function ChatThread({
       onSelectSender,
     }),
     [
+      currentUser,
       viewingAgent,
       members,
       groupCollab,

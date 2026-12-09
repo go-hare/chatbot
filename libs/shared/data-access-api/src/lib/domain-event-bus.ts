@@ -4,6 +4,7 @@ import type {
   ChatMessage,
   HumanSender,
   Sender,
+  TeamIssue,
 } from '@chatbot/shared-util-domain';
 import type { ChatTransport } from './chat-transport';
 import { MockChatTransport } from './mock-chat-transport';
@@ -63,6 +64,20 @@ export type DomainEvent =
       readonly type: 'message.read-sync';
       readonly groupId: string;
       readonly readSeq: number;
+    }
+  | {
+      readonly type: 'workspace.switched';
+      readonly workspaceId: string;
+    }
+  | {
+      readonly type: 'issue.group-created';
+      readonly issue: TeamIssue;
+      readonly group: ChatGroup;
+      readonly openingMessage: ChatMessage;
+    }
+  | {
+      readonly type: 'issue.updated';
+      readonly issue: TeamIssue;
     };
 
 export type DomainEventListener = (event: DomainEvent) => void;

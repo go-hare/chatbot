@@ -3,10 +3,12 @@ import type {
   AgentSender,
   ChatMessage,
   GroupCollabConfig,
+  HumanSender,
   Sender,
 } from '@chatbot/shared-util-domain';
 
 export interface ChatMessageActionsProps {
+  readonly currentUser?: HumanSender | null;
   readonly viewingAgent?: AgentSender | null;
   readonly members?: readonly Sender[];
   readonly groupCollab?: GroupCollabConfig;

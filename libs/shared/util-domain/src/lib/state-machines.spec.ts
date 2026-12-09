@@ -266,4 +266,93 @@ describe('domain state machines', () => {
     expect(canRecallMessage(sysMsg)).toBe(false);
     expect(formatMessagePreview(sysMsg)).toBe('林深 创建了群聊');
   });
+
+  it('streams structured message.part.delta events and preserves cancelled completion status', () => {
+    const shell: ChatMessage = {
+      id: 'msg-parts-1',
+      groupId: 'grp-1',
+      seq: 10,
+      opKey: 'op-10',
+      sender: claudeAgent,
+      text: '',
+      attachments: [],
+      createdAt: '2026-12-09T10:00:00.000Z',
+      status: 'streaming',
+    };
+
+    let msgs = applyRealtimeEventToMessages([], {
+      type: 'message.created',
+      message: shell,
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-parts-1',
+      partType: 'reasoning',
+      delta: '先检查上下文，',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-parts-1',
+      partType: 'reasoning',
+      delta: '再调用工具。',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-parts-1',
+      partType: 'tool-call-start',
+      toolCallId: 'tc-1',
+      toolName: 'inspect_workspace_context',
+      argsText: '{"groupId":',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-parts-1',
+      partType: 'tool-call-delta',
+      toolCallId: 'tc-1',
+      delta: '"grp-1"}',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-parts-1',
+      partType: 'tool-call-result',
+      toolCallId: 'tc-1',
+      result: '{"status":"ok"}',
+      isError: false,
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-parts-1',
+      partType: 'text',
+      delta: '已完成核查。',
+    });
+
+    expect(msgs[0]?.reasoning).toBe('先检查上下文，再调用工具。');
+    expect(msgs[0]?.text).toBe('已完成核查。');
+    expect(msgs[0]?.parts).toEqual([
+      { type: 'reasoning', text: '先检查上下文，再调用工具。' },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-1',
+        toolName: 'inspect_workspace_context',
+        argsText: '{"groupId":"grp-1"}',
+        result: '{"status":"ok"}',
+        isError: false,
+      },
+      { type: 'text', text: '已完成核查。' },
+    ]);
+
+    const cancelled = applyRealtimeEventToMessages(msgs, {
+      type: 'message.completed',
+      groupId: 'grp-1',
+      messageId: 'msg-parts-1',
+      status: 'cancelled',
+    });
+    expect(cancelled[0]?.status).toBe('cancelled');
+  });
 });
