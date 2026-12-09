@@ -158,28 +158,6 @@ export function App() {
     [activeGroup]
   );
 
-  const directPartner = useMemo<Sender | null>(() => {
-    if (!activeGroup?.isDirect) {
-      return null;
-    }
-    return (
-      activeGroup.members.find(
-        (member) => !(member.kind === 'human' && member.isSelf)
-      ) ??
-      activeGroup.members[0] ??
-      null
-    );
-  }, [activeGroup]);
-
-  const ownAgentIds = useMemo(
-    () => availableAgents.map((agent) => agent.id),
-    [availableAgents]
-  );
-
-  useEffect(() => {
-    setAddMembersAnchor(null);
-  }, [activeGroupId, activeView]);
-
   const railAgents = useMemo(() => {
     const thinkingIds = new Set<string>();
     for (const group of groups) {
@@ -202,6 +180,62 @@ export function App() {
         : (railAgents.find((agent) => agent.id === selectedIdentityId) ?? null),
     [railAgents, selectedIdentityId]
   );
+
+  const isViewingDirectWithSelf = useMemo(
+    () =>
+      Boolean(
+        selectedRailAgent &&
+          activeGroup?.isDirect &&
+          currentUser &&
+          activeGroup.members.some(
+            (member) =>
+              member.kind === 'human' &&
+              (member.id === currentUser.id || Boolean(member.isSelf))
+          ) &&
+          activeGroup.members.some(
+            (member) => member.id === selectedRailAgent.id
+          )
+      ),
+    [activeGroup, currentUser, selectedRailAgent]
+  );
+
+  const directPartner = useMemo<Sender | null>(() => {
+    if (!activeGroup?.isDirect) {
+      return null;
+    }
+    if (selectedRailAgent) {
+      if (isViewingDirectWithSelf && currentUser) {
+        return currentUser;
+      }
+      return (
+        activeGroup.members.find(
+          (member) => member.id !== selectedRailAgent.id
+        ) ??
+        activeGroup.members[0] ??
+        null
+      );
+    }
+    return (
+      activeGroup.members.find(
+        (member) => !(member.kind === 'human' && member.isSelf)
+      ) ??
+      activeGroup.members[0] ??
+      null
+    );
+  }, [activeGroup, currentUser, isViewingDirectWithSelf, selectedRailAgent]);
+
+  const chatHeaderTitle = isViewingDirectWithSelf
+    ? '你'
+    : (activeGroup?.name ?? '多 Agent 协作空间');
+
+  const ownAgentIds = useMemo(
+    () => availableAgents.map((agent) => agent.id),
+    [availableAgents]
+  );
+
+  useEffect(() => {
+    setAddMembersAnchor(null);
+  }, [activeGroupId, activeView]);
 
   const ownAgentsNotInGroup = useMemo(() => {
     if (!activeGroup) {
@@ -435,6 +469,10 @@ export function App() {
     [openDirectChatWith]
   );
 
+  const handleSwitchToSelf = useCallback(() => {
+    setSelectedIdentityId('self');
+  }, []);
+
   const bannerClaudeAgent = useMemo(
     () =>
       availableAgents.find((agent) => agent.id === 'agent-claude') ??
@@ -443,7 +481,7 @@ export function App() {
   );
 
   const onboardingBanner =
-    !bannerDismissed && activeGroup ? (
+    !bannerDismissed && activeGroup && selectedRailAgent === null ? (
       <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-black/[0.04]">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex shrink-0 items-center">
@@ -552,7 +590,7 @@ export function App() {
                     }}
                     className="cursor-pointer truncate text-left transition-opacity hover:opacity-75"
                   >
-                    {activeGroup.name}
+                    {chatHeaderTitle}
                   </button>
                 ) : (
                   '多 Agent 协作空间'
@@ -753,6 +791,8 @@ export function App() {
               />
             ) : (
               <ChatWorkspace
+                viewingAgent={selectedRailAgent}
+                onSwitchToSelf={handleSwitchToSelf}
                 topBannerSlot={onboardingBanner}
                 pendingMentionRequest={pendingMentionRequest}
                 onConsumeMentionRequest={handleConsumeMentionRequest}

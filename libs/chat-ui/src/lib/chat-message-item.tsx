@@ -7,6 +7,7 @@ import {
 import {
   canRecallMessage,
   isAgentSender,
+  type AgentSender,
   type ChatMessage,
   type Sender,
 } from '@chatbot/shared-domain';
@@ -30,6 +31,7 @@ import { parseMessageCustomMetadata } from './message-metadata';
 import { ReasoningBlock } from './reasoning-block';
 
 export interface ChatMessageActionsProps {
+  readonly viewingAgent?: AgentSender | null;
   readonly onReply?: (message: ChatMessage) => void;
   readonly onRecall?: (message: ChatMessage) => void;
   readonly onSelectSender?: (sender: Sender) => void;
@@ -54,6 +56,7 @@ function BubbleMarkdown() {
 }
 
 export function createChatMessageItem({
+  viewingAgent = null,
   onReply,
   onRecall,
   onSelectSender,
@@ -79,12 +82,35 @@ export function createChatMessageItem({
     const isNewMessage = Boolean(parsed?.isNewMessage);
     const unreadDividerCount = parsed?.unreadDividerCount ?? 0;
 
-    const isSelf = messageState.role === 'user';
+    const isViewingAgentPerspective = viewingAgent != null;
+    const isRightAligned = chatMessage
+      ? isViewingAgentPerspective
+        ? chatMessage.sender.id === viewingAgent.id
+        : chatMessage.sender.kind === 'human' && Boolean(chatMessage.sender.isSelf)
+      : messageState.role === 'user';
+    const isHumanSender = chatMessage
+      ? chatMessage.sender.kind === 'human'
+      : messageState.role === 'user';
+    const isAgent = Boolean(chatMessage && isAgentSender(chatMessage.sender));
     const isRecalled = chatMessage?.status === 'recalled';
-    const canRecall = chatMessage ? canRecallMessage(chatMessage) : false;
+    const canRecall =
+      !isViewingAgentPerspective &&
+      (chatMessage ? canRecallMessage(chatMessage) : false);
     const isDelivered = chatMessage?.status === 'sent';
 
+    const bubbleCornerClass = isRightAligned
+      ? 'rounded-[16px] rounded-tr-[6px]'
+      : 'rounded-[16px] rounded-tl-[6px]';
+    const bubbleSurfaceClass = isHumanSender
+      ? 'bg-[#e3f3ec]'
+      : isRightAligned
+        ? 'bg-[#f6f2ec]'
+        : 'bg-[#f5f5f7]';
+
     const toggleReaction = (emoji: string) => {
+      if (isViewingAgentPerspective) {
+        return;
+      }
       setReactions((prev) =>
         prev.includes(emoji)
           ? prev.filter((item) => item !== emoji)
@@ -124,7 +150,7 @@ export function createChatMessageItem({
               void handleCopyText();
             },
           },
-          ...(onReply
+          ...(!isViewingAgentPerspective && onReply
             ? [
                 {
                   id: 'reply',
@@ -180,10 +206,10 @@ export function createChatMessageItem({
         <div
           className={cn(
             'group/msg flex w-full gap-3 py-2.5',
-            isSelf ? 'justify-end' : 'justify-start'
+            isRightAligned ? 'justify-end' : 'justify-start'
           )}
         >
-          {!isSelf && chatMessage ? (
+          {!isRightAligned && chatMessage ? (
             <div className="shrink-0 pt-0.5">
               {onSelectSender ? (
                 <button
@@ -195,14 +221,14 @@ export function createChatMessageItem({
                   <AgentAvatar
                     sender={chatMessage.sender}
                     size="md"
-                    showStatusDot
+                    showStatusDot={isAgent}
                   />
                 </button>
               ) : (
                 <AgentAvatar
                   sender={chatMessage.sender}
                   size="md"
-                  showStatusDot
+                  showStatusDot={isAgent}
                 />
               )}
             </div>
@@ -211,10 +237,12 @@ export function createChatMessageItem({
           <div
             className={cn(
               'flex min-w-0 flex-col',
-              isSelf ? 'max-w-[78%] items-end' : 'max-w-[82%] flex-1 items-start'
+              isRightAligned
+                ? 'max-w-[78%] items-end'
+                : 'max-w-[82%] flex-1 items-start'
             )}
           >
-            {isSelf && chatMessage ? (
+            {isRightAligned && chatMessage ? (
               <div className="mb-1 flex items-center justify-end gap-2">
                 <ActionBarPrimitive.Root
                   hideWhenRunning
@@ -235,7 +263,7 @@ export function createChatMessageItem({
                     <span>{copied ? '已复制' : '复制'}</span>
                   </ActionBarPrimitive.Copy>
 
-                  {onReply ? (
+                  {!isViewingAgentPerspective && onReply ? (
                     <button
                       type="button"
                       aria-label="引用回复"
@@ -263,16 +291,18 @@ export function createChatMessageItem({
                 <span className="text-[12.5px] font-medium text-[#141414]">
                   {chatMessage.sender.name}
                 </span>
-                <span className="inline-flex items-center rounded-full bg-[#141414] px-[7px] py-[1px] text-[11.5px] font-semibold text-white">
-                  你
-                </span>
+                {!isViewingAgentPerspective ? (
+                  <span className="inline-flex items-center rounded-full bg-[#141414] px-[7px] py-[1px] text-[11.5px] font-semibold text-white">
+                    你
+                  </span>
+                ) : null}
                 <span className="text-[11.5px] text-[#0000004d] tabular-nums">
                   {formatMessageTime(chatMessage.createdAt)}
                 </span>
               </div>
             ) : null}
 
-            {!isSelf && chatMessage ? (
+            {!isRightAligned && chatMessage ? (
               <div className="mb-1.5 flex w-full items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-1.5">
                   {onSelectSender ? (
@@ -288,7 +318,11 @@ export function createChatMessageItem({
                       {chatMessage.sender.name}
                     </span>
                   )}
-                  {isAgentSender(chatMessage.sender) ? (
+                  {chatMessage.sender.kind === 'human' ? (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-2 py-[1px] text-[11px] font-semibold text-white">
+                      真人
+                    </span>
+                  ) : isAgent ? (
                     <span className="inline-flex shrink-0 items-center rounded-full bg-[#ebe9fe] px-2 py-[1px] text-[11px] font-medium text-[#5b4ce6]">
                       你的 agent
                     </span>
@@ -308,17 +342,19 @@ export function createChatMessageItem({
                     hideWhenRunning
                     className="inline-flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 focus-within:opacity-100"
                   >
-                    <button
-                      type="button"
-                      aria-label="回应消息"
-                      onClick={() => setReactionPickerOpen((prev) => !prev)}
-                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
-                    >
-                      <SmilePlus className="h-3 w-3" />
-                      <span>回应</span>
-                    </button>
+                    {!isViewingAgentPerspective ? (
+                      <button
+                        type="button"
+                        aria-label="回应消息"
+                        onClick={() => setReactionPickerOpen((prev) => !prev)}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
+                      >
+                        <SmilePlus className="h-3 w-3" />
+                        <span>回应</span>
+                      </button>
+                    ) : null}
 
-                    {onReply ? (
+                    {!isViewingAgentPerspective && onReply ? (
                       <button
                         type="button"
                         aria-label="引用回复"
@@ -347,11 +383,11 @@ export function createChatMessageItem({
 
                   {mentionsSelf ? (
                     <span className="inline-flex items-center rounded-full bg-[#fef3c7] px-2 py-0.5 text-[11px] font-medium text-[#b45309]">
-                      @了你
+                      {viewingAgent ? `@了 ${viewingAgent.name}` : '@了你'}
                     </span>
                   ) : null}
 
-                  {reactionPickerOpen ? (
+                  {!isViewingAgentPerspective && reactionPickerOpen ? (
                     <div className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-black/[0.08] bg-white px-2 py-1 shadow-md">
                       {QUICK_REACTIONS.map((emoji) => (
                         <button
@@ -372,10 +408,12 @@ export function createChatMessageItem({
             <div
               className={cn(
                 'flex max-w-full items-end gap-1.5',
-                isSelf ? 'flex-row justify-end' : 'flex-row justify-start'
+                isRightAligned
+                  ? 'flex-row justify-end'
+                  : 'flex-row justify-start'
               )}
             >
-              {isSelf && isDelivered ? (
+              {isRightAligned && isDelivered ? (
                 <CheckCircle2
                   aria-label="已送达"
                   className="mb-1 h-3.5 w-3.5 shrink-0 text-emerald-500/80"
@@ -385,16 +423,15 @@ export function createChatMessageItem({
               <div
                 className={cn(
                   'relative min-w-0 px-[14px] py-[9px] text-[15px] leading-[1.45] text-[#141414]',
-                  isSelf
-                    ? 'rounded-[16px_6px_16px_16px] bg-[#e3f3ec]'
-                    : 'rounded-[6px_16px_16px_16px] bg-[#f5f5f7]'
+                  bubbleCornerClass,
+                  bubbleSurfaceClass
                 )}
               >
                 {replyTo ? (
                   <div
                     className={cn(
                       'mb-2 border-l-2 pl-2.5 text-[12.5px] leading-snug text-[#00000073]',
-                      isSelf ? 'border-emerald-500/40' : 'border-black/15'
+                      isHumanSender ? 'border-emerald-500/40' : 'border-black/15'
                     )}
                   >
                     <span className="font-medium text-[#0000008c]">
@@ -420,7 +457,7 @@ export function createChatMessageItem({
                 ) : null}
               </div>
 
-              {!isSelf && isDelivered ? (
+              {!isRightAligned && isDelivered ? (
                 <CheckCircle2
                   aria-label="已送达"
                   className="mb-1 h-3.5 w-3.5 shrink-0 text-emerald-500/80"
@@ -434,8 +471,9 @@ export function createChatMessageItem({
                   <button
                     key={emoji}
                     type="button"
+                    disabled={isViewingAgentPerspective}
                     onClick={() => toggleReaction(emoji)}
-                    className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-[#f5f5f7] px-2 py-0.5 text-[11.5px] text-[#141414] transition-colors hover:bg-black/[0.06]"
+                    className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-[#f5f5f7] px-2 py-0.5 text-[11.5px] text-[#141414] transition-colors hover:bg-black/[0.06] disabled:cursor-default disabled:hover:bg-[#f5f5f7]"
                   >
                     <span>{emoji}</span>
                     <span className="text-[10.5px] text-[#00000066]">1</span>
@@ -445,13 +483,28 @@ export function createChatMessageItem({
             ) : null}
           </div>
 
-          {isSelf && chatMessage ? (
+          {isRightAligned && chatMessage ? (
             <div className="shrink-0 pt-0.5">
-              <AgentAvatar
-                sender={chatMessage.sender}
-                size="md"
-                showStatusDot={false}
-              />
+              {onSelectSender && isAgent ? (
+                <button
+                  type="button"
+                  aria-label={`查看 ${chatMessage.sender.name} 的资料`}
+                  onClick={() => onSelectSender(chatMessage.sender)}
+                  className="cursor-pointer rounded-full transition-opacity hover:opacity-85"
+                >
+                  <AgentAvatar
+                    sender={chatMessage.sender}
+                    size="md"
+                    showStatusDot
+                  />
+                </button>
+              ) : (
+                <AgentAvatar
+                  sender={chatMessage.sender}
+                  size="md"
+                  showStatusDot={isAgent}
+                />
+              )}
             </div>
           ) : null}
         </div>

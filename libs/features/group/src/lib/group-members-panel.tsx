@@ -722,7 +722,7 @@ export function GroupMembersPanel({
                         </span>
                       ) : null}
                       <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-1.5 py-0.5 text-[11px] font-semibold text-white">
-                        人类
+                        真人
                       </span>
                       {human.isSelf ? (
                         <span className="inline-flex shrink-0 items-center rounded-full bg-[#141414] px-1.5 py-0.5 text-[11px] font-semibold text-white">

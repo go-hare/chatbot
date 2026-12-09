@@ -113,4 +113,80 @@ describe('convertChatMessageToThreadMessageLike', () => {
     expect(like.status).toEqual({ type: 'complete', reason: 'stop' });
     expect(like.content).toEqual([{ type: 'text', text: '' }]);
   });
+
+  it('evaluates mention and unread flags from viewingAgent perspective when observing an agent', () => {
+    const viewingAgent =
+      agentStreamingMessage.sender.kind === 'agent'
+        ? agentStreamingMessage.sender
+        : null;
+    const mentionAgentMsg: ChatMessage = {
+      ...teammateMessage,
+      text: '麻烦 @Claude 架构师 看一下模块边界',
+    };
+    const mentionHumanMsg: ChatMessage = {
+      ...teammateMessage,
+      id: 'm-4',
+      seq: 4,
+      text: '@林深 下午过一下设计稿',
+    };
+    const agentSelfMentionMsg: ChatMessage = {
+      ...agentStreamingMessage,
+      status: 'sent',
+      text: '@Claude 正在整理边界',
+    };
+    const all = [
+      selfMessage,
+      mentionAgentMsg,
+      agentSelfMentionMsg,
+      mentionHumanMsg,
+    ];
+
+    const mentionAgentLike = convertChatMessageToThreadMessageLike(
+      mentionAgentMsg,
+      all,
+      {
+        currentUser:
+          selfMessage.sender.kind === 'human' ? selfMessage.sender : null,
+        viewingAgent,
+        unreadBoundarySeq: 1,
+        unreadCount: 3,
+      }
+    );
+    const mentionAgentMeta = parseMessageCustomMetadata(
+      mentionAgentLike.metadata?.custom
+    );
+    expect(mentionAgentMeta?.mentionsSelf).toBe(true);
+    expect(mentionAgentMeta?.isNewMessage).toBe(true);
+
+    const mentionHumanLike = convertChatMessageToThreadMessageLike(
+      mentionHumanMsg,
+      all,
+      {
+        currentUser:
+          selfMessage.sender.kind === 'human' ? selfMessage.sender : null,
+        viewingAgent,
+      }
+    );
+    expect(
+      parseMessageCustomMetadata(mentionHumanLike.metadata?.custom)
+        ?.mentionsSelf
+    ).toBeUndefined();
+
+    const agentOwnLike = convertChatMessageToThreadMessageLike(
+      agentSelfMentionMsg,
+      all,
+      {
+        currentUser:
+          selfMessage.sender.kind === 'human' ? selfMessage.sender : null,
+        viewingAgent,
+        unreadBoundarySeq: 1,
+        unreadCount: 3,
+      }
+    );
+    const agentOwnMeta = parseMessageCustomMetadata(
+      agentOwnLike.metadata?.custom
+    );
+    expect(agentOwnMeta?.mentionsSelf).toBeUndefined();
+    expect(agentOwnMeta?.isNewMessage).toBeUndefined();
+  });
 });

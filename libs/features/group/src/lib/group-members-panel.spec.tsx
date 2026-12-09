@@ -188,7 +188,7 @@ describe('GroupMembersPanel', () => {
     expect(screen.getByText('真人 · 2')).toBeTruthy();
     expect(screen.getByText('群主')).toBeTruthy();
     expect(screen.getByText('你')).toBeTruthy();
-    expect(screen.getAllByText('人类')).toHaveLength(2);
+    expect(screen.getAllByText('真人')).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: '更多操作 周云' }));
     fireEvent.click(screen.getByRole('menuitem', { name: '设为群主' }));

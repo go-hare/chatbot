@@ -4,6 +4,7 @@ import {
   applyRealtimeEventToGroups,
   applyRealtimeEventToMessages,
   canRecallMessage,
+  doesMessageMentionAgent,
   extractMentionedAgentIds,
   formatByteSize,
   formatWakeModeLabel,
@@ -61,6 +62,17 @@ describe('domain state machines', () => {
     expect(
       extractMentionedAgentIds('没有任何人被提及', [selfUser, claudeAgent])
     ).toEqual([]);
+
+    expect(
+      doesMessageMentionAgent('请 @Claude 架构师 检查下', claudeAgent)
+    ).toBe(true);
+    expect(doesMessageMentionAgent('请 @claude 检查下', claudeAgent)).toBe(
+      true
+    );
+    expect(doesMessageMentionAgent('请 @Cursor 检查下', claudeAgent)).toBe(
+      false
+    );
+    expect(doesMessageMentionAgent('请 @Claude 检查下', null)).toBe(false);
   });
 
   it('applies streaming message deltas, completion, and recall idempotently', () => {

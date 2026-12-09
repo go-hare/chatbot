@@ -32,6 +32,24 @@ export function doesMessageMentionHuman(
   return normalizedText.includes(`@${normalizedName}`);
 }
 
+export function doesMessageMentionAgent(
+  text: string,
+  agent: AgentSender | null
+): boolean {
+  if (!agent || !text) {
+    return false;
+  }
+  const normalizedText = text.toLowerCase();
+  const aliases = [
+    `@${agent.name.toLowerCase()}`,
+    `@${agent.id.toLowerCase()}`,
+    `@${agent.badge.toLowerCase()}`,
+    `@${agent.name.split(/\s+/)[0]?.toLowerCase() ?? ''}`,
+  ].filter((alias) => alias.length > 1);
+
+  return aliases.some((alias) => normalizedText.includes(alias));
+}
+
 export function formatMessagePreview(message: ChatMessage): string {
   if (message.status === 'recalled') {
     return `${message.sender.name} 撤回了一条消息`;
@@ -116,23 +134,9 @@ export function extractMentionedAgentIds(
     return [];
   }
 
-  const normalizedText = text.toLowerCase();
-  const mentioned: string[] = [];
-
-  for (const agent of agents) {
-    const aliases = [
-      `@${agent.name.toLowerCase()}`,
-      `@${agent.id.toLowerCase()}`,
-      `@${agent.badge.toLowerCase()}`,
-      `@${agent.name.split(/\s+/)[0]?.toLowerCase() ?? ''}`,
-    ].filter((alias) => alias.length > 1);
-
-    if (aliases.some((alias) => normalizedText.includes(alias))) {
-      mentioned.push(agent.id);
-    }
-  }
-
-  return mentioned;
+  return agents
+    .filter((agent) => doesMessageMentionAgent(text, agent))
+    .map((agent) => agent.id);
 }
 
 export function applyRealtimeEventToMessages(

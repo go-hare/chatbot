@@ -17,6 +17,8 @@ export interface ChatThreadProps {
   readonly groupName: string;
   readonly groupTopic?: string;
   readonly currentUser?: HumanSender | null;
+  readonly viewingAgent?: AgentSender | null;
+  readonly onSwitchToSelf?: () => void;
   readonly members?: readonly Sender[];
   readonly thinkingAgents: readonly AgentSender[];
   readonly isRunning: boolean;
@@ -42,6 +44,8 @@ export function ChatThread({
   groupName,
   groupTopic,
   currentUser,
+  viewingAgent = null,
+  onSwitchToSelf,
   members = [],
   thinkingAgents,
   isRunning,
@@ -65,11 +69,12 @@ export function ChatThread({
   const MessageComponent = useMemo(
     () =>
       createChatMessageItem({
+        viewingAgent,
         onReply: onReplyMessage,
         onRecall: onRecallMessage,
         onSelectSender,
       }),
-    [onReplyMessage, onRecallMessage, onSelectSender]
+    [viewingAgent, onReplyMessage, onRecallMessage, onSelectSender]
   );
 
   return (
@@ -156,21 +161,46 @@ export function ChatThread({
             ) : null}
           </div>
 
-          <ChatComposer
-            currentUser={currentUser}
-            isRunning={isRunning}
-            replyTarget={replyTarget}
-            onClearReply={onClearReply}
-            pendingAttachments={pendingAttachments}
-            onAddFiles={onAddFiles}
-            onRemoveAttachment={onRemoveAttachment}
-            mentionPopoverSlot={mentionPopoverSlot}
-            onInputChange={onComposerInputChange}
-            onToggleMentionMenu={onToggleMentionMenu}
-            voiceEnabled={voiceEnabled}
-            isRecordingVoice={isRecordingVoice}
-            onToggleVoice={onToggleVoice}
-          />
+          {viewingAgent ? (
+            <div
+              role="status"
+              aria-label={`正在以 ${viewingAgent.name} 的视角查看`}
+              className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3 rounded-[16px] border border-dashed border-[#00000029] bg-white py-[9px] pr-[9px] pl-4 text-[14px] text-[#5f5f64]"
+            >
+              <span className="min-w-0">
+                你看到的是{' '}
+                <b className="font-semibold text-[#141414]">
+                  {viewingAgent.name}
+                </b>{' '}
+                看到的内容。
+              </span>
+              {onSwitchToSelf ? (
+                <button
+                  type="button"
+                  onClick={onSwitchToSelf}
+                  className="h-9 shrink-0 cursor-pointer rounded-full bg-[#141414] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-black"
+                >
+                  到「我」里亲自发言
+                </button>
+              ) : null}
+            </div>
+          ) : (
+            <ChatComposer
+              currentUser={currentUser}
+              isRunning={isRunning}
+              replyTarget={replyTarget}
+              onClearReply={onClearReply}
+              pendingAttachments={pendingAttachments}
+              onAddFiles={onAddFiles}
+              onRemoveAttachment={onRemoveAttachment}
+              mentionPopoverSlot={mentionPopoverSlot}
+              onInputChange={onComposerInputChange}
+              onToggleMentionMenu={onToggleMentionMenu}
+              voiceEnabled={voiceEnabled}
+              isRecordingVoice={isRecordingVoice}
+              onToggleVoice={onToggleVoice}
+            />
+          )}
         </div>
       </ThreadPrimitive.Root>
     </MentionDirectoryProvider>

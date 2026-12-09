@@ -129,16 +129,37 @@ describe('GroupSidebar', () => {
     expect(onSelectSender).toHaveBeenCalledWith(humanYun);
   });
 
-  it('renders clean agent header and opens AgentSettingsModal when an agent identity is selected', () => {
+  it('renders clean agent header, flips DM row to 你 with currentUser avatar, and handles empty group state', () => {
     const onOpenProfile = vi.fn();
     const onOpenAgentSettings = vi.fn();
 
-    render(
+    const groupsWithDirect: ChatGroup[] = [
+      {
+        ...sampleGroups[0],
+        members: [selfUser, humanYun, claudeAgent],
+        collab: { mode: 'none' },
+      },
+      {
+        id: 'grp-dm-claude',
+        name: 'Claude',
+        topic: '1 对 1 协作工作台',
+        lastMessagePreview: 'Claude: 好的，直接发我',
+        unreadCount: 0,
+        lastSeq: 2,
+        readSeq: 2,
+        members: [selfUser, claudeAgent],
+        isDirect: true,
+        updatedAt: '2026-12-09T09:10:00.000Z',
+      },
+      sampleGroups[1],
+    ];
+
+    const { rerender } = render(
       <GroupSidebar
         currentUser={selfUser}
         selectedAgent={claudeAgent}
         availableAgents={[claudeAgent]}
-        groups={sampleGroups}
+        groups={groupsWithDirect}
         activeGroupId="grp-1"
         onSelectGroup={vi.fn()}
         onOpenCreateGroup={vi.fn()}
@@ -148,16 +169,41 @@ describe('GroupSidebar', () => {
     );
 
     expect(screen.getByText('Claude 架构师')).toBeTruthy();
-    expect(screen.getByText('Claude · 在 1 个群中')).toBeTruthy();
+    expect(screen.getByText('Claude Code · 在 2 个群里')).toBeTruthy();
     expect(screen.queryByTestId('contacts-pending-badge')).toBeNull();
     expect(
       screen.queryByRole('button', { name: /设置 .* 的唤醒模式/ })
     ).toBeNull();
+
+    // Regular group keeps its group name, while DM with currentUser renders as "你" with currentUser avatar
+    expect(screen.getByText('架构评审室')).toBeTruthy();
+    const dmButton = screen.getByRole('button', {
+      name: /Claude: 好的，直接发我/,
+    });
+    expect(dmButton).toHaveTextContent('你');
+    expect(dmButton).toHaveTextContent('林深');
+    expect(dmButton.querySelector('img[data-crosspet-character]')).toBeNull();
 
     fireEvent.click(
       screen.getByRole('button', { name: '打开 Claude 架构师 设置' })
     );
     expect(onOpenAgentSettings).toHaveBeenCalledWith(claudeAgent);
     expect(onOpenProfile).not.toHaveBeenCalled();
+
+    // Agent with 0 groups displays Pachat empty count copy
+    rerender(
+      <GroupSidebar
+        currentUser={selfUser}
+        selectedAgent={claudeAgent}
+        availableAgents={[claudeAgent]}
+        groups={[sampleGroups[1]]}
+        activeGroupId={null}
+        onSelectGroup={vi.fn()}
+        onOpenCreateGroup={vi.fn()}
+        onOpenProfile={onOpenProfile}
+        onOpenAgentSettings={onOpenAgentSettings}
+      />
+    );
+    expect(screen.getByText('Claude Code · 还没加入群')).toBeTruthy();
   });
 });

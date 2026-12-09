@@ -8,6 +8,7 @@ import {
 import { ChatThread } from '@chatbot/chat-ui';
 import {
   isAgentSender,
+  type AgentSender,
   type ChatMessage,
   type Sender,
 } from '@chatbot/shared-domain';
@@ -19,6 +20,8 @@ interface ChatWorkspaceInnerProps {
   readonly groupId: string;
   readonly groupName: string;
   readonly groupTopic: string;
+  readonly viewingAgent?: AgentSender | null;
+  readonly onSwitchToSelf?: () => void;
   readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
@@ -29,6 +32,8 @@ function ChatWorkspaceInner({
   groupId,
   groupName,
   groupTopic,
+  viewingAgent = null,
+  onSwitchToSelf,
   topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
@@ -141,6 +146,8 @@ function ChatWorkspaceInner({
       groupName={groupName}
       groupTopic={groupTopic}
       currentUser={currentUser}
+      viewingAgent={viewingAgent}
+      onSwitchToSelf={onSwitchToSelf}
       members={activeGroup?.members ?? []}
       thinkingAgents={thinkingAgents}
       isRunning={isRunning}
@@ -172,6 +179,8 @@ function ChatWorkspaceInner({
 }
 
 export interface ChatWorkspaceProps {
+  readonly viewingAgent?: AgentSender | null;
+  readonly onSwitchToSelf?: () => void;
   readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
@@ -179,6 +188,8 @@ export interface ChatWorkspaceProps {
 }
 
 export function ChatWorkspace({
+  viewingAgent = null,
+  onSwitchToSelf,
   topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
@@ -219,10 +230,11 @@ export function ChatWorkspace({
     (message: ChatMessage) =>
       convertChatMessageToThreadMessageLike(message, messages, {
         currentUser,
+        viewingAgent,
         unreadBoundarySeq: unreadBoundary?.readSeq,
         unreadCount: unreadBoundary?.count,
       }),
-    [messages, currentUser, unreadBoundary]
+    [messages, currentUser, viewingAgent, unreadBoundary]
   );
 
   const onNew = useCallback(
@@ -268,6 +280,8 @@ export function ChatWorkspace({
         groupId={activeGroup.id}
         groupName={activeGroup.name}
         groupTopic={activeGroup.topic}
+        viewingAgent={viewingAgent}
+        onSwitchToSelf={onSwitchToSelf}
         topBannerSlot={topBannerSlot}
         pendingMentionRequest={pendingMentionRequest}
         onConsumeMentionRequest={onConsumeMentionRequest}

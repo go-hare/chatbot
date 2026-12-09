@@ -8,14 +8,17 @@ import {
   type ReplyQuoteMetadata,
 } from '@chatbot/chat-ui';
 import {
+  doesMessageMentionAgent,
   doesMessageMentionHuman,
   isSelfSender,
+  type AgentSender,
   type ChatMessage,
   type HumanSender,
 } from '@chatbot/shared-domain';
 
 export interface ConvertMessageOptions {
   readonly currentUser?: HumanSender | null;
+  readonly viewingAgent?: AgentSender | null;
   readonly unreadBoundarySeq?: number;
   readonly unreadCount?: number;
 }
@@ -91,15 +94,22 @@ export function convertChatMessageToThreadMessageLike(
     )?.seq;
   }
 
+  const viewingAgent = options?.viewingAgent ?? null;
+  const isViewerSender = viewingAgent
+    ? message.sender.id === viewingAgent.id
+    : isSelfSender(message.sender);
+
   const flags: ChatMessageMetadataFlags = {
     mentionsSelf:
-      role === 'assistant' &&
+      !isViewerSender &&
       message.status !== 'recalled' &&
-      doesMessageMentionHuman(message.text, options?.currentUser ?? null),
+      (viewingAgent
+        ? doesMessageMentionAgent(message.text, viewingAgent)
+        : doesMessageMentionHuman(message.text, options?.currentUser ?? null)),
     isNewMessage:
       unreadBoundarySeq !== undefined &&
       unreadCount > 0 &&
-      role === 'assistant' &&
+      !isViewerSender &&
       message.seq > unreadBoundarySeq,
     unreadDividerCount:
       firstUnreadSeq !== undefined && message.seq === firstUnreadSeq

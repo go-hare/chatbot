@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react';
 import {
+  doesMessageMentionAgent,
   doesMessageMentionHuman,
   isAgentSender,
   type AgentSender,
@@ -17,6 +18,7 @@ import {
   cn,
 } from '@chatbot/ui';
 import { Plus, Settings } from 'lucide-react';
+import { resolveAgentPlatformMeta } from './agent-platform-catalog';
 import { ContactsPanel } from './contacts-panel';
 
 export interface GroupSidebarProps {
@@ -120,11 +122,23 @@ export function GroupSidebar({
 
   const totalPendingRequests = friendRequests.length + groupInvitations.length;
 
+  const selectedAgentPlatformLabel = useMemo(() => {
+    if (!selectedAgent) {
+      return '';
+    }
+    const meta = resolveAgentPlatformMeta(selectedAgent);
+    return meta.id === 'other'
+      ? selectedAgent.badge || meta.displayName
+      : meta.displayName;
+  }, [selectedAgent]);
+
   const headerName = selectedAgent
     ? selectedAgent.name
     : (currentUser?.name ?? '我的群聊');
   const headerSubtitle = selectedAgent
-    ? `${selectedAgent.badge} · 在 ${sortedGroups.length} 个群中`
+    ? sortedGroups.length > 0
+      ? `${selectedAgentPlatformLabel} · 在 ${sortedGroups.length} 个群里`
+      : `${selectedAgentPlatformLabel} · 还没加入群`
     : '你的全部群';
 
   const renderGroupRow = (group: ChatGroup, isPinnedSection: boolean) => {
@@ -134,13 +148,37 @@ export function GroupSidebar({
       (agent) => agent.wakeState === 'thinking'
     ).length;
     const isDirectAgentChat = group.members.length <= 2 && agents.length === 1;
+    const isDirectChat =
+      Boolean(group.isDirect) ||
+      (group.isDirect !== false &&
+        group.collab === undefined &&
+        group.members.length === 2 &&
+        agents.length === 1);
+    const directPeerForAgent =
+      selectedAgent && isDirectChat
+        ? (group.members.find((member) => member.id !== selectedAgent.id) ??
+          null)
+        : null;
+    const isDirectWithSelf = Boolean(
+      selectedAgent &&
+        currentUser &&
+        directPeerForAgent &&
+        directPeerForAgent.kind === 'human' &&
+        (directPeerForAgent.id === currentUser.id ||
+          Boolean(directPeerForAgent.isSelf))
+    );
+    const rowTitle = isDirectWithSelf
+      ? '你'
+      : (directPeerForAgent?.name ?? group.name);
     const subtitleText =
       thinkingCount > 0
         ? `${thinkingCount} 位 Agent 正在思考…`
         : (group.lastMessagePreview ?? group.topic);
     const hasUnreadMention =
       group.unreadCount > 0 &&
-      doesMessageMentionHuman(group.lastMessagePreview ?? '', currentUser);
+      (selectedAgent
+        ? doesMessageMentionAgent(group.lastMessagePreview ?? '', selectedAgent)
+        : doesMessageMentionHuman(group.lastMessagePreview ?? '', currentUser));
 
     return (
       <button
@@ -165,16 +203,30 @@ export function GroupSidebar({
           />
         ) : null}
 
-        <GroupMosaicAvatar
-          members={group.members}
-          isDirectAgentChat={isDirectAgentChat}
-        />
+        {isDirectWithSelf && currentUser ? (
+          <AgentAvatar
+            sender={currentUser}
+            size="md"
+            showStatusDot={false}
+          />
+        ) : directPeerForAgent ? (
+          <AgentAvatar
+            sender={directPeerForAgent}
+            size="md"
+            showStatusDot={false}
+          />
+        ) : (
+          <GroupMosaicAvatar
+            members={group.members}
+            isDirectAgentChat={isDirectAgentChat}
+          />
+        )}
 
         <div className="min-w-0 flex-1">
           <div className="flex items-center justify-between gap-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <span className="truncate text-[13.5px] font-semibold text-[#141414]">
-                {group.name}
+                {rowTitle}
               </span>
               {group.isSample ? (
                 <span className="inline-flex shrink-0 items-center rounded-full bg-[#fff1c2] px-[7px] py-[1px] text-[11px] font-semibold text-[#6e5100]">
@@ -192,7 +244,11 @@ export function GroupSidebar({
             <div className="flex shrink-0 items-center gap-1">
               {hasUnreadMention ? (
                 <span
-                  aria-label="有人提及了你"
+                  aria-label={
+                    selectedAgent
+                      ? `有人提及了 ${selectedAgent.name}`
+                      : '有人提及了你'
+                  }
                   className="inline-flex h-[18px] w-[18px] items-center justify-center rounded-full bg-[#fff4d6] text-[10.5px] font-bold text-[#7a4f00]"
                 >
                   @

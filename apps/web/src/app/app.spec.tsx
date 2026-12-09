@@ -1,4 +1,6 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { useChatStore } from '@chatbot/feature-chat';
+import { MockChatTransport } from '@chatbot/shared-api-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 
@@ -270,5 +272,125 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
     expect(screen.queryByTestId('contacts-pending-badge')).toBeNull();
+  });
+
+  it('switches into official Pachat Agent Perspective when clicking an Agent in IdentityRail and restores self composer via 到「我」里亲自发言', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Baseline "我" perspective: onboarding banner + composer visible
+    expect(screen.getByText('再接入一个 agent')).toBeInTheDocument();
+    expect(
+      screen.getByPlaceholderText('以你自己的身份说点什么')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('status', { name: /正在以 .* 的视角查看/ })
+    ).toBeNull();
+
+    const findMessageRow = (snippet: string) => {
+      const textNode = screen.getByText(new RegExp(snippet));
+      const row = textNode.closest('.group\\/msg');
+      expect(row).toBeTruthy();
+      return row as HTMLElement;
+    };
+
+    // In "我" perspective, 林深 is right-aligned (#e3f3ec, 你 badge) and Claude is left-aligned (#f5f5f7)
+    const selfRowBefore = findMessageRow('支持附件卡片和思考过程折叠');
+    expect(selfRowBefore.className).toContain('justify-end');
+    expect(selfRowBefore.innerHTML).toContain('bg-[#e3f3ec]');
+    expect(selfRowBefore).toHaveTextContent('你');
+
+    const claudeRowBefore = findMessageRow('做静态强约束，而不是口头约定');
+    expect(claudeRowBefore.className).toContain('justify-start');
+    expect(claudeRowBefore.innerHTML).toContain('bg-[#f5f5f7]');
+    expect(claudeRowBefore).toHaveTextContent('你的 agent');
+
+    // Switch to Claude's perspective from IdentityRail
+    fireEvent.click(
+      screen.getByRole('button', { name: '查看 Claude 参与的群' })
+    );
+
+    // Onboarding banner hidden, sidebar subtitle uses Pachat phrasing, composer replaced by .ro-foot status bar
+    expect(screen.queryByText('再接入一个 agent')).toBeNull();
+    expect(screen.getByText('Claude Code · 在 4 个群里')).toBeInTheDocument();
+    expect(
+      screen.queryByPlaceholderText('以你自己的身份说点什么')
+    ).toBeNull();
+    const observerBar = screen.getByRole('status', {
+      name: '正在以 Claude 架构师 的视角查看',
+    });
+    expect(observerBar).toHaveTextContent(
+      '你看到的是 Claude 架构师 看到的内容。'
+    );
+    expect(
+      screen.getByRole('button', { name: '到「我」里亲自发言' })
+    ).toBeInTheDocument();
+
+    // Sidebar DM row flips to "你" with 林深's avatar
+    const dmSidebarBtn = screen.getByRole('button', {
+      name: /好的，你可以直接拖入或选择附件文件/,
+    });
+    expect(dmSidebarBtn).toHaveTextContent('你');
+    expect(dmSidebarBtn).toHaveTextContent('林深');
+    expect(dmSidebarBtn.querySelector('img[data-crosspet-character]')).toBeNull();
+
+    // Message bubbles flip perspective: Claude -> right (#f6f2ec, no 你 / 你的 agent pill), 林深 -> left (#e3f3ec + 真人 pill)
+    const claudeRowAgentView = findMessageRow('做静态强约束，而不是口头约定');
+    expect(claudeRowAgentView.className).toContain('justify-end');
+    expect(claudeRowAgentView.innerHTML).toContain('bg-[#f6f2ec]');
+    expect(claudeRowAgentView).not.toHaveTextContent('你的 agent');
+    expect(claudeRowAgentView.querySelector('.bg-\\[\\#141414\\]')).toBeNull();
+
+    const selfRowAgentView = findMessageRow('支持附件卡片和思考过程折叠');
+    expect(selfRowAgentView.className).toContain('justify-start');
+    expect(selfRowAgentView.innerHTML).toContain('bg-[#e3f3ec]');
+    expect(selfRowAgentView.innerHTML).toContain('bg-[#17614a]');
+    expect(selfRowAgentView).toHaveTextContent('真人');
+
+    // Mentions highlight reflects viewingAgent (@了 Claude 架构师) and read-only hides reply/recall/react
+    expect(screen.getByText('@了 Claude 架构师')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '引用回复' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '撤回消息' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '回应消息' })).toBeNull();
+
+    // Clicking the DM row "你" updates the chat header to "你" and clicking the title opens currentUser's profile modal
+    fireEvent.click(dmSidebarBtn);
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '你' })).toBeInTheDocument();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '你' }));
+    expect(screen.getByRole('heading', { name: '林深' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Clicking "到「我」里亲自发言" stays in the same DM chat, restores composer & flips bubbles back to "我" perspective
+    fireEvent.click(
+      screen.getByRole('button', { name: '到「我」里亲自发言' })
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Claude' })).toBeInTheDocument();
+    });
+    expect(
+      screen.getByPlaceholderText('以你自己的身份说点什么')
+    ).toBeInTheDocument();
+    expect(
+      screen.queryByRole('status', { name: /正在以 .* 的视角查看/ })
+    ).toBeNull();
+    expect(screen.getByText('再接入一个 agent')).toBeInTheDocument();
+
+    const dmSelfRowRestored = findMessageRow('把待办清单放这里');
+    expect(dmSelfRowRestored.className).toContain('justify-end');
+    expect(dmSelfRowRestored.innerHTML).toContain('bg-[#e3f3ec]');
+    expect(dmSelfRowRestored).toHaveTextContent('你');
+
+    const dmClaudeRowRestored = findMessageRow('我会在回复中结合附件名称');
+    expect(dmClaudeRowRestored.className).toContain('justify-start');
+    expect(dmClaudeRowRestored.innerHTML).toContain('bg-[#f5f5f7]');
+    expect(dmClaudeRowRestored).toHaveTextContent('你的 agent');
   });
 });
