@@ -484,14 +484,15 @@ export function App() {
     !bannerDismissed && activeGroup && selectedRailAgent === null ? (
       <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-black/[0.04]">
         <div className="flex min-w-0 items-center gap-3">
-          <div className="flex shrink-0 items-center">
+          <div className="flex shrink-0 items-center gap-1.5">
             <AgentAvatar
               sender={bannerClaudeAgent}
-              size="md"
+              size="sm"
               showStatusDot={false}
+              className="rounded-full ring-[2.5px] ring-white"
             />
-            <span className="-ml-2 flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#5f5f64] shadow-xs ring-1 ring-black/[0.06]">
-              <Plus className="h-3.5 w-3.5" />
+            <span className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-full border-[1.6px] border-dashed border-[#b7afc9] bg-white/85 text-[#6b6280]">
+              <Plus className="h-4 w-4" />
             </span>
           </div>
           <div className="min-w-0">
