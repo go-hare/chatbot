@@ -32,7 +32,7 @@ func (h *Handler) ListGroups(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) GetGroup(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.GetGroup(ctx, &im.GetGroupRequest{
-		WorkspaceId: scopedWorkspaceID(c),
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 	})
 	if err != nil {
@@ -96,9 +96,8 @@ func (h *Handler) UpdateGroup(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.UpdateGroup(ctx, &im.UpdateGroupRequest{
-		WorkspaceId: wsID,
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 		Name:        body.Name,
 		Topic:       body.Topic,
@@ -129,9 +128,8 @@ func (h *Handler) AddGroupMember(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.AddGroupMember(ctx, &im.AddGroupMemberRequest{
-		WorkspaceId: wsID,
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 		MemberId:    body.MemberID,
 	})
@@ -145,9 +143,8 @@ func (h *Handler) AddGroupMember(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) RemoveGroupMember(ctx context.Context, c *app.RequestContext) {
-	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.RemoveGroupMember(ctx, &im.RemoveGroupMemberRequest{
-		WorkspaceId: wsID,
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 		MemberId:    c.Param("memberId"),
 	})
@@ -161,9 +158,8 @@ func (h *Handler) RemoveGroupMember(ctx context.Context, c *app.RequestContext) 
 }
 
 func (h *Handler) DissolveGroup(ctx context.Context, c *app.RequestContext) {
-	wsID := scopedWorkspaceID(c)
 	if err := h.client.DissolveGroup(ctx, &im.DissolveGroupRequest{
-		WorkspaceId: wsID,
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 	}); err != nil {
 		response.Reply(c, nil, err)
@@ -182,9 +178,8 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := scopedWorkspaceID(c)
 	resp, err := h.client.MarkGroupRead(ctx, &im.MarkGroupReadRequest{
-		WorkspaceId: wsID,
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 		ReadSeq:     body.ReadSeq,
 	})
@@ -208,7 +203,7 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) ListMessages(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.ListMessages(ctx, &im.ListMessagesRequest{
-		WorkspaceId: scopedWorkspaceID(c),
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 	})
 	if err != nil {
@@ -235,7 +230,7 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := scopedWorkspaceID(c)
+	wsID := "all"
 	groupID := c.Param("id")
 	atts := make([]*im.MessageAttachment, len(body.Attachments))
 	for i, a := range body.Attachments {
@@ -301,7 +296,7 @@ func (h *Handler) RecallMessage(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := scopedWorkspaceID(c)
+	wsID := "all"
 	groupID := c.Param("id")
 	resp, err := h.client.RecallMessage(ctx, &im.RecallMessageRequest{
 		WorkspaceId: wsID,
@@ -343,7 +338,7 @@ func (h *Handler) ToggleReaction(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := scopedWorkspaceID(c)
+	wsID := "all"
 	groupID := c.Param("id")
 	resp, err := h.client.ToggleReaction(ctx, &im.ToggleReactionRequest{
 		WorkspaceId: wsID,

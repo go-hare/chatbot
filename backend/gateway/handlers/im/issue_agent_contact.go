@@ -741,7 +741,7 @@ func (h *Handler) RespondGroupInvitation(ctx context.Context, c *app.RequestCont
 
 func (h *Handler) ListKnowledgeFiles(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.ListKnowledgeFiles(ctx, &im.ListKnowledgeFilesRequest{
-		WorkspaceId: scopedWorkspaceID(c),
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 	})
 	if err != nil {
@@ -769,7 +769,7 @@ func (h *Handler) AddKnowledgeFile(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	resp, err := h.client.AddKnowledgeFile(ctx, &im.AddKnowledgeFileRequest{
-		WorkspaceId: scopedWorkspaceID(c),
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 		Name:        body.Name,
 		Bytes:       body.Bytes,
@@ -785,7 +785,7 @@ func (h *Handler) AddKnowledgeFile(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) DeleteKnowledgeFile(ctx context.Context, c *app.RequestContext) {
 	if err := h.client.DeleteKnowledgeFile(ctx, &im.DeleteKnowledgeFileRequest{
-		WorkspaceId: scopedWorkspaceID(c),
+		WorkspaceId: "all",
 		GroupId:     c.Param("id"),
 		FileId:      c.Param("fileId"),
 	}); err != nil {
