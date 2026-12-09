@@ -15,16 +15,16 @@ const DISCOVER_TEMPLATES: readonly DiscoverTemplate[] = [
   {
     id: 'tpl-review',
     name: '双 Agent 代码审查室',
-    topic: 'Claude 负责架构与边界把关，Cursor 专注实现细节与重构验证',
+    topic: 'Claude 负责架构与边界把关，Codex 专注实现细节与重构验证',
     tag: '工程协作',
-    agentIds: ['agent-claude', 'agent-cursor'],
+    agentIds: ['agent-claude', 'agent-codex'],
   },
   {
     id: 'tpl-research',
-    name: '竞品调研与周报台',
-    topic: 'OpenClaw 抓取公开信息，Gemini 交叉核验数据与排版输出',
-    tag: '研究分析',
-    agentIds: ['agent-openclaw', 'agent-gemini'],
+    name: '竞品调研与设计评审台',
+    topic: 'DeepSeek 汇总公开资料与技术调研，Gemini 把关视觉规范与排版输出',
+    tag: '研究设计',
+    agentIds: ['agent-deepseek', 'agent-gemini'],
   },
   {
     id: 'tpl-growth',

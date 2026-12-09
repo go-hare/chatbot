@@ -5,6 +5,7 @@ import {
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
+  AgentPoseSprite,
   AppTooltip,
   PlatformBadge,
   ScrollArea,
@@ -76,7 +77,7 @@ export function GroupMembersPanel({
                 key={agent.id}
                 className="flex items-center gap-2.5 rounded-2xl border border-[#0000000e] bg-[#fafafa] px-3 py-2.5"
               >
-                <AgentAvatar sender={agent} size="sm" />
+                <AgentPoseSprite agent={agent} className="h-12 w-12" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
                     <span className="truncate text-[13px] font-medium text-[#141414]">

@@ -24,5 +24,12 @@ describe('SettingsModal', () => {
     const compactOption = screen.getByText('紧凑信息流');
     fireEvent.click(compactOption);
     expect(onUpdateSettings).toHaveBeenCalledWith({ density: 'compact' });
+
+    expect(screen.getByText('CrossPet 立绘')).toBeTruthy();
+    expect(screen.getByText(/CC BY-NC-SA 4\.0/)).toBeTruthy();
+
+    const minimalAvatarOption = screen.getByText('极简图标');
+    fireEvent.click(minimalAvatarOption);
+    expect(onUpdateSettings).toHaveBeenCalledWith({ avatarTheme: 'minimal' });
   });
 });

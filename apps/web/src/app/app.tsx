@@ -19,11 +19,11 @@ import {
   type CreateGroupInput,
 } from '@chatbot/shared-domain';
 import {
-  AgentPlatformIcon,
+  AgentAvatar,
   AppDropdown,
+  AvatarThemeProvider,
   PACHAT_TOKENS,
   cn,
-  pickAgentAvatarSurface,
 } from '@chatbot/ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
@@ -38,6 +38,15 @@ import {
 } from 'lucide-react';
 
 type MainPaneTab = 'messages' | 'knowledge';
+
+const BANNER_FALLBACK_CLAUDE: AgentSender = {
+  kind: 'agent',
+  id: 'agent-claude',
+  name: 'Claude 架构师',
+  platform: 'claude',
+  badge: 'Claude',
+  wakeState: 'online',
+};
 
 export function App() {
   const initialize = useChatStore((s) => s.initialize);
@@ -106,7 +115,7 @@ export function App() {
         }
       }
     }
-    return availableAgents.slice(0, 3).map((agent) => ({
+    return availableAgents.slice(0, 4).map((agent) => ({
       ...agent,
       wakeState: liveWakeById.get(agent.id) ?? agent.wakeState,
     }));
@@ -190,22 +199,23 @@ export function App() {
     setPendingMentionRequest(null);
   }, []);
 
+  const bannerClaudeAgent = useMemo(
+    () =>
+      availableAgents.find((agent) => agent.id === 'agent-claude') ??
+      BANNER_FALLBACK_CLAUDE,
+    [availableAgents]
+  );
+
   const onboardingBanner =
     !bannerDismissed && activeGroup ? (
       <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-black/[0.04]">
         <div className="flex min-w-0 items-center gap-3">
           <div className="flex shrink-0 items-center">
-            <span
-              className={cn(
-                'flex h-9 w-9 items-center justify-center rounded-full shadow-[0_1px_4px_rgba(0,0,0,0.06)]',
-                pickAgentAvatarSurface('claude')
-              )}
-            >
-              <AgentPlatformIcon
-                platform="claude"
-                className="h-[26px] w-[26px]"
-              />
-            </span>
+            <AgentAvatar
+              sender={bannerClaudeAgent}
+              size="md"
+              showStatusDot={false}
+            />
             <span className="-ml-2 flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#5f5f64] shadow-xs ring-1 ring-black/[0.06]">
               <Plus className="h-3.5 w-3.5" />
             </span>
@@ -242,7 +252,8 @@ export function App() {
     ) : null;
 
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white text-[#141414] select-none">
+    <AvatarThemeProvider value={settings.avatarTheme}>
+      <div className="flex h-screen w-screen overflow-hidden bg-white text-[#141414] select-none">
       <IdentityRail
         currentUser={currentUser}
         agents={railAgents}
@@ -455,6 +466,7 @@ export function App() {
         settings={settings}
         onUpdateSettings={updateSettings}
       />
-    </div>
+      </div>
+    </AvatarThemeProvider>
   );
 }

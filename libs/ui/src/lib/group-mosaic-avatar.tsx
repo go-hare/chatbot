@@ -1,11 +1,14 @@
+import { useState } from 'react';
 import type { Sender } from '@chatbot/shared-domain';
 import { cn } from '@heroui/react';
 import { AgentAvatar } from './agent-avatar';
+import { resolveCrossPetArt } from './agent-character-art';
 import {
   AgentPlatformIcon,
   pickAgentAvatarSurface,
   resolveAgentPlatformKey,
 } from './agent-platform-icon';
+import { useAvatarTheme } from './avatar-theme-context';
 import { pickSenderAvatarTone } from './tokens';
 
 export interface GroupMosaicAvatarProps {
@@ -17,6 +20,65 @@ export interface GroupMosaicAvatarProps {
 function shortGlyph(sender: Sender): string {
   const trimmed = sender.name.trim();
   return trimmed ? trimmed.slice(0, 1).toUpperCase() : '?';
+}
+
+function MosaicMemberTile({
+  member,
+  isTopCenteredOfThree,
+}: {
+  readonly member: Sender;
+  readonly isTopCenteredOfThree: boolean;
+}) {
+  const avatarTheme = useAvatarTheme();
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
+  const isAgent = member.kind === 'agent';
+  const resolvedPlatform = isAgent
+    ? resolveAgentPlatformKey(member.platform, member.badge, member.id)
+    : null;
+  const crossPetArt =
+    isAgent && avatarTheme === 'crosspet'
+      ? resolveCrossPetArt(member.platform, member.badge, member.id)
+      : null;
+  const showCrossPet = Boolean(
+    crossPetArt && failedSrc !== crossPetArt.avatarUrl
+  );
+  const surface =
+    showCrossPet && crossPetArt
+      ? crossPetArt.surfaceClass
+      : resolvedPlatform
+        ? pickAgentAvatarSurface(resolvedPlatform)
+        : pickSenderAvatarTone(member);
+
+  return (
+    <span
+      className={cn(
+        'flex aspect-square items-center justify-center overflow-hidden rounded-full font-semibold',
+        isTopCenteredOfThree
+          ? 'col-span-2 w-[calc(50%-1px)] justify-self-center text-[8px]'
+          : 'h-full w-full text-[8px]',
+        surface,
+        'ring-1 ring-white/80'
+      )}
+    >
+      {showCrossPet && crossPetArt ? (
+        <img
+          src={crossPetArt.avatarUrl}
+          alt={member.name}
+          data-crosspet-character={crossPetArt.characterId}
+          onError={() => setFailedSrc(crossPetArt.avatarUrl)}
+          className="h-full w-full scale-[1.08] object-cover object-bottom select-none"
+        />
+      ) : isAgent && resolvedPlatform ? (
+        <AgentPlatformIcon
+          platform={resolvedPlatform}
+          className="h-[13px] w-[13px]"
+        />
+      ) : (
+        shortGlyph(member)
+      )}
+    </span>
+  );
 }
 
 export function GroupMosaicAvatar({
@@ -63,38 +125,13 @@ export function GroupMosaicAvatar({
         className
       )}
     >
-      {ordered.map((member, index) => {
-        const isAgent = member.kind === 'agent';
-        const resolvedPlatform = isAgent
-          ? resolveAgentPlatformKey(member.platform, member.badge, member.id)
-          : null;
-        const surface = resolvedPlatform
-          ? pickAgentAvatarSurface(resolvedPlatform)
-          : pickSenderAvatarTone(member);
-        const isTopCenteredOfThree = count === 3 && index === 0;
-        return (
-          <span
-            key={member.id}
-            className={cn(
-              'flex aspect-square items-center justify-center rounded-full font-semibold',
-              isTopCenteredOfThree
-                ? 'col-span-2 w-[calc(50%-1px)] justify-self-center text-[8px]'
-                : 'h-full w-full text-[8px]',
-              surface,
-              'ring-1 ring-white/80'
-            )}
-          >
-            {isAgent && resolvedPlatform ? (
-              <AgentPlatformIcon
-                platform={resolvedPlatform}
-                className="h-[13px] w-[13px]"
-              />
-            ) : (
-              shortGlyph(member)
-            )}
-          </span>
-        );
-      })}
+      {ordered.map((member, index) => (
+        <MosaicMemberTile
+          key={member.id}
+          member={member}
+          isTopCenteredOfThree={count === 3 && index === 0}
+        />
+      ))}
     </div>
   );
 }

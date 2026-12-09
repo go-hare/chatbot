@@ -1,10 +1,13 @@
+import { useState } from 'react';
 import type { Sender } from '@chatbot/shared-domain';
 import { Avatar, cn } from '@heroui/react';
+import { resolveCrossPetArt } from './agent-character-art';
 import {
   AgentPlatformIcon,
   pickAgentAvatarSurface,
   resolveAgentPlatformKey,
 } from './agent-platform-icon';
+import { useAvatarTheme } from './avatar-theme-context';
 import { WAKE_STATE_META, pickSenderAvatarTone } from './tokens';
 
 export interface AgentAvatarProps {
@@ -49,13 +52,26 @@ export function AgentAvatar({
   showStatusDot = true,
   className,
 }: AgentAvatarProps) {
+  const avatarTheme = useAvatarTheme();
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+
   const isAgent = sender.kind === 'agent';
   const resolvedPlatform = isAgent
     ? resolveAgentPlatformKey(sender.platform, sender.badge, sender.id)
     : null;
-  const surfaceClass = resolvedPlatform
-    ? pickAgentAvatarSurface(resolvedPlatform)
-    : pickSenderAvatarTone(sender);
+  const crossPetArt =
+    isAgent && avatarTheme === 'crosspet'
+      ? resolveCrossPetArt(sender.platform, sender.badge, sender.id)
+      : null;
+  const showCrossPet = Boolean(
+    crossPetArt && !sender.avatar && failedSrc !== crossPetArt.avatarUrl
+  );
+  const surfaceClass =
+    showCrossPet && crossPetArt
+      ? crossPetArt.surfaceClass
+      : resolvedPlatform
+        ? pickAgentAvatarSurface(resolvedPlatform)
+        : pickSenderAvatarTone(sender);
 
   const wakeMeta = isAgent ? WAKE_STATE_META[sender.wakeState] : null;
 
@@ -64,7 +80,7 @@ export function AgentAvatar({
       <Avatar
         size={HEROUI_SIZE_MAP[size]}
         className={cn(
-          'rounded-full font-medium',
+          'overflow-hidden rounded-full font-medium',
           isAgent
             ? 'shadow-[0_1px_4px_rgba(0,0,0,0.06)]'
             : 'border border-white/70 shadow-[0_2px_8px_-3px_rgba(0,0,0,0.18)]',
@@ -77,11 +93,19 @@ export function AgentAvatar({
         ) : null}
         <Avatar.Fallback
           className={cn(
-            'font-medium tracking-tight',
+            'h-full w-full overflow-hidden font-medium tracking-tight',
             isAgent ? cn(surfaceClass, 'ring-0') : surfaceClass
           )}
         >
-          {isAgent && resolvedPlatform ? (
+          {showCrossPet && crossPetArt ? (
+            <img
+              src={crossPetArt.avatarUrl}
+              alt={sender.name}
+              data-crosspet-character={crossPetArt.characterId}
+              onError={() => setFailedSrc(crossPetArt.avatarUrl)}
+              className="h-full w-full scale-[1.08] object-cover object-bottom select-none"
+            />
+          ) : isAgent && resolvedPlatform ? (
             <span className="flex items-center justify-center">
               <AgentPlatformIcon
                 platform={resolvedPlatform}

@@ -76,6 +76,7 @@ export const PLATFORM_BADGE_TONES: Readonly<Record<string, string>> = {
   claude: 'border-orange-300/60 bg-orange-500/12 text-orange-700',
   cursor: 'border-indigo-300/60 bg-indigo-500/12 text-indigo-700',
   openclaw: 'border-sky-300/60 bg-sky-500/12 text-sky-700',
+  deepseek: 'border-sky-300/60 bg-sky-500/12 text-sky-700',
   codex: 'border-emerald-300/60 bg-emerald-500/12 text-emerald-700',
   openai: 'border-emerald-300/60 bg-emerald-500/12 text-emerald-700',
 };

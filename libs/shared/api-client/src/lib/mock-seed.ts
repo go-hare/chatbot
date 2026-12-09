@@ -22,53 +22,43 @@ export const AGENT_CLAUDE: AgentSender = {
   kind: 'agent',
   id: 'agent-claude',
   name: 'Claude 架构师',
-  platform: 'Anthropic',
+  platform: 'claude',
   badge: 'Claude',
-  wakeState: 'online',
-};
-
-export const AGENT_CURSOR: AgentSender = {
-  kind: 'agent',
-  id: 'agent-cursor',
-  name: 'Cursor 工程师',
-  platform: 'Cursor',
-  badge: 'Cursor',
-  wakeState: 'online',
-};
-
-export const AGENT_OPENCLAW: AgentSender = {
-  kind: 'agent',
-  id: 'agent-openclaw',
-  name: 'OpenClaw 调研员',
-  platform: 'OpenClaw',
-  badge: 'OpenClaw',
-  wakeState: 'fallback',
-};
-
-export const AGENT_GEMINI: AgentSender = {
-  kind: 'agent',
-  id: 'agent-gemini',
-  name: 'Gemini 审校',
-  platform: 'Google',
-  badge: 'Gemini',
   wakeState: 'online',
 };
 
 export const AGENT_CODEX: AgentSender = {
   kind: 'agent',
   id: 'agent-codex',
-  name: 'Codex 助手',
-  platform: 'OpenAI',
+  name: 'Codex 工程师',
+  platform: 'codex',
   badge: 'Codex',
-  wakeState: 'yielded',
+  wakeState: 'online',
+};
+
+export const AGENT_DEEPSEEK: AgentSender = {
+  kind: 'agent',
+  id: 'agent-deepseek',
+  name: 'DeepSeek 调研员',
+  platform: 'deepseek',
+  badge: 'DeepSeek',
+  wakeState: 'fallback',
+};
+
+export const AGENT_GEMINI: AgentSender = {
+  kind: 'agent',
+  id: 'agent-gemini',
+  name: 'Gemini 设计师',
+  platform: 'gemini',
+  badge: 'Gemini',
+  wakeState: 'online',
 };
 
 export const AVAILABLE_AGENTS: readonly AgentSender[] = [
   AGENT_CLAUDE,
-  AGENT_CURSOR,
-  AGENT_OPENCLAW,
-  AGENT_GEMINI,
   AGENT_CODEX,
+  AGENT_DEEPSEEK,
+  AGENT_GEMINI,
 ];
 
 export function createInitialGroups(): ChatGroup[] {
@@ -78,18 +68,19 @@ export function createInitialGroups(): ChatGroup[] {
       name: '产品设计与架构评审',
       topic: '多 Agent 群聊边界、流式事件协议与 Pachat 极简设计规范',
       unreadCount: 1,
-      lastSeq: 4,
-      readSeq: 3,
+      lastSeq: 5,
+      readSeq: 4,
       members: [
         SELF_USER,
         TEAMMATE_YUN,
         AGENT_CLAUDE,
-        AGENT_CURSOR,
-        AGENT_OPENCLAW,
+        AGENT_CODEX,
+        AGENT_DEEPSEEK,
+        AGENT_GEMINI,
       ],
       pinned: true,
-      lastMessagePreview: 'Cursor: @林深 已整理好主题入口与组件层级…',
-      updatedAt: '2026-12-09T09:42:00.000Z',
+      lastMessagePreview: 'Gemini: @林深 视觉与角色立绘层级已对齐，可随时切换极简风格…',
+      updatedAt: '2026-12-09T09:45:00.000Z',
     },
     {
       id: 'grp-workbench',
@@ -123,7 +114,7 @@ export function createInitialGroups(): ChatGroup[] {
       unreadCount: 0,
       lastSeq: 2,
       readSeq: 2,
-      members: [SELF_USER, AGENT_CLAUDE, AGENT_OPENCLAW, AGENT_CODEX],
+      members: [SELF_USER, AGENT_CLAUDE, AGENT_DEEPSEEK, AGENT_CODEX],
       pinned: false,
       isSample: true,
       lastMessagePreview: 'Codex: 收到，首图和文案排期已经同步到知识库。',
@@ -177,7 +168,7 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         seq: 3,
         opKey: 'seed-arch-3',
         sender: SELF_USER,
-        text: '很清晰！@Cursor 工程师 顺便把视觉令牌按 Apple 极简风格统一，浅灰表面 `#f5f5f7` + 细腻边框 `#00000012`，支持附件卡片和思考过程折叠。',
+        text: '很清晰！@Codex 工程师 和 @Gemini 设计师 顺便把视觉令牌与角色形象按 Apple 极简风格统一，浅灰表面 `#f5f5f7` + 细腻边框 `#00000012`，支持附件卡片和思考过程折叠。',
         attachments: [
           {
             id: 'att-design-spec',
@@ -195,9 +186,9 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         groupId: 'grp-arch',
         seq: 4,
         opKey: 'seed-arch-4',
-        sender: AGENT_CURSOR,
+        sender: AGENT_CODEX,
         reasoning:
-          '核对 HeroUI v3 与 Tailwind CSS v4 的样式入口：@heroui/react/styles 直接引入 @heroui/styles，在 apps/web/src/styles.css 定义 Pachat 表面、毛玻璃与 CJK 字重令牌。',
+          '核对 HeroUI v3 与 Tailwind CSS v4 的样式入口：@heroui/react/styles 直接引入 @heroui/styles，并通过表驱动注册表统一映射 CrossPet 角色资源与 SVG 回退。',
         text: [
           '@林深 已整理好主题入口与组件层级：',
           '',
@@ -212,6 +203,20 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         attachments: [],
         replyToSeq: 3,
         createdAt: '2026-12-09T09:42:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-arch-5',
+        groupId: 'grp-arch',
+        seq: 5,
+        opKey: 'seed-arch-5',
+        sender: AGENT_GEMINI,
+        reasoning:
+          '检查每个 Agent 头像与思考态立绘在浅色界面的对比度：柔和粉彩圆底衬托角色轮廓，思考气泡展示对应立绘，同时在偏好设置里保留一键切换极简图标。',
+        text: '@林深 视觉与角色立绘层级已对齐：每个 Agent 头像采用低饱和粉彩圆底，成员抽屉和思考态会呈现完整立绘；如需更克制的界面，可在偏好设置一键切换回极简图标。',
+        attachments: [],
+        replyToSeq: 3,
+        createdAt: '2026-12-09T09:45:00.000Z',
         status: 'sent',
       },
     ],
@@ -233,8 +238,8 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         seq: 2,
         opKey: 'seed-collab-2',
         sender: AGENT_GEMINI,
-        reasoning: '确认审校角色就绪，准备响应群聊中的代码与文案核验请求。',
-        text: 'Gemini 审校已在线。你可以用 `@Gemini` 指定我审阅表格、边界条件或中文排版细节。',
+        reasoning: '确认设计师角色就绪，准备响应群聊中的界面走查与配色排版建议。',
+        text: 'Gemini 设计师已在线。你可以用 `@Gemini` 指定我审阅布局层级、视觉细节或中文排版节奏。',
         attachments: [],
         createdAt: '2026-12-09T09:16:00.000Z',
         status: 'sent',
@@ -282,7 +287,7 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         seq: 1,
         opKey: 'seed-ops-1',
         sender: SELF_USER,
-        text: '@Codex 和 @OpenClaw 帮我看一下本周发布节奏和配图规格。',
+        text: '@Codex 和 @DeepSeek 帮我看一下本周发布节奏和竞品调研要点。',
         attachments: [],
         createdAt: '2026-12-09T08:42:00.000Z',
         status: 'sent',
@@ -293,7 +298,7 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         seq: 2,
         opKey: 'seed-ops-2',
         sender: AGENT_CODEX,
-        text: '@林深 收到，首图和文案排期已经同步到知识库，等 @OpenClaw 补齐竞品数据后即可定稿。',
+        text: '@林深 收到，首图和文案排期已经同步到知识库，等 @DeepSeek 补齐竞品数据后即可定稿。',
         attachments: [
           {
             id: 'att-ops-plan',

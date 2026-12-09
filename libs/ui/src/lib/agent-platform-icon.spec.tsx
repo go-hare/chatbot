@@ -8,6 +8,7 @@ import {
   pickAgentAvatarSurface,
   resolveAgentPlatformKey,
 } from './agent-platform-icon';
+import { AvatarThemeProvider } from './avatar-theme-context';
 import { GroupMosaicAvatar } from './group-mosaic-avatar';
 
 describe('AgentPlatformIcon & avatar registry', () => {
@@ -97,7 +98,9 @@ describe('AgentPlatformIcon & avatar registry', () => {
     expect(xsHumanContainer.textContent).toBe('林');
 
     const { container: claudeAvatarContainer } = render(
-      <AgentAvatar sender={claude} size="md" />
+      <AvatarThemeProvider value="minimal">
+        <AgentAvatar sender={claude} size="md" />
+      </AvatarThemeProvider>
     );
     expect(
       claudeAvatarContainer.querySelector('svg[data-platform="claude"]')
@@ -105,7 +108,9 @@ describe('AgentPlatformIcon & avatar registry', () => {
     expect(claudeAvatarContainer.querySelector('.lucide-bot')).toBeNull();
 
     const { container: mosaicContainer } = render(
-      <GroupMosaicAvatar members={[claude, cursor, selfHuman]} />
+      <AvatarThemeProvider value="minimal">
+        <GroupMosaicAvatar members={[claude, cursor, selfHuman]} />
+      </AvatarThemeProvider>
     );
     expect(
       mosaicContainer.querySelector('svg[data-platform="claude"]')

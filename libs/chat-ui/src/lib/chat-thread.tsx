@@ -7,7 +7,7 @@ import type {
   MessageAttachment,
   Sender,
 } from '@chatbot/shared-domain';
-import { cn } from '@chatbot/ui';
+import { AgentPoseSprite, cn } from '@chatbot/ui';
 import { ArrowDown, Sparkles } from 'lucide-react';
 import { ChatComposer } from './chat-composer';
 import { createChatMessageItem } from './chat-message-item';
@@ -112,7 +112,7 @@ export function ChatThread({
         </ThreadPrimitive.Viewport>
 
         <div className="relative shrink-0 bg-white px-6 pt-3.5 pb-5">
-          <div className="pointer-events-none absolute -top-10 right-0 left-0 flex flex-col items-center gap-1.5">
+          <div className="pointer-events-none absolute right-0 bottom-full left-0 mb-2 flex flex-col items-center gap-1.5">
             <ThreadPrimitive.ScrollToBottom asChild>
               <button
                 type="button"
@@ -124,11 +124,31 @@ export function ChatThread({
             </ThreadPrimitive.ScrollToBottom>
 
             {thinkingAgents.length > 0 ? (
-              <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/95 px-3 py-1 text-[12px] text-[#5f5f64] shadow-xs backdrop-blur-md">
-                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
-                <span>
-                  {thinkingAgents.map((agent) => agent.name).join('、')} 正在思考…
-                </span>
+              <div className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-black/[0.08] bg-white/95 py-1.5 pr-3.5 pl-2 text-[12px] text-[#5f5f64] shadow-sm backdrop-blur-md">
+                <div className="flex shrink-0 items-center -space-x-2">
+                  {thinkingAgents.map((agent) => (
+                    <AgentPoseSprite
+                      key={agent.id}
+                      agent={agent}
+                      forcePose="thinking"
+                      className="h-11 w-11"
+                    />
+                  ))}
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span
+                    className="inline-flex items-center gap-0.5"
+                    aria-hidden="true"
+                  >
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:-0.24s]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:-0.12s]" />
+                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500" />
+                  </span>
+                  <span className="font-medium text-[#141414]">
+                    {thinkingAgents.map((agent) => agent.name).join('、')}
+                  </span>
+                  <span>正在思考…</span>
+                </div>
               </div>
             ) : null}
           </div>

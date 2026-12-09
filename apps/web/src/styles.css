@@ -57,3 +57,23 @@ body,
 ::-webkit-scrollbar-thumb:hover {
   background-color: rgba(0, 0, 0, 0.24);
 }
+
+@keyframes crosspet-float {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-3px);
+  }
+}
+
+.animate-crosspet-float {
+  animation: crosspet-float 2.2s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-crosspet-float {
+    animation: none;
+  }
+}

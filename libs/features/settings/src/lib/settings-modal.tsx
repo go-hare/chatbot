@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
 import type {
+  AvatarTheme,
   DensityPreference,
   ThemePreference,
   UserSettings,
@@ -39,6 +40,23 @@ const THEME_OPTIONS: ReadonlyArray<{
   { value: 'system', label: '跟随系统' },
 ];
 
+const AVATAR_THEME_OPTIONS: ReadonlyArray<{
+  readonly value: AvatarTheme;
+  readonly label: string;
+  readonly detail: string;
+}> = [
+  {
+    value: 'crosspet',
+    label: 'CrossPet 立绘',
+    detail: 'Q 版二次元角色头像与思考动态立绘',
+  },
+  {
+    value: 'minimal',
+    label: '极简图标',
+    detail: '克制扁平的平台矢量图标风格',
+  },
+];
+
 export function SettingsModal({
   isOpen,
   onOpenChange,
@@ -50,7 +68,7 @@ export function SettingsModal({
   const [consentPreview, setConsentPreview] = useState<string | null>(null);
 
   const handleTestConsent = async () => {
-    const result = await bridge.requestLocalAgentConsent('agent-openclaw');
+    const result = await bridge.requestLocalAgentConsent('agent-deepseek');
     setConsentPreview(
       result.granted
         ? '已获得本地桌面 Agent 唤起授权。'
@@ -163,6 +181,43 @@ export function SettingsModal({
                 );
               })}
             </div>
+          </div>
+
+          <div className="space-y-2">
+            <div className="text-[13px] font-medium text-[#000000c2]">
+              形象风格（Avatar Theme）
+            </div>
+            <div className="grid grid-cols-2 gap-2.5">
+              {AVATAR_THEME_OPTIONS.map((option) => {
+                const active = settings.avatarTheme === option.value;
+                return (
+                  <button
+                    key={option.value}
+                    type="button"
+                    onClick={() =>
+                      onUpdateSettings({ avatarTheme: option.value })
+                    }
+                    className={cn(
+                      'rounded-2xl border p-3.5 text-left transition-all',
+                      active
+                        ? 'border-blue-400/60 bg-blue-50/60 shadow-2xs'
+                        : 'border-indigo-950/[0.08] bg-white hover:bg-[#f6f8ff]/70'
+                    )}
+                  >
+                    <div className="text-[13.5px] font-medium text-[#000000db]">
+                      {option.label}
+                    </div>
+                    <div className="mt-1 text-[12px] text-[#0000006e]">
+                      {option.detail}
+                    </div>
+                  </button>
+                );
+              })}
+            </div>
+            <p className="px-0.5 text-[11.5px] leading-relaxed text-[#00000066]">
+              CrossPet 立绘素材遵循 CC BY-NC-SA 4.0（仅限非商业使用，来源
+              lokicorvus/crosspet）
+            </p>
           </div>
 
           <div className="space-y-2">

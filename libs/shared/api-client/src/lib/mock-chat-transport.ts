@@ -69,11 +69,11 @@ function buildAgentResponse(
           .join('\n'),
       };
 
-    case 'agent-cursor':
+    case 'agent-codex':
       return {
         reasoning: `检索前端实现细节：对齐 Tailwind v4、HeroUI v3 复合组件与 assistant-ui 原语槽位。`,
         text: [
-          `明白${replyHint}，前端实现侧可以直接落地这套方案：`,
+          `明白${replyHint}，工程实现侧可以直接落地这套方案：`,
           '',
           '```ts',
           'const nextState = applyRealtimeEventToMessages(messages, event);',
@@ -87,7 +87,7 @@ function buildAgentResponse(
           .join('\n'),
       };
 
-    case 'agent-openclaw':
+    case 'agent-deepseek':
       return {
         reasoning: `汇总跨渠道参考资料，对比多 Agent 群聊交互体验与桌面端降级策略。`,
         text: [
@@ -103,12 +103,12 @@ function buildAgentResponse(
 
     case 'agent-gemini':
       return {
-        reasoning: `逐项核对边界条件、类型完备性与异常状态回退路径。`,
+        reasoning: `逐项核对视觉层级、色彩对比度与交互反馈的一致性。`,
         text: [
-          `审校结论${replyHint}：`,
+          `设计走查结论${replyHint}：`,
           '',
-          '- **类型安全**：所有状态机分支已覆盖 `sending | streaming | sent | error | recalled`。',
-          '- **并发去重**：相同 `opKey` 重复投递不会产生重复消息气泡。',
+          '- **角色识别**：不同 Agent 采用独立粉彩底色与思考态立绘，一眼区分发言身份。',
+          '- **风格切换**：支持在偏好设置中无缝切换 CrossPet 立绘与极简图标风格。',
           attachmentSummary,
         ]
           .filter(Boolean)

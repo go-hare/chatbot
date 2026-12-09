@@ -121,6 +121,7 @@ export interface PairingCode {
 
 export type DensityPreference = 'comfortable' | 'compact';
 export type ThemePreference = 'light' | 'system';
+export type AvatarTheme = 'crosspet' | 'minimal';
 
 export interface UserSettings {
   readonly notificationsEnabled: boolean;
@@ -128,6 +129,7 @@ export interface UserSettings {
   readonly voiceDictationEnabled: boolean;
   readonly density: DensityPreference;
   readonly theme: ThemePreference;
+  readonly avatarTheme: AvatarTheme;
   readonly localAgentFallbackConsent: boolean;
 }
 
@@ -137,5 +139,6 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   voiceDictationEnabled: true,
   density: 'comfortable',
   theme: 'light',
+  avatarTheme: 'crosspet',
   localAgentFallbackConsent: false,
 };

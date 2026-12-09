@@ -23,7 +23,7 @@ describe('MockChatTransport', () => {
 
     await transport.sendMessage({
       groupId: 'grp-arch',
-      text: '@Cursor 请帮我检查 HeroUI v3 样式编译',
+      text: '@Codex 请帮我检查 HeroUI v3 样式编译',
     });
 
     await waitFor(() =>
@@ -35,7 +35,7 @@ describe('MockChatTransport', () => {
       (event) => event.type === 'agent.thinking' && event.thinking
     );
     expect(thinkingStart?.type === 'agent.thinking' && thinkingStart.agentId).toBe(
-      'agent-cursor'
+      'agent-codex'
     );
 
     const hasReasoningDelta = events.some(
@@ -49,7 +49,7 @@ describe('MockChatTransport', () => {
 
     const messages = await transport.listMessages('grp-arch');
     const lastMessage = messages[messages.length - 1];
-    expect(lastMessage?.sender.id).toBe('agent-cursor');
+    expect(lastMessage?.sender.id).toBe('agent-codex');
     expect(lastMessage?.status).toBe('sent');
     expect(lastMessage?.text.length).toBeGreaterThan(20);
   });
