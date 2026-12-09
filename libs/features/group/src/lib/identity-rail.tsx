@@ -52,9 +52,9 @@ export function IdentityRail({
   return (
     <nav
       aria-label="身份与 Agent 导航"
-      className="flex h-full w-[84px] flex-none flex-col border-r border-[#0000000d] bg-[linear-gradient(#fff0e7_0%,#feeef2_34%,#f4edfc_64%,#eaedff_100%)] px-[6px] py-4"
+      className="flex h-full w-[84px] flex-none flex-col overflow-hidden border-r border-[#0000000d] bg-[linear-gradient(#fff0e7_0%,#feeef2_34%,#f4edfc_64%,#eaedff_100%)] px-[6px] py-4"
     >
-      <div className="flex min-h-0 flex-auto flex-col items-center gap-1.5 overflow-y-auto">
+      <div className="-mx-[6px] flex min-h-0 flex-auto flex-col items-center gap-1.5 overflow-x-hidden overflow-y-auto px-[6px]">
         {currentUser ? (
           <button
             type="button"
@@ -175,7 +175,11 @@ export function IdentityRail({
         </button>
       </div>
 
-      <div className="flex flex-none flex-col items-center pt-3">
+      <div className="flex flex-none flex-col items-center pt-2">
+        <div
+          aria-hidden="true"
+          className="mb-2.5 h-[1px] w-[40px] shrink-0 bg-[#00000018]"
+        />
         <AppTooltip label="发现示例与公共 Agent 群">
           <button
             type="button"
