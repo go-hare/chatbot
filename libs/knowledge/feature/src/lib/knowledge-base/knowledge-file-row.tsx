@@ -78,7 +78,7 @@ export function KnowledgeFileRow({
   const shortTime = formatShortTime(file.uploadedAt);
 
   return (
-    <div className="kb-row group flex items-center rounded-[14px] pr-2 transition-colors hover:bg-[#00000009]">
+    <div className="kb-row group flex items-center rounded-control pr-2 transition-colors hover:bg-line-subtle">
       <a
         href={file.url || '#'}
         download={file.name}
@@ -97,10 +97,10 @@ export function KnowledgeFileRow({
         />
 
         <div className="kb-meta min-w-0 flex-1">
-          <div className="truncate text-[14px] font-semibold text-[#141414]">
+          <div className="truncate text-ui-base font-semibold text-ink">
             {file.name}
           </div>
-          <div className="kb-by mt-0.5 flex items-center gap-1.5 text-[12px] text-[#6e6e73]">
+          <div className="kb-by mt-0.5 flex items-center gap-1.5 text-ui-xs text-ink-muted">
             <AgentAvatar
               sender={file.uploadedBy}
               size="xs"
@@ -114,13 +114,13 @@ export function KnowledgeFileRow({
           </div>
         </div>
 
-        <span className="kb-size shrink-0 text-[12.5px] text-[#6e6e73] tabular-nums">
+        <span className="kb-size shrink-0 text-ui-sm text-ink-muted tabular-nums">
           {formatKnowledgeBytes(file.bytes)}
         </span>
 
         <span
           aria-hidden="true"
-          className="kb-dl ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[#6e6e73] opacity-0 transition-opacity group-hover:opacity-100"
+          className="kb-dl ml-1 flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-ink-muted opacity-0 transition-opacity group-hover:opacity-100"
         >
           <Download className="h-3.5 w-3.5" />
         </span>
@@ -128,7 +128,7 @@ export function KnowledgeFileRow({
 
       <AppDropdown
         ariaLabel={`更多操作 ${file.name}`}
-        triggerClassName="kb-more flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#6e6e73] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
+        triggerClassName="kb-more flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
         trigger={<MoreHorizontal className="h-4 w-4" />}
         items={[
           {

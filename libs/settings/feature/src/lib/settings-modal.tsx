@@ -54,7 +54,7 @@ const AVATAR_THEME_OPTIONS: ReadonlyArray<{
 ];
 
 const ROW_BASE_CLASS =
-  'flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 rounded-[16px] bg-[#f5f5f7] px-3.5 py-3 text-left transition-colors hover:bg-[#efeff2]';
+  'ui-card-muted flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors hover:bg-surface-hover';
 
 export function SettingsModal({
   isOpen,
@@ -97,16 +97,16 @@ export function SettingsModal({
       isOpen={isOpen}
       onOpenChange={onOpenChange}
       variant="blur"
-      className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
-        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+        <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           {page !== 'main' ? (
             <button
               type="button"
               aria-label="返回偏好设置"
               onClick={() => setPage('main')}
-              className="absolute top-6 left-6 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+              className="ui-modal-close absolute top-6 left-6 z-10 h-9 w-9 cursor-pointer"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -114,11 +114,11 @@ export function SettingsModal({
 
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-6 right-6 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+            className="ui-modal-close top-6 right-6 z-10 h-9 w-9"
           />
 
           <div className="flex min-h-9 shrink-0 items-center justify-center px-[68px] pt-6 pb-4">
-            <Modal.Heading className="truncate text-center text-[18px] font-bold tracking-[-0.015em] text-[#141414]">
+            <Modal.Heading className="truncate text-center text-[18px] font-bold tracking-[-0.015em] text-ink">
               {PAGE_TITLES[page]}
             </Modal.Heading>
           </div>
@@ -127,17 +127,17 @@ export function SettingsModal({
             {page === 'main' ? (
               <div className="space-y-4">
                 {currentUser ? (
-                  <div className="flex items-center gap-3 rounded-[16px] bg-[#f5f5f7] px-3.5 py-3">
+                  <div className="ui-card-muted flex items-center gap-3 px-3.5 py-3">
                     <AgentAvatar
                       sender={currentUser}
                       size="md"
                       showStatusDot={false}
                     />
                     <div className="min-w-0 flex-1">
-                      <div className="truncate text-[14.5px] font-semibold text-[#141414]">
+                      <div className="truncate text-[14.5px] font-semibold text-ink">
                         {currentUser.name}
                       </div>
-                      <div className="mt-0.5 truncate text-[12px] text-[#6e6e73]">
+                      <div className="mt-0.5 truncate text-ui-xs text-ink-muted">
                         个人账号 · 所有群聊
                       </div>
                     </div>
@@ -151,14 +151,14 @@ export function SettingsModal({
                     className={ROW_BASE_CLASS}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
-                      <Globe className="h-4 w-4 shrink-0 text-[#6e6e73]" />
-                      <span className="text-[14px] font-medium text-[#141414]">
+                      <Globe className="h-4 w-4 shrink-0 text-ink-muted" />
+                      <span className="text-ui-base font-medium text-ink">
                         语言
                       </span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-1.5 text-[13px] text-[#6e6e73]">
+                    <span className="flex shrink-0 items-center gap-1.5 text-ui text-ink-muted">
                       <span>{currentLocaleLabel}</span>
-                      <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
+                      <ChevronRight className="h-4 w-4 text-ink-subtle" />
                     </span>
                   </button>
 
@@ -168,20 +168,20 @@ export function SettingsModal({
                     className={ROW_BASE_CLASS}
                   >
                     <span className="flex min-w-0 items-center gap-2.5">
-                      <Palette className="h-4 w-4 shrink-0 text-[#6e6e73]" />
-                      <span className="text-[14px] font-medium text-[#141414]">
+                      <Palette className="h-4 w-4 shrink-0 text-ink-muted" />
+                      <span className="text-ui-base font-medium text-ink">
                         形象风格
                       </span>
                     </span>
-                    <span className="flex shrink-0 items-center gap-1.5 text-[13px] text-[#6e6e73]">
+                    <span className="flex shrink-0 items-center gap-1.5 text-ui text-ink-muted">
                       <span>{currentAvatarThemeLabel}</span>
-                      <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
+                      <ChevronRight className="h-4 w-4 text-ink-subtle" />
                     </span>
                   </button>
                 </div>
 
                 <section className="space-y-2">
-                  <h3 className="px-1 text-[13px] font-medium text-[#6e6e73]">
+                  <h3 className="px-1 text-ui font-medium text-ink-muted">
                     聊天
                   </h3>
                   <div className="space-y-2">
@@ -207,7 +207,7 @@ export function SettingsModal({
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="px-1 text-[13px] font-medium text-[#6e6e73]">
+                  <h3 className="px-1 text-ui font-medium text-ink-muted">
                     通知与语音
                   </h3>
                   <div className="space-y-2">
@@ -239,7 +239,7 @@ export function SettingsModal({
                 </section>
 
                 <section className="space-y-2">
-                  <h3 className="px-1 text-[13px] font-medium text-[#6e6e73]">
+                  <h3 className="px-1 text-ui font-medium text-ink-muted">
                     桌面端与本地 Agent
                   </h3>
                   <div className="space-y-2">
@@ -251,14 +251,14 @@ export function SettingsModal({
                         onUpdateSettings({ localAgentFallbackConsent: value })
                       }
                     />
-                    <div className="px-1 text-[12px] text-[#6e6e73]">
+                    <div className="px-1 text-ui-xs text-ink-muted">
                       宿主环境：
                       {capabilities.isDesktop ? 'Electron 桌面端' : '浏览器模式'}
                     </div>
                   </div>
                 </section>
 
-                <p className="pt-1 text-center text-[12px] text-[#6e6e73]">
+                <p className="pt-1 text-center text-ui-xs text-ink-muted">
                   Chatbot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）
                 </p>
               </div>
@@ -281,13 +281,13 @@ export function SettingsModal({
                       onClick={() => onUpdateSettings({ locale: option.value })}
                       className={ROW_BASE_CLASS}
                     >
-                      <span className="text-[14px] font-medium text-[#141414]">
+                      <span className="text-ui-base font-medium text-ink">
                         {option.label}
                       </span>
                       {selected ? (
                         <Check
                           aria-hidden="true"
-                          className="h-4 w-4 shrink-0 text-[#22a25a]"
+                          className="h-4 w-4 shrink-0 text-status-online"
                         />
                       ) : null}
                     </button>
@@ -317,24 +317,24 @@ export function SettingsModal({
                         className={ROW_BASE_CLASS}
                       >
                         <span className="min-w-0 flex-1">
-                          <span className="block text-[14px] font-medium text-[#141414]">
+                          <span className="block text-ui-base font-medium text-ink">
                             {option.label}
                           </span>
-                          <span className="mt-0.5 block text-[12px] leading-snug text-[#6e6e73]">
+                          <span className="mt-0.5 block text-ui-xs leading-snug text-ink-muted">
                             {option.subtitle}
                           </span>
                         </span>
                         {selected ? (
                           <Check
                             aria-hidden="true"
-                            className="h-4 w-4 shrink-0 text-[#22a25a]"
+                            className="h-4 w-4 shrink-0 text-status-online"
                           />
                         ) : null}
                       </button>
                     );
                   })}
                 </div>
-                <p className="px-1 text-[12px] leading-relaxed text-[#6e6e73]">
+                <p className="px-1 text-ui-xs leading-relaxed text-ink-muted">
                   CrossPet 立绘素材遵循 CC BY-NC-SA 4.0（仅限非商业使用，来源
                   lokicorvus/crosspet）
                 </p>

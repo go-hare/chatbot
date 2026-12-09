@@ -111,14 +111,14 @@ export function ImageLightbox({
       className="fixed inset-0 z-50 flex flex-col bg-black/85 backdrop-blur-md"
     >
       <div className="flex shrink-0 items-center justify-between gap-4 px-5 py-3.5 text-white">
-        <div className="flex min-w-0 items-center gap-2.5 text-[13.5px]">
+        <div className="flex min-w-0 items-center gap-2.5 text-ui-md">
           <span className="truncate font-medium">{current.name}</span>
           {hasMultiple ? (
-            <span className="shrink-0 rounded-full bg-white/12 px-2 py-0.5 text-[12px] text-white/80 tabular-nums">
+            <span className="shrink-0 rounded-full bg-white/12 px-2 py-0.5 text-ui-xs text-white/80 tabular-nums">
               {safeIndex + 1} / {images.length}
             </span>
           ) : null}
-          <span className="shrink-0 text-[12px] text-white/60 tabular-nums">
+          <span className="shrink-0 text-ui-xs text-white/60 tabular-nums">
             {formatByteSize(current.size)}
           </span>
         </div>
@@ -128,7 +128,7 @@ export function ImageLightbox({
             type="button"
             aria-label={zoomed ? '还原' : '放大'}
             onClick={() => setZoomed((prev) => !prev)}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-white/20"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 text-ui-sm font-medium text-white transition-colors hover:bg-white/20"
           >
             {zoomed ? (
               <ZoomOut className="h-3.5 w-3.5" />
@@ -143,7 +143,7 @@ export function ImageLightbox({
             aria-label="下载"
             disabled={!current.url}
             onClick={() => triggerAttachmentDownload(current)}
-            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 text-[12.5px] font-medium text-white transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 text-ui-sm font-medium text-white transition-colors hover:bg-white/20 disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Download className="h-3.5 w-3.5" />
             <span>下载</span>
@@ -183,7 +183,7 @@ export function ImageLightbox({
           src={current.url}
           alt={current.name}
           style={{ transform: zoomed ? 'scale(1.75)' : 'scale(1)' }}
-          className="max-h-[82vh] max-w-[90vw] rounded-[12px] object-contain transition-transform duration-200 select-none"
+          className="max-h-[82vh] max-w-[90vw] rounded-item object-contain transition-transform duration-200 select-none"
         />
 
         {hasMultiple ? (

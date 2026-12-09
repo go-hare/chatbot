@@ -26,13 +26,13 @@ export interface MemberListSectionProps {
 }
 
 const MENU_ITEM_CLS =
-  'flex w-full cursor-pointer items-center rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium text-[#141414] transition-colors hover:bg-[#f2f2f5]';
+  'flex w-full cursor-pointer items-center rounded-chip px-3 py-2 text-left text-ui-md font-medium text-ink transition-colors hover:bg-surface-subtle';
 const DANGER_ITEM_CLS =
-  'flex w-full cursor-pointer items-center rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium text-[#c9372c] transition-colors hover:bg-[#fcebea]';
+  'flex w-full cursor-pointer items-center rounded-chip px-3 py-2 text-left text-ui-md font-medium text-danger transition-colors hover:bg-danger-bg';
 
 function TagPill({ className, label }: { readonly className: string; readonly label: string }) {
   return (
-    <span className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-[11px] font-semibold ${className}`}>
+    <span className={`inline-flex shrink-0 items-center rounded-full px-1.5 py-0.5 text-2xs font-semibold ${className}`}>
       {label}
     </span>
   );
@@ -56,7 +56,7 @@ function MemberActionMenu({
         aria-label={`更多操作 ${memberName}`}
         aria-expanded={isOpen}
         onClick={onToggle}
-        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-[#6e6e73] transition-colors hover:bg-[#0000000f] hover:text-[#141414]"
+        className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line hover:text-ink"
       >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
           <circle cx="5.5" cy="12" r="1.9" />
@@ -68,7 +68,7 @@ function MemberActionMenu({
         <div
           role="menu"
           aria-label={`${memberName} 操作菜单`}
-          className="absolute top-[calc(100%-2px)] right-2 z-40 min-w-[144px] rounded-[14px] bg-white p-1.5 shadow-[0_14px_36px_#14102826,0_1px_3px_#00000014]"
+          className="absolute top-[calc(100%-2px)] right-2 z-40 min-w-[144px] rounded-control bg-surface p-1.5 shadow-popover"
         >
           {children}
         </div>
@@ -138,9 +138,9 @@ export function MemberListSection({
           type="button"
           data-add-members-trigger="true"
           onClick={(event) => onOpenAddMembers(event.currentTarget.getBoundingClientRect())}
-          className="flex w-full cursor-pointer items-center gap-[11px] rounded-[12px] px-2.5 py-2 text-left text-[14px] font-semibold text-[#141414] transition-colors hover:bg-[#00000009]"
+          className="flex w-full cursor-pointer items-center gap-[11px] rounded-item px-2.5 py-2 text-left text-ui-base font-semibold text-ink transition-colors hover:bg-line-subtle"
         >
-          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-dashed border-[#00000028] bg-white/80 text-[#141414]">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border border-dashed border-line-strong bg-surface/80 text-ink">
             <Plus className="h-4 w-4" />
           </span>
           <span>添加成员</span>
@@ -156,7 +156,7 @@ export function MemberListSection({
             <div
               key={human.id}
               ref={isMenuOpen ? openMenuContainerRef : undefined}
-              className="relative flex items-center rounded-[12px] transition-colors hover:bg-[#00000009]"
+              className="relative flex items-center rounded-item transition-colors hover:bg-line-subtle"
             >
               <button
                 type="button"
@@ -165,10 +165,10 @@ export function MemberListSection({
               >
                 <AgentAvatar sender={human} size="md" showStatusDot={false} />
                 <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                  <span className="truncate text-[14px] font-medium text-[#141414]">{human.name}</span>
-                  {isOwner ? <TagPill className="bg-[#ededf0] text-[#5f5f64]" label="群主" /> : null}
-                  <TagPill className="bg-[#17614a] text-white" label="真人" />
-                  {human.isSelf ? <TagPill className="bg-[#141414] text-white" label="你" /> : null}
+                  <span className="truncate text-ui-base font-medium text-ink">{human.name}</span>
+                  {isOwner ? <TagPill className="bg-surface-hover text-ink-secondary" label="群主" /> : null}
+                  <TagPill className="bg-brand-human text-white" label="真人" />
+                  {human.isSelf ? <TagPill className="bg-surface-inverse text-white" label="你" /> : null}
                 </div>
               </button>
               {!human.isSelf ? (
@@ -190,7 +190,7 @@ export function MemberListSection({
 
       <SectionHeader
         title={`agent · ${agents.length}`}
-        right={<span className="text-[12px] text-[#8e8e93]">{`最多 ${MAX_GROUP_AGENTS} 个 agent`}</span>}
+        right={<span className="text-ui-xs text-ink-subtle">{`最多 ${MAX_GROUP_AGENTS} 个 agent`}</span>}
       />
       <div className="space-y-0.5 px-2.5 pb-2">
         {agents.map((agent) => {
@@ -201,7 +201,7 @@ export function MemberListSection({
             <div
               key={agent.id}
               ref={isMenuOpen ? openMenuContainerRef : undefined}
-              className="relative flex items-center rounded-[12px] transition-colors hover:bg-[#00000009]"
+              className="relative flex items-center rounded-item transition-colors hover:bg-line-subtle"
             >
               <button
                 type="button"
@@ -211,9 +211,9 @@ export function MemberListSection({
                 <AgentAvatar sender={agent} size="md" showStatusDot={false} />
                 <div className="min-w-0 flex-1">
                   <div className="flex flex-wrap items-center gap-1.5">
-                    <span className="truncate text-[14px] font-medium text-[#141414]">{agent.name}</span>
-                    {isOwnAgent ? <TagPill className="bg-[#eeeaff] text-[#5b47c9]" label="你的 agent" /> : null}
-                    {roleTag ? <TagPill className="bg-[#ededf0] text-[#5f5f64]" label={roleTag} /> : null}
+                    <span className="truncate text-ui-base font-medium text-ink">{agent.name}</span>
+                    {isOwnAgent ? <TagPill className="bg-brand-violet-soft text-brand-violet" label="你的 agent" /> : null}
+                    {roleTag ? <TagPill className="bg-surface-hover text-ink-secondary" label={roleTag} /> : null}
                   </div>
                   <div className="mt-1">
                     <WakeStateBadge state={agent.wakeState} wakeMode={agent.wakeMode} />

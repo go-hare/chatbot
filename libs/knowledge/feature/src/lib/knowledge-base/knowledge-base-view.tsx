@@ -204,8 +204,8 @@ export function KnowledgeBaseView({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       className={cn(
-        'kb flex min-h-0 flex-1 flex-col overflow-y-auto bg-white px-6 pt-5 pb-7 transition-colors',
-        isDragOver && 'kb-over bg-[#f6f4ff] ring-2 ring-[#7c6cf0]/45 ring-inset'
+        'kb flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface px-6 pt-5 pb-7 transition-colors',
+        isDragOver && 'kb-over bg-brand-violet-soft ring-2 ring-brand-violet/45 ring-inset'
       )}
     >
       <input
@@ -220,14 +220,14 @@ export function KnowledgeBaseView({
       {uploadNotice ? (
         <div
           role="alert"
-          className="mb-3.5 flex items-center justify-between gap-3 rounded-[12px] border border-[#e8890c]/25 bg-[#fff8ed] px-3.5 py-2 text-[12.5px] text-[#b26a00]"
+          className="mb-3.5 flex items-center justify-between gap-3 rounded-item border border-status-warn/25 bg-status-warn-bg px-3.5 py-2 text-ui-sm text-status-warn-ink"
         >
           <span>{uploadNotice}</span>
           <button
             type="button"
             aria-label="关闭提示"
             onClick={() => setUploadNotice(null)}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#b26a00]/80 hover:bg-[#e8890c]/15 hover:text-[#b26a00]"
+            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-status-warn-ink/80 hover:bg-status-warn/15 hover:text-status-warn-ink"
           >
             <X className="h-3.5 w-3.5" />
           </button>
@@ -244,7 +244,7 @@ export function KnowledgeBaseView({
             onUploadClick={openFilePicker}
           />
 
-          <div className="kb-list -mx-2.5 divide-y divide-[#00000012]">
+          <div className="kb-list -mx-2.5 divide-y divide-line">
             {files.map((file) => (
               <KnowledgeFileRow
                 key={file.id}
@@ -258,10 +258,10 @@ export function KnowledgeBaseView({
             type="button"
             onClick={openFilePicker}
             className={cn(
-              'kb-drop mt-3 flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-[14px] border-[1.5px] border-dashed px-3 py-2 text-[13px] transition-colors',
+              'kb-drop mt-3 flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-control border-[1.5px] border-dashed px-3 py-2 text-ui transition-colors',
               isDragOver
-                ? 'border-[#7c6cf0] bg-[#f6f4ff] text-[#5847d6]'
-                : 'border-[#00000029] text-[#6e6e73] hover:border-[#00000047] hover:text-[#3a3a3f]'
+                ? 'border-brand-violet bg-brand-violet-soft text-brand-violet'
+                : 'border-line-strong text-ink-muted hover:border-ink-faint hover:text-ink-strong'
             )}
           >
             <Upload className="h-3.5 w-3.5" />

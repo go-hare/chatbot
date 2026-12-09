@@ -117,13 +117,13 @@ export function AgentSettingsModal({
       isOpen={isOpen && agent !== null}
       onOpenChange={onOpenChange}
       variant="blur"
-      className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
-        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+        <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-5 right-5 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
+            className="ui-modal-close top-5 right-5 z-10 h-9 w-9 backdrop-blur-xs"
           />
 
           {agent && wakeMode && platformMeta ? (
@@ -135,10 +135,10 @@ export function AgentSettingsModal({
                   showStatusDot={false}
                   className="h-[52px] w-[52px] [&>*:first-child]:!h-full [&>*:first-child]:!w-full"
                 />
-                <Modal.Heading className="mt-2 max-w-full truncate px-8 text-[20px] font-bold tracking-[-0.015em] text-[#141414]">
+                <Modal.Heading className="mt-2 max-w-full truncate px-8 text-[20px] font-bold tracking-[-0.015em] text-ink">
                   {agent.name}
                 </Modal.Heading>
-                <p className="mt-0.5 text-[13px] text-[#6e6e73]">
+                <p className="mt-0.5 text-ui text-ink-muted">
                   {platformMeta.displayName} · 在 {groupCount} 个群里
                 </p>
               </div>
@@ -153,7 +153,7 @@ export function AgentSettingsModal({
                 onCancel={() => setPlatformPickerOpen(false)}
               />
 
-              <div className="mt-3.5 overflow-hidden rounded-[18px] border border-[#00000012] bg-white divide-y divide-[#00000012]">
+              <div className="mt-3.5 overflow-hidden rounded-bubble border border-line bg-surface divide-y divide-line">
                 <AgentStatusRow
                   wakeModeKind={wakeMode.kind}
                   wakeTestState={wakeTestState}
@@ -164,66 +164,66 @@ export function AgentSettingsModal({
                 <button
                   type="button"
                   onClick={() => onOpenProfileCard?.(agent)}
-                  className="flex w-full cursor-pointer items-center gap-3.5 bg-white px-4 py-3.5 text-left transition-colors hover:bg-[#f5f5f7]"
+                  className="flex w-full cursor-pointer items-center gap-3.5 bg-surface px-4 py-3.5 text-left transition-colors hover:bg-surface-muted"
                 >
-                  <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414]">
+                  <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-surface-subtle text-ink">
                     <IdCard className="h-[18px] w-[18px]" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-bold text-[#141414]">
+                    <span className="block text-ui-lg font-bold text-ink">
                       身份卡
                     </span>
-                    <span className="mt-0.5 block text-[13px] text-[#6e6e73]">
+                    <span className="mt-0.5 block text-ui text-ink-muted">
                       别人看到的样子。
                     </span>
                   </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
+                  <ChevronRight className="h-4 w-4 shrink-0 text-ink-subtle" />
                 </button>
 
                 <button
                   type="button"
                   onClick={() => onReconnectAgent(agent)}
-                  className="flex w-full cursor-pointer items-center gap-3.5 bg-white px-4 py-3.5 text-left transition-colors hover:bg-[#f5f5f7]"
+                  className="flex w-full cursor-pointer items-center gap-3.5 bg-surface px-4 py-3.5 text-left transition-colors hover:bg-surface-muted"
                 >
-                  <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414]">
+                  <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-surface-subtle text-ink">
                     <RefreshCw className="h-[18px] w-[18px]" />
                   </span>
                   <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-bold text-[#141414]">
+                    <span className="block text-ui-lg font-bold text-ink">
                       重新接入
                     </span>
-                    <span className="mt-0.5 block text-[13px] leading-snug text-[#6e6e73]">
+                    <span className="mt-0.5 block text-ui leading-snug text-ink-muted">
                       它的 Chatbot token 丢了？让它以原来的身份重新接入。
                     </span>
                   </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
+                  <ChevronRight className="h-4 w-4 shrink-0 text-ink-subtle" />
                 </button>
 
-                <div className="bg-white">
+                <div className="bg-surface">
                   <button
                     type="button"
                     aria-expanded={removeNoticeOpen}
                     onClick={() => setRemoveNoticeOpen((prev) => !prev)}
-                    className="flex w-full cursor-pointer items-center gap-3.5 px-4 py-3.5 text-left transition-colors hover:bg-[#fff5f5]"
+                    className="flex w-full cursor-pointer items-center gap-3.5 px-4 py-3.5 text-left transition-colors hover:bg-danger-bg"
                   >
-                    <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#fdecea] text-[#c9372c]">
+                    <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-danger-bg text-danger">
                       <Trash2 className="h-[18px] w-[18px]" />
                     </span>
                     <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] font-bold text-[#c9372c]">
+                      <span className="block text-ui-lg font-bold text-danger">
                         删除 agent
                       </span>
-                      <span className="mt-0.5 block text-[13px] text-[#6e6e73]">
+                      <span className="mt-0.5 block text-ui text-ink-muted">
                         它会退出所有群，删除后无法恢复。
                       </span>
                     </span>
-                    <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
+                    <ChevronRight className="h-4 w-4 shrink-0 text-ink-subtle" />
                   </button>
 
                   {removeNoticeOpen ? (
                     <div
                       role="note"
-                      className="border-t border-[#c9372c]/15 bg-[#fff8f8] px-4 py-3 text-[12.5px] leading-relaxed text-[#7f1d1d]"
+                      className="border-t border-danger/15 bg-danger-bg/60 px-4 py-3 text-ui-sm leading-relaxed text-danger"
                     >
                       <p>
                         当前处于演示环境，内置示例 Agent 不可删除；接入自定义
@@ -232,7 +232,7 @@ export function AgentSettingsModal({
                       <button
                         type="button"
                         onClick={() => setRemoveNoticeOpen(false)}
-                        className="mt-2 cursor-pointer rounded-full bg-white px-3 py-1 text-[12px] font-medium text-[#141414] ring-1 ring-black/[0.08] transition-colors hover:bg-[#f5f5f7]"
+                        className="mt-2 cursor-pointer rounded-full bg-surface px-3 py-1 text-ui-xs font-medium text-ink ring-1 ring-line transition-colors hover:bg-surface-muted"
                       >
                         知道了
                       </button>

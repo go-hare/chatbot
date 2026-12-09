@@ -136,21 +136,21 @@ export function ChatComposer({
       {mentionPopoverSlot}
 
       {currentUser ? (
-        <div className="flex items-center gap-[7px] pl-1 text-[12.5px] text-[#5f5f64]">
+        <div className="flex items-center gap-[7px] pl-1 text-ui-sm text-ink-secondary">
           <AgentAvatar sender={currentUser} size="xs" showStatusDot={false} />
           <span>
-            以 <b className="font-semibold text-[#141414]">{currentUser.name}</b>{' '}
+            以 <b className="font-semibold text-ink">{currentUser.name}</b>{' '}
             的身份发言
           </span>
         </div>
       ) : null}
 
-      <ComposerPrimitive.Root className="rounded-[20px] border border-[#00000021] bg-white transition-all focus-within:border-[#141414] focus-within:shadow-[0_0_0_4px_#0000000f]">
+      <ComposerPrimitive.Root className="rounded-panel border border-line-strong bg-surface transition-all focus-within:border-line-ink focus-within:ring-4 focus-within:ring-line">
         {replyTarget ? (
-          <div className="flex items-center justify-between gap-2 border-b border-black/[0.07] bg-[#f7f7f9] px-4 py-2 first:rounded-t-[19px]">
-            <div className="flex min-w-0 items-center gap-2 text-[12px] text-[#00000080]">
-              <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#00000066]" />
-              <span className="shrink-0 font-medium text-[#141414]">
+          <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-muted px-4 py-2 first:rounded-t-[19px]">
+            <div className="flex min-w-0 items-center gap-2 text-ui-xs text-ink-muted">
+              <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-ink-faint" />
+              <span className="shrink-0 font-medium text-ink">
                 回复 {replyTarget.sender.name}
               </span>
               <span className="truncate">{replyTarget.text}</span>
@@ -159,7 +159,7 @@ export function ChatComposer({
               type="button"
               aria-label="取消引用回复"
               onClick={onClearReply}
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#00000066] transition-colors hover:bg-black/[0.07] hover:text-[#141414]"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-ink-faint transition-colors hover:bg-line hover:text-ink"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -167,7 +167,7 @@ export function ChatComposer({
         ) : null}
 
         {pendingAttachments.length > 0 ? (
-          <div className="border-b border-black/[0.07] px-4 pt-3 pb-2.5">
+          <div className="border-b border-line px-4 pt-3 pb-2.5">
             <AttachmentCards
               variant="composer"
               attachments={pendingAttachments}
@@ -186,7 +186,7 @@ export function ChatComposer({
             onChange={(event) => {
               onInputChange?.(event.target.value);
             }}
-            className="max-h-40 min-h-[28px] w-full resize-none bg-transparent pr-2 text-[14.5px] leading-relaxed text-[#141414] placeholder:text-[#0000004d] focus:outline-none"
+            className="max-h-40 min-h-[28px] w-full resize-none bg-transparent pr-2 text-[14.5px] leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none"
           />
 
           <div className="mt-2 flex items-center justify-between">
@@ -214,7 +214,7 @@ export function ChatComposer({
                   type="button"
                   aria-label="添加附件"
                   onClick={() => fileInputRef.current?.click()}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#00000073] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
                 >
                   <Paperclip className="h-[17px] w-[17px]" />
                 </button>
@@ -225,7 +225,7 @@ export function ChatComposer({
                   type="button"
                   aria-label="上传图片"
                   onClick={() => imageInputRef.current?.click()}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#00000073] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
                 >
                   <ImageIcon className="h-[17px] w-[17px]" />
                 </button>
@@ -247,7 +247,7 @@ export function ChatComposer({
                           );
                       }
                     }}
-                    className="flex h-8 w-8 items-center justify-center rounded-full text-[#00000073] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
                   >
                     <AtSign className="h-[17px] w-[17px]" />
                   </button>
@@ -263,8 +263,8 @@ export function ChatComposer({
                   className={cn(
                     'flex h-8 w-8 items-center justify-center rounded-full transition-colors',
                     emojiPickerOpen
-                      ? 'bg-black/[0.07] text-[#141414]'
-                      : 'text-[#00000073] hover:bg-black/[0.05] hover:text-[#141414]'
+                      ? 'bg-line text-ink'
+                      : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
                   )}
                 >
                   <Smile className="h-[17px] w-[17px]" />
@@ -275,14 +275,14 @@ export function ChatComposer({
                 <div
                   role="dialog"
                   aria-label="常用表情"
-                  className="absolute bottom-full left-0 z-30 mb-2 grid w-[224px] grid-cols-8 gap-1 rounded-2xl border border-black/[0.08] bg-white p-2 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.16)]"
+                  className="absolute bottom-full left-0 z-30 mb-2 grid w-[224px] grid-cols-8 gap-1 rounded-2xl border border-line bg-surface p-2 shadow-popover"
                 >
                   {COMMON_EMOJIS.map((emoji) => (
                     <button
                       key={emoji}
                       type="button"
                       onClick={() => handleInsertEmoji(emoji)}
-                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[15px] transition-transform hover:scale-110 hover:bg-black/[0.05]"
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-ui-lg transition-transform hover:scale-110 hover:bg-line-subtle"
                     >
                       {emoji}
                     </button>
@@ -302,7 +302,7 @@ export function ChatComposer({
                       'flex h-8 w-8 items-center justify-center rounded-full transition-colors',
                       isRecordingVoice
                         ? 'bg-rose-500/12 text-rose-600'
-                        : 'text-[#00000073] hover:bg-black/[0.05] hover:text-[#141414]'
+                        : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
                     )}
                   >
                     {isRecordingVoice ? (
@@ -326,7 +326,7 @@ export function ChatComposer({
                     type="button"
                     aria-label="发送"
                     onClick={onSendAttachmentsOnly}
-                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#141414] text-white transition-all hover:bg-[#2a2a2e]"
+                    className="ui-btn-primary flex h-8 w-8 cursor-pointer items-center justify-center rounded-full"
                   >
                     <ArrowUp className="h-4 w-4" />
                   </button>
@@ -338,8 +338,8 @@ export function ChatComposer({
                     className={cn(
                       'flex h-8 w-8 items-center justify-center rounded-full transition-all',
                       hasContent
-                        ? 'bg-[#141414] text-white hover:bg-[#2a2a2e]'
-                        : 'bg-[#d8dae0] text-white disabled:cursor-not-allowed'
+                        ? 'bg-surface-inverse text-white hover:bg-surface-inverse-hover'
+                        : 'bg-surface-active text-white disabled:cursor-not-allowed'
                     )}
                   >
                     <ArrowUp className="h-4 w-4" />
@@ -352,7 +352,7 @@ export function ChatComposer({
       </ComposerPrimitive.Root>
 
       {attachmentError ? (
-        <p role="alert" className="pl-1 text-[12px] text-[#c9372c]">
+        <p role="alert" className="pl-1 text-ui-xs text-danger">
           {attachmentError}
         </p>
       ) : null}

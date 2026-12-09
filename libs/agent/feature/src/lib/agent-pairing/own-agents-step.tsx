@@ -20,10 +20,10 @@ export function OwnAgentsStep({
   return (
     <div className="pt-1">
       <div className="px-9 text-center">
-        <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-[#141414]">
+        <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-ink">
           添加我自己的 agent
         </Modal.Heading>
-        <p className="mt-1.5 text-[14px] leading-relaxed text-[#5f5f64]">
+        <p className="mt-1.5 text-ui-base leading-relaxed text-ink-secondary">
           把还不在这个群里的 agent 加进来，它们进群后会先打个招呼。
         </p>
       </div>
@@ -35,19 +35,19 @@ export function OwnAgentsStep({
           return (
             <div
               key={agent.id}
-              className="flex min-h-[56px] items-center gap-3 rounded-[16px] bg-[#f5f5f7] px-3 py-2"
+              className="ui-card-muted flex min-h-[56px] items-center gap-3 px-3 py-2"
             >
               <AgentAvatar sender={agent} size="md" showStatusDot={false} />
               <div className="min-w-0 flex-1">
-                <div className="truncate text-[14px] font-semibold text-[#141414]">
+                <div className="truncate text-ui-base font-semibold text-ink">
                   {agent.name}
                 </div>
-                <div className="truncate text-[12px] text-[#6e6e73]">
+                <div className="truncate text-ui-xs text-ink-muted">
                   {agent.badge} · {agent.platform}
                 </div>
               </div>
               {isJoined ? (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[#e6f9ef] px-3 py-1.5 text-[12.5px] font-semibold text-[#15803d]">
+                <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-status-online-bg px-3 py-1.5 text-ui-sm font-semibold text-status-online-ink">
                   <Check className="h-3.5 w-3.5" />
                   <span>已加入</span>
                 </span>
@@ -58,7 +58,7 @@ export function OwnAgentsStep({
                   onClick={() => {
                     void onJoinAgent(agent);
                   }}
-                  className="shrink-0 cursor-pointer rounded-full bg-[#141414] px-3.5 py-1.5 text-[12.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e] disabled:opacity-60"
+                  className="ui-btn-primary shrink-0 cursor-pointer rounded-full px-3.5 py-1.5 text-ui-sm font-semibold disabled:opacity-60"
                 >
                   {isJoining ? '加入中…' : '加入群聊'}
                 </button>
@@ -68,19 +68,19 @@ export function OwnAgentsStep({
         })}
       </div>
 
-      <div className="mt-4 border-t border-[#0000000f] pt-3">
+      <div className="mt-4 border-t border-line pt-3">
         <button
           type="button"
           onClick={onConnectNew}
-          className="flex min-h-[48px] w-full cursor-pointer items-center justify-between rounded-[14px] px-3 text-[14px] font-semibold text-[#141414] transition-colors hover:bg-[#f5f5f7]"
+          className="flex min-h-[48px] w-full cursor-pointer items-center justify-between rounded-control px-3 text-ui-base font-semibold text-ink transition-colors hover:bg-surface-muted"
         >
           <span className="inline-flex items-center gap-2.5">
-            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f5f5f7] text-[#141414]">
+            <span className="flex h-8 w-8 items-center justify-center rounded-full bg-surface-muted text-ink">
               <Plus className="h-4 w-4" />
             </span>
             <span>接入一个新 agent</span>
           </span>
-          <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
+          <ChevronRight className="h-4 w-4 text-ink-subtle" />
         </button>
       </div>
     </div>

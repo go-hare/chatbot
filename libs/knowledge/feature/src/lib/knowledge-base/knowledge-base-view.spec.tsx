@@ -233,8 +233,8 @@ describe('KnowledgeBaseView', () => {
     expect(screen.getAllByText('46 MB')).toHaveLength(2);
     expect(screen.getByText('XLS')).toBeTruthy();
     const usedContainer = container.querySelector('.kb-used');
-    expect(usedContainer?.className).toContain('text-[#b26a00]');
+    expect(usedContainer?.className).toContain('text-status-warn-ink');
     const barFill = container.querySelector('.kb-bar > div');
-    expect(barFill?.className).toContain('bg-[#e8890c]');
+    expect(barFill?.className).toContain('bg-status-warn');
   });
 });

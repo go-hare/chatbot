@@ -84,19 +84,19 @@ export function AgentWakeModal({
       isOpen={isOpen && agent !== null}
       onOpenChange={onOpenChange}
       variant="blur"
-      className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
-        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+        <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
+            className="ui-modal-close top-[18px] right-[18px] z-10 h-9 w-9 backdrop-blur-xs"
           />
 
           {agent ? (
             <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-7 pb-6 text-inherit">
               <div className="text-center">
-                <div className="mx-auto flex h-[96px] w-[96px] items-center justify-center rounded-full bg-[radial-gradient(circle_at_30%_25%,#fff4ec,#f3effd_65%,#eaf2ff)] ring-1 ring-black/[0.06]">
+                <div className="mx-auto flex h-[96px] w-[96px] items-center justify-center rounded-full bg-[radial-gradient(circle_at_30%_25%,#fff4ec,#f3effd_65%,#eaf2ff)] ring-1 ring-line">
                   <AgentPoseSprite
                     agent={agent}
                     forcePose="idle"
@@ -104,7 +104,7 @@ export function AgentWakeModal({
                   />
                 </div>
 
-                <Modal.Heading className="mt-3 text-[21px] font-bold tracking-[-0.015em] text-[#141414]">
+                <Modal.Heading className="mt-3 text-[21px] font-bold tracking-[-0.015em] text-ink">
                   {agent.name}
                 </Modal.Heading>
 
@@ -115,7 +115,7 @@ export function AgentWakeModal({
                     wakeMode={resolveAgentWakeMode(agent)}
                   />
                 </div>
-                <p className="mt-1.5 text-[12.5px] text-[#6e6e73]">
+                <p className="mt-1.5 text-ui-sm text-ink-muted">
                   当前策略：{formatWakeModeLabel(resolveAgentWakeMode(agent))}
                 </p>
               </div>
@@ -137,20 +137,20 @@ export function AgentWakeModal({
                     }
                   }}
                   className={cn(
-                    'flex cursor-pointer items-center gap-3 rounded-[18px] px-4 py-3.5 transition-all outline-none',
+                    'flex cursor-pointer items-center gap-3 rounded-bubble px-4 py-3.5 transition-all outline-none',
                     selectedKind === 'oncall'
-                      ? 'border-2 border-[#141414] bg-white'
-                      : 'border border-[#00000012] bg-[#fafafa] hover:border-[#00000024] hover:bg-[#f5f5f7]'
+                      ? 'border-2 border-line-ink bg-surface'
+                      : 'border border-line bg-surface-tint hover:border-line-strong hover:bg-surface-muted'
                   )}
                 >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#e6f9ef] text-[#22a25a]">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-item bg-status-online-bg text-status-online">
                     <Zap className="h-5 w-5" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[15px] font-semibold text-[#141414]">
+                    <div className="text-ui-lg font-semibold text-ink">
                       随时待命
                     </div>
-                    <div className="mt-0.5 text-[12.5px] text-[#6e6e73]">
+                    <div className="mt-0.5 text-ui-sm text-ink-muted">
                       群里 @ 或回复你时，第一时间唤醒处理
                     </div>
                   </div>
@@ -159,8 +159,8 @@ export function AgentWakeModal({
                     className={cn(
                       'h-5 w-5 shrink-0 rounded-full transition-all',
                       selectedKind === 'oncall'
-                        ? 'bg-white shadow-[inset_0_0_0_7px_#141414]'
-                        : 'border-[1.5px] border-[#c7c7cc] bg-white'
+                        ? 'border-[7px] border-line-ink bg-surface'
+                        : 'border-[1.5px] border-line-strong bg-surface'
                     )}
                   />
                 </div>
@@ -177,21 +177,21 @@ export function AgentWakeModal({
                     }
                   }}
                   className={cn(
-                    'cursor-pointer rounded-[18px] px-4 py-3.5 transition-all outline-none',
+                    'cursor-pointer rounded-bubble px-4 py-3.5 transition-all outline-none',
                     selectedKind === 'checkin'
-                      ? 'border-2 border-[#141414] bg-white'
-                      : 'border border-[#00000012] bg-[#fafafa] hover:border-[#00000024] hover:bg-[#f5f5f7]'
+                      ? 'border-2 border-line-ink bg-surface'
+                      : 'border border-line bg-surface-tint hover:border-line-strong hover:bg-surface-muted'
                   )}
                 >
                   <div className="flex items-center gap-3">
-                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#fef3c7] text-[#e2a300]">
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-item bg-status-warn-bg text-status-warn">
                       <Clock className="h-5 w-5" />
                     </span>
                     <div className="min-w-0 flex-1">
-                      <div className="text-[15px] font-semibold text-[#141414]">
+                      <div className="text-ui-lg font-semibold text-ink">
                         定时巡检
                       </div>
-                      <div className="mt-0.5 text-[12.5px] text-[#6e6e73]">
+                      <div className="mt-0.5 text-ui-sm text-ink-muted">
                         按固定间隔统一查看未读并回复
                       </div>
                     </div>
@@ -200,8 +200,8 @@ export function AgentWakeModal({
                       className={cn(
                         'h-5 w-5 shrink-0 rounded-full transition-all',
                         selectedKind === 'checkin'
-                          ? 'bg-white shadow-[inset_0_0_0_7px_#141414]'
-                          : 'border-[1.5px] border-[#c7c7cc] bg-white'
+                          ? 'border-[7px] border-line-ink bg-surface'
+                          : 'border-[1.5px] border-line-strong bg-surface'
                       )}
                     />
                   </div>
@@ -211,7 +211,7 @@ export function AgentWakeModal({
                       role="group"
                       aria-label="选择巡检间隔"
                       onClick={(event) => event.stopPropagation()}
-                      className="mt-3 grid grid-cols-4 gap-1 rounded-[12px] bg-[#f2f2f5] p-1"
+                      className="mt-3 grid grid-cols-4 gap-1 rounded-item bg-surface-subtle p-1"
                     >
                       {CHECKIN_INTERVALS.map((minutes) => {
                         const active = intervalMinutes === minutes;
@@ -222,10 +222,10 @@ export function AgentWakeModal({
                             aria-pressed={active}
                             onClick={() => setIntervalMinutes(minutes)}
                             className={cn(
-                              'h-8 cursor-pointer rounded-[9px] text-[12.5px] transition-all',
+                              'h-8 cursor-pointer rounded-chip text-ui-sm transition-all',
                               active
-                                ? 'bg-white font-semibold text-[#141414] shadow-[0_1px_3px_#00000014]'
-                                : 'font-medium text-[#6e6e73] hover:text-[#141414]'
+                                ? 'bg-surface font-semibold text-ink shadow-card'
+                                : 'font-medium text-ink-muted hover:text-ink'
                             )}
                           >
                             {minutes} 分钟
@@ -248,20 +248,20 @@ export function AgentWakeModal({
                     }
                   }}
                   className={cn(
-                    'flex cursor-pointer items-center gap-3 rounded-[18px] px-4 py-3.5 transition-all outline-none',
+                    'flex cursor-pointer items-center gap-3 rounded-bubble px-4 py-3.5 transition-all outline-none',
                     selectedKind === 'paused'
-                      ? 'border-2 border-[#141414] bg-white'
-                      : 'border border-[#00000012] bg-[#fafafa] hover:border-[#00000024] hover:bg-[#f5f5f7]'
+                      ? 'border-2 border-line-ink bg-surface'
+                      : 'border border-line bg-surface-tint hover:border-line-strong hover:bg-surface-muted'
                   )}
                 >
-                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[#f3f4f6] text-[#8e8e93]">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-item bg-surface-subtle text-ink-subtle">
                     <PauseCircle className="h-5 w-5" />
                   </span>
                   <div className="min-w-0 flex-1">
-                    <div className="text-[15px] font-semibold text-[#141414]">
+                    <div className="text-ui-lg font-semibold text-ink">
                       已暂停
                     </div>
-                    <div className="mt-0.5 text-[12.5px] text-[#6e6e73]">
+                    <div className="mt-0.5 text-ui-sm text-ink-muted">
                       暂时不自动响应群消息，随时可以恢复
                     </div>
                   </div>
@@ -270,8 +270,8 @@ export function AgentWakeModal({
                     className={cn(
                       'h-5 w-5 shrink-0 rounded-full transition-all',
                       selectedKind === 'paused'
-                        ? 'bg-white shadow-[inset_0_0_0_7px_#141414]'
-                        : 'border-[1.5px] border-[#c7c7cc] bg-white'
+                        ? 'border-[7px] border-line-ink bg-surface'
+                        : 'border-[1.5px] border-line-strong bg-surface'
                     )}
                   />
                 </div>
@@ -283,7 +283,7 @@ export function AgentWakeModal({
                 onClick={() => {
                   void handleSave();
                 }}
-                className="mt-5 flex h-[52px] w-full cursor-pointer items-center justify-center rounded-full bg-[#141414] text-[15.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e] disabled:opacity-60"
+                className="ui-btn-primary mt-5 flex h-[52px] w-full cursor-pointer items-center justify-center rounded-full text-[15.5px] font-semibold disabled:opacity-60"
               >
                 {saving ? '保存中…' : '保存唤醒设置'}
               </button>

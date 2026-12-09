@@ -13,18 +13,18 @@ function resolveRolePill(
   if (sender.kind === 'human') {
     return {
       label: '真人',
-      className: 'bg-[#17614a] text-white',
+      className: 'bg-brand-human text-white',
     };
   }
   if (ownAgentIds.has(sender.id)) {
     return {
       label: '你的 agent',
-      className: 'bg-[#eeeaff] text-[#5b47c9]',
+      className: 'bg-brand-violet-soft text-brand-violet',
     };
   }
   return {
     label: `${sender.ownerName ?? '他人'} 的 agent`,
-    className: 'bg-[#ededf0] text-[#5f5f64]',
+    className: 'bg-surface-subtle text-ink-secondary',
   };
 }
 
@@ -45,12 +45,12 @@ export function ContactRow({
     <button
       type="button"
       onClick={() => onSelectSender(sender)}
-      className="flex w-full cursor-pointer items-center gap-2.5 rounded-[12px] px-2 py-[7px] text-left transition-colors hover:bg-[#0000000a]"
+      className="flex w-full cursor-pointer items-center gap-2.5 rounded-item px-2 py-[7px] text-left transition-colors hover:bg-line-subtle"
     >
       <AgentAvatar sender={sender} size="md" showStatusDot={false} />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="truncate text-[13.5px] font-semibold text-[#141414]">
+          <span className="truncate text-ui-md font-semibold text-ink">
             {sender.name}
           </span>
           <span

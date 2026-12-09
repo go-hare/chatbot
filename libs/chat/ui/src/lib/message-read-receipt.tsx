@@ -110,7 +110,7 @@ export function MessageReadReceipt({
           event.stopPropagation();
           setOpen((prev) => !prev);
         }}
-        className="relative mb-0.5 inline-flex h-[14.4px] w-[14.4px] shrink-0 cursor-pointer items-center justify-center rounded-full p-0 leading-none transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-[#16a085] before:absolute before:-inset-[7px] before:rounded-full before:content-['']"
+        className="relative mb-0.5 inline-flex h-[14.4px] w-[14.4px] shrink-0 cursor-pointer items-center justify-center rounded-full p-0 leading-none transition-transform hover:scale-110 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-brand-human before:absolute before:-inset-[7px] before:rounded-full before:content-['']"
       >
         <svg
           aria-hidden="true"
@@ -148,10 +148,10 @@ export function MessageReadReceipt({
               role="dialog"
               aria-label="已读回执"
               style={{ top: coords.top, left: coords.left }}
-              className="fixed z-50 min-w-[216px] max-w-[280px] rounded-[18px] bg-white p-3 text-[#141414] shadow-[0_18px_44px_#14102829,0_1px_3px_#00000014]"
+              className="fixed z-50 min-w-[216px] max-w-[280px] rounded-bubble bg-surface p-3 text-ink shadow-popover"
             >
               <div>
-                <div className="mb-1.5 text-[12px] font-semibold text-[#5f5f64]">
+                <div className="mb-1.5 text-ui-xs font-semibold text-ink-secondary">
                   已读 ({readMembers.length})
                 </div>
                 {readMembers.length > 0 ? (
@@ -159,7 +159,7 @@ export function MessageReadReceipt({
                     {readMembers.map((member) => (
                       <li
                         key={member.id}
-                        className="flex items-center gap-2 text-[13px] text-[#141414]"
+                        className="flex items-center gap-2 text-ui text-ink"
                       >
                         <AgentAvatar
                           sender={member}
@@ -172,20 +172,20 @@ export function MessageReadReceipt({
                     ))}
                   </ul>
                 ) : (
-                  <p className="text-[12px] text-[#8e8e93]">暂无成员已读</p>
+                  <p className="text-ui-xs text-ink-subtle">暂无成员已读</p>
                 )}
               </div>
 
               {unreadMembers.length > 0 ? (
-                <div className="mt-2.5 border-t border-black/[0.06] pt-2.5">
-                  <div className="mb-1.5 text-[12px] font-semibold text-[#5f5f64]">
+                <div className="mt-2.5 border-t border-line-subtle pt-2.5">
+                  <div className="mb-1.5 text-ui-xs font-semibold text-ink-secondary">
                     未读 ({unreadMembers.length})
                   </div>
                   <ul className="space-y-1.5">
                     {unreadMembers.map((member) => (
                       <li
                         key={member.id}
-                        className="flex items-center gap-2 text-[13px] text-[#5f5f64]"
+                        className="flex items-center gap-2 text-ui text-ink-secondary"
                       >
                         <AgentAvatar
                           sender={member}

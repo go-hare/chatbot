@@ -12,18 +12,18 @@ export const WAKE_MODE_STATUS_META: Record<
 > = {
   oncall: {
     label: '随时待命',
-    dotClass: 'bg-[#22a25a]',
-    pillClass: 'bg-[#e6f9ef] text-[#15803d]',
+    dotClass: 'bg-status-online',
+    pillClass: 'bg-status-online-bg text-status-online-ink',
   },
   checkin: {
     label: '定时巡检',
-    dotClass: 'bg-[#e2a300]',
-    pillClass: 'bg-[#fef3c7] text-[#b45309]',
+    dotClass: 'bg-status-warn',
+    pillClass: 'bg-status-warn-bg text-status-warn-ink',
   },
   paused: {
     label: '已暂停',
-    dotClass: 'bg-[#8e8e93]',
-    pillClass: 'bg-[#f3f4f6] text-[#6b7280]',
+    dotClass: 'bg-ink-subtle',
+    pillClass: 'bg-surface-subtle text-ink-muted',
   },
 };
 
@@ -62,18 +62,18 @@ export function AgentStatusRow({
           onOpenWakeModal();
         }
       }}
-      className="flex w-full cursor-pointer items-center gap-3.5 bg-white px-4 py-3.5 text-left transition-colors hover:bg-[#f5f5f7] focus-visible:ring-2 focus-visible:ring-[#141414]/20 focus-visible:outline-none focus-visible:ring-inset"
+      className="flex w-full cursor-pointer items-center gap-3.5 bg-surface px-4 py-3.5 text-left transition-colors hover:bg-surface-muted focus-visible:ring-2 focus-visible:ring-line-ink/20 focus-visible:outline-none focus-visible:ring-inset"
     >
-      <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414]">
+      <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-surface-subtle text-ink">
         <Radio className="h-[18px] w-[18px]" />
       </span>
 
       <div className="min-w-0 flex-1">
-        <div className="text-[15px] font-bold text-[#141414]">状态</div>
+        <div className="text-ui-lg font-bold text-ink">状态</div>
         <div className="mt-1">
           <span
             className={cn(
-              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[12px] font-semibold',
+              'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-ui-xs font-semibold',
               statusMeta.pillClass
             )}
           >
@@ -86,10 +86,10 @@ export function AgentStatusRow({
         </div>
         <div
           className={cn(
-            'mt-1 text-[12.5px]',
+            'mt-1 text-ui-sm',
             wakeTestState.kind === 'success'
-              ? 'font-medium text-[#15803d]'
-              : 'text-[#6e6e73]'
+              ? 'font-medium text-status-online-ink'
+              : 'text-ink-muted'
           )}
         >
           {wakeTestState.kind === 'testing'
@@ -108,7 +108,7 @@ export function AgentStatusRow({
             event.stopPropagation();
             onTestWake();
           }}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#f0f0f4] px-3.5 py-1.5 text-[13px] font-semibold text-[#141414] transition-colors hover:bg-[#e5e5ea] disabled:cursor-wait disabled:opacity-75"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-surface-subtle px-3.5 py-1.5 text-ui font-semibold text-ink transition-colors hover:bg-surface-active disabled:cursor-wait disabled:opacity-75"
         >
           {wakeTestState.kind === 'testing' ? (
             <>
@@ -119,7 +119,7 @@ export function AgentStatusRow({
             <span>测试叫醒</span>
           )}
         </button>
-        <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
+        <ChevronRight className="h-4 w-4 text-ink-subtle" />
       </div>
     </div>
   );

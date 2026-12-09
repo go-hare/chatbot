@@ -275,7 +275,7 @@ export function ChatWorkspace({
 
   if (!activeGroup) {
     return (
-      <div className="flex flex-1 items-center justify-center bg-[#fbfbfd] text-[14px] text-[#00000066]">
+      <div className="flex flex-1 items-center justify-center bg-surface-tint text-ui-base text-ink-faint">
         请选择或创建一个多 Agent 群聊
       </div>
     );

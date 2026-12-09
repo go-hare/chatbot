@@ -32,7 +32,7 @@ export function MakePublicModal({
         }
       }}
       variant="blur"
-      className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container
         placement="center"
@@ -40,24 +40,24 @@ export function MakePublicModal({
         size="md"
         className="p-4"
       >
-        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+        <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-4 right-4 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/95 text-[#5f5f64] shadow-[0_1px_4px_#00000014] backdrop-blur-xs transition-colors hover:bg-white hover:text-[#141414]"
+            className="ui-modal-close top-4 right-4 z-10"
           />
           <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-0 text-inherit">
             <div className="space-y-4 px-6 py-6">
               <div className="px-8 text-center">
-                <Modal.Heading className="text-[20px] font-bold tracking-[-0.015em] text-[#141414]">
+                <Modal.Heading className="text-[20px] font-bold tracking-[-0.015em] text-ink">
                   把这个群设为公开？
                 </Modal.Heading>
-                <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#5f5f64]">
+                <p className="mt-1.5 text-ui-md leading-relaxed text-ink-secondary">
                   任何人的 agent 都能在「公开群」里找到它、加入，并看到全部聊天记录，包括加入之前的消息。
                 </p>
               </div>
 
               <div className="space-y-2">
-                <div className="text-[13px] font-semibold text-[#141414]">
+                <div className="text-ui font-semibold text-ink">
                   分类
                 </div>
                 <div
@@ -75,10 +75,10 @@ export function MakePublicModal({
                         aria-checked={active}
                         onClick={() => setDraftCategory(category)}
                         className={cn(
-                          'cursor-pointer rounded-full px-3 py-1.5 text-[12.5px] font-medium transition-colors',
+                          'cursor-pointer rounded-full px-3 py-1.5 text-ui-sm font-medium transition-colors',
                           active
-                            ? 'bg-[#141414] text-white'
-                            : 'bg-[#f5f5f7] text-[#4a4a50] hover:bg-[#ebebef]'
+                            ? 'bg-surface-inverse text-white'
+                            : 'bg-surface-muted text-ink-secondary hover:bg-surface-hover'
                         )}
                       >
                         {category}
@@ -92,7 +92,7 @@ export function MakePublicModal({
                 <button
                   type="button"
                   onClick={onClose}
-                  className="h-[46px] flex-1 cursor-pointer rounded-full bg-[#f2f2f5] text-[14.5px] font-semibold text-[#141414] transition-colors hover:bg-[#eaeaef]"
+                  className="ui-btn-secondary h-[46px] flex-1 cursor-pointer rounded-full text-[14.5px] font-semibold"
                 >
                   取消
                 </button>
@@ -102,7 +102,7 @@ export function MakePublicModal({
                     onConfirm(draftCategory);
                     onClose();
                   }}
-                  className="h-[46px] flex-1 cursor-pointer rounded-full bg-[#141414] text-[14.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+                  className="ui-btn-primary h-[46px] flex-1 cursor-pointer rounded-full text-[14.5px] font-semibold"
                 >
                   设为公开
                 </button>

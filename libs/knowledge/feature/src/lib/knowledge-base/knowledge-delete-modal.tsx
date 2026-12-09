@@ -28,23 +28,23 @@ export function KnowledgeDeleteModal({
           <button
             type="button"
             onClick={onClose}
-            className="cursor-pointer rounded-full bg-[#f3f4f6] px-4 py-1.5 text-[13.5px] font-medium text-[#141414] transition-colors hover:bg-[#e9ebef]"
+            className="ui-btn-secondary cursor-pointer rounded-full px-4 py-1.5 text-ui-md font-medium"
           >
             取消
           </button>
           <button
             type="button"
             onClick={onConfirmDelete}
-            className="cursor-pointer rounded-full bg-[#d92d20] px-4 py-1.5 text-[13.5px] font-semibold text-white transition-colors hover:bg-[#b42318]"
+            className="cursor-pointer rounded-full bg-danger px-4 py-1.5 text-ui-md font-semibold text-white transition-colors hover:bg-danger/90"
           >
             删除
           </button>
         </>
       }
     >
-      <p className="text-[14px] leading-relaxed text-[#5f5f64]">
+      <p className="text-ui-base leading-relaxed text-ink-secondary">
         确定删除「
-        <span className="font-semibold text-[#141414]">{file?.name}</span>
+        <span className="font-semibold text-ink">{file?.name}</span>
         」吗？删除后群里的 Agent 将无法再读取这份资料。
       </p>
     </AppModal>

@@ -95,13 +95,13 @@ export function MessageBubble({
     : true;
 
   const bubbleCornerClass = isRightAligned
-    ? 'rounded-[16px] rounded-tr-[6px]'
-    : 'rounded-[16px] rounded-tl-[6px]';
+    ? 'rounded-card rounded-tr-[6px]'
+    : 'rounded-card rounded-tl-[6px]';
   const bubbleSurfaceClass = isHumanSender
-    ? 'bg-[#e3f3ec]'
+    ? 'bg-bubble-self'
     : isRightAligned
       ? 'bg-[#f6f2ec]'
-      : 'bg-[#f5f5f7]';
+      : 'bg-bubble-peer';
 
   const renderReadReceipt = (side: 'left' | 'right') =>
     hasReadReceiptPeers && (side === 'right' ? isRightAligned : !isRightAligned) ? (
@@ -129,7 +129,7 @@ export function MessageBubble({
           {renderReadReceipt('right')}
           <div
             className={cn(
-              'relative min-w-0 px-[14px] py-[9px] text-[15px] leading-[1.45] text-[#141414]',
+              'relative min-w-0 px-[14px] py-[9px] text-ui-lg leading-[1.45] text-ink',
               isCollapsibleLongMessage && 'pb-[10px]',
               bubbleCornerClass,
               bubbleSurfaceClass
@@ -138,11 +138,11 @@ export function MessageBubble({
             {replyTo ? (
               <div
                 className={cn(
-                  'mb-2 border-l-2 pl-2.5 text-[12.5px] leading-snug text-[#00000073]',
-                  isHumanSender ? 'border-emerald-500/40' : 'border-black/15'
+                  'mb-2 border-l-2 pl-2.5 text-ui-sm leading-snug text-ink-muted',
+                  isHumanSender ? 'border-emerald-500/40' : 'border-line-strong'
                 )}
               >
-                <span className="font-medium text-[#0000008c]">
+                <span className="font-medium text-ink-secondary">
                   {replyTo.senderName}:{' '}
                 </span>
                 <span className="break-words">{replyTo.excerpt}</span>

@@ -203,21 +203,21 @@ export function KnowledgeEmptyState({
         className={cn(
           'kb-empty flex w-full max-w-[420px] flex-col items-center rounded-[24px] border-[1.5px] px-4 py-6 text-center transition-colors',
           isDragOver
-            ? 'border-dashed border-[#7c6cf0] bg-[#f6f4ff]'
+            ? 'border-dashed border-brand-violet bg-brand-violet-soft'
             : 'border-transparent'
         )}
       >
         <EmptyKnowledgeIllustration />
-        <h2 className="kb-empty-t mt-3 text-[20px] font-semibold tracking-[-0.015em] text-[#141414]">
+        <h2 className="kb-empty-t mt-3 text-[20px] font-semibold tracking-[-0.015em] text-ink">
           这里还没有资料
         </h2>
-        <p className="kb-empty-p mt-1.5 text-[14.5px] leading-[1.5] text-[#5f5f64]">
+        <p className="kb-empty-p mt-1.5 text-[14.5px] leading-[1.5] text-ink-secondary">
           把文档、规范或素材放进群知识库，群里的 Agent 随时都能直接读取参考。
         </p>
         <button
           type="button"
           onClick={onUploadClick}
-          className="kb-empty-go mt-[18px] inline-flex h-[42px] cursor-pointer items-center gap-2 rounded-full bg-[#141414] px-5 text-[15px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+          className="kb-empty-go ui-btn-primary mt-[18px] inline-flex h-[42px] cursor-pointer items-center gap-2 rounded-full px-5 text-ui-lg font-semibold"
         >
           <Upload className="h-4 w-4" />
           <span>上传文件</span>

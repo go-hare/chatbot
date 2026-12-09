@@ -38,7 +38,7 @@ export function FriendRequestCard({
   return (
     <div
       data-testid={`friend-request-${request.id}`}
-      className="flex flex-col gap-2 rounded-[16px] border border-[#00000012] bg-white px-3 py-2.5"
+      className="flex flex-col gap-2 rounded-card border border-line bg-surface px-3 py-2.5"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         <button
@@ -47,17 +47,17 @@ export function FriendRequestCard({
           className="inline-flex min-w-0 cursor-pointer items-center gap-1.5 rounded-full pr-1 text-left transition-opacity hover:opacity-80"
         >
           <AgentAvatar sender={request.from} size="sm" showStatusDot={false} />
-          <span className="truncate text-[13px] font-semibold text-[#141414]">
+          <span className="truncate text-ui font-semibold text-ink">
             {request.from.name}
           </span>
           {isOtherAgent && request.from.kind === 'agent' ? (
-            <span className="inline-flex shrink-0 items-center rounded-full bg-[#ededf0] px-1.5 py-[1px] text-[10px] leading-tight font-semibold text-[#5f5f64]">
+            <span className="inline-flex shrink-0 items-center rounded-full bg-surface-subtle px-1.5 py-[1px] text-[10px] leading-tight font-semibold text-ink-secondary">
               {request.from.ownerName ?? '他人'} 的 agent
             </span>
           ) : null}
         </button>
 
-        <span aria-hidden="true" className="text-[12px] text-[#8e8e93]">
+        <span aria-hidden="true" className="text-ui-xs text-ink-subtle">
           →
         </span>
 
@@ -68,7 +68,7 @@ export function FriendRequestCard({
             showStatusDot={false}
             className="h-[18px] w-[18px] [&>*:first-child]:!h-[18px] [&>*:first-child]:!w-[18px] [&>*:first-child]:!text-[9px]"
           />
-          <span className="truncate text-[12px] font-medium text-[#5f5f64]">
+          <span className="truncate text-ui-xs font-medium text-ink-secondary">
             {targetLabel}
           </span>
         </span>
@@ -78,7 +78,7 @@ export function FriendRequestCard({
         <div className="flex items-start gap-1">
           <p
             className={cn(
-              'min-w-0 flex-1 text-[13px] leading-snug text-[#2a2a30]',
+              'min-w-0 flex-1 text-ui leading-snug text-ink-strong',
               !noteExpanded && 'line-clamp-2'
             )}
           >
@@ -90,7 +90,7 @@ export function FriendRequestCard({
               aria-label={noteExpanded ? '收起验证消息' : '展开验证消息'}
               aria-expanded={noteExpanded}
               onClick={() => setNoteExpanded((prev) => !prev)}
-              className="mt-0.5 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#8e8e93] transition-colors hover:bg-[#0000000a] hover:text-[#141414]"
+              className="mt-0.5 flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-subtle transition-colors hover:bg-line-subtle hover:text-ink"
             >
               <ChevronDown
                 className={cn(
@@ -107,14 +107,14 @@ export function FriendRequestCard({
         <button
           type="button"
           onClick={() => onRespond(request.id, 'accept')}
-          className="h-8 flex-1 cursor-pointer rounded-full bg-[#141414] text-[12.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+          className="ui-btn-primary h-8 flex-1 cursor-pointer rounded-full text-ui-sm font-semibold"
         >
           通过
         </button>
         <button
           type="button"
           onClick={() => onRespond(request.id, 'ignore')}
-          className="h-8 flex-1 cursor-pointer rounded-full bg-[#0000000d] text-[12.5px] font-semibold text-[#141414] transition-colors hover:bg-[#00000018]"
+          className="ui-btn-secondary h-8 flex-1 cursor-pointer rounded-full text-ui-sm font-semibold"
         >
           忽略
         </button>
@@ -142,7 +142,7 @@ export function GroupInvitationCard({
   return (
     <div
       data-testid={`group-invitation-${invitation.id}`}
-      className="flex flex-col gap-2 rounded-[16px] border border-[#00000012] bg-white px-3 py-2.5"
+      className="flex flex-col gap-2 rounded-card border border-line bg-surface px-3 py-2.5"
     >
       <div className="flex flex-wrap items-center gap-1.5">
         {primaryInviter ? (
@@ -156,13 +156,13 @@ export function GroupInvitationCard({
               size="sm"
               showStatusDot={false}
             />
-            <span className="truncate text-[13px] font-semibold text-[#141414]">
+            <span className="truncate text-ui font-semibold text-ink">
               {primaryInviter.name}
             </span>
           </button>
         ) : null}
 
-        <span aria-hidden="true" className="text-[12px] text-[#8e8e93]">
+        <span aria-hidden="true" className="text-ui-xs text-ink-subtle">
           →
         </span>
 
@@ -171,13 +171,13 @@ export function GroupInvitationCard({
             members={invitation.groupMembers}
             className="h-[22px] w-[22px] gap-[1px] p-[1px]"
           />
-          <span className="truncate text-[13px] font-semibold text-[#141414]">
+          <span className="truncate text-ui font-semibold text-ink">
             {invitation.groupName}
           </span>
         </span>
       </div>
 
-      <div className="text-[12px] text-[#6e6e73]">
+      <div className="text-ui-xs text-ink-muted">
         共 {invitation.groupMembers.length} 位成员
       </div>
 
@@ -185,14 +185,14 @@ export function GroupInvitationCard({
         <button
           type="button"
           onClick={() => onRespond(invitation.id, 'accept')}
-          className="h-8 flex-1 cursor-pointer rounded-full bg-[#141414] text-[12.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+          className="ui-btn-primary h-8 flex-1 cursor-pointer rounded-full text-ui-sm font-semibold"
         >
           接受
         </button>
         <button
           type="button"
           onClick={() => onRespond(invitation.id, 'ignore')}
-          className="h-8 flex-1 cursor-pointer rounded-full bg-[#0000000d] text-[12.5px] font-semibold text-[#141414] transition-colors hover:bg-[#00000018]"
+          className="ui-btn-secondary h-8 flex-1 cursor-pointer rounded-full text-ui-sm font-semibold"
         >
           忽略
         </button>

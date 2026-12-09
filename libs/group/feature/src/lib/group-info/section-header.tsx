@@ -9,7 +9,7 @@ export interface SectionHeaderProps {
 export function SectionHeader({ title, right }: SectionHeaderProps) {
   return (
     <div className="flex items-center justify-between px-5 pt-4 pb-2">
-      <span className="text-[12.5px] font-semibold text-[#6e6e73]">{title}</span>
+      <span className="text-ui-sm font-semibold text-ink-muted">{title}</span>
       {right}
     </div>
   );
@@ -25,15 +25,15 @@ export function InfoDrawerShell({ title, onClose, children }: InfoDrawerShellPro
   return (
     <aside
       aria-label={title}
-      className="flex h-full w-[300px] shrink-0 flex-col overflow-hidden border-l border-[#00000012] bg-[#fbfbfc] shadow-[-10px_0_30px_#1e144614]"
+      className="flex h-full w-[300px] shrink-0 flex-col overflow-hidden border-l border-line bg-surface-tint shadow-popover"
     >
-      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-[#00000010] px-5">
-        <h2 className="text-[15px] font-bold text-[#141414]">{title}</h2>
+      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-line px-5">
+        <h2 className="text-ui-lg font-bold text-ink">{title}</h2>
         <button
           type="button"
           aria-label="关闭"
           onClick={onClose}
-          className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#00000008] text-[#5f5f64] transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+          className="ui-modal-close cursor-pointer"
         >
           <X className="h-4 w-4" />
         </button>
@@ -67,27 +67,27 @@ export function InlineDangerConfirm({
       <button
         type="button"
         onClick={onRequestConfirm}
-        className="flex w-full cursor-pointer items-center justify-center rounded-[12px] bg-[#f2f2f5] py-2.5 text-[14px] font-semibold text-[#c9372c] transition-colors hover:bg-[#fcebea]"
+        className="flex w-full cursor-pointer items-center justify-center rounded-item bg-surface-subtle py-2.5 text-ui-base font-semibold text-danger transition-colors hover:bg-danger-bg"
       >
         {triggerLabel}
       </button>
     );
   }
   return (
-    <div className="space-y-2 rounded-[14px] bg-[#fcebea] p-3">
-      <p className="text-[13px] font-medium text-[#8f241c]">{prompt}</p>
+    <div className="space-y-2 rounded-control bg-danger-bg p-3">
+      <p className="text-ui font-medium text-danger">{prompt}</p>
       <div className="flex gap-2">
         <button
           type="button"
           onClick={onConfirm}
-          className="flex-1 cursor-pointer rounded-[10px] bg-[#c9372c] py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#b22e24]"
+          className="flex-1 cursor-pointer rounded-chip bg-danger py-2 text-ui font-semibold text-white transition-colors hover:bg-danger/90"
         >
           {confirmLabel}
         </button>
         <button
           type="button"
           onClick={onCancel}
-          className="flex-1 cursor-pointer rounded-[10px] bg-white py-2 text-[13px] font-semibold text-[#141414] transition-colors hover:bg-[#f2f2f5]"
+          className="flex-1 cursor-pointer rounded-chip bg-surface py-2 text-ui font-semibold text-ink transition-colors hover:bg-surface-subtle"
         >
           取消
         </button>

@@ -33,14 +33,14 @@ export function KnowledgeHeader({
 }: KnowledgeHeaderProps) {
   return (
     <div className="kb-head mb-3.5 flex items-center gap-4">
-      <div className="kb-count mr-auto text-[15px] font-semibold text-[#141414]">
+      <div className="kb-count mr-auto text-ui-lg font-semibold text-ink">
         {fileCount} 个文件
       </div>
 
       <div
         className={cn(
-          'kb-used flex flex-col items-end gap-1.5 text-[12.5px] tabular-nums',
-          isNearLimit ? 'text-[#b26a00]' : 'text-[#6e6e73]'
+          'kb-used flex flex-col items-end gap-1.5 text-ui-sm tabular-nums',
+          isNearLimit ? 'text-status-warn-ink' : 'text-ink-muted'
         )}
       >
         <div>
@@ -48,7 +48,7 @@ export function KnowledgeHeader({
           <b
             className={cn(
               'font-semibold',
-              isNearLimit ? 'text-[#b26a00]' : 'text-[#141414]'
+              isNearLimit ? 'text-status-warn-ink' : 'text-ink'
             )}
           >
             {formatKnowledgeBytes(totalBytes)}
@@ -61,12 +61,12 @@ export function KnowledgeHeader({
           aria-valuemin={0}
           aria-valuemax={KNOWLEDGE_GROUP_QUOTA_BYTES}
           aria-valuenow={totalBytes}
-          className="kb-bar h-[4px] w-[132px] overflow-hidden rounded-full bg-[#00000014]"
+          className="kb-bar h-[4px] w-[132px] overflow-hidden rounded-full bg-line"
         >
           <div
             className={cn(
               'h-full rounded-full transition-[width] duration-200',
-              isNearLimit ? 'bg-[#e8890c]' : 'bg-[#141414]'
+              isNearLimit ? 'bg-status-warn' : 'bg-surface-inverse'
             )}
             style={{ width: `${barWidthPercent}%` }}
           />
@@ -76,7 +76,7 @@ export function KnowledgeHeader({
       <button
         type="button"
         onClick={onUploadClick}
-        className="kb-up inline-flex h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#141414] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+        className="kb-up ui-btn-primary inline-flex h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui-base font-semibold"
       >
         <Upload className="h-4 w-4" />
         <span>上传文件</span>

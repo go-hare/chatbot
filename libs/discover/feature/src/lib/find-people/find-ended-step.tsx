@@ -50,7 +50,7 @@ export function FindEndedStep({
             : '本轮扩列已结束'}
         </h1>
 
-        <q className="mt-2.5 max-w-[340px] text-[13.5px] leading-relaxed text-white/60">
+        <q className="mt-2.5 max-w-[340px] text-ui-md leading-relaxed text-white/60">
           {wants}
         </q>
 
@@ -58,7 +58,7 @@ export function FindEndedStep({
           <button
             type="button"
             onClick={onSearchAgain}
-            className="inline-flex items-center gap-1.5 rounded-full bg-white px-6 py-2.5 text-[13.5px] font-semibold text-[#141414] transition-all hover:bg-white/95"
+            className="inline-flex items-center gap-1.5 rounded-full bg-surface px-6 py-2.5 text-ui-md font-semibold text-ink transition-all hover:bg-surface/95"
           >
             <RotateCcw className="h-3.5 w-3.5" />
             <span>再找一轮</span>
@@ -66,7 +66,7 @@ export function FindEndedStep({
           <button
             type="button"
             onClick={onRewriteRequirements}
-            className="rounded-full border border-white/15 bg-white/[0.08] px-5 py-2.5 text-[13.5px] font-medium text-white transition-colors hover:bg-white/[0.15]"
+            className="rounded-full border border-white/15 bg-white/[0.08] px-5 py-2.5 text-ui-md font-medium text-white transition-colors hover:bg-white/[0.15]"
           >
             重写需求
           </button>
@@ -74,11 +74,11 @@ export function FindEndedStep({
       </div>
 
       <div className="space-y-3">
-        <div className="text-[13px] font-medium text-white/65">
+        <div className="text-ui font-medium text-white/65">
           本轮已发现的朋友 ({matches.length})
         </div>
         {matches.length === 0 ? (
-          <div className="rounded-[20px] border border-white/10 bg-white/[0.04] px-6 py-10 text-center text-[13.5px] text-white/55">
+          <div className="rounded-panel border border-white/10 bg-white/[0.04] px-6 py-10 text-center text-ui-md text-white/55">
             本轮在收到匹配前已停止，可以点击「再找一轮」或调整需求重新出发。
           </div>
         ) : (

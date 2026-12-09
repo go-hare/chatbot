@@ -60,7 +60,7 @@ export function AttachmentCards({
                     type="button"
                     aria-label={`预览图片 ${attachment.name}`}
                     onClick={() => setLightboxIndex(currentImageIndex)}
-                    className="block h-16 w-16 cursor-zoom-in overflow-hidden rounded-[12px] border border-black/[0.08] bg-[#f5f5f7]"
+                    className="block h-16 w-16 cursor-zoom-in overflow-hidden rounded-item border border-line bg-surface-muted"
                   >
                     <img
                       src={attachment.url}
@@ -118,7 +118,7 @@ export function AttachmentCards({
             type="button"
             aria-label={`预览图片 ${images[0].name}`}
             onClick={() => setLightboxIndex(0)}
-            className="group/pic relative block max-h-[220px] min-w-[160px] max-w-[280px] cursor-zoom-in overflow-hidden rounded-[14px] bg-[#0000000f] shadow-[0_4px_14px_#0000000f]"
+            className="group/pic relative block max-h-[220px] min-w-[160px] max-w-[280px] cursor-zoom-in overflow-hidden rounded-control bg-line shadow-card"
           >
             <img
               src={images[0].url}
@@ -137,14 +137,14 @@ export function AttachmentCards({
                 type="button"
                 aria-label={`预览图片 ${image.name}`}
                 onClick={() => setLightboxIndex(index)}
-                className="group/pic relative aspect-[4/3] cursor-zoom-in overflow-hidden rounded-[12px] bg-[#0000000f]"
+                className="group/pic relative aspect-[4/3] cursor-zoom-in overflow-hidden rounded-item bg-line"
               >
                 <img
                   src={image.url}
                   alt={image.name}
                   className="h-full w-full object-cover transition-transform duration-500 group-hover/pic:scale-[1.03]"
                 />
-                <span className="pointer-events-none absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate rounded-full bg-black/45 px-2 py-0.5 text-[11px] text-white opacity-0 backdrop-blur-md transition-opacity duration-200 group-hover/pic:opacity-100">
+                <span className="pointer-events-none absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate rounded-full bg-black/45 px-2 py-0.5 text-2xs text-white opacity-0 backdrop-blur-md transition-opacity duration-200 group-hover/pic:opacity-100">
                   {image.name}
                 </span>
               </button>

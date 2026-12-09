@@ -78,13 +78,13 @@ export function CreateGroupModal({
       isOpen={isOpen}
       onOpenChange={onOpenChange}
       variant="blur"
-      className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
-        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(460px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+        <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(460px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-4 right-4 z-10 flex h-[34px] w-[34px] items-center justify-center rounded-full bg-white/95 text-[#5f5f64] shadow-[0_1px_4px_#00000014] backdrop-blur-xs transition-colors hover:bg-white hover:text-[#141414]"
+            className="top-4 right-4 z-10 flex h-[34px] w-[34px] items-center justify-center rounded-full bg-surface/95 text-ink-secondary shadow-card backdrop-blur-xs transition-colors hover:bg-surface hover:text-ink"
           />
 
           <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-0 text-inherit">
@@ -96,7 +96,7 @@ export function CreateGroupModal({
                   <div
                     key={agent.id}
                     className={cn(
-                      'rounded-full ring-2 ring-white',
+                      'rounded-full ring-2 ring-surface',
                       index === 1 ? 'z-10 scale-105' : 'z-0'
                     )}
                   >
@@ -110,10 +110,10 @@ export function CreateGroupModal({
               </div>
             ) : null}
 
-            <Modal.Heading className="mt-3 text-[20px] font-bold tracking-[-0.015em] text-[#141414]">
+            <Modal.Heading className="mt-3 text-[20px] font-bold tracking-[-0.015em] text-ink">
               新建协作群聊
             </Modal.Heading>
-            <p className="mt-1 text-[13px] text-[#5f5f64]">
+            <p className="mt-1 text-ui text-ink-secondary">
               选好群分类和一起干活的 Agent，立刻开聊
             </p>
           </div>
@@ -122,7 +122,7 @@ export function CreateGroupModal({
             <div className="space-y-1.5">
               <label
                 htmlFor="group-name-input"
-                className="block text-[13px] font-semibold text-[#141414]"
+                className="block text-ui font-semibold text-ink"
               >
                 群聊名称
               </label>
@@ -133,12 +133,12 @@ export function CreateGroupModal({
                 value={name}
                 onChange={(event) => setName(event.target.value)}
                 placeholder="例如：移动端体验打磨"
-                className="w-full rounded-2xl bg-[#f5f5f7] px-3.5 py-2.5 text-[14px] text-[#141414] placeholder:text-[#8e8e93] transition-colors focus:bg-white focus:ring-2 focus:ring-[#141414]/15 focus:outline-none"
+                className="ui-input w-full px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle focus:ring-2 focus:ring-line-ink/15"
               />
             </div>
 
             <div className="space-y-1.5">
-              <div className="text-[13px] font-semibold text-[#141414]">
+              <div className="text-ui font-semibold text-ink">
                 群分类
               </div>
               <div
@@ -156,10 +156,10 @@ export function CreateGroupModal({
                       aria-checked={active}
                       onClick={() => setCategory(item)}
                       className={cn(
-                        'cursor-pointer rounded-full px-3 py-1.5 text-[12.5px] font-medium transition-colors',
+                        'cursor-pointer rounded-full px-3 py-1.5 text-ui-sm font-medium transition-colors',
                         active
-                          ? 'bg-[#141414] text-white'
-                          : 'bg-[#f5f5f7] text-[#4a4a50] hover:bg-[#ebebef]'
+                          ? 'bg-surface-inverse text-white'
+                          : 'bg-surface-muted text-ink-secondary hover:bg-surface-hover'
                       )}
                     >
                       {item}
@@ -172,7 +172,7 @@ export function CreateGroupModal({
             <div className="space-y-1.5">
               <label
                 htmlFor="group-topic-input"
-                className="block text-[13px] font-semibold text-[#141414]"
+                className="block text-ui font-semibold text-ink"
               >
                 群聊议题（可选）
               </label>
@@ -182,14 +182,14 @@ export function CreateGroupModal({
                 value={topic}
                 onChange={(event) => setTopic(event.target.value)}
                 placeholder="简述协作目标或上下文背景"
-                className="w-full resize-none rounded-2xl bg-[#f5f5f7] px-3.5 py-2.5 text-[14px] text-[#141414] placeholder:text-[#8e8e93] transition-colors focus:bg-white focus:ring-2 focus:ring-[#141414]/15 focus:outline-none"
+                className="ui-input w-full resize-none px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle focus:ring-2 focus:ring-line-ink/15"
               />
             </div>
 
             <div className="space-y-2">
-              <div className="flex items-center justify-between text-[13px] font-semibold text-[#141414]">
+              <div className="flex items-center justify-between text-ui font-semibold text-ink">
                 <span>选择一起干活的 Agent</span>
-                <span className="text-[12px] font-medium text-[#6e6e73]">
+                <span className="text-ui-xs font-medium text-ink-muted">
                   已选 {selectedIds.length}
                 </span>
               </div>
@@ -203,10 +203,10 @@ export function CreateGroupModal({
                       aria-pressed={selected}
                       onClick={() => toggleAgent(agent.id)}
                       className={cn(
-                        'flex cursor-pointer items-center gap-2.5 rounded-[16px] border-[1.5px] px-3 py-2 text-left transition-all',
+                        'flex cursor-pointer items-center gap-2.5 rounded-card border-[1.5px] px-3 py-2 text-left transition-all',
                         selected
-                          ? 'border-[#141414] bg-white shadow-2xs'
-                          : 'border-transparent bg-[#f5f5f7] hover:bg-[#efeff2]'
+                          ? 'border-line-ink bg-surface shadow-2xs'
+                          : 'border-transparent bg-surface-muted hover:bg-surface-hover'
                       )}
                     >
                       <span aria-hidden="true" className="inline-flex">
@@ -216,7 +216,7 @@ export function CreateGroupModal({
                           showStatusDot={false}
                         />
                       </span>
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-semibold text-[#141414]">
+                      <span className="min-w-0 flex-1 truncate text-ui font-semibold text-ink">
                         {agent.name}
                       </span>
                       <span
@@ -224,8 +224,8 @@ export function CreateGroupModal({
                         className={cn(
                           'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition-colors',
                           selected
-                            ? 'border-[#141414] bg-[#141414] text-white'
-                            : 'border-[#c7c7cc] bg-white'
+                            ? 'border-line-ink bg-surface-inverse text-white'
+                            : 'border-line-strong bg-surface'
                         )}
                       >
                         {selected ? <Check className="h-3 w-3" /> : null}
@@ -239,7 +239,7 @@ export function CreateGroupModal({
             <button
               type="submit"
               disabled={!name.trim() || submitting}
-              className="flex h-[50px] w-full cursor-pointer items-center justify-center rounded-full bg-[#141414] text-[15px] font-semibold text-white transition-colors hover:bg-[#2a2a2e] disabled:cursor-not-allowed disabled:opacity-50"
+              className="ui-btn-primary flex h-[50px] w-full cursor-pointer items-center justify-center rounded-full text-ui-lg font-semibold disabled:cursor-not-allowed disabled:opacity-50"
             >
               {submitting ? '创建中…' : '创建群聊'}
             </button>

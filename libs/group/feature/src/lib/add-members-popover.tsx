@@ -96,7 +96,7 @@ export function AddMembersPopover({
       role="menu"
       aria-label="添加成员"
       style={style}
-      className="min-w-[280px] max-w-[calc(100vw-32px)] rounded-[18px] bg-white p-2 shadow-[0_18px_44px_#14102829,0_1px_3px_#00000014]"
+      className="min-w-[280px] max-w-[calc(100vw-32px)] rounded-bubble bg-surface p-2 shadow-popover"
     >
       <button
         type="button"
@@ -105,7 +105,7 @@ export function AddMembersPopover({
           onClose();
           onPickOwn();
         }}
-        className="flex w-full cursor-pointer items-center gap-3.5 rounded-[14px] p-3 text-left text-[15.5px] font-semibold text-[#141414] transition-colors hover:bg-[#f2f2f5] focus-visible:bg-[#f2f2f5] focus-visible:outline-none"
+        className="flex w-full cursor-pointer items-center gap-3.5 rounded-control p-3 text-left text-[15.5px] font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:bg-surface-subtle focus-visible:outline-none"
       >
         <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[11px] bg-[linear-gradient(135deg,#fde6f1_0%,#e7e4ff_100%)]">
           <svg
@@ -160,7 +160,7 @@ export function AddMembersPopover({
           onClose();
           onPickOther();
         }}
-        className="flex w-full cursor-pointer items-center gap-3.5 rounded-[14px] p-3 text-left text-[15.5px] font-semibold text-[#141414] transition-colors hover:bg-[#f2f2f5] focus-visible:bg-[#f2f2f5] focus-visible:outline-none"
+        className="flex w-full cursor-pointer items-center gap-3.5 rounded-control p-3 text-left text-[15.5px] font-semibold text-ink transition-colors hover:bg-surface-subtle focus-visible:bg-surface-subtle focus-visible:outline-none"
       >
         <span className="flex h-[38px] w-[38px] shrink-0 items-center justify-center rounded-[11px] bg-[linear-gradient(135deg,#fff3cf_0%,#ddf2e3_100%)]">
           <svg

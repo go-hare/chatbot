@@ -116,7 +116,7 @@ function highlightMentionsInString(
         key={index}
         className={cn(
           'font-medium',
-          isHuman ? 'text-[#059669]' : 'text-[#0284c7]'
+          isHuman ? 'text-emerald-600' : 'text-sky-600'
         )}
       >
         {part}
@@ -151,14 +151,14 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
   };
 
   return (
-    <div className="mt-2.5 flex items-center justify-between rounded-t-xl border border-b-0 border-black/[0.08] bg-white/85 px-3 py-1.5 text-[11px] font-medium text-[#00000080]">
+    <div className="mt-2.5 flex items-center justify-between rounded-t-xl border border-b-0 border-line bg-surface/85 px-3 py-1.5 text-2xs font-medium text-ink-muted">
       <span className="font-mono tracking-tight uppercase">
         {language || 'text'}
       </span>
       <button
         type="button"
         onClick={handleCopy}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#00000075] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
       >
         {copied ? (
           <>
@@ -193,7 +193,7 @@ function MarkdownCode({
     <code
       {...props}
       className={cn(
-        'rounded-md border border-black/[0.06] bg-white/75 px-1.5 py-0.5 font-mono text-[12.5px] text-[#141414]',
+        'rounded-md border border-line-subtle bg-surface/75 px-1.5 py-0.5 font-mono text-ui-sm text-ink',
         className
       )}
     />
@@ -243,7 +243,7 @@ export function MarkdownText() {
         <blockquote
           {...props}
           className={cn(
-            'my-2 border-l-2 border-black/20 pl-3 text-[13.5px] text-[#00000080]',
+            'my-2 border-l-2 border-line-strong pl-3 text-ui-md text-ink-muted',
             className
           )}
         >
@@ -251,11 +251,11 @@ export function MarkdownText() {
         </blockquote>
       ),
       table: ({ className, ...props }: ComponentPropsWithoutRef<'table'>) => (
-        <div className="my-2.5 overflow-x-auto rounded-xl border border-black/[0.08] bg-white/80">
+        <div className="my-2.5 overflow-x-auto rounded-xl border border-line bg-surface/80">
           <table
             {...props}
             className={cn(
-              'w-full border-collapse text-left text-[13px]',
+              'w-full border-collapse text-left text-ui',
               className
             )}
           />
@@ -265,7 +265,7 @@ export function MarkdownText() {
         <th
           {...props}
           className={cn(
-            'border-b border-black/[0.08] bg-black/[0.03] px-3 py-1.5 font-medium text-[#141414]',
+            'border-b border-line bg-line-subtle px-3 py-1.5 font-medium text-ink',
             className
           )}
         />
@@ -274,7 +274,7 @@ export function MarkdownText() {
         <td
           {...props}
           className={cn(
-            'border-b border-black/[0.06] px-3 py-1.5 last:border-b-0',
+            'border-b border-line-subtle px-3 py-1.5 last:border-b-0',
             className
           )}
         />
@@ -283,7 +283,7 @@ export function MarkdownText() {
         <pre
           {...props}
           className={cn(
-            'mt-0 mb-2.5 overflow-x-auto rounded-b-xl border border-black/[0.08] bg-white/90 p-3 font-mono text-[12.5px] leading-relaxed text-[#141414]',
+            'mt-0 mb-2.5 overflow-x-auto rounded-b-xl border border-line bg-surface/90 p-3 font-mono text-ui-sm leading-relaxed text-ink',
             className
           )}
         />
@@ -295,7 +295,7 @@ export function MarkdownText() {
           target="_blank"
           rel="noreferrer"
           className={cn(
-            'text-[#0284c7] underline decoration-[#0284c7]/40 underline-offset-2 transition-opacity hover:opacity-75',
+            'text-sky-600 underline decoration-sky-600/40 underline-offset-2 transition-opacity hover:opacity-75',
             className
           )}
         />
@@ -308,7 +308,7 @@ export function MarkdownText() {
     <MarkdownTextPrimitive
       remarkPlugins={[remarkGfm]}
       smooth
-      className="text-[15px] leading-[1.45] break-words text-[#141414]"
+      className="text-ui-lg leading-[1.45] break-words text-ink"
       components={components}
     />
   );

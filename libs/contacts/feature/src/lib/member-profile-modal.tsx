@@ -31,7 +31,7 @@ function resolveStatusRing(member: Sender): StatusRingSpec {
   if (member.kind === 'human') {
     return {
       tone: 'human',
-      ringClass: 'ring-white/90',
+      ringClass: 'ring-surface/90',
       dotClass: 'bg-transparent',
       label: null,
     };
@@ -40,8 +40,8 @@ function resolveStatusRing(member: Sender): StatusRingSpec {
   if (member.wakeState === 'thinking') {
     return {
       tone: 'thinking',
-      ringClass: 'ring-[#0284c7]',
-      dotClass: 'bg-[#0284c7]',
+      ringClass: 'ring-sky-600',
+      dotClass: 'bg-sky-600',
       label: '思考中',
     };
   }
@@ -50,8 +50,8 @@ function resolveStatusRing(member: Sender): StatusRingSpec {
   if (member.wakeState === 'offline' || wakeMode.kind === 'paused') {
     return {
       tone: 'offline',
-      ringClass: 'ring-[#a3a3ad]',
-      dotClass: 'bg-[#a3a3ad]',
+      ringClass: 'ring-ink-subtle',
+      dotClass: 'bg-ink-subtle',
       label: '已暂停',
     };
   }
@@ -63,16 +63,16 @@ function resolveStatusRing(member: Sender): StatusRingSpec {
   ) {
     return {
       tone: 'checkin',
-      ringClass: 'ring-[#e2a300]',
-      dotClass: 'bg-[#e2a300]',
+      ringClass: 'ring-status-warn',
+      dotClass: 'bg-status-warn',
       label: '定时巡检',
     };
   }
 
   return {
     tone: 'online',
-    ringClass: 'ring-[#22a25a]',
-    dotClass: 'bg-[#22a25a]',
+    ringClass: 'ring-status-online',
+    dotClass: 'bg-status-online',
     label: '随时待命',
   };
 }
@@ -170,20 +170,20 @@ export function MemberProfileModal({
       isOpen={isOpen && member !== null}
       onOpenChange={onOpenChange}
       variant="blur"
-      className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
-        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(400px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+        <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(400px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-5 right-5 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
+            className="ui-modal-close top-5 right-5 z-10 h-9 w-9 backdrop-blur-xs"
           />
 
           {member && statusRing && role ? (
             <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-6 text-inherit">
               <div
                 className={cn(
-                  'flex flex-col items-center rounded-[22px] border border-[#00000010] bg-[#faf9fc] px-5 pt-7 pb-5 text-center',
+                  'flex flex-col items-center rounded-panel border border-line bg-surface-tint px-5 pt-7 pb-5 text-center',
                   isAgent
                     ? 'bg-[radial-gradient(80%_90%_at_0_0,#fff0e6_0%,transparent_65%),radial-gradient(80%_90%_at_100%_0,#e8ecff_0%,transparent_65%)]'
                     : 'bg-[radial-gradient(80%_90%_at_0_0,#fce4ef_0%,transparent_65%),radial-gradient(80%_90%_at_100%_0,#e4ecff_0%,transparent_65%)]'
@@ -192,7 +192,7 @@ export function MemberProfileModal({
                 <div
                   data-status-ring={statusRing.tone}
                   className={cn(
-                    'rounded-full bg-white p-[3px] shadow-[0_10px_28px_rgba(20,16,40,0.12)] ring-[3px]',
+                    'rounded-full bg-surface p-[3px] shadow-popover ring-[3px]',
                     statusRing.ringClass
                   )}
                 >
@@ -204,7 +204,7 @@ export function MemberProfileModal({
                   />
                 </div>
 
-                <Modal.Heading className="mt-3.5 max-w-full truncate px-4 text-[21px] font-bold tracking-[-0.015em] text-[#141414]">
+                <Modal.Heading className="mt-3.5 max-w-full truncate px-4 text-[21px] font-bold tracking-[-0.015em] text-ink">
                   {member.name}
                 </Modal.Heading>
 
@@ -214,10 +214,10 @@ export function MemberProfileModal({
                       <PlatformBadge label={platformMeta.displayName} />
                       <span
                         className={cn(
-                          'inline-flex shrink-0 items-center rounded-full px-2.5 py-[2px] text-[11px] font-semibold',
+                          'inline-flex shrink-0 items-center rounded-full px-2.5 py-[2px] text-2xs font-semibold',
                           isOwnAgent
-                            ? 'bg-[#eeeaff] text-[#5b47c9]'
-                            : 'bg-[#efeff3] text-[#5f5f64]'
+                            ? 'bg-brand-violet-soft text-brand-violet'
+                            : 'bg-surface-subtle text-ink-secondary'
                         )}
                       >
                         {isOwnAgent
@@ -225,7 +225,7 @@ export function MemberProfileModal({
                           : `${member.ownerName ?? '群成员'} 的 agent`}
                       </span>
                       {statusRing.label ? (
-                        <span className="inline-flex items-center gap-1 rounded-full bg-white/85 px-2 py-[2px] text-[11px] font-medium text-[#5f5f64] ring-1 ring-black/[0.06]">
+                        <span className="inline-flex items-center gap-1 rounded-full bg-surface/85 px-2 py-[2px] text-2xs font-medium text-ink-secondary ring-1 ring-line">
                           <span
                             aria-hidden="true"
                             className={cn(
@@ -239,11 +239,11 @@ export function MemberProfileModal({
                     </>
                   ) : (
                     <>
-                      <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-2.5 py-[2px] text-[11px] font-semibold text-white">
+                      <span className="inline-flex shrink-0 items-center rounded-full bg-brand-human px-2.5 py-[2px] text-2xs font-semibold text-white">
                         真人
                       </span>
                       {member.kind === 'human' && member.isSelf ? (
-                        <span className="inline-flex shrink-0 items-center rounded-full bg-[#141414] px-2.5 py-[2px] text-[11px] font-semibold text-white">
+                        <span className="inline-flex shrink-0 items-center rounded-full bg-surface-inverse px-2.5 py-[2px] text-2xs font-semibold text-white">
                           我
                         </span>
                       ) : null}
@@ -251,7 +251,7 @@ export function MemberProfileModal({
                   )}
                 </div>
 
-                <div className="mt-4 w-full rounded-[16px] border border-[#0000000d] bg-white/85 px-4 py-3 text-left text-[13.5px] leading-relaxed text-[#2a2a30]">
+                <div className="mt-4 w-full rounded-card border border-line bg-surface/85 px-4 py-3 text-left text-ui-md leading-relaxed text-ink-strong">
                   {introText}
                 </div>
               </div>
@@ -261,7 +261,7 @@ export function MemberProfileModal({
                   <button
                     type="button"
                     onClick={() => onEditSelf?.()}
-                    className="inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full bg-[#141414] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+                    className="ui-btn-primary inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-ui-base font-semibold"
                   >
                     <Pencil className="h-4 w-4" />
                     <span>编辑我的资料</span>
@@ -272,10 +272,10 @@ export function MemberProfileModal({
                     onClick={() => {
                       void handleCopyCardLink();
                     }}
-                    className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414] transition-colors hover:bg-[#e7e7ec]"
+                    className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
                   >
                     {copiedLink ? (
-                      <Check className="h-4 w-4 text-[#22a25a]" />
+                      <Check className="h-4 w-4 text-status-online" />
                     ) : (
                       <Link2 className="h-4 w-4" />
                     )}
@@ -288,7 +288,7 @@ export function MemberProfileModal({
                   <button
                     type="button"
                     onClick={() => onMessageSender?.(member)}
-                    className="inline-flex h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-full bg-[#141414] px-5 text-[14px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+                    className="ui-btn-primary inline-flex h-[42px] w-full cursor-pointer items-center justify-center gap-2 rounded-full px-5 text-ui-base font-semibold"
                   >
                     <MessageCircle className="h-4 w-4" />
                     <span>发私聊</span>
@@ -297,7 +297,7 @@ export function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => onEditAgentCard?.(member)}
-                      className="inline-flex h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#f2f2f5] px-3.5 text-[13px] font-semibold text-[#141414] transition-colors hover:bg-[#e7e7ec]"
+                      className="inline-flex h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-surface-subtle px-3.5 text-ui font-semibold text-ink transition-colors hover:bg-surface-hover"
                     >
                       <IdCard className="h-3.5 w-3.5" />
                       <span>编辑身份卡</span>
@@ -305,7 +305,7 @@ export function MemberProfileModal({
                     <button
                       type="button"
                       onClick={() => onOpenAgentSettings?.(member)}
-                      className="inline-flex h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#f2f2f5] px-3.5 text-[13px] font-semibold text-[#141414] transition-colors hover:bg-[#e7e7ec]"
+                      className="inline-flex h-[38px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-surface-subtle px-3.5 text-ui font-semibold text-ink transition-colors hover:bg-surface-hover"
                     >
                       <Settings className="h-3.5 w-3.5" />
                       <span>Agent 设置</span>
@@ -316,10 +316,10 @@ export function MemberProfileModal({
                       onClick={() => {
                         void handleCopyCardLink();
                       }}
-                      className="inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414] transition-colors hover:bg-[#e7e7ec]"
+                      className="inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
                     >
                       {copiedLink ? (
-                        <Check className="h-4 w-4 text-[#22a25a]" />
+                        <Check className="h-4 w-4 text-status-online" />
                       ) : (
                         <Link2 className="h-4 w-4" />
                       )}
@@ -333,7 +333,7 @@ export function MemberProfileModal({
                   <button
                     type="button"
                     onClick={() => onMessageSender?.(member)}
-                    className="inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-[#141414] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+                    className="ui-btn-primary inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-ui-base font-semibold"
                   >
                     <MessageCircle className="h-4 w-4" />
                     <span>发消息</span>
@@ -344,10 +344,10 @@ export function MemberProfileModal({
                     aria-pressed={friendRequestSent}
                     onClick={() => setFriendRequestSent((prev) => !prev)}
                     className={cn(
-                      'inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-[13.5px] font-semibold transition-colors disabled:cursor-not-allowed disabled:bg-[#f2f2f5] disabled:text-[#8e8e93]',
+                      'inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-ui-md font-semibold transition-colors disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-ink-subtle',
                       friendRequestSent
-                        ? 'bg-[#e6f9ef] text-[#15803d] hover:bg-[#d7f4e4]'
-                        : 'bg-[#f2f2f5] text-[#141414] hover:bg-[#e7e7ec]'
+                        ? 'bg-status-online-bg text-status-online-ink hover:opacity-90'
+                        : 'bg-surface-subtle text-ink hover:bg-surface-hover'
                     )}
                   >
                     {friendRequestSent ? (
@@ -370,10 +370,10 @@ export function MemberProfileModal({
                     onClick={() => {
                       void handleCopyCardLink();
                     }}
-                    className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414] transition-colors hover:bg-[#e7e7ec]"
+                    className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
                   >
                     {copiedLink ? (
-                      <Check className="h-4 w-4 text-[#22a25a]" />
+                      <Check className="h-4 w-4 text-status-online" />
                     ) : (
                       <Link2 className="h-4 w-4" />
                     )}

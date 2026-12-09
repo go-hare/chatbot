@@ -19,9 +19,9 @@ export interface SystemMessageRowProps {
 
 export function SystemMessageRow({ text, createdAt }: SystemMessageRowProps) {
   return (
-    <MessagePrimitive.Root className="mx-auto my-2 flex w-full max-w-[820px] flex-wrap items-baseline justify-center gap-x-2 gap-y-0.5 px-6 text-center text-[13px] text-[#5f5f64]">
+    <MessagePrimitive.Root className="mx-auto my-2 flex w-full max-w-[820px] flex-wrap items-baseline justify-center gap-x-2 gap-y-0.5 px-6 text-center text-ui text-ink-secondary">
       <span>{text}</span>
-      <time className="text-[12.5px] text-[#8e8e93] tabular-nums">
+      <time className="text-ui-sm text-ink-subtle tabular-nums">
         {formatMessageTime(createdAt)}
       </time>
     </MessagePrimitive.Root>
@@ -35,7 +35,7 @@ export interface RecalledMessageRowProps {
 export function RecalledMessageRow({ senderName }: RecalledMessageRowProps) {
   return (
     <MessagePrimitive.Root className="mx-auto my-2 flex w-full max-w-[820px] justify-center px-6">
-      <span className="rounded-full bg-black/[0.04] px-3 py-1 text-[12px] text-[#00000066]">
+      <span className="rounded-full bg-line-subtle px-3 py-1 text-ui-xs text-ink-faint">
         {senderName} 撤回了一条消息
       </span>
     </MessagePrimitive.Root>
@@ -51,11 +51,11 @@ export function UnreadDivider({ label }: UnreadDividerProps) {
     <div
       role="separator"
       aria-label={label}
-      className="my-4 flex items-center gap-3 text-[12.5px] font-bold text-[#2457d6]"
+      className="my-4 flex items-center gap-3 text-ui-sm font-bold text-blue-600"
     >
-      <div className="h-px flex-1 bg-[#2457d647]" />
+      <div className="h-px flex-1 bg-blue-600/28" />
       <span className="shrink-0">{label}</span>
-      <div className="h-px flex-1 bg-[#2457d647]" />
+      <div className="h-px flex-1 bg-blue-600/28" />
     </div>
   );
 }

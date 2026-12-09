@@ -42,7 +42,7 @@ export function DirectInfoView({
   return (
     <InfoDrawerShell title="聊天信息" onClose={onClose}>
       {partner ? (
-        <div className="border-b border-[#00000010] px-5 py-4">
+        <div className="border-b border-line px-5 py-4">
           <div className="flex items-center gap-3.5">
             <AgentAvatar
               sender={partner}
@@ -51,10 +51,10 @@ export function DirectInfoView({
               className="[&>*:first-child]:h-14 [&>*:first-child]:w-14"
             />
             <div className="min-w-0 flex-1">
-              <div className="truncate text-[15.5px] font-bold text-[#141414]">
+              <div className="truncate text-[15.5px] font-bold text-ink">
                 {partner.name}
               </div>
-              <div className="mt-0.5 truncate text-[12.5px] text-[#6e6e73]">
+              <div className="mt-0.5 truncate text-ui-sm text-ink-muted">
                 {partner.kind === 'agent'
                   ? `Agent · ${
                       partner.wakeMode
@@ -68,15 +68,15 @@ export function DirectInfoView({
           <button
             type="button"
             onClick={() => onSelectSender?.(partner)}
-            className="mt-3.5 flex w-full cursor-pointer items-center justify-between rounded-[12px] bg-[#f2f2f5] px-3 py-2.5 text-[13.5px] font-semibold text-[#141414] transition-colors hover:bg-[#eaeaef]"
+            className="mt-3.5 flex w-full cursor-pointer items-center justify-between rounded-item bg-surface-subtle px-3 py-2.5 text-ui-md font-semibold text-ink transition-colors hover:bg-surface-hover"
           >
             <span>查看身份卡</span>
-            <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
+            <ChevronRight className="h-4 w-4 text-ink-subtle" />
           </button>
         </div>
       ) : null}
 
-      <div className="border-b border-[#00000010] px-5 py-4">
+      <div className="border-b border-line px-5 py-4">
         <ToggleSwitch
           variant="compact"
           title="置顶聊天"
@@ -86,7 +86,7 @@ export function DirectInfoView({
       </div>
 
       <SectionHeader title="通知" />
-      <div className="border-b border-[#00000010] px-5 pb-4">
+      <div className="border-b border-line px-5 pb-4">
         <ToggleSwitch
           variant="compact"
           title="新消息不通知"

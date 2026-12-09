@@ -37,7 +37,7 @@ export function FindWriteStep({
         <button
           type="button"
           onClick={onBack}
-          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-[13px] font-medium text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white"
+          className="inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-ui font-medium text-white/65 transition-colors hover:bg-white/[0.08] hover:text-white"
         >
           <ArrowLeft className="h-3.5 w-3.5" />
           <span>返回介绍</span>
@@ -52,7 +52,7 @@ export function FindWriteStep({
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="find-wants-input"
-              className="text-[14px] font-semibold text-white"
+              className="text-ui-base font-semibold text-white"
             >
               你想认识什么样的人
             </label>
@@ -88,7 +88,7 @@ export function FindWriteStep({
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
             <label
               htmlFor="find-about-input"
-              className="text-[14px] font-semibold text-white"
+              className="text-ui-base font-semibold text-white"
             >
               简单介绍一下你自己
             </label>
@@ -123,7 +123,7 @@ export function FindWriteStep({
 
       <div className="fw-row mt-7 flex flex-wrap items-end justify-between gap-4">
         <div className="fw-pick min-w-0 flex-1">
-          <div className="mb-2.5 text-[13px] font-medium text-white/70">
+          <div className="mb-2.5 text-ui font-medium text-white/70">
             派哪位 Agent 出发
           </div>
           <div className="fw-chips flex flex-wrap gap-2.5">
@@ -138,19 +138,19 @@ export function FindWriteStep({
                   className={cn(
                     'inline-flex h-[52px] items-center gap-2.5 rounded-full px-2.5 pr-4 text-left transition-all',
                     isPicked
-                      ? 'bg-white text-[#141414] shadow-[0_8px_24px_rgba(255,255,255,0.2)]'
+                      ? 'bg-surface text-ink shadow-[0_8px_24px_rgba(255,255,255,0.2)]'
                       : 'border border-white/12 bg-white/[0.08] text-white hover:bg-white/[0.14]'
                   )}
                 >
                   <AgentAvatar sender={agent} size="sm" showStatusDot={false} />
                   <div className="leading-tight">
-                    <div className="text-[13px] font-semibold">
+                    <div className="text-ui font-semibold">
                       {agent.name}
                     </div>
                     <div
                       className={cn(
-                        'text-[11px]',
-                        isPicked ? 'text-[#5f5f64]' : 'text-white/55'
+                        'text-2xs',
+                        isPicked ? 'text-ink-secondary' : 'text-white/55'
                       )}
                     >
                       {wakeStatusLabel(agent)}
@@ -166,7 +166,7 @@ export function FindWriteStep({
           type="button"
           disabled={!wants.trim() || !about.trim() || !selectedAgent}
           onClick={onLaunch}
-          className="inline-flex h-[50px] min-w-[200px] shrink-0 items-center justify-center rounded-full bg-white px-7 text-[15px] font-semibold text-[#141414] shadow-[0_12px_30px_rgba(255,255,255,0.16)] transition-all hover:bg-white/95 disabled:cursor-not-allowed disabled:opacity-35"
+          className="inline-flex h-[50px] min-w-[200px] shrink-0 items-center justify-center rounded-full bg-surface px-7 text-ui-lg font-semibold text-ink shadow-[0_12px_30px_rgba(255,255,255,0.16)] transition-all hover:bg-surface/95 disabled:cursor-not-allowed disabled:opacity-35"
         >
           派它出发
         </button>

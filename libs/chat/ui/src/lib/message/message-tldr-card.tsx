@@ -38,12 +38,12 @@ export function MessageTldrCard({
 }: MessageTldrCardProps) {
   const [open, setOpen] = useState(false);
   const summaryText = deriveMessageSummary(message);
-  const surfaceClass = isRightAligned ? 'bg-[#fffdf9]' : 'bg-white';
+  const surfaceClass = isRightAligned ? 'bg-[#fffdf9]' : 'bg-surface';
 
   return (
     <div>
-      <p className="text-[15px] leading-[1.45] text-[#141414]">
-        <span className="mr-[7px] inline-flex h-5 items-center rounded-[6px] bg-[linear-gradient(120deg,#ffd9c4,#e6dcff,#cfe2ff)] px-[7px] align-[1px] text-[11.5px] font-semibold leading-none text-[#141414]">
+      <p className="text-ui-lg leading-[1.45] text-ink">
+        <span className="mr-[7px] inline-flex h-5 items-center rounded-[6px] bg-[linear-gradient(120deg,#ffd9c4,#e6dcff,#cfe2ff)] px-[7px] align-[1px] text-[11.5px] font-semibold leading-none text-ink">
           总结
         </span>
         <span>{summaryText}</span>
@@ -52,7 +52,7 @@ export function MessageTldrCard({
       {open ? (
         <div
           className={cn(
-            'mt-2.5 rounded-[11px] border border-[#0000000d] px-3 py-2',
+            'mt-2.5 rounded-[11px] border border-line px-3 py-2',
             surfaceClass
           )}
         >
@@ -66,7 +66,7 @@ export function MessageTldrCard({
             type="button"
             aria-expanded={true}
             onClick={() => setOpen(false)}
-            className="mt-2 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
+            className="mt-2 inline-flex cursor-pointer items-center gap-1 text-ui-md font-semibold text-ink hover:underline"
           >
             收起
           </button>
@@ -75,11 +75,11 @@ export function MessageTldrCard({
         <div
           onClick={() => setOpen(true)}
           className={cn(
-            'mt-2.5 cursor-pointer rounded-[11px] border border-[#0000000d] px-3 py-2',
+            'mt-2.5 cursor-pointer rounded-[11px] border border-line px-3 py-2',
             surfaceClass
           )}
         >
-          <div className="max-h-[62px] overflow-hidden text-[14.5px] text-[#2a2a30] [mask-image:linear-gradient(#0000009e,#0000)]">
+          <div className="max-h-[62px] overflow-hidden text-[14.5px] text-ink-strong [mask-image:linear-gradient(#0000009e,#0000)]">
             <MessagePrimitive.Parts
               components={{
                 Text: BubbleMarkdown,
@@ -93,7 +93,7 @@ export function MessageTldrCard({
               event.stopPropagation();
               setOpen(true);
             }}
-            className="mt-1 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
+            className="mt-1 inline-flex cursor-pointer items-center gap-1 text-ui-md font-semibold text-ink hover:underline"
           >
             展开详情
           </button>

@@ -56,7 +56,7 @@ export function FileAttachmentCard({
           : undefined
       }
       className={cn(
-        'group/file flex w-fit max-w-[280px] items-center gap-2.5 rounded-[12px] border border-[#00000014] bg-white px-3 py-[9px] text-left text-[13px] text-[#141414] transition-shadow hover:shadow-[0_6px_16px_#00000014]',
+        'group/file flex w-fit max-w-[280px] items-center gap-2.5 rounded-item border border-line bg-surface px-3 py-[9px] text-left text-ui text-ink transition-shadow hover:shadow-card',
         canDownload && 'cursor-pointer',
         className
       )}
@@ -67,10 +67,10 @@ export function FileAttachmentCard({
       />
 
       <div className="min-w-0 flex-1">
-        <div className="truncate font-medium text-[#141414]">
+        <div className="truncate font-medium text-ink">
           {attachment.name}
         </div>
-        <div className="text-[11.5px] text-[#6e6e73] tabular-nums">
+        <div className="text-[11.5px] text-ink-muted tabular-nums">
           {formatByteSize(attachment.size)}
         </div>
       </div>
@@ -83,7 +83,7 @@ export function FileAttachmentCard({
             event.stopPropagation();
             onRemove(attachment.id);
           }}
-          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#6e6e73] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
+          className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
         >
           <X className="h-3.5 w-3.5" />
         </button>
@@ -96,7 +96,7 @@ export function FileAttachmentCard({
             event.stopPropagation();
             triggerAttachmentDownload(attachment);
           }}
-          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#6e6e73] transition-colors hover:bg-black/[0.06] hover:text-[#141414] disabled:cursor-not-allowed disabled:opacity-35"
+          className="flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
         >
           <Download className="h-3.5 w-3.5" />
         </button>

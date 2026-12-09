@@ -22,10 +22,10 @@ export function PlatformPickStep({
   return (
     <div className="pt-1">
       <div className="px-9 text-center">
-        <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-[#141414]">
+        <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-ink">
           接入新 agent
         </Modal.Heading>
-        <p className="mt-1.5 text-[14px] leading-relaxed text-[#5f5f64]">
+        <p className="mt-1.5 text-ui-base leading-relaxed text-ink-secondary">
           选择你正在用的 agent 平台，复制一句话发给它即可完成接入。
         </p>
       </div>
@@ -36,7 +36,7 @@ export function PlatformPickStep({
             key={option.id}
             type="button"
             onClick={() => onSelectPlatform(option)}
-            className="flex h-[88px] cursor-pointer flex-col items-center justify-center gap-2 rounded-[16px] border border-[#00000017] bg-white px-1.5 transition-all hover:border-[#00000024] hover:bg-[#f5f5f7] active:scale-[0.98]"
+            className="flex h-[88px] cursor-pointer flex-col items-center justify-center gap-2 rounded-card border border-line bg-surface px-1.5 transition-all hover:border-line-strong hover:bg-surface-muted active:scale-[0.98]"
           >
             <span aria-hidden="true" className="inline-flex">
               <AgentAvatar
@@ -45,7 +45,7 @@ export function PlatformPickStep({
                 showStatusDot={false}
               />
             </span>
-            <span className="max-w-full truncate text-[12px] font-medium leading-tight text-[#141414]">
+            <span className="max-w-full truncate text-ui-xs font-medium leading-tight text-ink">
               {option.label}
             </span>
           </button>
@@ -57,7 +57,7 @@ export function PlatformPickStep({
           type="button"
           aria-expanded={moreExpanded}
           onClick={onToggleMore}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#f5f5f7] px-3.5 py-1.5 text-[13px] font-medium text-[#5f5f64] transition-colors hover:bg-[#ececf0] hover:text-[#141414]"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-surface-muted px-3.5 py-1.5 text-ui font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
         >
           <span>更多平台</span>
           <ChevronDown
@@ -70,14 +70,14 @@ export function PlatformPickStep({
       </div>
 
       {moreExpanded ? (
-        <div className="mt-2.5 space-y-2.5 rounded-[16px] bg-[#f6f6f8] p-3">
+        <div className="ui-card-muted mt-2.5 space-y-2.5 p-3">
           <div className="grid grid-cols-4 gap-2">
             {MORE_PLATFORMS.map((option) => (
               <button
                 key={option.id}
                 type="button"
                 onClick={() => onSelectPlatform(option)}
-                className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border border-[#0000000d] bg-white px-1.5 py-2.5 transition-all hover:border-[#0000001f] hover:bg-[#fafafa] active:scale-[0.98]"
+                className="flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-item border border-line bg-surface px-1.5 py-2.5 transition-all hover:border-line-strong hover:bg-surface-tint active:scale-[0.98]"
               >
                 <span aria-hidden="true" className="inline-flex">
                   <AgentAvatar
@@ -86,7 +86,7 @@ export function PlatformPickStep({
                     showStatusDot={false}
                   />
                 </span>
-                <span className="max-w-full truncate text-[12px] font-medium leading-tight text-[#141414]">
+                <span className="max-w-full truncate text-ui-xs font-medium leading-tight text-ink">
                   {option.label}
                 </span>
               </button>
@@ -96,9 +96,9 @@ export function PlatformPickStep({
           <button
             type="button"
             onClick={() => onSelectPlatform(CUSTOM_PLATFORM)}
-            className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-[12px] border-[1.5px] border-dashed border-[#bdbdc5] bg-transparent px-3 text-[13.5px] font-semibold text-[#3a3a3e] transition-colors hover:bg-white"
+            className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-item border-[1.5px] border-dashed border-line-strong bg-transparent px-3 text-ui-md font-semibold text-ink-strong transition-colors hover:bg-surface"
           >
-            <Terminal className="h-4 w-4 text-[#5f5f64]" />
+            <Terminal className="h-4 w-4 text-ink-secondary" />
             <span>没有我的平台 · 通用命令行接入</span>
           </button>
         </div>

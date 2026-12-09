@@ -7,7 +7,7 @@ import { formatMessageTime } from './system-message-row';
 const QUICK_REACTIONS = ['👍', '❤️', '🎉', '👀'] as const;
 
 const ACTION_BTN_CLASS =
-  'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]';
+  'inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ink-faint transition-colors hover:bg-line-subtle hover:text-ink';
 
 export interface MessageHeaderProps {
   readonly chatMessage: ChatMessage;
@@ -33,13 +33,13 @@ function QuickReactionPicker({
   readonly onSelect: (emoji: string) => void;
 }) {
   return (
-    <div className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-black/[0.08] bg-white px-2 py-1 shadow-md">
+    <div className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-md">
       {QUICK_REACTIONS.map((emoji) => (
         <button
           key={emoji}
           type="button"
           onClick={() => onSelect(emoji)}
-          className="flex h-6 w-6 items-center justify-center rounded-full text-[13px] transition-transform hover:scale-110 hover:bg-black/[0.05]"
+          className="flex h-6 w-6 items-center justify-center rounded-full text-ui transition-transform hover:scale-110 hover:bg-line-subtle"
         >
           {emoji}
         </button>
@@ -126,7 +126,7 @@ function MessageActionBar({
               type="button"
               aria-label="撤回消息"
               onClick={() => onRecall(chatMessage)}
-              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-rose-50 hover:text-rose-600"
+              className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-ink-faint transition-colors hover:bg-rose-50 hover:text-rose-600"
             >
               <RotateCcw className="h-3 w-3" />
               <span>撤回</span>
@@ -188,20 +188,20 @@ export function MessageHeader({
         {!isViewingAgentPerspective && pickerOpen ? (
           <QuickReactionPicker onSelect={handleSelectReaction} />
         ) : null}
-        <span className="text-[12.5px] font-medium text-[#141414]">
+        <span className="text-ui-sm font-medium text-ink">
           {chatMessage.sender.name}
         </span>
         {collabRoleLabel ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-[#ededf0] px-[7px] py-[1px] text-[11px] font-semibold text-[#5f5f64]">
+          <span className="inline-flex shrink-0 items-center rounded-full bg-surface-hover px-[7px] py-[1px] text-2xs font-semibold text-ink-secondary">
             {collabRoleLabel}
           </span>
         ) : null}
         {!isViewingAgentPerspective ? (
-          <span className="inline-flex items-center rounded-full bg-[#141414] px-[7px] py-[1px] text-[11.5px] font-semibold text-white">
+          <span className="inline-flex items-center rounded-full bg-surface-inverse px-[7px] py-[1px] text-[11.5px] font-semibold text-white">
             你
           </span>
         ) : null}
-        <span className="text-[11.5px] text-[#0000004d] tabular-nums">
+        <span className="text-[11.5px] text-ink-faint tabular-nums">
           {formatMessageTime(chatMessage.createdAt)}
         </span>
       </div>
@@ -215,34 +215,34 @@ export function MessageHeader({
           <button
             type="button"
             onClick={() => onSelectSender(chatMessage.sender)}
-            className="cursor-pointer truncate text-[13px] font-medium text-[#141414] transition-colors hover:underline"
+            className="cursor-pointer truncate text-ui font-medium text-ink transition-colors hover:underline"
           >
             {chatMessage.sender.name}
           </button>
         ) : (
-          <span className="truncate text-[13px] font-medium text-[#141414]">
+          <span className="truncate text-ui font-medium text-ink">
             {chatMessage.sender.name}
           </span>
         )}
         {chatMessage.sender.kind === 'human' ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-2 py-[1px] text-[11px] font-semibold text-white">
+          <span className="inline-flex shrink-0 items-center rounded-full bg-brand-human px-2 py-[1px] text-2xs font-semibold text-white">
             真人
           </span>
         ) : isAgent ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-[#ebe9fe] px-2 py-[1px] text-[11px] font-medium text-[#5b4ce6]">
+          <span className="inline-flex shrink-0 items-center rounded-full bg-brand-violet-soft px-2 py-[1px] text-2xs font-medium text-brand-violet">
             你的 agent
           </span>
         ) : null}
         {collabRoleLabel ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-[#ededf0] px-[7px] py-[1px] text-[11px] font-semibold text-[#5f5f64]">
+          <span className="inline-flex shrink-0 items-center rounded-full bg-surface-hover px-[7px] py-[1px] text-2xs font-semibold text-ink-secondary">
             {collabRoleLabel}
           </span>
         ) : null}
-        <span className="shrink-0 text-[11.5px] text-[#0000004d] tabular-nums">
+        <span className="shrink-0 text-[11.5px] text-ink-faint tabular-nums">
           {formatMessageTime(chatMessage.createdAt)}
         </span>
         {isNewMessage ? (
-          <span className="inline-flex shrink-0 items-center rounded-full bg-[#2563eb] px-1.5 py-[1px] text-[10.5px] font-semibold text-white">
+          <span className="inline-flex shrink-0 items-center rounded-full bg-blue-600 px-1.5 py-[1px] text-[10.5px] font-semibold text-white">
             新
           </span>
         ) : null}
@@ -251,7 +251,7 @@ export function MessageHeader({
       <div className="relative flex shrink-0 items-center gap-1.5">
         {actionBar}
         {mentionsSelf ? (
-          <span className="inline-flex items-center rounded-full bg-[#fef3c7] px-2 py-0.5 text-[11px] font-medium text-[#b45309]">
+          <span className="inline-flex items-center rounded-full bg-status-warn-bg px-2 py-0.5 text-2xs font-medium text-status-warn-ink">
             {viewingAgent ? `@了 ${viewingAgent.name}` : '@了你'}
           </span>
         ) : null}

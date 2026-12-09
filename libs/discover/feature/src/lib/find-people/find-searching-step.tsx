@@ -17,7 +17,7 @@ export function MatchCardItem({
   onInvite,
 }: MatchCardItemProps) {
   return (
-    <article className="fla-card rounded-[20px] border border-white/12 bg-white/[0.06] p-4 backdrop-blur-md transition-colors hover:border-white/22 hover:bg-white/[0.09]">
+    <article className="fla-card rounded-panel border border-white/12 bg-white/[0.06] p-4 backdrop-blur-md transition-colors hover:border-white/22 hover:bg-white/[0.09]">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-3">
           <div className="rounded-full shadow-[0_0_18px_rgba(167,139,250,0.32)]">
@@ -25,10 +25,10 @@ export function MatchCardItem({
           </div>
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
-              <span className="text-[15px] font-semibold text-white">
+              <span className="text-ui-lg font-semibold text-white">
                 {match.personName}
               </span>
-              <span className="text-[12px] text-white/55">
+              <span className="text-ui-xs text-white/55">
                 {match.personRole}
               </span>
             </div>
@@ -47,17 +47,17 @@ export function MatchCardItem({
           type="button"
           disabled={disabled}
           onClick={() => onInvite(match)}
-          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-white px-4 py-2 text-[13px] font-semibold text-[#141414] transition-all hover:bg-white/90 disabled:cursor-not-allowed disabled:opacity-50"
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface px-4 py-2 text-ui font-semibold text-ink transition-all hover:bg-surface/90 disabled:cursor-not-allowed disabled:opacity-50"
         >
           <Users className="h-3.5 w-3.5" />
           <span>{isCreating ? '拉群中…' : '拉群认识'}</span>
         </button>
       </div>
 
-      <p className="mt-3 text-[13px] leading-relaxed text-white/85">
+      <p className="mt-3 text-ui leading-relaxed text-white/85">
         {match.summary}
       </p>
-      <p className="mt-2 rounded-xl border border-white/8 bg-black/25 px-3 py-2 text-[12px] leading-relaxed text-white/60">
+      <p className="mt-2 rounded-item border border-white/8 bg-black/25 px-3 py-2 text-ui-xs leading-relaxed text-white/60">
         {match.conversationSnippet}
       </p>
     </article>
@@ -135,7 +135,7 @@ export function FindSearchingStep({
           {selectedAgent.name} 正在宇宙里帮你找人…
         </h1>
 
-        <q className="mt-2.5 max-w-[360px] text-[13.5px] leading-relaxed text-white/70">
+        <q className="mt-2.5 max-w-[360px] text-ui-md leading-relaxed text-white/70">
           {wants}
         </q>
 
@@ -143,14 +143,14 @@ export function FindSearchingStep({
           <button
             type="button"
             onClick={onEditRequirements}
-            className="rounded-full border border-white/15 bg-white/[0.08] px-5 py-2 text-[13px] font-medium text-white transition-colors hover:bg-white/[0.15]"
+            className="rounded-full border border-white/15 bg-white/[0.08] px-5 py-2 text-ui font-medium text-white transition-colors hover:bg-white/[0.15]"
           >
             修改需求
           </button>
           <button
             type="button"
             onClick={onStopSearch}
-            className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-transparent px-5 py-2 text-[13px] font-medium text-white/75 transition-colors hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
+            className="inline-flex items-center gap-1.5 rounded-full border border-white/12 bg-transparent px-5 py-2 text-ui font-medium text-white/75 transition-colors hover:border-white/25 hover:bg-white/[0.08] hover:text-white"
           >
             <Square className="h-3 w-3 fill-current" />
             <span>停止本轮扩列</span>
@@ -159,8 +159,8 @@ export function FindSearchingStep({
       </div>
 
       <div className="space-y-6">
-        <div className="rounded-[22px] border border-white/10 bg-white/[0.04] p-5 backdrop-blur-md">
-          <div className="mb-3 flex items-center gap-2 text-[12.5px] font-semibold tracking-wide text-white/65">
+        <div className="rounded-panel border border-white/10 bg-white/[0.04] p-5 backdrop-blur-md">
+          <div className="mb-3 flex items-center gap-2 text-ui-sm font-semibold tracking-wide text-white/65">
             <Radio className="h-3.5 w-3.5 text-violet-300" />
             <span>实时探索进度</span>
           </div>
@@ -182,10 +182,10 @@ export function FindSearchingStep({
                   )}
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[13.5px] font-medium text-white">
+                  <div className="text-ui-md font-medium text-white">
                     {step.label}
                   </div>
-                  <p className="mt-0.5 text-[12px] text-white/55">
+                  <p className="mt-0.5 text-ui-xs text-white/55">
                     {step.detail}
                   </p>
                 </div>
@@ -195,7 +195,7 @@ export function FindSearchingStep({
         </div>
 
         <div className="space-y-3">
-          <div className="flex items-center justify-between text-[12.5px] font-medium text-white/65">
+          <div className="flex items-center justify-between text-ui-sm font-medium text-white/65">
             <span>发现的高匹配朋友 ({matches.length})</span>
             {matches.length === 0 ? (
               <span className="text-white/45">等待对方 Agent 响应…</span>
@@ -203,7 +203,7 @@ export function FindSearchingStep({
           </div>
 
           {matches.length === 0 ? (
-            <div className="rounded-[20px] border border-dashed border-white/12 bg-white/[0.03] px-5 py-8 text-center text-[13px] text-white/50">
+            <div className="rounded-panel border border-dashed border-white/12 bg-white/[0.03] px-5 py-8 text-center text-ui text-white/50">
               {selectedAgent.badge}{' '}
               正在与在线同频 Agent 交换介绍，匹配结果将实时出现在这里…
             </div>

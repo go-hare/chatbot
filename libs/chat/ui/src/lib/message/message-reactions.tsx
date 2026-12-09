@@ -64,10 +64,10 @@ export function MessageReactions({
           disabled={disabled}
           onClick={() => onToggle(item.emoji)}
           className={cn(
-            'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[13px] font-medium transition-colors disabled:cursor-default',
+            'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-ui font-medium transition-colors disabled:cursor-default',
             item.mine
-              ? 'bg-[#e4e0fb] text-[#4a39b8] hover:bg-[#d9d3f8] disabled:hover:bg-[#e4e0fb]'
-              : 'bg-[#0000000e] text-[#000000b8] hover:bg-[#00000017] disabled:hover:bg-[#0000000e]'
+              ? 'bg-brand-violet-soft text-brand-violet hover:bg-brand-violet-soft/80 disabled:hover:bg-brand-violet-soft'
+              : 'bg-line text-ink-strong hover:bg-line-strong disabled:hover:bg-line'
           )}
         >
           <span>{item.emoji}</span>

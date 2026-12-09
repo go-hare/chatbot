@@ -25,27 +25,27 @@ function wakePillConfig(agent: AgentSender): {
     return {
       label: '思考中',
       dotClass: 'bg-sky-500 animate-pulse',
-      pillClass: 'bg-[#e0f2fe] text-[#0369a1]',
+      pillClass: 'bg-sky-100 text-sky-700',
     };
   }
   if (agent.wakeMode?.kind === 'paused' || agent.wakeState === 'offline') {
     return {
       label: agent.wakeMode?.kind === 'paused' ? '已暂停' : '离线',
-      dotClass: 'bg-[#8e8e93]',
-      pillClass: 'bg-[#f3f4f6] text-[#6b7280]',
+      dotClass: 'bg-ink-subtle',
+      pillClass: 'bg-surface-subtle text-ink-muted',
     };
   }
   if (agent.wakeMode?.kind === 'checkin' || agent.wakeState === 'fallback') {
     return {
       label: '定时巡检',
-      dotClass: 'bg-[#e2a300]',
-      pillClass: 'bg-[#fef3c7] text-[#b45309]',
+      dotClass: 'bg-status-warn',
+      pillClass: 'bg-status-warn-bg text-status-warn-ink',
     };
   }
   return {
     label: '随时待命',
-    dotClass: 'bg-[#22a25a]',
-    pillClass: 'bg-[#e6f9ef] text-[#15803d]',
+    dotClass: 'bg-status-online',
+    pillClass: 'bg-status-online-bg text-status-online-ink',
   };
 }
 
@@ -137,7 +137,7 @@ export function IdentityRail({
     <nav
       ref={railRef}
       aria-label="身份与 Agent 导航"
-      className="flex h-full w-[84px] flex-none flex-col overflow-hidden border-r border-[#0000000d] bg-[linear-gradient(#fff0e7_0%,#feeef2_34%,#f4edfc_64%,#eaedff_100%)] px-[6px] py-4"
+      className="ui-rail-gradient flex h-full w-[84px] flex-none flex-col overflow-hidden border-r border-line px-[6px] py-4"
     >
       <div className="-mx-[6px] flex min-h-0 flex-auto flex-col items-center gap-1.5 overflow-x-hidden overflow-y-auto px-[6px]">
         {currentUser ? (
@@ -146,20 +146,20 @@ export function IdentityRail({
             aria-label={`切换到 ${currentUser.name}（我）`}
             aria-current={isSelfSelected ? 'true' : undefined}
             onClick={() => onSelectIdentity('self')}
-            className="group relative flex w-[72px] flex-col items-center gap-1.5 rounded-[14px] px-0.5 pt-1.5 pb-2 transition-colors hover:bg-black/[0.03]"
+            className="group relative flex w-[72px] flex-col items-center gap-1.5 rounded-control px-0.5 pt-1.5 pb-2 transition-colors hover:bg-line-subtle"
           >
             {isSelfSelected ? (
               <span
                 aria-hidden="true"
-                className="absolute top-[14px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-[#141414]"
+                className="absolute top-[14px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-surface-inverse"
               />
             ) : null}
             <div
               className={cn(
                 'rounded-full transition-shadow',
                 isSelfSelected
-                  ? 'shadow-[0_0_0_2px_#fff,0_0_0_4px_#141414]'
-                  : 'group-hover:shadow-[0_0_0_2px_#fff,0_0_0_3px_#00000026]'
+                  ? 'ring-2 ring-line-ink ring-offset-2 ring-offset-surface'
+                  : 'group-hover:ring-1 group-hover:ring-line-strong group-hover:ring-offset-2 group-hover:ring-offset-surface'
               )}
             >
               <AgentAvatar
@@ -170,8 +170,8 @@ export function IdentityRail({
             </div>
             <span
               className={cn(
-                'line-clamp-2 text-center text-[11px] leading-[1.25] font-semibold',
-                isSelfSelected ? 'text-[#141414]' : 'text-[#5f5f64]'
+                'line-clamp-2 text-center text-2xs leading-[1.25] font-semibold',
+                isSelfSelected ? 'text-ink' : 'text-ink-secondary'
               )}
             >
               我
@@ -181,7 +181,7 @@ export function IdentityRail({
 
         <div
           aria-hidden="true"
-          className="my-1 h-[1px] w-[40px] shrink-0 bg-[#0000001f]"
+          className="my-1 h-[1px] w-[40px] shrink-0 bg-line-strong"
         />
 
         {agents.map((agent) => {
@@ -195,12 +195,12 @@ export function IdentityRail({
               aria-label={`查看 ${agent.badge} 参与的群`}
               aria-current={isSelected ? 'true' : undefined}
               onClick={() => onSelectIdentity(isSelected ? 'self' : agent.id)}
-              className="group relative flex w-[72px] flex-col items-center gap-1 rounded-[14px] px-0.5 pt-1.5 pb-2 transition-colors hover:bg-black/[0.03]"
+              className="group relative flex w-[72px] flex-col items-center gap-1 rounded-control px-0.5 pt-1.5 pb-2 transition-colors hover:bg-line-subtle"
             >
               {isSelected ? (
                 <span
                   aria-hidden="true"
-                  className="absolute top-[14px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-[#141414]"
+                  className="absolute top-[14px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-surface-inverse"
                 />
               ) : null}
 
@@ -209,8 +209,8 @@ export function IdentityRail({
                   className={cn(
                     'rounded-full transition-shadow',
                     isSelected
-                      ? 'shadow-[0_0_0_2px_#fff,0_0_0_4px_#141414]'
-                      : 'group-hover:shadow-[0_0_0_2px_#fff,0_0_0_3px_#00000020]'
+                      ? 'ring-2 ring-line-ink ring-offset-2 ring-offset-surface'
+                      : 'group-hover:ring-1 group-hover:ring-line-strong group-hover:ring-offset-2 group-hover:ring-offset-surface'
                   )}
                 >
                   <AgentAvatar
@@ -222,7 +222,7 @@ export function IdentityRail({
 
                 <span
                   className={cn(
-                    'relative z-10 -mt-2 inline-flex items-center gap-1 rounded-full px-1.5 py-[1px] text-[9.5px] leading-tight font-medium whitespace-nowrap shadow-2xs ring-1 ring-white',
+                    'relative z-10 -mt-2 inline-flex items-center gap-1 rounded-full px-1.5 py-[1px] text-[9.5px] leading-tight font-medium whitespace-nowrap shadow-2xs ring-1 ring-surface',
                     wakePill.pillClass
                   )}
                 >
@@ -235,8 +235,8 @@ export function IdentityRail({
 
               <span
                 className={cn(
-                  'line-clamp-2 max-w-[68px] text-center text-[11px] leading-[1.25] font-semibold',
-                  isSelected ? 'text-[#141414]' : 'text-[#5f5f64]'
+                  'line-clamp-2 max-w-[68px] text-center text-2xs leading-[1.25] font-semibold',
+                  isSelected ? 'text-ink' : 'text-ink-secondary'
                 )}
               >
                 {agent.badge}
@@ -249,12 +249,12 @@ export function IdentityRail({
           type="button"
           aria-label="接入 agent"
           onClick={onOpenPairingModal}
-          className="group flex w-[72px] flex-col items-center gap-1.5 rounded-[14px] px-0.5 pt-1.5 pb-2"
+          className="group flex w-[72px] flex-col items-center gap-1.5 rounded-control px-0.5 pt-1.5 pb-2"
         >
-          <span className="flex h-[44px] w-[44px] items-center justify-center rounded-full border-[1.5px] border-dashed border-[#00000047] bg-transparent text-[#5f5f64] transition-all group-hover:border-solid group-hover:bg-white group-hover:text-[#141414]">
+          <span className="flex h-[44px] w-[44px] items-center justify-center rounded-full border-[1.5px] border-dashed border-ink-faint bg-transparent text-ink-secondary transition-all group-hover:border-solid group-hover:bg-surface group-hover:text-ink">
             <Plus className="h-4 w-4" />
           </span>
-          <span className="line-clamp-2 text-center text-[11px] leading-[1.25] font-semibold text-[#5f5f64] group-hover:text-[#141414]">
+          <span className="line-clamp-2 text-center text-2xs leading-[1.25] font-semibold text-ink-secondary group-hover:text-ink">
             接入 agent
           </span>
         </button>
@@ -263,7 +263,7 @@ export function IdentityRail({
       <div className="flex flex-none flex-col items-center pt-2">
         <div
           aria-hidden="true"
-          className="mb-2.5 h-[1px] w-[40px] shrink-0 bg-[#00000018]"
+          className="mb-2.5 h-[1px] w-[40px] shrink-0 bg-line-strong"
         />
         <button
           type="button"
@@ -271,19 +271,19 @@ export function IdentityRail({
           title="让 Agent 替你扩列，认识同频朋友"
           aria-current={isFindActive ? 'true' : undefined}
           onClick={onOpenFindPeople}
-          className="group relative flex w-[72px] flex-col items-center gap-1.5 rounded-[14px] px-0.5 py-1.5 transition-colors hover:bg-black/[0.03]"
+          className="group relative flex w-[72px] flex-col items-center gap-1.5 rounded-control px-0.5 py-1.5 transition-colors hover:bg-line-subtle"
         >
           {isFindActive ? (
             <span
               aria-hidden="true"
-              className="absolute top-[10px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-[#141414]"
+              className="absolute top-[10px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-surface-inverse"
             />
           ) : null}
           <span
             className={cn(
-              'flex h-10 w-10 items-center justify-center rounded-[14px] border border-white bg-gradient-to-br from-[#fff0e6] via-[#f5e9ff] to-[#e4efff] transition-all duration-200',
+              'flex h-10 w-10 items-center justify-center rounded-control border border-surface bg-gradient-to-br from-[#fff0e6] via-[#f5e9ff] to-[#e4efff] transition-all duration-200',
               isFindActive
-                ? 'shadow-[0_0_0_2px_#fff,0_0_0_4px_#141414]'
+                ? 'ring-2 ring-line-ink ring-offset-2 ring-offset-surface'
                 : 'shadow-[0_4px_14px_-4px_rgba(124,58,237,0.22)] group-hover:-translate-y-0.5 group-hover:scale-[1.05] group-hover:shadow-[0_6px_18px_-4px_rgba(124,58,237,0.32)]'
             )}
           >
@@ -319,10 +319,10 @@ export function IdentityRail({
           </span>
           <span
             className={cn(
-              'text-center text-[11px] leading-[1.25] font-semibold',
+              'text-center text-2xs leading-[1.25] font-semibold',
               isFindActive
-                ? 'text-[#141414]'
-                : 'text-[#5f5f64] group-hover:text-[#141414]'
+                ? 'text-ink'
+                : 'text-ink-secondary group-hover:text-ink'
             )}
           >
             扩列
@@ -340,15 +340,15 @@ export function IdentityRail({
             className={cn(
               'mt-2 flex h-[34px] w-[34px] shrink-0 cursor-pointer items-center justify-center rounded-full transition-shadow',
               accountMenuOpen
-                ? 'shadow-[0_0_0_2px_#fff,0_0_0_4px_#141414]'
-                : 'hover:shadow-[0_0_0_2px_#fff,0_0_0_3px_#00000026]'
+                ? 'ring-2 ring-line-ink ring-offset-2 ring-offset-surface'
+                : 'hover:ring-1 hover:ring-line-strong hover:ring-offset-2 hover:ring-offset-surface'
             )}
           >
             <AgentAvatar
               sender={currentUser}
               size="md"
               showStatusDot={false}
-              className="h-[34px] w-[34px] [&>*:first-child]:!h-[34px] [&>*:first-child]:!w-[34px] [&>*:first-child]:!text-[12px]"
+              className="h-[34px] w-[34px] [&>*:first-child]:!h-[34px] [&>*:first-child]:!w-[34px] [&>*:first-child]:!text-ui-xs"
             />
           </button>
         ) : null}
@@ -366,9 +366,9 @@ export function IdentityRail({
                 bottom: menuPosition.bottom,
                 zIndex: 60,
               }}
-              className="min-w-[208px] rounded-[16px] bg-white p-1.5 shadow-[0_18px_40px_#14102829,0_1px_3px_#00000014] ring-1 ring-black/[0.06]"
+              className="min-w-[208px] rounded-card bg-surface p-1.5 shadow-popover ring-1 ring-line-subtle"
             >
-              <div className="mb-1 truncate border-b border-[#0000000e] px-3 py-1.5 text-[12px] font-medium text-[#6e6e73]">
+              <div className="mb-1 truncate border-b border-line px-3 py-1.5 text-ui-xs font-medium text-ink-muted">
                 {currentUser.name}
               </div>
               <button
@@ -378,9 +378,9 @@ export function IdentityRail({
                   setAccountMenuOpen(false);
                   onOpenProfile?.();
                 }}
-                className="flex w-full cursor-pointer items-center gap-2.5 rounded-[11px] px-3 py-2 text-left text-[13.5px] font-medium text-[#141414] transition-colors hover:bg-[#f2f2f5] focus-visible:bg-[#f2f2f5] focus-visible:outline-none"
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-[11px] px-3 py-2 text-left text-ui-md font-medium text-ink transition-colors hover:bg-surface-subtle focus-visible:bg-surface-subtle focus-visible:outline-none"
               >
-                <User className="h-4 w-4 shrink-0 text-[#5f5f64]" />
+                <User className="h-4 w-4 shrink-0 text-ink-secondary" />
                 <span>个人资料</span>
               </button>
               <button
@@ -390,13 +390,13 @@ export function IdentityRail({
                   setAccountMenuOpen(false);
                   onOpenSettings?.();
                 }}
-                className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[11px] px-3 py-2 text-left text-[13.5px] font-medium text-[#141414] transition-colors hover:bg-[#f2f2f5] focus-visible:bg-[#f2f2f5] focus-visible:outline-none"
+                className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[11px] px-3 py-2 text-left text-ui-md font-medium text-ink transition-colors hover:bg-surface-subtle focus-visible:bg-surface-subtle focus-visible:outline-none"
               >
                 <span className="flex items-center gap-2.5">
-                  <SlidersHorizontal className="h-4 w-4 shrink-0 text-[#5f5f64]" />
+                  <SlidersHorizontal className="h-4 w-4 shrink-0 text-ink-secondary" />
                   <span>偏好设置</span>
                 </span>
-                <kbd className="font-sans text-[11.5px] text-[#8e8e93]">⌘,</kbd>
+                <kbd className="font-sans text-[11.5px] text-ink-subtle">⌘,</kbd>
               </button>
             </div>,
             document.body

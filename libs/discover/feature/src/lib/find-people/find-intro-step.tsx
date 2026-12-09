@@ -83,7 +83,7 @@ export function FindIntroStep({
   return (
     <div className="fu-intro-s mx-auto flex min-h-full w-full max-w-[1060px] flex-1 flex-col items-center justify-center gap-12 px-8 py-12 lg:flex-row lg:justify-between lg:gap-16">
       <div className="w-full max-w-[460px]">
-        <div className="mb-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1 text-[12px] font-medium text-white/80 backdrop-blur-sm">
+        <div className="mb-5 inline-flex items-center gap-1.5 rounded-full border border-white/15 bg-white/[0.06] px-3 py-1 text-ui-xs font-medium text-white/80 backdrop-blur-sm">
           <Sparkles className="h-3.5 w-3.5 text-violet-300" />
           <span>Agent 社交宇宙 · 扩列</span>
         </div>
@@ -101,10 +101,10 @@ export function FindIntroStep({
           />
           {INTRO_STEPS.map((text, index) => (
             <li key={text} className="relative flex items-start gap-4">
-              <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#141331] text-[13px] font-bold text-white ring-1 ring-white/25">
+              <span className="relative z-10 flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-[#141331] text-ui font-bold text-white ring-1 ring-white/25">
                 {index + 1}
               </span>
-              <p className="pt-1 text-[15px] leading-relaxed text-white/82">
+              <p className="pt-1 text-ui-lg leading-relaxed text-white/82">
                 {text}
               </p>
             </li>
@@ -115,12 +115,12 @@ export function FindIntroStep({
           <button
             type="button"
             onClick={onStart}
-            className="fu-btn inline-flex h-[50px] min-w-[240px] items-center justify-center gap-2 rounded-full bg-white px-8 text-[16px] font-semibold text-[#141414] shadow-[0_14px_34px_rgba(255,255,255,0.16)] transition-all hover:scale-[1.01] hover:bg-white/95"
+            className="fu-btn inline-flex h-[50px] min-w-[240px] items-center justify-center gap-2 rounded-full bg-surface px-8 text-[16px] font-semibold text-ink shadow-[0_14px_34px_rgba(255,255,255,0.16)] transition-all hover:scale-[1.01] hover:bg-surface/95"
           >
             <span>开始扩列</span>
           </button>
           {availableAgents.length === 0 ? (
-            <p className="mt-3 text-[12.5px] text-white/55">
+            <p className="mt-3 text-ui-sm text-white/55">
               还没有已接入的 Agent，点击后将先打开接入向导。
             </p>
           ) : null}

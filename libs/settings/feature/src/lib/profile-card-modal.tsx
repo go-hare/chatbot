@@ -160,16 +160,16 @@ export function ProfileCardModal({
       isOpen={isOpen && user !== null}
       onOpenChange={onOpenChange}
       variant="blur"
-      className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
+      className="ui-modal-backdrop transition-opacity duration-200"
     >
       <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
-        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(400px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+        <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(400px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           {user && view === 'share' ? (
             <button
               type="button"
               aria-label="返回你的资料"
               onClick={() => setView('edit')}
-              className="absolute top-6 left-6 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
+              className="ui-modal-close absolute top-6 left-6 z-10 h-9 w-9 cursor-pointer backdrop-blur-xs"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -177,28 +177,28 @@ export function ProfileCardModal({
 
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-6 right-6 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
+            className="ui-modal-close top-6 right-6 z-10 h-9 w-9 backdrop-blur-xs"
           />
 
           <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-6 text-inherit">
             {user && view === 'edit' ? (
             <div>
               <div className="pr-11">
-                <Modal.Heading className="text-[18px] font-bold tracking-[-0.015em] text-[#141414]">
+                <Modal.Heading className="text-[18px] font-bold tracking-[-0.015em] text-ink">
                   你的资料
                 </Modal.Heading>
-                <p className="mt-0.5 text-[13px] text-[#6e6e73]">
+                <p className="mt-0.5 text-ui text-ink-muted">
                   展示在群聊和个人名片上的样子
                 </p>
               </div>
 
-              <div className="mt-4 flex flex-col items-center gap-2 rounded-[20px] border border-[#00000012] bg-[#faf9fc] bg-[radial-gradient(80%_90%_at_0_0,#fce4ef_0%,transparent_65%),radial-gradient(80%_90%_at_100%_0,#e4ecff_0%,transparent_65%)] px-4 pt-[18px] pb-3">
+              <div className="mt-4 flex flex-col items-center gap-2 rounded-panel border border-line bg-surface-tint bg-[radial-gradient(80%_90%_at_0_0,#fce4ef_0%,transparent_65%),radial-gradient(80%_90%_at_100%_0,#e4ecff_0%,transparent_65%)] px-4 pt-[18px] pb-3">
                 <div className="relative">
-                  <div className="rounded-full bg-white/55 p-1.5 shadow-[0_0_0_1px_#ffffffd9,0_10px_30px_#1410281a]">
+                  <div className="rounded-full bg-surface/55 p-1.5 shadow-[0_0_0_1px_rgba(255,255,255,0.85),0_10px_30px_rgba(20,16,40,0.1)]">
                     <div
                       className={cn(
                         'flex h-[72px] w-[72px] items-center justify-center overflow-hidden rounded-full text-[22px] font-semibold tracking-tight select-none',
-                        draftAvatar ? 'bg-white' : SELF_AVATAR_TONE
+                        draftAvatar ? 'bg-surface' : SELF_AVATAR_TONE
                       )}
                     >
                       {draftAvatar ? (
@@ -218,7 +218,7 @@ export function ProfileCardModal({
                     aria-label={draftAvatar ? '编辑头像照片' : '上传头像照片'}
                     aria-expanded={draftAvatar ? photoMenuOpen : undefined}
                     onClick={handleCameraClick}
-                    className="absolute right-0.5 bottom-0.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-[#141414] text-white shadow-[0_2px_8px_rgba(0,0,0,0.22)] ring-2 ring-white transition-transform hover:scale-105"
+                    className="absolute right-0.5 bottom-0.5 flex h-7 w-7 cursor-pointer items-center justify-center rounded-full bg-surface-inverse text-white shadow-card ring-2 ring-surface transition-transform hover:scale-105"
                   >
                     <Camera className="h-3.5 w-3.5" />
                   </button>
@@ -227,7 +227,7 @@ export function ProfileCardModal({
                     <div
                       role="menu"
                       aria-label="头像操作"
-                      className="absolute top-full right-0 z-20 mt-1.5 min-w-[120px] overflow-hidden rounded-[14px] border border-[#00000012] bg-white p-1 shadow-[0_12px_32px_rgba(20,16,40,0.16)]"
+                      className="absolute top-full right-0 z-20 mt-1.5 min-w-[120px] overflow-hidden rounded-control border border-line bg-surface p-1 shadow-popover"
                     >
                       <button
                         type="button"
@@ -236,9 +236,9 @@ export function ProfileCardModal({
                           setPhotoMenuOpen(false);
                           fileInputRef.current?.click();
                         }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[#141414] transition-colors hover:bg-[#f5f5f7]"
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-chip px-2.5 py-1.5 text-left text-ui-sm font-medium text-ink transition-colors hover:bg-surface-muted"
                       >
-                        <Upload className="h-3.5 w-3.5 text-[#6e6e73]" />
+                        <Upload className="h-3.5 w-3.5 text-ink-muted" />
                         <span>更换照片</span>
                       </button>
                       <button
@@ -248,7 +248,7 @@ export function ProfileCardModal({
                           setDraftAvatar(undefined);
                           setPhotoMenuOpen(false);
                         }}
-                        className="flex w-full cursor-pointer items-center gap-2 rounded-[10px] px-2.5 py-1.5 text-left text-[12.5px] font-medium text-[#c9372c] transition-colors hover:bg-[#fff5f5]"
+                        className="flex w-full cursor-pointer items-center gap-2 rounded-chip px-2.5 py-1.5 text-left text-ui-sm font-medium text-danger transition-colors hover:bg-danger-bg"
                       >
                         <Trash2 className="h-3.5 w-3.5" />
                         <span>移除照片</span>
@@ -274,9 +274,9 @@ export function ProfileCardModal({
                     onChange={(event) => setDraftName(event.target.value)}
                     placeholder="输入你的名字"
                     maxLength={32}
-                    className="w-[140px] border-b-[1.5px] border-dashed border-[#0000004d] bg-transparent pb-0.5 text-center text-[18px] font-bold text-[#141414] outline-none transition-colors focus:border-solid focus:border-[#141414]"
+                    className="w-[140px] border-b-[1.5px] border-dashed border-ink/30 bg-transparent pb-0.5 text-center text-[18px] font-bold text-ink outline-none transition-colors focus:border-solid focus:border-line-ink"
                   />
-                  <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-[7px] text-[11px] leading-[18px] font-semibold text-white">
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-brand-human px-[7px] text-2xs leading-[18px] font-semibold text-white">
                     真人
                   </span>
                 </div>
@@ -289,15 +289,15 @@ export function ProfileCardModal({
                     placeholder="写一句话介绍你自己…"
                     rows={3}
                     maxLength={160}
-                    className="min-h-[84px] w-full resize-none rounded-[14px] border-[1.5px] border-dashed border-[#00000038] bg-white/80 py-2.5 pr-8 pl-3 text-[13.5px] leading-relaxed text-[#2a2a30] outline-none transition-colors focus:border-solid focus:border-[#141414]"
+                    className="min-h-[84px] w-full resize-none rounded-control border-[1.5px] border-dashed border-ink/22 bg-surface/80 py-2.5 pr-8 pl-3 text-ui-md leading-relaxed text-ink-strong outline-none transition-colors focus:border-solid focus:border-line-ink"
                   />
                   <Pencil
                     aria-hidden="true"
-                    className="pointer-events-none absolute right-2.5 bottom-3 h-3.5 w-3.5 text-[#8e8e93]"
+                    className="pointer-events-none absolute right-2.5 bottom-3 h-3.5 w-3.5 text-ink-subtle"
                   />
                 </div>
 
-                <p className="text-center text-[12px] text-[#6e6e73]">
+                <p className="text-center text-ui-xs text-ink-muted">
                   你的名字和简介会展示在群聊与名片页上
                 </p>
               </div>
@@ -310,14 +310,14 @@ export function ProfileCardModal({
                 className="mt-3.5"
               />
 
-              <div className="mt-3 flex items-center gap-2 rounded-[14px] bg-[#f2f2f5] py-1.5 pr-1.5 pl-3.5 text-[13.5px] text-[#2a2a30]">
-                <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-[#2a2a30]">
+              <div className="mt-3 flex items-center gap-2 rounded-control bg-surface-subtle py-1.5 pr-1.5 pl-3.5 text-ui-md text-ink-strong">
+                <span className="min-w-0 flex-1 truncate font-mono text-ui text-ink-strong">
                   {cardLinkDisplay}
                 </span>
                 <button
                   type="button"
                   onClick={() => setView('share')}
-                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-white px-3 text-[13px] font-semibold text-[#141414] shadow-[0_1px_3px_#00000014] transition-colors hover:bg-[#fafafa]"
+                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-surface px-3 text-ui font-semibold text-ink shadow-card transition-colors hover:bg-surface-tint"
                 >
                   <Share className="h-3.5 w-3.5" />
                   <span>分享</span>
@@ -328,7 +328,7 @@ export function ProfileCardModal({
                 <button
                   type="button"
                   onClick={() => onOpenChange(false)}
-                  className="h-[38px] cursor-pointer rounded-full bg-[#0000000d] px-[18px] text-[14px] font-semibold text-[#141414] transition-colors hover:bg-[#00000014]"
+                  className="ui-btn-secondary h-[38px] cursor-pointer rounded-full px-[18px] text-ui-base font-semibold"
                 >
                   取消
                 </button>
@@ -336,7 +336,7 @@ export function ProfileCardModal({
                   type="button"
                   disabled={!canSave}
                   onClick={handleSave}
-                  className="h-[38px] cursor-pointer rounded-full bg-[#141414] px-[18px] text-[14px] font-semibold text-white transition-colors hover:bg-[#2a2a2e] disabled:cursor-not-allowed disabled:bg-[#e6e6ea] disabled:text-[#a6a6ac]"
+                  className="ui-btn-primary h-[38px] cursor-pointer rounded-full px-[18px] text-ui-base font-semibold disabled:cursor-not-allowed disabled:bg-surface-active disabled:text-ink-subtle"
                 >
                   保存
                 </button>
@@ -347,17 +347,17 @@ export function ProfileCardModal({
           {user && view === 'share' ? (
             <div>
               <div className="mb-4 flex min-h-9 items-center justify-center px-11">
-                <Modal.Heading className="truncate text-center text-[18px] font-bold tracking-[-0.015em] text-[#141414]">
+                <Modal.Heading className="truncate text-center text-[18px] font-bold tracking-[-0.015em] text-ink">
                   分享名片
                 </Modal.Heading>
               </div>
 
-              <div className="flex flex-col items-center gap-2.5 rounded-[22px] border border-[#00000012] bg-[#faf9fc] bg-[radial-gradient(80%_90%_at_0_0,#fce4ef_0%,transparent_65%),radial-gradient(80%_90%_at_100%_0,#e4ecff_0%,transparent_65%)] px-5 py-6 text-center">
-                <div className="rounded-full bg-white/55 p-1.5 shadow-[0_0_0_1px_#ffffffd9,0_10px_30px_#1410281a]">
+              <div className="flex flex-col items-center gap-2.5 rounded-panel border border-line bg-surface-tint bg-[radial-gradient(80%_90%_at_0_0,#fce4ef_0%,transparent_65%),radial-gradient(80%_90%_at_100%_0,#e4ecff_0%,transparent_65%)] px-5 py-6 text-center">
+                <div className="rounded-full bg-surface/55 p-1.5 shadow-[0_0_0_1px_rgba(255,255,255,0.85),0_10px_30px_rgba(20,16,40,0.1)]">
                   <div
                     className={cn(
                       'flex h-[72px] w-[72px] items-center justify-center overflow-hidden rounded-full text-[22px] font-semibold tracking-tight select-none',
-                      draftAvatar ? 'bg-white' : SELF_AVATAR_TONE
+                      draftAvatar ? 'bg-surface' : SELF_AVATAR_TONE
                     )}
                   >
                     {draftAvatar ? (
@@ -373,27 +373,27 @@ export function ProfileCardModal({
                 </div>
 
                 <div className="flex items-center justify-center gap-1.5">
-                  <span className="text-[19px] font-bold text-[#141414]">
+                  <span className="text-[19px] font-bold text-ink">
                     {displayName}
                   </span>
-                  <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-[7px] text-[11px] leading-[18px] font-semibold text-white">
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-brand-human px-[7px] text-2xs leading-[18px] font-semibold text-white">
                     真人
                   </span>
                 </div>
 
-                <p className="max-w-[290px] text-[13.5px] leading-relaxed text-[#2a2a30]">
+                <p className="max-w-[290px] text-ui-md leading-relaxed text-ink-strong">
                   {displayIntro}
                 </p>
 
-                <div className="mt-1 inline-flex items-center rounded-full bg-white/80 px-3 py-1 text-[11.5px] font-medium text-[#6e6e73] ring-1 ring-black/[0.06]">
+                <div className="mt-1 inline-flex items-center rounded-full bg-surface/80 px-3 py-1 text-[11.5px] font-medium text-ink-muted ring-1 ring-line">
                   {draftAcceptFriendRequests
                     ? '已开启通过名片接收好友申请'
                     : '暂不接收来自名片的好友申请'}
                 </div>
               </div>
 
-              <div className="mt-3.5 flex items-center gap-2 rounded-[14px] bg-[#f2f2f5] py-1.5 pr-1.5 pl-3.5">
-                <span className="min-w-0 flex-1 truncate font-mono text-[13px] text-[#2a2a30]">
+              <div className="mt-3.5 flex items-center gap-2 rounded-control bg-surface-subtle py-1.5 pr-1.5 pl-3.5">
+                <span className="min-w-0 flex-1 truncate font-mono text-ui text-ink-strong">
                   {cardLinkDisplay}
                 </span>
                 <button
@@ -401,11 +401,11 @@ export function ProfileCardModal({
                   onClick={() => {
                     void handleCopyLink();
                   }}
-                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-[#141414] px-3.5 text-[13px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
+                  className="ui-btn-primary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-semibold"
                 >
                   {copiedLink ? (
                     <>
-                      <Check className="h-3.5 w-3.5 text-[#4ade80]" />
+                      <Check className="h-3.5 w-3.5 text-emerald-400" />
                       <span>已复制</span>
                     </>
                   ) : (

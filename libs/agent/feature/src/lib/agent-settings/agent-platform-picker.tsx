@@ -41,17 +41,17 @@ export function AgentPlatformPickerSection({
   return (
     <section
       aria-label="平台设置"
-      className="mt-4 rounded-[18px] border border-[#00000012] bg-white px-4 py-3.5"
+      className="mt-4 rounded-bubble border border-line bg-surface px-4 py-3.5"
     >
       <div className="flex items-center gap-4">
-        <span className="shrink-0 text-[14.5px] font-bold text-[#141414]">
+        <span className="shrink-0 text-[14.5px] font-bold text-ink">
           平台
         </span>
         <div className="min-w-0 flex-1">
-          <div className="truncate text-[13.5px] text-[#5f5f64]">
+          <div className="truncate text-ui-md text-ink-secondary">
             {platformMeta.displayName}
           </div>
-          <div className="mt-0.5 truncate text-[14px] font-semibold text-[#141414]">
+          <div className="mt-0.5 truncate text-ui-base font-semibold text-ink">
             {platformMeta.localizedName}
           </div>
         </div>
@@ -59,7 +59,7 @@ export function AgentPlatformPickerSection({
           type="button"
           aria-expanded={isOpen}
           onClick={onToggleOpen}
-          className="h-[34px] shrink-0 cursor-pointer rounded-full border border-[#0000001c] bg-white px-4 text-[13.5px] font-semibold text-[#141414] transition-colors hover:bg-[#f5f5f7]"
+          className="h-[34px] shrink-0 cursor-pointer rounded-full border border-line-strong bg-surface px-4 text-ui-md font-semibold text-ink transition-colors hover:bg-surface-muted"
         >
           {isOpen ? '收起' : '修改'}
         </button>
@@ -69,7 +69,7 @@ export function AgentPlatformPickerSection({
         <div
           role="group"
           aria-label="选择 Agent 平台"
-          className="mt-3 space-y-2.5 border-t border-[#0000000e] pt-3"
+          className="mt-3 space-y-2.5 border-t border-line pt-3"
         >
           <div className="grid grid-cols-4 gap-2">
             {PLATFORM_PICKER_OPTIONS.map((option) => {
@@ -81,10 +81,10 @@ export function AgentPlatformPickerSection({
                   aria-pressed={isActive}
                   onClick={() => onSelectPlatform(option)}
                   className={cn(
-                    'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border px-1.5 py-2 transition-colors',
+                    'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-item border px-1.5 py-2 transition-colors',
                     isActive
-                      ? 'border-[#141414] bg-[#f5f5f7] font-semibold text-[#141414]'
-                      : 'border-[#00000012] bg-white text-[#5f5f64] hover:border-[#00000024] hover:bg-[#fafafa] hover:text-[#141414]'
+                      ? 'border-line-ink bg-surface-muted font-semibold text-ink'
+                      : 'border-line bg-surface text-ink-secondary hover:border-line-strong hover:bg-surface-tint hover:text-ink'
                   )}
                 >
                   <span aria-hidden="true" className="inline-flex">
@@ -107,7 +107,7 @@ export function AgentPlatformPickerSection({
               type="button"
               aria-expanded={morePlatformsOpen}
               onClick={onToggleMore}
-              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#f5f5f7] px-3 py-1 text-[12px] font-medium text-[#5f5f64] transition-colors hover:bg-[#ececf0] hover:text-[#141414]"
+              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-surface-muted px-3 py-1 text-ui-xs font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
             >
               <span>更多平台</span>
               <ChevronDown
@@ -120,7 +120,7 @@ export function AgentPlatformPickerSection({
           </div>
 
           {morePlatformsOpen ? (
-            <div className="space-y-2 rounded-[16px] bg-[#f6f6f8] p-2.5">
+            <div className="ui-card-muted space-y-2 p-2.5">
               <div className="grid grid-cols-4 gap-2">
                 {MORE_PLATFORM_OPTIONS.map((option) => {
                   const isActive = option.id === platformMeta.id;
@@ -131,10 +131,10 @@ export function AgentPlatformPickerSection({
                       aria-pressed={isActive}
                       onClick={() => onSelectPlatform(option)}
                       className={cn(
-                        'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border px-1.5 py-2 transition-colors',
+                        'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-item border px-1.5 py-2 transition-colors',
                         isActive
-                          ? 'border-[#141414] bg-white font-semibold text-[#141414] shadow-[0_1px_3px_rgba(0,0,0,0.06)]'
-                          : 'border-[#0000000f] bg-white text-[#5f5f64] hover:border-[#00000024] hover:text-[#141414]'
+                          ? 'border-line-ink bg-surface font-semibold text-ink shadow-card'
+                          : 'border-line bg-surface text-ink-secondary hover:border-line-strong hover:text-ink'
                       )}
                     >
                       <span aria-hidden="true" className="inline-flex">
@@ -157,10 +157,10 @@ export function AgentPlatformPickerSection({
                 aria-pressed={OTHER_PLATFORM_OPTION.id === platformMeta.id}
                 onClick={() => onSelectPlatform(OTHER_PLATFORM_OPTION)}
                 className={cn(
-                  'flex min-h-[38px] w-full cursor-pointer items-center justify-center rounded-[12px] border-[1.5px] border-dashed px-3 text-[12.5px] font-semibold transition-colors',
+                  'flex min-h-[38px] w-full cursor-pointer items-center justify-center rounded-item border-[1.5px] border-dashed px-3 text-ui-sm font-semibold transition-colors',
                   OTHER_PLATFORM_OPTION.id === platformMeta.id
-                    ? 'border-[#141414] bg-white text-[#141414]'
-                    : 'border-[#bdbdc5] bg-transparent text-[#3a3a3e] hover:bg-white'
+                    ? 'border-line-ink bg-surface text-ink'
+                    : 'border-line-strong bg-transparent text-ink-strong hover:bg-surface'
                 )}
               >
                 未列出 / 其他平台
@@ -172,7 +172,7 @@ export function AgentPlatformPickerSection({
             <button
               type="button"
               onClick={onCancel}
-              className="h-[30px] cursor-pointer rounded-full bg-[#0000000d] px-3.5 text-[12.5px] font-semibold text-[#141414] transition-colors hover:bg-[#00000014]"
+              className="ui-btn-secondary h-[30px] cursor-pointer rounded-full px-3.5 text-ui-sm font-semibold"
             >
               取消
             </button>

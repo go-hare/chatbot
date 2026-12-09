@@ -55,9 +55,9 @@ export function MentionPopover({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 6, scale: 0.98 }}
           transition={{ duration: 0.18, ease: PACHAT_TOKENS.easing }}
-          className="absolute bottom-[calc(100%+8px)] left-0 z-30 w-full max-w-[340px] rounded-2xl border border-black/[0.08] bg-white/95 p-1.5 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.16)] backdrop-blur-xl"
+          className="absolute bottom-[calc(100%+8px)] left-0 z-30 w-full max-w-[340px] rounded-2xl border border-line bg-surface/95 p-1.5 shadow-popover backdrop-blur-xl"
         >
-          <div className="px-2.5 py-1.5 text-[11px] font-medium tracking-wide text-indigo-600/75">
+          <div className="px-2.5 py-1.5 text-2xs font-medium tracking-wide text-indigo-600/75">
             选择要 @ 提及的 Agent
           </div>
           <div className="space-y-0.5">
@@ -73,12 +73,12 @@ export function MentionPopover({
                 <AgentAvatar sender={agent} size="sm" />
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="truncate text-[13px] font-medium text-[#000000db]">
+                    <span className="truncate text-ui font-medium text-ink">
                       {agent.name}
                     </span>
                     <PlatformBadge label={agent.badge} />
                   </div>
-                  <div className="text-[11px] text-[#00000066]">
+                  <div className="text-2xs text-ink-faint">
                     {agent.platform}
                   </div>
                 </div>

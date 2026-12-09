@@ -164,21 +164,21 @@ export function ChatThread({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className="relative flex h-full min-h-0 flex-1 flex-col bg-white"
+          className="relative flex h-full min-h-0 flex-1 flex-col bg-surface"
         >
         {!viewingAgent && isDraggingFiles ? (
           <div
             role="status"
             aria-label="拖拽上传区域"
-            className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-[20px] border-2 border-dashed border-[#141414]/30 bg-white/88 backdrop-blur-sm"
+            className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-panel border-2 border-dashed border-line-ink/30 bg-surface/88 backdrop-blur-sm"
           >
-            <div className="px-4 text-center text-[14.5px] font-medium text-[#141414]">
+            <div className="px-4 text-center text-[14.5px] font-medium text-ink">
               释放以添加图片或文件（最多 {MAX_MESSAGE_ATTACHMENTS} 个）
             </div>
           </div>
         ) : null}
         {topBannerSlot ? (
-          <div className="shrink-0 bg-white px-6 pt-3 pb-1">
+          <div className="shrink-0 bg-surface px-6 pt-3 pb-1">
             <div className="mx-auto w-full max-w-[772px]">{topBannerSlot}</div>
           </div>
         ) : null}
@@ -191,14 +191,14 @@ export function ChatThread({
         >
           <ThreadPrimitive.Empty>
             <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#f5f5f7] text-[#141414]">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-muted text-ink">
                 <Sparkles className="h-5 w-5" />
               </div>
-              <h2 className="text-[17px] font-medium tracking-tight text-[#141414]">
+              <h2 className="text-[17px] font-medium tracking-tight text-ink">
                 {groupName}
               </h2>
               {groupTopic ? (
-                <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#00000075]">
+                <p className="mt-1.5 text-ui-md leading-relaxed text-ink-muted">
                   {groupTopic}
                 </p>
               ) : null}
@@ -211,13 +211,13 @@ export function ChatThread({
             <div
               role="status"
               aria-live="polite"
-              className="mx-auto flex w-full max-w-[820px] items-center gap-2 px-6 py-2 text-[13px] font-medium text-[#5f5f64]"
+              className="mx-auto flex w-full max-w-[820px] items-center gap-2 px-6 py-2 text-ui font-medium text-ink-secondary"
             >
               <div className="flex shrink-0 items-center -space-x-1.5">
                 {thinkingAgents.slice(0, 3).map((agent) => (
                   <span
                     key={agent.id}
-                    className="inline-flex rounded-full ring-2 ring-white"
+                    className="inline-flex rounded-full ring-2 ring-surface"
                   >
                     <AgentAvatar
                       sender={agent}
@@ -230,25 +230,25 @@ export function ChatThread({
               <div className="min-w-0 leading-[18px] break-words">
                 {thinkingAgents.length === 1 ? (
                   <>
-                    <b className="font-semibold text-[#141414]">
+                    <b className="font-semibold text-ink">
                       {thinkingAgents[0].name}
                     </b>{' '}
                     正在思考
                   </>
                 ) : thinkingAgents.length === 2 ? (
                   <>
-                    <b className="font-semibold text-[#141414]">
+                    <b className="font-semibold text-ink">
                       {thinkingAgents[0].name}
                     </b>{' '}
                     和{' '}
-                    <b className="font-semibold text-[#141414]">
+                    <b className="font-semibold text-ink">
                       {thinkingAgents[1].name}
                     </b>{' '}
                     正在思考
                   </>
                 ) : (
                   <>
-                    <b className="font-semibold text-[#141414]">
+                    <b className="font-semibold text-ink">
                       {thinkingAgents[0].name}
                     </b>{' '}
                     和另外 {thinkingAgents.length - 1} 个 agent 正在思考
@@ -258,9 +258,9 @@ export function ChatThread({
                   className="ml-1 inline-flex items-center gap-0.5 align-middle"
                   aria-hidden="true"
                 >
-                  <span className="h-1 w-1 animate-pulse rounded-full bg-[#5f5f64] [animation-delay:-0.24s]" />
-                  <span className="h-1 w-1 animate-pulse rounded-full bg-[#5f5f64] [animation-delay:-0.12s]" />
-                  <span className="h-1 w-1 animate-pulse rounded-full bg-[#5f5f64]" />
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-ink-secondary [animation-delay:-0.24s]" />
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-ink-secondary [animation-delay:-0.12s]" />
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-ink-secondary" />
                 </span>
               </div>
             </div>
@@ -269,13 +269,13 @@ export function ChatThread({
           <div className="h-6 shrink-0" />
         </ThreadPrimitive.Viewport>
 
-        <div className="relative shrink-0 bg-white px-6 pt-3.5 pb-5">
+        <div className="relative shrink-0 bg-surface px-6 pt-3.5 pb-5">
           <div className="pointer-events-none absolute right-0 bottom-full left-0 mb-2 flex flex-col items-center gap-1.5">
             <ThreadPrimitive.ScrollToBottom asChild>
               <button
                 type="button"
                 aria-label="滚动到最新消息"
-                className="pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-black/[0.1] bg-white/95 text-[#141414] shadow-sm backdrop-blur-md transition-all hover:bg-[#f5f5f7] disabled:pointer-events-none disabled:opacity-0"
+                className="pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-line bg-surface/95 text-ink shadow-sm backdrop-blur-md transition-all hover:bg-surface-muted disabled:pointer-events-none disabled:opacity-0"
               >
                 <ArrowDown className="h-4 w-4" />
               </button>
@@ -286,11 +286,11 @@ export function ChatThread({
             <div
               role="status"
               aria-label={`正在以 ${viewingAgent.name} 的视角查看`}
-              className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3 rounded-[16px] border border-dashed border-[#00000029] bg-white py-[9px] pr-[9px] pl-4 text-[14px] text-[#5f5f64]"
+              className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3 rounded-card border border-dashed border-line-strong bg-surface py-[9px] pr-[9px] pl-4 text-ui-base text-ink-secondary"
             >
               <span className="min-w-0">
                 你看到的是{' '}
-                <b className="font-semibold text-[#141414]">
+                <b className="font-semibold text-ink">
                   {viewingAgent.name}
                 </b>{' '}
                 看到的内容。
@@ -299,7 +299,7 @@ export function ChatThread({
                 <button
                   type="button"
                   onClick={onSwitchToSelf}
-                  className="h-9 shrink-0 cursor-pointer rounded-full bg-[#141414] px-4 text-[14px] font-semibold text-white transition-colors hover:bg-black"
+                  className="ui-btn-primary h-9 shrink-0 cursor-pointer rounded-full px-4 text-ui-base font-semibold"
                 >
                   到「我」里亲自发言
                 </button>
