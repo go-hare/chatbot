@@ -59,10 +59,13 @@ export function formatMessagePreview(message: ChatMessage): string {
     return `${message.sender.name} 撤回了一条消息`;
   }
   const compact = message.text.replace(/\s+/g, ' ').trim();
+  const firstAttachment = message.attachments[0];
   const content =
     compact ||
-    (message.attachments.length > 0
-      ? `[附件] ${message.attachments[0]?.name ?? '文件'}`
+    (firstAttachment
+      ? firstAttachment.mimeType.startsWith('image/')
+        ? '[图片]'
+        : `[文件] ${firstAttachment.name}`
       : '正在输入…');
   const shortName =
     message.sender.kind === 'agent'

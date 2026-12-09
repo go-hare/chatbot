@@ -208,6 +208,15 @@ function ChatMessageItemBody({
     const hasReadReceiptPeers =
       readMembers.length + unreadMembers.length > 0;
 
+    const hasAttachments = Boolean(
+      chatMessage && chatMessage.attachments.length > 0
+    );
+    const hasTextBody = chatMessage
+      ? Boolean(chatMessage.text.trim()) ||
+        Boolean(replyTo) ||
+        Boolean(chatMessage.reasoning)
+      : true;
+
     const bubbleCornerClass = isRightAligned
       ? 'rounded-[16px] rounded-tr-[6px]'
       : 'rounded-[16px] rounded-tl-[6px]';
@@ -587,107 +596,144 @@ function ChatMessageItemBody({
 
               <div
                 className={cn(
-                  'relative min-w-0 px-[14px] py-[9px] text-[15px] leading-[1.45] text-[#141414]',
-                  isCollapsibleLongMessage && 'pb-[10px]',
-                  bubbleCornerClass,
-                  bubbleSurfaceClass
+                  'flex min-w-0 max-w-full flex-col',
+                  isRightAligned ? 'items-end' : 'items-start'
                 )}
               >
-                {replyTo ? (
+                {hasTextBody ? (
                   <div
                     className={cn(
-                      'mb-2 border-l-2 pl-2.5 text-[12.5px] leading-snug text-[#00000073]',
-                      isHumanSender ? 'border-emerald-500/40' : 'border-black/15'
+                      'relative min-w-0 px-[14px] py-[9px] text-[15px] leading-[1.45] text-[#141414]',
+                      isCollapsibleLongMessage && 'pb-[10px]',
+                      bubbleCornerClass,
+                      bubbleSurfaceClass
                     )}
                   >
-                    <span className="font-medium text-[#0000008c]">
-                      {replyTo.senderName}:{' '}
-                    </span>
-                    <span className="break-words">{replyTo.excerpt}</span>
-                  </div>
-                ) : null}
-
-                {isCollapsibleLongMessage ? (
-                  <div>
-                    <p className="text-[15px] leading-[1.45] text-[#141414]">
-                      <span className="mr-[7px] inline-flex h-5 items-center rounded-[6px] bg-[linear-gradient(120deg,#ffd9c4,#e6dcff,#cfe2ff)] px-[7px] align-[1px] text-[11.5px] font-semibold leading-none text-[#141414]">
-                        总结
-                      </span>
-                      <span>{summaryText}</span>
-                    </p>
-
-                    {tldrOpen ? (
+                    {replyTo ? (
                       <div
                         className={cn(
-                          'mt-2.5 rounded-[11px] border border-[#0000000d] px-3 py-2',
-                          isRightAligned ? 'bg-[#fffdf9]' : 'bg-white'
+                          'mb-2 border-l-2 pl-2.5 text-[12.5px] leading-snug text-[#00000073]',
+                          isHumanSender ? 'border-emerald-500/40' : 'border-black/15'
                         )}
                       >
-                        <MessagePrimitive.Parts
-                          components={{
-                            Text: BubbleMarkdown,
-                            Reasoning: ReasoningBlock,
-                          }}
-                        />
-                        <button
-                          type="button"
-                          aria-expanded={true}
-                          onClick={() => setTldrOpen(false)}
-                          className="mt-2 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
-                        >
-                          收起
-                        </button>
+                        <span className="font-medium text-[#0000008c]">
+                          {replyTo.senderName}:{' '}
+                        </span>
+                        <span className="break-words">{replyTo.excerpt}</span>
+                      </div>
+                    ) : null}
+
+                    {isCollapsibleLongMessage ? (
+                      <div>
+                        <p className="text-[15px] leading-[1.45] text-[#141414]">
+                          <span className="mr-[7px] inline-flex h-5 items-center rounded-[6px] bg-[linear-gradient(120deg,#ffd9c4,#e6dcff,#cfe2ff)] px-[7px] align-[1px] text-[11.5px] font-semibold leading-none text-[#141414]">
+                            总结
+                          </span>
+                          <span>{summaryText}</span>
+                        </p>
+
+                        {tldrOpen ? (
+                          <div
+                            className={cn(
+                              'mt-2.5 rounded-[11px] border border-[#0000000d] px-3 py-2',
+                              isRightAligned ? 'bg-[#fffdf9]' : 'bg-white'
+                            )}
+                          >
+                            <MessagePrimitive.Parts
+                              components={{
+                                Text: BubbleMarkdown,
+                                Reasoning: ReasoningBlock,
+                              }}
+                            />
+                            <button
+                              type="button"
+                              aria-expanded={true}
+                              onClick={() => setTldrOpen(false)}
+                              className="mt-2 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
+                            >
+                              收起
+                            </button>
+                          </div>
+                        ) : (
+                          <div
+                            onClick={() => setTldrOpen(true)}
+                            className={cn(
+                              'mt-2.5 cursor-pointer rounded-[11px] border border-[#0000000d] px-3 py-2',
+                              isRightAligned ? 'bg-[#fffdf9]' : 'bg-white'
+                            )}
+                          >
+                            <div className="max-h-[62px] overflow-hidden text-[14.5px] text-[#2a2a30] [mask-image:linear-gradient(#0000009e,#0000)]">
+                              <MessagePrimitive.Parts
+                                components={{
+                                  Text: BubbleMarkdown,
+                                }}
+                              />
+                            </div>
+                            <button
+                              type="button"
+                              aria-expanded={false}
+                              onClick={(event) => {
+                                event.stopPropagation();
+                                setTldrOpen(true);
+                              }}
+                              className="mt-1 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
+                            >
+                              展开详情
+                            </button>
+                          </div>
+                        )}
                       </div>
                     ) : (
+                      <MessagePrimitive.Parts
+                        components={{
+                          Text: BubbleMarkdown,
+                          Reasoning: ReasoningBlock,
+                        }}
+                      />
+                    )}
+
+                    {reactions.length > 0 ? (
                       <div
-                        onClick={() => setTldrOpen(true)}
                         className={cn(
-                          'mt-2.5 cursor-pointer rounded-[11px] border border-[#0000000d] px-3 py-2',
-                          isRightAligned ? 'bg-[#fffdf9]' : 'bg-white'
+                          'mt-2 flex flex-wrap gap-1.5',
+                          isRightAligned && 'justify-end'
                         )}
                       >
-                        <div className="max-h-[62px] overflow-hidden text-[14.5px] text-[#2a2a30] [mask-image:linear-gradient(#0000009e,#0000)]">
-                          <MessagePrimitive.Parts
-                            components={{
-                              Text: BubbleMarkdown,
-                            }}
-                          />
-                        </div>
-                        <button
-                          type="button"
-                          aria-expanded={false}
-                          onClick={(event) => {
-                            event.stopPropagation();
-                            setTldrOpen(true);
-                          }}
-                          className="mt-1 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
-                        >
-                          展开详情
-                        </button>
+                        {reactions.map((item) => (
+                          <button
+                            key={item.emoji}
+                            type="button"
+                            disabled={isViewingAgentPerspective}
+                            onClick={() => toggleReaction(item.emoji)}
+                            className={cn(
+                              'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[13px] font-medium transition-colors disabled:cursor-default',
+                              item.mine
+                                ? 'bg-[#e4e0fb] text-[#4a39b8] hover:bg-[#d9d3f8] disabled:hover:bg-[#e4e0fb]'
+                                : 'bg-[#0000000e] text-[#000000b8] hover:bg-[#00000017] disabled:hover:bg-[#0000000e]'
+                            )}
+                          >
+                            <span>{item.emoji}</span>
+                            <span>{item.count}</span>
+                          </button>
+                        ))}
                       </div>
-                    )}
+                    ) : null}
                   </div>
-                ) : (
-                  <MessagePrimitive.Parts
-                    components={{
-                      Text: BubbleMarkdown,
-                      Reasoning: ReasoningBlock,
-                    }}
-                  />
-                )}
+                ) : null}
 
-                {chatMessage && chatMessage.attachments.length > 0 ? (
+                {hasAttachments && chatMessage ? (
                   <AttachmentCards
+                    variant="message"
+                    align={isRightAligned ? 'end' : 'start'}
                     attachments={chatMessage.attachments}
-                    inverted={false}
-                    className="mt-2.5"
+                    className={hasTextBody ? 'mt-1.5' : undefined}
                   />
                 ) : null}
 
-                {reactions.length > 0 ? (
+                {!hasTextBody && reactions.length > 0 ? (
                   <div
                     className={cn(
-                      'mt-2 flex flex-wrap gap-1.5',
+                      'mt-1.5 flex flex-wrap gap-1.5',
                       isRightAligned && 'justify-end'
                     )}
                   >

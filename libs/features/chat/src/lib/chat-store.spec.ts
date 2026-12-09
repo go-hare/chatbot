@@ -332,4 +332,64 @@ describe('useChatStore agent profile & direct chat actions', () => {
       ).toBe('Kimi 助手 加入了群聊');
     }
   });
+
+  it('caps pending attachments at 8, accepts File[] input, and allows sending attachment-only messages with image/file previews', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+
+    const nineFiles = Array.from({ length: 9 }, (_, index) =>
+      new File([`payload-${index}`], `spec-${index + 1}.md`, {
+        type: 'text/markdown',
+      })
+    );
+
+    const err = useChatStore
+      .getState()
+      .addPendingAttachments('grp-arch', nineFiles);
+
+    expect(err).toBe('一条消息里的图片和文件加起来最多 8 个。');
+    expect(useChatStore.getState().pendingAttachmentsByGroup['grp-arch']).toHaveLength(
+      8
+    );
+    expect(useChatStore.getState().attachmentErrorByGroup['grp-arch']).toBe(
+      '一条消息里的图片和文件加起来最多 8 个。'
+    );
+
+    // Removing one clears the limit warning
+    const firstId =
+      useChatStore.getState().pendingAttachmentsByGroup['grp-arch']?.[0]?.id ??
+      '';
+    useChatStore.getState().removePendingAttachment('grp-arch', firstId);
+    expect(useChatStore.getState().pendingAttachmentsByGroup['grp-arch']).toHaveLength(
+      7
+    );
+    expect(useChatStore.getState().attachmentErrorByGroup['grp-arch']).toBeNull();
+
+    // Sending with empty text succeeds when pending attachments exist (file preview)
+    await useChatStore.getState().sendMessage('grp-arch', '   ');
+    const afterFileSend = useChatStore.getState();
+    expect(afterFileSend.pendingAttachmentsByGroup['grp-arch']).toEqual([]);
+    const sentFileMsg = afterFileSend.messagesByGroup['grp-arch']?.at(-1);
+    expect(sentFileMsg?.text).toBe('');
+    expect(sentFileMsg?.attachments).toHaveLength(7);
+    const archGroupAfterFile = afterFileSend.groups.find(
+      (group) => group.id === 'grp-arch'
+    );
+    expect(archGroupAfterFile?.lastMessagePreview).toBe('林深: [文件] spec-2.md');
+
+    // Sending an image-only message sets lastMessagePreview to "[图片]"
+    const imageFile = new File(['png-bytes'], 'diagram.png', {
+      type: 'image/png',
+    });
+    useChatStore.getState().addPendingAttachments('grp-arch', [imageFile]);
+    await useChatStore.getState().sendMessage('grp-arch', '');
+    const afterImgSend = useChatStore.getState();
+    const sentImgMsg = afterImgSend.messagesByGroup['grp-arch']?.at(-1);
+    expect(sentImgMsg?.text).toBe('');
+    expect(sentImgMsg?.attachments).toHaveLength(1);
+    expect(sentImgMsg?.attachments[0]?.mimeType).toBe('image/png');
+    const archGroupAfterImg = afterImgSend.groups.find(
+      (group) => group.id === 'grp-arch'
+    );
+    expect(archGroupAfterImg?.lastMessagePreview).toBe('林深: [图片]');
+  });
 });

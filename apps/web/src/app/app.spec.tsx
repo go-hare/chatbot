@@ -576,4 +576,110 @@ describe('App', () => {
     fireEvent.click(reactionChip);
     expect(screen.queryByRole('button', { name: /👍\s*1/ })).toBeNull();
   });
+
+  it('renders seeded Pachat file cards and image lightbox, and sends attachment-only messages from the composer', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Seeded file cards render on Claude's and 林深's messages with download actions
+    expect(screen.getByText('cloudwego-gateway-spec.md')).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: '下载 cloudwego-gateway-spec.md' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('pachat-tokens-v1.json')).toBeInTheDocument();
+
+    // Seeded image attachment renders on Gemini's message and opens ImageLightbox on click
+    const previewTrigger = screen.getByRole('button', {
+      name: '预览图片 角色立绘规范预览.webp',
+    });
+    expect(previewTrigger).toBeInTheDocument();
+    fireEvent.click(previewTrigger);
+
+    const lightbox = screen.getByRole('dialog', { name: '图片预览' });
+    expect(lightbox).toBeInTheDocument();
+    expect(lightbox).toHaveTextContent('角色立绘规范预览.webp');
+
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull();
+
+    // Attaching a file via composer input enables sending without typing text
+    const fileInput = document.querySelector(
+      'input[type="file"]:not([accept])'
+    ) as HTMLInputElement;
+    expect(fileInput).toBeTruthy();
+
+    const uploadedFile = new File(['hello attachment'], 'release-notes.pdf', {
+      type: 'application/pdf',
+    });
+    fireEvent.change(fileInput, {
+      target: { files: [uploadedFile] },
+    });
+
+    expect(
+      screen.getByRole('button', { name: '移除附件 release-notes.pdf' })
+    ).toBeInTheDocument();
+
+    const sendButton = screen.getByRole('button', { name: '发送' });
+    expect(sendButton).not.toBeDisabled();
+
+    await act(async () => {
+      fireEvent.click(sendButton);
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: '移除附件 release-notes.pdf' })
+      ).toBeNull();
+      expect(
+        screen.getByRole('button', { name: '下载 release-notes.pdf' })
+      ).toBeInTheDocument();
+    });
+
+    // Attachment-only message renders without an empty green text bubble
+    const sentAttachmentRow = screen
+      .getByRole('button', { name: '下载 release-notes.pdf' })
+      .closest('.group\\/msg') as HTMLElement;
+    expect(sentAttachmentRow).toBeTruthy();
+    expect(sentAttachmentRow.querySelector('.bg-\\[\\#e3f3ec\\]')).toBeNull();
+
+    // Dragging files over thread shows drop overlay and dropping adds files to composer tray
+    const composerInput = screen.getByPlaceholderText('以你自己的身份说点什么');
+    const pastedImage = new File(['img-bytes'], 'pasted-shot.png', {
+      type: 'image/png',
+    });
+    fireEvent.paste(composerInput, {
+      clipboardData: { files: [pastedImage] },
+    });
+    expect(
+      screen.getByRole('button', { name: '预览图片 pasted-shot.png' })
+    ).toBeInTheDocument();
+
+    // Dragging 8 more files over thread shows drop zone and triggers inline 8-attachment limit warning
+    const threadRoot = composerInput.closest('.flex-col.bg-white') as HTMLElement;
+    expect(threadRoot).toBeTruthy();
+    const extraFiles = Array.from({ length: 8 }, (_, idx) =>
+      new File([`doc-${idx}`], `doc-${idx + 1}.md`, { type: 'text/markdown' })
+    );
+    fireEvent.dragEnter(threadRoot, {
+      dataTransfer: { types: ['Files'], files: extraFiles },
+    });
+    expect(
+      screen.getByText('释放以添加图片或文件（最多 8 个）')
+    ).toBeInTheDocument();
+    fireEvent.drop(threadRoot, {
+      dataTransfer: { types: ['Files'], files: extraFiles },
+    });
+    expect(
+      screen.queryByText('释放以添加图片或文件（最多 8 个）')
+    ).toBeNull();
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      '一条消息里的图片和文件加起来最多 8 个。'
+    );
+  });
 });

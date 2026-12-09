@@ -49,10 +49,16 @@ function buildReplyQuote(
   if (!target) {
     return undefined;
   }
+  const firstAttachment = target.attachments[0];
   const excerpt =
     target.status === 'recalled'
       ? '原消息已撤回'
-      : target.text.replace(/\s+/g, ' ').trim().slice(0, 72);
+      : target.text.replace(/\s+/g, ' ').trim().slice(0, 72) ||
+        (firstAttachment
+          ? firstAttachment.mimeType.startsWith('image/')
+            ? '[图片]'
+            : `[文件] ${firstAttachment.name}`
+          : '');
   return {
     seq: target.seq,
     senderName: target.sender.name,

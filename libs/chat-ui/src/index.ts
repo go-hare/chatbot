@@ -2,6 +2,8 @@ export * from './lib/message-metadata';
 export * from './lib/message-read-receipt';
 export * from './lib/markdown-text';
 export * from './lib/reasoning-block';
+export * from './lib/file-attachment-card';
+export * from './lib/image-lightbox';
 export * from './lib/attachment-cards';
 export * from './lib/chat-message-item';
 export * from './lib/chat-composer';

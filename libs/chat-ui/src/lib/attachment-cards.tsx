@@ -1,95 +1,176 @@
-import {
-  formatByteSize,
-  type MessageAttachment,
-} from '@chatbot/shared-domain';
+import { useMemo, useState } from 'react';
+import type { MessageAttachment } from '@chatbot/shared-domain';
 import { cn } from '@chatbot/ui';
-import { FileCode2, FileText, Image as ImageIcon, X } from 'lucide-react';
+import { X } from 'lucide-react';
+import { FileAttachmentCard } from './file-attachment-card';
+import { ImageLightbox } from './image-lightbox';
 
 export interface AttachmentCardsProps {
   readonly attachments: readonly MessageAttachment[];
+  readonly variant?: 'composer' | 'message';
+  readonly align?: 'start' | 'end';
   readonly onRemove?: (id: string) => void;
   readonly inverted?: boolean;
   readonly className?: string;
 }
 
-function AttachmentIcon({ mimeType }: { readonly mimeType: string }) {
-  if (mimeType.startsWith('image/')) {
-    return <ImageIcon className="h-4 w-4 shrink-0" />;
-  }
-  if (mimeType.includes('json') || mimeType.includes('javascript') || mimeType.includes('typescript')) {
-    return <FileCode2 className="h-4 w-4 shrink-0" />;
-  }
-  return <FileText className="h-4 w-4 shrink-0" />;
+function isImageAttachment(attachment: MessageAttachment): boolean {
+  return attachment.mimeType.startsWith('image/');
 }
 
 export function AttachmentCards({
   attachments,
+  variant,
+  align = 'start',
   onRemove,
-  inverted = false,
   className,
 }: AttachmentCardsProps) {
+  const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+
+  const images = useMemo(
+    () => attachments.filter(isImageAttachment),
+    [attachments]
+  );
+  const files = useMemo(
+    () => attachments.filter((item) => !isImageAttachment(item)),
+    [attachments]
+  );
+
   if (attachments.length === 0) {
     return null;
   }
 
-  return (
-    <div className={cn('flex flex-wrap gap-2', className)}>
-      {attachments.map((attachment) => {
-        const isImage = attachment.mimeType.startsWith('image/');
-        return (
-          <div
-            key={attachment.id}
-            className={cn(
-              'group/att flex max-w-[260px] items-center gap-2.5 rounded-2xl border px-3 py-2 text-[12px] transition-colors',
-              inverted
-                ? 'border-white/15 bg-white/10 text-white'
-                : 'border-[#00000012] bg-[#f5f5f7]/90 text-[#000000db]'
-            )}
-          >
-            {isImage && attachment.url ? (
-              <img
-                src={attachment.url}
-                alt={attachment.name}
-                className="h-9 w-9 shrink-0 rounded-lg object-cover"
+  const resolvedVariant = variant ?? (onRemove ? 'composer' : 'message');
+
+  if (resolvedVariant === 'composer') {
+    let imageCursor = 0;
+
+    return (
+      <>
+        <div className={cn('flex flex-wrap items-center gap-2', className)}>
+          {attachments.map((attachment) => {
+            if (isImageAttachment(attachment)) {
+              const currentImageIndex = imageCursor++;
+              return (
+                <div
+                  key={attachment.id}
+                  className="group/thumb relative h-16 w-16 shrink-0"
+                >
+                  <button
+                    type="button"
+                    aria-label={`预览图片 ${attachment.name}`}
+                    onClick={() => setLightboxIndex(currentImageIndex)}
+                    className="block h-16 w-16 cursor-zoom-in overflow-hidden rounded-[12px] border border-black/[0.08] bg-[#f5f5f7]"
+                  >
+                    <img
+                      src={attachment.url}
+                      alt={attachment.name}
+                      className="h-full w-full object-cover transition-transform duration-300 group-hover/thumb:scale-[1.04]"
+                    />
+                  </button>
+                  {onRemove ? (
+                    <button
+                      type="button"
+                      aria-label={`移除附件 ${attachment.name}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        onRemove(attachment.id);
+                      }}
+                      className="absolute -top-1.5 -right-1.5 flex h-5 w-5 cursor-pointer items-center justify-center rounded-full bg-black/75 text-white shadow-sm transition-colors hover:bg-black"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  ) : null}
+                </div>
+              );
+            }
+
+            return (
+              <FileAttachmentCard
+                key={attachment.id}
+                attachment={attachment}
+                mode="composer"
+                onRemove={onRemove}
               />
-            ) : (
-              <div
-                className={cn(
-                  'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl',
-                  inverted
-                    ? 'bg-white/15 text-white'
-                    : 'bg-white text-[#00000099] shadow-[0_1px_2px_rgba(0,0,0,0.05)]'
-                )}
-              >
-                <AttachmentIcon mimeType={attachment.mimeType} />
-              </div>
-            )}
+            );
+          })}
+        </div>
 
-            <div className="min-w-0 flex-1">
-              <div className="truncate font-medium">{attachment.name}</div>
-              <div
-                className={cn(
-                  'text-[11px] tabular-nums',
-                  inverted ? 'text-white/65' : 'text-[#00000066]'
-                )}
-              >
-                {formatByteSize(attachment.size)}
-              </div>
-            </div>
+        <ImageLightbox
+          images={images}
+          initialIndex={lightboxIndex ?? 0}
+          isOpen={lightboxIndex !== null}
+          onClose={() => setLightboxIndex(null)}
+        />
+      </>
+    );
+  }
 
-            {onRemove ? (
+  const alignClass = align === 'end' ? 'items-end' : 'items-start';
+  const gridColsClass =
+    images.length === 2 || images.length === 4 ? 'grid-cols-2' : 'grid-cols-3';
+
+  return (
+    <>
+      <div className={cn('flex flex-col gap-2', alignClass, className)}>
+        {images.length === 1 && images[0] ? (
+          <button
+            type="button"
+            aria-label={`预览图片 ${images[0].name}`}
+            onClick={() => setLightboxIndex(0)}
+            className="group/pic relative block max-h-[220px] min-w-[160px] max-w-[280px] cursor-zoom-in overflow-hidden rounded-[14px] bg-[#0000000f] shadow-[0_4px_14px_#0000000f]"
+          >
+            <img
+              src={images[0].url}
+              alt={images[0].name}
+              className="block max-h-[220px] w-full max-w-[280px] object-cover transition-transform duration-500 group-hover/pic:scale-[1.03]"
+            />
+            <span className="pointer-events-none absolute bottom-2 left-2 max-w-[calc(100%-16px)] truncate rounded-full bg-black/45 px-2.5 py-0.5 text-[11.5px] text-white opacity-0 backdrop-blur-md transition-opacity duration-200 group-hover/pic:opacity-100">
+              {images[0].name}
+            </span>
+          </button>
+        ) : images.length > 1 ? (
+          <div className={cn('grid max-w-[340px] gap-1.5', gridColsClass)}>
+            {images.map((image, index) => (
               <button
+                key={image.id}
                 type="button"
-                aria-label={`移除附件 ${attachment.name}`}
-                onClick={() => onRemove(attachment.id)}
-                className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[#00000066] transition-colors hover:bg-black/[0.08] hover:text-[#000000db]"
+                aria-label={`预览图片 ${image.name}`}
+                onClick={() => setLightboxIndex(index)}
+                className="group/pic relative aspect-[4/3] cursor-zoom-in overflow-hidden rounded-[12px] bg-[#0000000f]"
               >
-                <X className="h-3.5 w-3.5" />
+                <img
+                  src={image.url}
+                  alt={image.name}
+                  className="h-full w-full object-cover transition-transform duration-500 group-hover/pic:scale-[1.03]"
+                />
+                <span className="pointer-events-none absolute bottom-1.5 left-1.5 max-w-[calc(100%-12px)] truncate rounded-full bg-black/45 px-2 py-0.5 text-[11px] text-white opacity-0 backdrop-blur-md transition-opacity duration-200 group-hover/pic:opacity-100">
+                  {image.name}
+                </span>
               </button>
-            ) : null}
+            ))}
           </div>
-        );
-      })}
-    </div>
+        ) : null}
+
+        {files.length > 0 ? (
+          <div className={cn('flex flex-col gap-1.5', alignClass)}>
+            {files.map((file) => (
+              <FileAttachmentCard
+                key={file.id}
+                attachment={file}
+                mode="message"
+              />
+            ))}
+          </div>
+        ) : null}
+      </div>
+
+      <ImageLightbox
+        images={images}
+        initialIndex={lightboxIndex ?? 0}
+        isOpen={lightboxIndex !== null}
+        onClose={() => setLightboxIndex(null)}
+      />
+    </>
   );
 }

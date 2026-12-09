@@ -70,7 +70,11 @@ export interface MessageAttachment {
   readonly mimeType: string;
   readonly size: number;
   readonly url: string;
+  readonly width?: number;
+  readonly height?: number;
 }
+
+export const MAX_MESSAGE_ATTACHMENTS = 8;
 
 export interface KnowledgeFile {
   readonly id: string;

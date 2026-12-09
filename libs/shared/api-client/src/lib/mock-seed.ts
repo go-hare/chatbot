@@ -335,7 +335,15 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
           '',
           '这样以后替换成真实 WebSocket / SSE 后端时，只需要在 `shared-api-client` 新增一个 `ChatTransport` 实现即可。',
         ].join('\n'),
-        attachments: [],
+        attachments: [
+          {
+            id: 'att-arch-gateway-spec',
+            name: 'cloudwego-gateway-spec.md',
+            mimeType: 'text/markdown',
+            size: 18600,
+            url: 'data:text/markdown;charset=utf-8,%23%20CloudWeGo%20Gateway%20Spec%0A%0A%E5%A4%9A%20Agent%20%E7%BE%A4%E8%81%8A%E7%BD%91%E5%85%B3%E4%B8%8E%E6%B5%81%E5%BC%8F%E4%BA%8B%E4%BB%B6%E5%8D%8F%E8%AE%AE%E8%A7%84%E8%8C%83%E3%80%82%0A',
+          },
+        ],
         replyToSeq: 1,
         readByIds: [
           SELF_USER.id,
@@ -413,7 +421,15 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         reasoning:
           '检查每个 Agent 头像与思考态立绘在浅色界面的对比度：柔和粉彩圆底衬托角色轮廓，思考气泡展示对应立绘，同时在偏好设置里保留一键切换极简图标。',
         text: '@林深 视觉与角色立绘层级已对齐：每个 Agent 头像采用低饱和粉彩圆底，成员抽屉和思考态会呈现完整立绘；如需更克制的界面，可在偏好设置一键切换回极简图标。',
-        attachments: [],
+        attachments: [
+          {
+            id: 'att-gemini-mascot-preview',
+            name: '角色立绘规范预览.webp',
+            mimeType: 'image/webp',
+            size: 48200,
+            url: '/agents/crosspet/gemini/idle.webp',
+          },
+        ],
         replyToSeq: 3,
         readByIds: [AGENT_CLAUDE.id, AGENT_CODEX.id],
         createdAt: '2026-12-09T09:45:00.000Z',

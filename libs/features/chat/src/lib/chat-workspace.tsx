@@ -47,8 +47,10 @@ function ChatWorkspaceInner({
   const pendingAttachmentsByGroup = useChatStore(
     (s) => s.pendingAttachmentsByGroup
   );
+  const attachmentErrorByGroup = useChatStore((s) => s.attachmentErrorByGroup);
   const settings = useChatStore((s) => s.settings);
   const setReplyTarget = useChatStore((s) => s.setReplyTarget);
+  const sendMessage = useChatStore((s) => s.sendMessage);
   const recallMessage = useChatStore((s) => s.recallMessage);
   const addPendingAttachments = useChatStore((s) => s.addPendingAttachments);
   const removePendingAttachment = useChatStore(
@@ -141,6 +143,10 @@ function ChatWorkspaceInner({
     [groupId, recallMessage]
   );
 
+  const handleSendAttachmentsOnly = useCallback(() => {
+    void sendMessage(groupId, '');
+  }, [groupId, sendMessage]);
+
   return (
     <ChatThread
       groupName={groupName}
@@ -159,8 +165,12 @@ function ChatWorkspaceInner({
       onRecallMessage={handleRecallMessage}
       onSelectSender={onSelectSender}
       pendingAttachments={pendingAttachmentsByGroup[groupId] ?? []}
-      onAddFiles={(files) => addPendingAttachments(groupId, files)}
+      onAddFiles={(files) => {
+        addPendingAttachments(groupId, files);
+      }}
       onRemoveAttachment={(id) => removePendingAttachment(groupId, id)}
+      attachmentError={attachmentErrorByGroup[groupId] ?? null}
+      onSendAttachmentsOnly={handleSendAttachmentsOnly}
       topBannerSlot={topBannerSlot}
       onComposerInputChange={handleComposerInputChange}
       onToggleMentionMenu={handleToggleMentionMenu}

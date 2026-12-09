@@ -1,12 +1,13 @@
-import { useMemo, type ReactNode } from 'react';
+import { useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
 import { ThreadPrimitive } from '@assistant-ui/react';
-import type {
-  AgentSender,
-  ChatMessage,
-  GroupCollabConfig,
-  HumanSender,
-  MessageAttachment,
-  Sender,
+import {
+  MAX_MESSAGE_ATTACHMENTS,
+  type AgentSender,
+  type ChatMessage,
+  type GroupCollabConfig,
+  type HumanSender,
+  type MessageAttachment,
+  type Sender,
 } from '@chatbot/shared-domain';
 import { AgentAvatar, cn } from '@chatbot/ui';
 import { ArrowDown, Sparkles } from 'lucide-react';
@@ -39,8 +40,10 @@ export interface ChatThreadProps {
   readonly onRecallMessage: (message: ChatMessage) => void;
   readonly onSelectSender?: (sender: Sender) => void;
   readonly pendingAttachments: readonly MessageAttachment[];
-  readonly onAddFiles: (files: FileList) => void;
+  readonly onAddFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (id: string) => void;
+  readonly attachmentError?: string | null;
+  readonly onSendAttachmentsOnly?: () => void;
   readonly topBannerSlot?: ReactNode;
   readonly mentionPopoverSlot?: ReactNode;
   readonly onComposerInputChange?: (value: string) => void;
@@ -70,6 +73,8 @@ export function ChatThread({
   pendingAttachments,
   onAddFiles,
   onRemoveAttachment,
+  attachmentError = null,
+  onSendAttachmentsOnly,
   topBannerSlot,
   mentionPopoverSlot,
   onComposerInputChange,
@@ -100,10 +105,78 @@ export function ChatThread({
     ]
   );
 
+  const dragCounterRef = useRef(0);
+  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+
+  const hasDraggedFiles = (event: DragEvent<HTMLDivElement>): boolean => {
+    const types = Array.from(event.dataTransfer?.types ?? []);
+    return types.includes('Files') || (event.dataTransfer?.files?.length ?? 0) > 0;
+  };
+
+  const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
+    if (viewingAgent || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    dragCounterRef.current += 1;
+    setIsDraggingFiles(true);
+  };
+
+  const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
+    if (viewingAgent || !hasDraggedFiles(event)) {
+      return;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'copy';
+    }
+  };
+
+  const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
+    if (viewingAgent) {
+      return;
+    }
+    event.preventDefault();
+    dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
+    if (dragCounterRef.current === 0) {
+      setIsDraggingFiles(false);
+    }
+  };
+
+  const handleDrop = (event: DragEvent<HTMLDivElement>) => {
+    if (viewingAgent) {
+      return;
+    }
+    event.preventDefault();
+    dragCounterRef.current = 0;
+    setIsDraggingFiles(false);
+    const droppedFiles = event.dataTransfer?.files;
+    if (droppedFiles && droppedFiles.length > 0) {
+      onAddFiles(droppedFiles);
+    }
+  };
+
   return (
     <MentionDirectoryProvider members={members}>
       <ChatMessageContextProvider value={messageContextValue}>
-        <ThreadPrimitive.Root className="relative flex h-full min-h-0 flex-1 flex-col bg-white">
+        <ThreadPrimitive.Root
+          onDragEnter={handleDragEnter}
+          onDragOver={handleDragOver}
+          onDragLeave={handleDragLeave}
+          onDrop={handleDrop}
+          className="relative flex h-full min-h-0 flex-1 flex-col bg-white"
+        >
+        {!viewingAgent && isDraggingFiles ? (
+          <div
+            role="status"
+            aria-label="拖拽上传区域"
+            className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-[20px] border-2 border-dashed border-[#141414]/30 bg-white/88 backdrop-blur-sm"
+          >
+            <div className="px-4 text-center text-[14.5px] font-medium text-[#141414]">
+              释放以添加图片或文件（最多 {MAX_MESSAGE_ATTACHMENTS} 个）
+            </div>
+          </div>
+        ) : null}
         {topBannerSlot ? (
           <div className="shrink-0 bg-white px-6 pt-3 pb-1">
             <div className="mx-auto w-full max-w-[772px]">{topBannerSlot}</div>
@@ -241,6 +314,8 @@ export function ChatThread({
               pendingAttachments={pendingAttachments}
               onAddFiles={onAddFiles}
               onRemoveAttachment={onRemoveAttachment}
+              attachmentError={attachmentError}
+              onSendAttachmentsOnly={onSendAttachmentsOnly}
               mentionPopoverSlot={mentionPopoverSlot}
               onInputChange={onComposerInputChange}
               onToggleMentionMenu={onToggleMentionMenu}

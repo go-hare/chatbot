@@ -12,6 +12,7 @@ import {
   DEFAULT_USER_SETTINGS,
   KNOWLEDGE_GROUP_QUOTA_BYTES,
   KNOWLEDGE_MAX_FILE_BYTES,
+  MAX_MESSAGE_ATTACHMENTS,
   applyRealtimeEventToGroups,
   applyRealtimeEventToMessages,
   isAgentSender,
@@ -60,6 +61,7 @@ export interface ChatStoreState {
   readonly pendingAttachmentsByGroup: Readonly<
     Record<string, readonly MessageAttachment[]>
   >;
+  readonly attachmentErrorByGroup: Readonly<Record<string, string | null>>;
   readonly knowledgeFilesByGroup: Readonly<
     Record<string, readonly KnowledgeFile[]>
   >;
@@ -101,7 +103,10 @@ export interface ChatStoreState {
     groupId: string,
     message: ChatMessage | null
   ) => void;
-  readonly addPendingAttachments: (groupId: string, files: FileList) => void;
+  readonly addPendingAttachments: (
+    groupId: string,
+    files: FileList | readonly File[]
+  ) => string | null;
   readonly removePendingAttachment: (groupId: string, id: string) => void;
   readonly uploadKnowledgeFiles: (
     groupId: string,
@@ -350,6 +355,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   unreadBoundaryByGroup: {},
   replyTargetByGroup: {},
   pendingAttachmentsByGroup: {},
+  attachmentErrorByGroup: {},
   knowledgeFilesByGroup: {},
   settings: DEFAULT_USER_SETTINGS,
 
@@ -488,6 +494,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       activeGroupId: firstGroupId,
       messagesByGroup,
       unreadBoundaryByGroup,
+      replyTargetByGroup: {},
+      pendingAttachmentsByGroup: {},
+      attachmentErrorByGroup: {},
     });
 
     if (firstGroup && firstGroup.unreadCount > 0) {
@@ -555,6 +564,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       pendingAttachmentsByGroup: {
         ...state.pendingAttachmentsByGroup,
         [groupId]: [],
+      },
+      attachmentErrorByGroup: {
+        ...state.attachmentErrorByGroup,
+        [groupId]: null,
       },
     }));
 
@@ -982,8 +995,24 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }));
   },
 
-  addPendingAttachments(groupId: string, files: FileList) {
-    const nextItems: MessageAttachment[] = Array.from(files).map((file) => ({
+  addPendingAttachments(
+    groupId: string,
+    files: FileList | readonly File[]
+  ): string | null {
+    const incoming = Array.from(files);
+    if (incoming.length === 0) {
+      return null;
+    }
+
+    const existing = get().pendingAttachmentsByGroup[groupId] ?? [];
+    const remaining = Math.max(0, MAX_MESSAGE_ATTACHMENTS - existing.length);
+    const exceeded = incoming.length > remaining;
+    const accepted = incoming.slice(0, remaining);
+    const errorMessage = exceeded
+      ? `一条消息里的图片和文件加起来最多 ${MAX_MESSAGE_ATTACHMENTS} 个。`
+      : null;
+
+    const nextItems: MessageAttachment[] = accepted.map((file) => ({
       id: `att-local-${++attachmentCounter}-${Date.now()}`,
       name: file.name,
       mimeType: file.type || 'application/octet-stream',
@@ -997,23 +1026,35 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     set((state) => ({
       pendingAttachmentsByGroup: {
         ...state.pendingAttachmentsByGroup,
-        [groupId]: [
-          ...(state.pendingAttachmentsByGroup[groupId] ?? []),
-          ...nextItems,
-        ],
+        [groupId]: [...(state.pendingAttachmentsByGroup[groupId] ?? []), ...nextItems],
+      },
+      attachmentErrorByGroup: {
+        ...state.attachmentErrorByGroup,
+        [groupId]: errorMessage,
       },
     }));
+
+    return errorMessage;
   },
 
   removePendingAttachment(groupId: string, id: string) {
-    set((state) => ({
-      pendingAttachmentsByGroup: {
-        ...state.pendingAttachmentsByGroup,
-        [groupId]: (state.pendingAttachmentsByGroup[groupId] ?? []).filter(
-          (item) => item.id !== id
-        ),
-      },
-    }));
+    set((state) => {
+      const current = state.pendingAttachmentsByGroup[groupId] ?? [];
+      const removed = current.find((item) => item.id === id);
+      if (removed) {
+        revokeBlobUrl(removed.url);
+      }
+      return {
+        pendingAttachmentsByGroup: {
+          ...state.pendingAttachmentsByGroup,
+          [groupId]: current.filter((item) => item.id !== id),
+        },
+        attachmentErrorByGroup: {
+          ...state.attachmentErrorByGroup,
+          [groupId]: null,
+        },
+      };
+    });
   },
 
   uploadKnowledgeFiles(groupId: string, files: FileList | readonly File[]) {

@@ -1,4 +1,11 @@
-import { useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import {
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
 import type {
   ChatMessage,
@@ -46,8 +53,10 @@ export interface ChatComposerProps {
   readonly replyTarget: ChatMessage | null;
   readonly onClearReply: () => void;
   readonly pendingAttachments: readonly MessageAttachment[];
-  readonly onAddFiles: (files: FileList) => void;
+  readonly onAddFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (id: string) => void;
+  readonly attachmentError?: string | null;
+  readonly onSendAttachmentsOnly?: () => void;
   readonly mentionPopoverSlot?: ReactNode;
   readonly onInputChange?: (value: string) => void;
   readonly onToggleMentionMenu?: () => void;
@@ -65,6 +74,8 @@ export function ChatComposer({
   pendingAttachments,
   onAddFiles,
   onRemoveAttachment,
+  attachmentError = null,
+  onSendAttachmentsOnly,
   mentionPopoverSlot,
   onInputChange,
   onToggleMentionMenu,
@@ -78,6 +89,8 @@ export function ChatComposer({
 
   const aui = useAui();
   const composerText = useAuiState((s) => s.composer.text);
+  const isAttachmentOnlySend =
+    composerText.trim().length === 0 && pendingAttachments.length > 0;
   const hasContent =
     composerText.trim().length > 0 || pendingAttachments.length > 0;
 
@@ -85,6 +98,28 @@ export function ChatComposer({
     if (event.target.files && event.target.files.length > 0) {
       onAddFiles(event.target.files);
       event.target.value = '';
+    }
+  };
+
+  const handlePaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedFiles = event.clipboardData?.files;
+    if (pastedFiles && pastedFiles.length > 0) {
+      event.preventDefault();
+      onAddFiles(pastedFiles);
+    }
+  };
+
+  const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    if (
+      event.key === 'Enter' &&
+      !event.shiftKey &&
+      !event.nativeEvent.isComposing &&
+      isAttachmentOnlySend &&
+      !isRunning &&
+      onSendAttachmentsOnly
+    ) {
+      event.preventDefault();
+      onSendAttachmentsOnly();
     }
   };
 
@@ -134,6 +169,7 @@ export function ChatComposer({
         {pendingAttachments.length > 0 ? (
           <div className="border-b border-black/[0.07] px-4 pt-3 pb-2.5">
             <AttachmentCards
+              variant="composer"
               attachments={pendingAttachments}
               onRemove={onRemoveAttachment}
             />
@@ -145,6 +181,8 @@ export function ChatComposer({
             rows={1}
             autoFocus
             placeholder={placeholder}
+            onPaste={handlePaste}
+            onKeyDown={handleKeyDown}
             onChange={(event) => {
               onInputChange?.(event.target.value);
             }}
@@ -282,9 +320,21 @@ export function ChatComposer({
                     <Square className="h-3 w-3 fill-current" />
                   </ComposerPrimitive.Cancel>
                 </AppTooltip>
+              ) : isAttachmentOnlySend && onSendAttachmentsOnly ? (
+                <AppTooltip label="发送 (Enter)">
+                  <button
+                    type="button"
+                    aria-label="发送"
+                    onClick={onSendAttachmentsOnly}
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full bg-[#141414] text-white transition-all hover:bg-[#2a2a2e]"
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </button>
+                </AppTooltip>
               ) : (
                 <AppTooltip label="发送 (Enter)">
                   <ComposerPrimitive.Send
+                    aria-label="发送"
                     className={cn(
                       'flex h-8 w-8 items-center justify-center rounded-full transition-all',
                       hasContent
@@ -300,6 +350,12 @@ export function ChatComposer({
           </div>
         </div>
       </ComposerPrimitive.Root>
+
+      {attachmentError ? (
+        <p role="alert" className="pl-1 text-[12px] text-[#c9372c]">
+          {attachmentError}
+        </p>
+      ) : null}
     </div>
   );
 }
