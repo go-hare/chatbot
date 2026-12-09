@@ -19,6 +19,7 @@
     "tags": ["scope:shared", "type:ui"]
   },
   "dependencies": {
-    "@chatbot/shared-util-domain": "workspace:*"
+    "@chatbot/shared-util-domain": "workspace:*",
+    "tailwind-variants": "4.0.2"
   }
 }

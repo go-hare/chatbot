@@ -1,4 +1,5 @@
-import { Switch, cn } from '@heroui/react';
+import { Switch } from '@heroui/react';
+import { cn } from './cn';
 
 export interface AppSwitchProps {
   readonly label: string;

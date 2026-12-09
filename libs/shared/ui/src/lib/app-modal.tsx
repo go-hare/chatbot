@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { Modal, cn } from '@heroui/react';
+import { Modal } from '@heroui/react';
+import { cn } from './cn';
 
 export interface AppModalProps {
   readonly isOpen: boolean;

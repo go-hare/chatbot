@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { Sender } from '@chatbot/shared-util-domain';
-import { cn } from '@heroui/react';
+import { cn } from './cn';
 import { AgentAvatar } from './agent-avatar';
 import { resolveCrossPetArt } from './agent-character-art';
 import {

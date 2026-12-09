@@ -5,8 +5,8 @@ export {
   Surface,
   Tabs,
   TextArea,
-  cn,
 } from '@heroui/react';
+export { cn } from './lib/cn';
 export * from './lib/tokens';
 export * from './lib/app-modal';
 export * from './lib/app-popover';

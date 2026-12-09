@@ -3,7 +3,8 @@ import {
   type AgentWakeState,
   type WakeMode,
 } from '@chatbot/shared-util-domain';
-import { Chip, cn } from '@heroui/react';
+import { Chip } from '@heroui/react';
+import { cn } from './cn';
 import { WAKE_STATE_META, pickPlatformBadgeTone } from './tokens';
 
 export interface PlatformBadgeProps {

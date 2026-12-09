@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { AgentSender } from '@chatbot/shared-util-domain';
-import { cn } from '@heroui/react';
+import { cn } from './cn';
 import { getCrossPetPoseUrl, resolveCrossPetArt } from './agent-character-art';
 import {
   AgentPlatformIcon,

@@ -1,6 +1,7 @@
 import { useEffect, useRef, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Popover, cn } from '@heroui/react';
+import { Popover } from '@heroui/react';
+import { cn } from './cn';
 import { PACHAT_TOKENS } from './tokens';
 
 export interface AppPopoverProps {

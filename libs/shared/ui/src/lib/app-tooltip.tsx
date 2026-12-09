@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { Tooltip, cn } from '@heroui/react';
+import { Tooltip } from '@heroui/react';
+import { cn } from './cn';
 
 export interface AppTooltipProps {
   readonly label: string;

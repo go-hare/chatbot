@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { ScrollShadow, cn } from '@heroui/react';
+import { ScrollShadow } from '@heroui/react';
+import { cn } from './cn';
 
 export interface ScrollAreaProps {
   readonly children: ReactNode;

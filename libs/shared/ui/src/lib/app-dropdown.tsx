@@ -1,5 +1,6 @@
 import type { ReactNode } from 'react';
-import { Dropdown, cn } from '@heroui/react';
+import { Dropdown } from '@heroui/react';
+import { cn } from './cn';
 
 export interface AppDropdownItem {
   readonly id: string;
