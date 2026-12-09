@@ -89,11 +89,11 @@ const browserFallbackBridge: DesktopBridge = {
   },
 
   async requestLocalAgentConsent(
-    _agentId: string
+    agentId: string
   ): Promise<LocalAgentConsentResult> {
     return {
       granted: false,
-      reason: '浏览器环境不支持本地桌面 Agent 唤起，请在桌面端开启。',
+      reason: `浏览器环境不支持唤起本地桌面 Agent（${agentId}），请在桌面端开启。`,
     };
   },
 };

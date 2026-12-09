@@ -1,0 +1,27 @@
+{
+  "name": "@chatbot/feature-chat",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "nx": {
+    "name": "feature-chat",
+    "tags": ["scope:feature", "type:feature"]
+  },
+  "dependencies": {
+    "@chatbot/chat-ui": "workspace:*",
+    "@chatbot/shared-api-client": "workspace:*",
+    "@chatbot/shared-desktop-contract": "workspace:*",
+    "@chatbot/shared-domain": "workspace:*",
+    "@chatbot/ui": "workspace:*"
+  }
+}

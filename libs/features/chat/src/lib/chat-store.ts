@@ -1,0 +1,291 @@
+import { create } from 'zustand';
+import {
+  MockChatTransport,
+  type ChatTransport,
+} from '@chatbot/shared-api-client';
+import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
+import {
+  DEFAULT_USER_SETTINGS,
+  applyRealtimeEventToGroups,
+  applyRealtimeEventToMessages,
+  isSelfSender,
+  type AgentSender,
+  type ChatGroup,
+  type ChatMessage,
+  type CreateGroupInput,
+  type HumanSender,
+  type MessageAttachment,
+  type PairingCode,
+  type RealtimeEvent,
+  type UserSettings,
+} from '@chatbot/shared-domain';
+
+export interface ChatStoreState {
+  readonly transport: ChatTransport;
+  readonly initialized: boolean;
+  readonly isLoading: boolean;
+  readonly currentUser: HumanSender | null;
+  readonly availableAgents: readonly AgentSender[];
+  readonly groups: readonly ChatGroup[];
+  readonly activeGroupId: string | null;
+  readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
+  readonly replyTargetByGroup: Readonly<Record<string, ChatMessage | null>>;
+  readonly pendingAttachmentsByGroup: Readonly<
+    Record<string, readonly MessageAttachment[]>
+  >;
+  readonly settings: UserSettings;
+  readonly initialize: (transport?: ChatTransport) => Promise<void>;
+  readonly selectGroup: (groupId: string) => Promise<void>;
+  readonly sendMessage: (groupId: string, text: string) => Promise<void>;
+  readonly recallMessage: (groupId: string, seq: number) => Promise<void>;
+  readonly cancelResponse: (groupId: string) => Promise<void>;
+  readonly createGroup: (input: CreateGroupInput) => Promise<ChatGroup>;
+  readonly createPairingCode: (groupId: string) => Promise<PairingCode>;
+  readonly setReplyTarget: (
+    groupId: string,
+    message: ChatMessage | null
+  ) => void;
+  readonly addPendingAttachments: (groupId: string, files: FileList) => void;
+  readonly removePendingAttachment: (groupId: string, id: string) => void;
+  readonly updateSettings: (partial: Partial<UserSettings>) => void;
+  readonly dispose: () => void;
+}
+
+let unsubscribeTransport: (() => void) | null = null;
+let attachmentCounter = 1;
+
+function computeTotalUnread(groups: readonly ChatGroup[]): number {
+  return groups.reduce((acc, group) => acc + group.unreadCount, 0);
+}
+
+export const useChatStore = create<ChatStoreState>((set, get) => ({
+  transport: new MockChatTransport(),
+  initialized: false,
+  isLoading: false,
+  currentUser: null,
+  availableAgents: [],
+  groups: [],
+  activeGroupId: null,
+  messagesByGroup: {},
+  replyTargetByGroup: {},
+  pendingAttachmentsByGroup: {},
+  settings: DEFAULT_USER_SETTINGS,
+
+  async initialize(customTransport?: ChatTransport) {
+    if (get().initialized && !customTransport) {
+      return;
+    }
+
+    const transport = customTransport ?? get().transport;
+    unsubscribeTransport?.();
+
+    set({ transport, isLoading: true });
+
+    const [currentUser, availableAgents, groups] = await Promise.all([
+      transport.getCurrentUser(),
+      transport.listAvailableAgents(),
+      transport.listGroups(),
+    ]);
+
+    const firstGroupId = groups[0]?.id ?? null;
+    const messagesByGroup: Record<string, readonly ChatMessage[]> = {};
+
+    if (firstGroupId) {
+      messagesByGroup[firstGroupId] = await transport.listMessages(firstGroupId);
+    }
+
+    unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
+      const state = get();
+      const nextGroups = applyRealtimeEventToGroups(
+        state.groups,
+        event,
+        state.activeGroupId
+      );
+
+      let nextMessagesByGroup = state.messagesByGroup;
+      if (
+        event.type === 'message.created' ||
+        event.type === 'message.delta' ||
+        event.type === 'message.completed' ||
+        event.type === 'message.recalled'
+      ) {
+        const groupId =
+          event.type === 'message.created'
+            ? event.message.groupId
+            : event.groupId;
+        const currentMessages = state.messagesByGroup[groupId] ?? [];
+        nextMessagesByGroup = {
+          ...state.messagesByGroup,
+          [groupId]: applyRealtimeEventToMessages(currentMessages, event),
+        };
+      }
+
+      set({
+        groups: nextGroups,
+        messagesByGroup: nextMessagesByGroup,
+      });
+
+      const bridge = getDesktopBridge();
+      void bridge.setBadgeCount(computeTotalUnread(nextGroups));
+
+      if (
+        event.type === 'message.created' &&
+        !isSelfSender(event.message.sender) &&
+        event.message.groupId !== state.activeGroupId &&
+        state.settings.notificationsEnabled
+      ) {
+        void bridge.showNotification({
+          title: event.message.sender.name,
+          body: event.message.text || '发送了一条新消息',
+          groupId: event.message.groupId,
+        });
+      }
+    });
+
+    set({
+      initialized: true,
+      isLoading: false,
+      currentUser,
+      availableAgents,
+      groups,
+      activeGroupId: firstGroupId,
+      messagesByGroup,
+    });
+
+    void getDesktopBridge().setBadgeCount(computeTotalUnread(groups));
+  },
+
+  async selectGroup(groupId: string) {
+    const { transport, messagesByGroup, groups } = get();
+    set({ activeGroupId: groupId });
+
+    if (!messagesByGroup[groupId]) {
+      const fetched = await transport.listMessages(groupId);
+      set((state) => ({
+        messagesByGroup: {
+          ...state.messagesByGroup,
+          [groupId]: fetched,
+        },
+      }));
+    }
+
+    const targetGroup = groups.find((group) => group.id === groupId);
+    if (targetGroup && targetGroup.unreadCount > 0) {
+      await transport.markGroupRead(groupId, targetGroup.lastSeq);
+    }
+  },
+
+  async sendMessage(groupId: string, text: string) {
+    const trimmed = text.trim();
+    const pendingAttachments = get().pendingAttachmentsByGroup[groupId] ?? [];
+    if (!trimmed && pendingAttachments.length === 0) {
+      return;
+    }
+
+    const replyTarget = get().replyTargetByGroup[groupId] ?? null;
+
+    set((state) => ({
+      replyTargetByGroup: {
+        ...state.replyTargetByGroup,
+        [groupId]: null,
+      },
+      pendingAttachmentsByGroup: {
+        ...state.pendingAttachmentsByGroup,
+        [groupId]: [],
+      },
+    }));
+
+    await get().transport.sendMessage({
+      groupId,
+      text: trimmed,
+      attachments: pendingAttachments,
+      replyToSeq: replyTarget?.seq,
+    });
+  },
+
+  async recallMessage(groupId: string, seq: number) {
+    await get().transport.recallMessage(groupId, seq);
+  },
+
+  async cancelResponse(groupId: string) {
+    await get().transport.cancelActiveResponse(groupId);
+  },
+
+  async createGroup(input: CreateGroupInput) {
+    const { transport } = get();
+    const created = await transport.createGroup(input);
+    const messages = await transport.listMessages(created.id);
+
+    set((state) => ({
+      groups: [created, ...state.groups],
+      activeGroupId: created.id,
+      messagesByGroup: {
+        ...state.messagesByGroup,
+        [created.id]: messages,
+      },
+    }));
+
+    return created;
+  },
+
+  async createPairingCode(groupId: string) {
+    return get().transport.createPairingCode(groupId);
+  },
+
+  setReplyTarget(groupId: string, message: ChatMessage | null) {
+    set((state) => ({
+      replyTargetByGroup: {
+        ...state.replyTargetByGroup,
+        [groupId]: message,
+      },
+    }));
+  },
+
+  addPendingAttachments(groupId: string, files: FileList) {
+    const nextItems: MessageAttachment[] = Array.from(files).map((file) => ({
+      id: `att-local-${++attachmentCounter}-${Date.now()}`,
+      name: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+      url:
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : '',
+    }));
+
+    set((state) => ({
+      pendingAttachmentsByGroup: {
+        ...state.pendingAttachmentsByGroup,
+        [groupId]: [
+          ...(state.pendingAttachmentsByGroup[groupId] ?? []),
+          ...nextItems,
+        ],
+      },
+    }));
+  },
+
+  removePendingAttachment(groupId: string, id: string) {
+    set((state) => ({
+      pendingAttachmentsByGroup: {
+        ...state.pendingAttachmentsByGroup,
+        [groupId]: (state.pendingAttachmentsByGroup[groupId] ?? []).filter(
+          (item) => item.id !== id
+        ),
+      },
+    }));
+  },
+
+  updateSettings(partial: Partial<UserSettings>) {
+    set((state) => ({
+      settings: {
+        ...state.settings,
+        ...partial,
+      },
+    }));
+  },
+
+  dispose() {
+    unsubscribeTransport?.();
+    unsubscribeTransport = null;
+  },
+}));

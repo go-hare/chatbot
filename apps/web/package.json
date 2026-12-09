@@ -1,0 +1,21 @@
+{
+  "name": "@chatbot/web",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "nx": {
+    "name": "web",
+    "projectType": "application",
+    "tags": ["scope:web", "type:app"]
+  },
+  "dependencies": {
+    "@chatbot/chat-ui": "workspace:*",
+    "@chatbot/feature-chat": "workspace:*",
+    "@chatbot/feature-group": "workspace:*",
+    "@chatbot/feature-settings": "workspace:*",
+    "@chatbot/shared-api-client": "workspace:*",
+    "@chatbot/shared-desktop-contract": "workspace:*",
+    "@chatbot/shared-domain": "workspace:*",
+    "@chatbot/ui": "workspace:*"
+  }
+}

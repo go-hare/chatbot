@@ -7,6 +7,10 @@
     { "path": "./libs/shared/desktop-contract" },
     { "path": "./libs/shared/api-client" },
     { "path": "./libs/ui" },
-    { "path": "./libs/chat-ui" }
+    { "path": "./libs/chat-ui" },
+    { "path": "./libs/features/chat" },
+    { "path": "./libs/features/group" },
+    { "path": "./libs/features/settings" },
+    { "path": "./apps/web" }
   ]
 }
