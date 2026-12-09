@@ -81,4 +81,35 @@ describe('IdentityRail', () => {
     expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
+
+  it('renders 看板 entry above 扩列 with active indicator and open issues count', () => {
+    const onOpenIssues = vi.fn();
+
+    render(
+      <IdentityRail
+        currentUser={selfUser}
+        agents={[claudeAgent]}
+        selectedIdentityId="self"
+        isIssuesActive={true}
+        openIssuesCount={4}
+        onSelectIdentity={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+        onOpenIssues={onOpenIssues}
+        onOpenFindPeople={vi.fn()}
+      />
+    );
+
+    const issuesBtn = screen.getByRole('button', { name: '看板' });
+    const findBtn = screen.getByRole('button', { name: '扩列' });
+    expect(issuesBtn).toHaveAttribute('aria-current', 'true');
+    expect(screen.getByTestId('rail-issues-count')).toHaveTextContent('4');
+    // 看板 appears before 扩列 in DOM order
+    expect(
+      issuesBtn.compareDocumentPosition(findBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(issuesBtn);
+    expect(onOpenIssues).toHaveBeenCalledTimes(1);
+  });
 });

@@ -684,4 +684,82 @@ describe('App', () => {
       '一条消息里的图片和文件加起来最多 8 个。'
     );
   });
+
+  it('navigates to 看板, creates an issue, opens its bound chat with 任务 badge and ChatHeader status switcher pill, and switches organizations', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Rail 看板 button shows open issues count and opens IssueBoardView
+    const kanbanBtn = screen.getByRole('button', { name: '看板' });
+    expect(screen.getByTestId('rail-issues-count')).toHaveTextContent('3');
+    fireEvent.click(kanbanBtn);
+    expect(kanbanBtn).toHaveAttribute('aria-current', 'true');
+    expect(
+      screen.getByRole('heading', { name: '任务看板' })
+    ).toBeInTheDocument();
+
+    // Create a new issue from the board
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+    const titleInput = await screen.findByLabelText('任务标题');
+    fireEvent.change(titleInput, {
+      target: { value: '联调组织切换与状态同步' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: /周云/ }));
+    fireEvent.click(screen.getByRole('button', { name: /Claude 架构师/ }));
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('联调组织切换与状态同步')
+      ).toBeInTheDocument();
+    });
+
+    // Clicking the created issue card switches back to chats view and opens its bound chat
+    fireEvent.click(
+      screen.getByRole('button', { name: '联调组织切换与状态同步' })
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: /TASK-4 联调组织切换与状态同步/ })
+      ).toBeInTheDocument();
+    });
+
+    // Unified sidebar list shows 任务 pill badge on the bound group row
+    expect(screen.getByText('任务')).toBeInTheDocument();
+
+    // ChatHeader displays TASK-4 status switcher pill and updates issue status
+    const statusTrigger = screen.getByRole('button', {
+      name: /任务 TASK-4 状态：待处理/,
+    });
+    fireEvent.click(statusTrigger);
+    const statusMenu = screen.getByRole('menu', { name: '切换任务状态' });
+    expect(statusMenu).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: '进行中' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: /任务 TASK-4 状态：进行中/ })
+      ).toBeInTheDocument();
+    });
+
+    // ChatHeader 看板 button jumps straight back to IssueBoardView
+    fireEvent.click(screen.getByRole('button', { name: '打开任务看板' }));
+    expect(
+      screen.getByRole('heading', { name: '任务看板' })
+    ).toBeInTheDocument();
+
+    // Return to chats and verify organization switcher lists members & org agents
+    fireEvent.click(screen.getByRole('button', { name: /切换到 .*（我）/ }));
+    fireEvent.click(screen.getByRole('button', { name: '切换组织' }));
+    expect(
+      screen.getByRole('dialog', { name: '组织切换器' })
+    ).toBeInTheDocument();
+    expect(screen.getByText('林深 · Claude 架构师')).toBeInTheDocument();
+  });
 });

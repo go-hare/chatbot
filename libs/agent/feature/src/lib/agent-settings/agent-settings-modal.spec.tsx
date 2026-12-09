@@ -1,5 +1,6 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resetAgentStore, useAgentStore } from '@chatbot/agent-data-access';
 import type { AgentSender } from '@chatbot/shared-util-domain';
 import { AgentSettingsModal } from './agent-settings-modal';
 
@@ -47,6 +48,7 @@ describe('AgentSettingsModal', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    resetAgentStore();
   });
 
   it('renders centered header, standalone platform card, and switches primary platform inline', () => {
@@ -252,5 +254,205 @@ describe('AgentSettingsModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '知道了' }));
     expect(screen.queryByText(/当前处于演示环境/)).toBeNull();
+  });
+
+  it('drills into 技能与插件 view, syncs local skills, toggles enablement, and imports to workspace', async () => {
+    const richClaude: AgentSender = {
+      ...CLAUDE_AGENT,
+      ownerId: 'human-self',
+      skills: [
+        {
+          id: 'sk-1',
+          key: 'nx-boundary-audit',
+          name: 'Nx 模块边界审查',
+          description: '扫描 Monorepo 依赖图',
+          root: 'workspace',
+          enabled: true,
+        },
+        {
+          id: 'sk-2',
+          key: 'pstack-verify',
+          name: 'pstack 工程验证闭环',
+          description: '核验功能交付状态',
+          root: 'plugin',
+          plugin: 'pstack',
+          enabled: true,
+        },
+      ],
+      runtimeSkills: [
+        {
+          id: 'sk-3',
+          key: 'git-release-notes',
+          name: '变更日志生成',
+          description: '汇总发布说明',
+          root: 'universal',
+          enabled: true,
+        },
+      ],
+      mcpConfigJson: '{"mcpServers":{"github":{"command":"npx"}}}',
+    };
+
+    useAgentStore.getState().hydrateAgents([richClaude]);
+
+    render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={richClaude}
+        groupCount={2}
+        currentUserId="human-self"
+        onOpenWakeModal={vi.fn()}
+        onReconnectAgent={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('技能与插件')).toBeTruthy();
+    expect(screen.getByText('2 个技能 · 1 个插件')).toBeTruthy();
+
+    // Open secondary skills view
+    fireEvent.click(screen.getByRole('button', { name: '技能与插件' }));
+    expect(screen.getByRole('heading', { name: '技能与插件' })).toBeTruthy();
+    expect(screen.getByText('Nx 模块边界审查')).toBeTruthy();
+    expect(screen.getByText('pstack 工程验证闭环')).toBeTruthy();
+    expect(screen.getByText('变更日志生成')).toBeTruthy();
+    expect(screen.getByText(/已配置 1 个 MCP 服务：github/)).toBeTruthy();
+
+    // Sync local skills
+    fireEvent.click(screen.getByRole('button', { name: '同步本机技能' }));
+    await waitFor(() => {
+      expect(screen.getByText('已同步本机技能与插件清单')).toBeTruthy();
+    });
+
+    // Toggle a skill switch
+    const toggleBtn = screen.getByRole('switch', {
+      name: '切换技能 Nx 模块边界审查',
+    });
+    expect(toggleBtn).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(toggleBtn);
+    await waitFor(() => {
+      expect(toggleBtn).toHaveAttribute('aria-checked', 'false');
+    });
+
+    // Import non-workspace skill into workspace
+    const importButtons = screen.getAllByRole('button', { name: '导入工作区' });
+    fireEvent.click(importButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(/已将「.*」导入工作区/);
+    });
+
+    // Back returns to main screen
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('heading', { name: 'Claude' })).toBeTruthy();
+  });
+
+  it('opens secondary 我的全部 Agent 设置 hub via 设置 pill, switches between own agents, edits config & env, and persists to store', async () => {
+    const ownClaude: AgentSender = {
+      ...CLAUDE_AGENT,
+      ownerId: 'human-self',
+      instructions: '旧指令',
+      model: 'claude-opus-4-6',
+      thinkingLevel: 'high',
+      maxConcurrentTasks: 3,
+      permissionMode: 'public_to',
+      toolDetailsVisibility: 'everyone',
+    };
+    const ownDeepSeek: AgentSender = {
+      ...DEEPSEEK_CHECKIN_AGENT,
+      ownerId: 'human-self',
+      instructions: '调研助手指令',
+      model: 'deepseek-r1',
+      thinkingLevel: 'medium',
+      maxConcurrentTasks: 2,
+      permissionMode: 'private',
+      toolDetailsVisibility: 'restricted',
+    };
+    const otherOwnerAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-peer-other',
+      ownerId: 'human-other',
+      ownerName: '苏杭',
+      name: '苏杭的外部 Agent',
+      platform: 'glm',
+      badge: 'GLM',
+      wakeState: 'online',
+    };
+
+    useAgentStore
+      .getState()
+      .hydrateAgents([ownClaude, ownDeepSeek, otherOwnerAgent]);
+
+    render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={ownClaude}
+        groupCount={2}
+        currentUserId="human-self"
+        onOpenWakeModal={vi.fn()}
+        onReconnectAgent={vi.fn()}
+      />
+    );
+
+    // Clicking the right 设置 button opens the multi-agent config hub without opening skills view
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    expect(
+      screen.getByRole('heading', { name: '我的全部 Agent 设置' })
+    ).toBeTruthy();
+
+    // Own agents appear in switcher; other owner's agent is excluded
+    expect(screen.getByRole('tab', { name: 'Claude' })).toBeTruthy();
+    expect(screen.getByRole('tab', { name: 'DeepSeek 调研员' })).toBeTruthy();
+    expect(screen.queryByRole('tab', { name: '苏杭的外部 Agent' })).toBeNull();
+
+    // Edit instructions, model, thinking level, MCP, and permissions for Claude
+    fireEvent.change(screen.getByLabelText('系统指令'), {
+      target: { value: '严格执行模块边界与行为测试' },
+    });
+    fireEvent.change(screen.getByLabelText('模型'), {
+      target: { value: 'claude-sonnet-4-6' },
+    });
+    fireEvent.change(screen.getByLabelText('思考深度'), {
+      target: { value: 'xhigh' },
+    });
+    fireEvent.change(screen.getByLabelText('MCP 配置'), {
+      target: { value: '{"mcpServers":{"fs":{"command":"npx"}}}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '仅自己可触发' }));
+    fireEvent.click(screen.getByRole('button', { name: '仅归属人可见' }));
+
+    // Add and save env variable
+    fireEvent.click(screen.getByRole('button', { name: '新增变量' }));
+    fireEvent.change(screen.getByLabelText('环境变量名'), {
+      target: { value: 'ANTHROPIC_API_KEY' },
+    });
+    fireEvent.change(screen.getByLabelText('环境变量值'), {
+      target: { value: 'sk-test-123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存环境变量' }));
+    await waitFor(() => {
+      expect(screen.getByText('已保存 1 项环境变量')).toBeTruthy();
+    });
+
+    // Save main config
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => {
+      expect(screen.getByText('已保存 Claude 的配置')).toBeTruthy();
+    });
+
+    const updated = useAgentStore
+      .getState()
+      .availableAgents.find((a) => a.id === 'agent-claude');
+    expect(updated?.instructions).toBe('严格执行模块边界与行为测试');
+    expect(updated?.model).toBe('claude-sonnet-4-6');
+    expect(updated?.thinkingLevel).toBe('xhigh');
+    expect(updated?.permissionMode).toBe('private');
+    expect(updated?.toolDetailsVisibility).toBe('restricted');
+
+    // Switch to another own agent inside the same modal
+    fireEvent.click(screen.getByRole('tab', { name: 'DeepSeek 调研员' }));
+    await waitFor(() => {
+      expect(screen.getByLabelText('系统指令')).toHaveValue('调研助手指令');
+      expect(screen.getByLabelText('模型')).toHaveValue('deepseek-r1');
+    });
   });
 });

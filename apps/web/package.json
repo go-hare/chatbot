@@ -19,6 +19,8 @@
     "@chatbot/discover-feature": "workspace:*",
     "@chatbot/group-data-access": "workspace:*",
     "@chatbot/group-feature": "workspace:*",
+    "@chatbot/issue-data-access": "workspace:*",
+    "@chatbot/issue-feature": "workspace:*",
     "@chatbot/knowledge-data-access": "workspace:*",
     "@chatbot/knowledge-feature": "workspace:*",
     "@chatbot/settings-data-access": "workspace:*",

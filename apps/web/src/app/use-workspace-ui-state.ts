@@ -2,11 +2,12 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { useContactsStore } from '@chatbot/contacts-data-access';
 import { useGroupStore } from '@chatbot/group-data-access';
+import { useIssueStore } from '@chatbot/issue-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { isAgentSender, type AgentSender, type Sender } from '@chatbot/shared-util-domain';
 
 export type MainPaneTab = 'messages' | 'knowledge';
-export type ActiveView = 'chats' | 'find';
+export type ActiveView = 'chats' | 'issues' | 'find';
 
 export interface PendingMentionRequest {
   readonly name: string;
@@ -96,6 +97,10 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     setMembersDrawerOpen(false);
     setActiveView('find');
   }, []);
+  const openIssues = useCallback(() => {
+    setMembersDrawerOpen(false);
+    setActiveView('issues');
+  }, []);
   const toggleMembersDrawer = useCallback(() => {
     setAddMembersAnchor(null);
     setMembersDrawerOpen((prev) => !prev);
@@ -150,6 +155,7 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     openMemberProfile,
     openProfile,
     openSettings,
+    openIssues,
     openFindPeople,
     pendingMentionRequest,
     requestMention,
@@ -164,15 +170,37 @@ export type WorkspaceUiState = ReturnType<typeof useWorkspaceUiState>;
 export function useWorkspaceView(selectedIdentityId: 'self' | string) {
   const currentUser = useSettingsStore((s) => s.currentUser);
   const settings = useSettingsStore((s) => s.settings);
+  const workspaces = useSettingsStore((s) => s.workspaces);
+  const activeWorkspaceId = useSettingsStore((s) => s.activeWorkspaceId);
+  const workspaceMembers = useSettingsStore((s) => s.workspaceMembers);
   const availableAgents = useAgentStore((s) => s.availableAgents);
   const pendingContactsCount = useContactsStore(
     (s) => s.friendRequests.length + s.groupInvitations.length
   );
   const groups = useGroupStore((s) => s.groups);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
+  const issues = useIssueStore((s) => s.issues);
+  const issueStatuses = useIssueStore((s) => s.statuses);
 
   const derived = useMemo(() => {
     const activeGroup = groups.find((group) => group.id === activeGroupId) ?? null;
+    const activeWorkspace =
+      workspaces.find((ws) => ws.id === activeWorkspaceId) ??
+      workspaces[0] ??
+      null;
+    const closedStatusKeys = new Set(
+      issueStatuses
+        .filter((st) => st.category === 'done' || st.category === 'closed')
+        .map((st) => st.key)
+    );
+    const openIssuesCount = issues.filter(
+      (issue) => !closedStatusKeys.has(issue.status)
+    ).length;
+    const boundIssue = activeGroup
+      ? ((activeGroup.issueId
+          ? issues.find((issue) => issue.id === activeGroup.issueId)
+          : issues.find((issue) => issue.groupId === activeGroup.id)) ?? null)
+      : null;
     const ownAgentIds = availableAgents.map((agent) => agent.id);
     const thinkingIds = new Set<string>();
     for (const group of groups) {
@@ -209,6 +237,9 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
 
     return {
       activeGroup,
+      activeWorkspace,
+      openIssuesCount,
+      boundIssue,
       ownAgentIds,
       railAgents,
       selectedRailAgent,
@@ -217,15 +248,30 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
       directPartner,
       chatHeaderTitle,
     };
-  }, [groups, activeGroupId, availableAgents, currentUser, selectedIdentityId]);
+  }, [
+    groups,
+    activeGroupId,
+    workspaces,
+    activeWorkspaceId,
+    issues,
+    issueStatuses,
+    availableAgents,
+    currentUser,
+    selectedIdentityId,
+  ]);
 
   return {
     currentUser,
     settings,
+    workspaces,
+    activeWorkspaceId,
+    workspaceMembers,
     availableAgents,
     pendingContactsCount,
     groups,
     activeGroupId,
+    issues,
+    issueStatuses,
     avatarTheme: settings.avatarTheme,
     ...derived,
   };

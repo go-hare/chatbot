@@ -1,6 +1,19 @@
-import type { ChatGroup, Sender } from '@chatbot/shared-util-domain';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import type {
+  ChatGroup,
+  IssueStatusEntry,
+  Sender,
+  TeamIssue,
+} from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
-import { BookOpen, MessageCircle, Plus } from 'lucide-react';
+import {
+  BookOpen,
+  Check,
+  ChevronDown,
+  Kanban,
+  MessageCircle,
+  Plus,
+} from 'lucide-react';
 import type { MainPaneTab } from './use-workspace-ui-state';
 
 export interface ChatHeaderProps {
@@ -12,6 +25,13 @@ export interface ChatHeaderProps {
   readonly activePaneTab: MainPaneTab;
   readonly addMembersOpen: boolean;
   readonly membersDrawerOpen: boolean;
+  readonly boundIssue?: TeamIssue | null;
+  readonly issueStatuses?: readonly IssueStatusEntry[];
+  readonly onUpdateIssueStatus?: (
+    issueId: string,
+    statusKey: string
+  ) => void | Promise<void>;
+  readonly onOpenIssuesBoard?: () => void;
   readonly onSelectDirectPartner: (partner: Sender) => void;
   readonly onToggleMembersDrawer: () => void;
   readonly onToggleAddMembers: (anchorRect: DOMRect) => void;
@@ -27,11 +47,69 @@ export function ChatHeader({
   activePaneTab,
   addMembersOpen,
   membersDrawerOpen,
+  boundIssue = null,
+  issueStatuses = [],
+  onUpdateIssueStatus,
+  onOpenIssuesBoard,
   onSelectDirectPartner,
   onToggleMembersDrawer,
   onToggleAddMembers,
   onSelectPaneTab,
 }: ChatHeaderProps) {
+  const [statusMenuOpen, setStatusMenuOpen] = useState(false);
+  const statusMenuRef = useRef<HTMLDivElement | null>(null);
+
+  const activeIssueStatuses = useMemo(
+    () =>
+      issueStatuses
+        .filter((st) => !st.archivedAt)
+        .sort((a, b) => a.position - b.position),
+    [issueStatuses]
+  );
+
+  const currentIssueStatus = useMemo(
+    () =>
+      boundIssue
+        ? (activeIssueStatuses.find((st) => st.key === boundIssue.status) ??
+          issueStatuses.find((st) => st.key === boundIssue.status) ??
+          null)
+        : null,
+    [boundIssue, activeIssueStatuses, issueStatuses]
+  );
+
+  useEffect(() => {
+    setStatusMenuOpen(false);
+  }, [activeGroup?.id, boundIssue?.id]);
+
+  useEffect(() => {
+    if (!statusMenuOpen) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setStatusMenuOpen(false);
+      }
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      if (statusMenuRef.current?.contains(target)) {
+        return;
+      }
+      setStatusMenuOpen(false);
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [statusMenuOpen]);
+
+  const showIssueBadge = Boolean(activeGroup && boundIssue);
   return (
     <header className="min-h-[72px] shrink-0 border-b border-line bg-surface px-6 py-3">
       <div className="flex items-center justify-between gap-3">
@@ -161,38 +239,124 @@ export function ChatHeader({
         </div>
       </div>
 
-      <div role="tablist" aria-label="群视图切换" className="mt-2 flex items-center gap-[5px]">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activePaneTab === 'messages'}
-          onClick={() => onSelectPaneTab('messages')}
-          className={cn(
-            'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-ui transition-colors',
-            activePaneTab === 'messages'
-              ? 'bg-surface-subtle font-medium text-ink'
-              : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
-          )}
-        >
-          <MessageCircle className="h-3.5 w-3.5" />
-          <span>消息</span>
-        </button>
+      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+        <div role="tablist" aria-label="群视图切换" className="flex items-center gap-[5px]">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePaneTab === 'messages'}
+            onClick={() => onSelectPaneTab('messages')}
+            className={cn(
+              'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-ui transition-colors',
+              activePaneTab === 'messages'
+                ? 'bg-surface-subtle font-medium text-ink'
+                : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
+            )}
+          >
+            <MessageCircle className="h-3.5 w-3.5" />
+            <span>消息</span>
+          </button>
 
-        <button
-          type="button"
-          role="tab"
-          aria-selected={activePaneTab === 'knowledge'}
-          onClick={() => onSelectPaneTab('knowledge')}
-          className={cn(
-            'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-ui transition-colors',
-            activePaneTab === 'knowledge'
-              ? 'bg-surface-subtle font-medium text-ink'
-              : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
-          )}
-        >
-          <BookOpen className="h-3.5 w-3.5" />
-          <span>知识库</span>
-        </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePaneTab === 'knowledge'}
+            onClick={() => onSelectPaneTab('knowledge')}
+            className={cn(
+              'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-ui transition-colors',
+              activePaneTab === 'knowledge'
+                ? 'bg-surface-subtle font-medium text-ink'
+                : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
+            )}
+          >
+            <BookOpen className="h-3.5 w-3.5" />
+            <span>知识库</span>
+          </button>
+        </div>
+
+        {showIssueBadge && boundIssue ? (
+          <div className="flex items-center gap-1.5">
+            <div ref={statusMenuRef} className="relative">
+              <button
+                type="button"
+                aria-label={`任务 ${boundIssue.identifier} 状态：${currentIssueStatus?.name ?? boundIssue.status}`}
+                aria-haspopup="menu"
+                aria-expanded={statusMenuOpen}
+                onClick={() => setStatusMenuOpen((prev) => !prev)}
+                className="inline-flex h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface-muted px-2.5 text-ui-xs font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface-hover"
+              >
+                <span className="font-mono text-2xs font-semibold text-ink-muted">
+                  {boundIssue.identifier}
+                </span>
+                <span
+                  aria-hidden="true"
+                  className="h-2 w-2 shrink-0 rounded-full"
+                  style={{
+                    backgroundColor:
+                      currentIssueStatus?.color ?? 'var(--ui-brand-violet)',
+                  }}
+                />
+                <span>{currentIssueStatus?.name ?? boundIssue.status}</span>
+                <ChevronDown className="h-3 w-3 text-ink-muted" />
+              </button>
+
+              {statusMenuOpen && activeIssueStatuses.length > 0 ? (
+                <div
+                  role="menu"
+                  aria-label="切换任务状态"
+                  className="absolute top-[calc(100%+6px)] right-0 z-40 min-w-[168px] rounded-card border border-line bg-surface p-1.5 shadow-popover"
+                >
+                  {activeIssueStatuses.map((st) => {
+                    const isCurrent = st.key === boundIssue.status;
+                    return (
+                      <button
+                        key={st.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => {
+                          setStatusMenuOpen(false);
+                          if (!isCurrent) {
+                            void onUpdateIssueStatus?.(boundIssue.id, st.key);
+                          }
+                        }}
+                        className={cn(
+                          'flex w-full cursor-pointer items-center justify-between gap-2 rounded-chip px-2.5 py-1.5 text-left text-ui-xs font-medium transition-colors',
+                          isCurrent
+                            ? 'bg-brand-violet-soft text-brand-violet'
+                            : 'text-ink hover:bg-surface-muted'
+                        )}
+                      >
+                        <span className="flex items-center gap-2">
+                          <span
+                            aria-hidden="true"
+                            className="h-2 w-2 shrink-0 rounded-full"
+                            style={{ backgroundColor: st.color }}
+                          />
+                          <span>{st.name}</span>
+                        </span>
+                        {isCurrent ? (
+                          <Check className="h-3.5 w-3.5 shrink-0 text-brand-violet" />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+            </div>
+
+            {onOpenIssuesBoard ? (
+              <button
+                type="button"
+                aria-label="打开任务看板"
+                onClick={onOpenIssuesBoard}
+                className="inline-flex h-[28px] cursor-pointer items-center gap-1 rounded-full bg-brand-violet-soft px-2.5 text-ui-xs font-semibold text-brand-violet transition-opacity hover:opacity-85"
+              >
+                <Kanban className="h-3.5 w-3.5" />
+                <span>看板</span>
+              </button>
+            ) : null}
+          </div>
+        ) : null}
       </div>
     </header>
   );

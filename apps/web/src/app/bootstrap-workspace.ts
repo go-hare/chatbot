@@ -13,6 +13,7 @@ import {
   resetGroupStore,
   useGroupStore,
 } from '@chatbot/group-data-access';
+import { resetIssueStore, useIssueStore } from '@chatbot/issue-data-access';
 import {
   resetKnowledgeStore,
   useKnowledgeStore,
@@ -22,11 +23,9 @@ import {
   useSettingsStore,
 } from '@chatbot/settings-data-access';
 import {
+  HttpChatTransport,
   MockChatTransport,
-  createInitialFriendRequests,
   createInitialFriendsByMemberId,
-  createInitialGroupInvitations,
-  createInitialKnowledgeFilesByGroup,
   getChatTransport,
   setChatTransport,
   type ChatTransport,
@@ -35,76 +34,28 @@ import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   isSelfSender,
   type ChatMessage,
+  type KnowledgeFile,
   type RealtimeEvent,
+  type Sender,
 } from '@chatbot/shared-util-domain';
+
+const HEALTH_PROBE_TIMEOUT_MS = 1200;
 
 let unsubscribeTransport: (() => void) | null = null;
 
-export async function bootstrapWorkspace(
-  customTransport?: ChatTransport
-): Promise<void> {
-  if (useSettingsStore.getState().initialized && !customTransport) {
-    return;
-  }
-
+function subscribeTransportEvents(transport: ChatTransport): void {
   unsubscribeTransport?.();
-  unsubscribeTransport = null;
-
-  if (customTransport) {
-    setChatTransport(customTransport);
-  }
-  const transport = getChatTransport();
-
-  useSettingsStore.getState().setLoading(true);
-
-  const [currentUser, availableAgents, groups] = await Promise.all([
-    transport.getCurrentUser(),
-    transport.listAvailableAgents(),
-    transport.listGroups(),
-  ]);
-
-  const firstGroup = groups[0] ?? null;
-  const firstGroupId = firstGroup?.id ?? null;
-  const messagesByGroup: Record<string, readonly ChatMessage[]> = {};
-  const unreadBoundaryByGroup: Record<
-    string,
-    UnreadBoundarySnapshot | undefined
-  > = {};
-
-  if (firstGroupId) {
-    messagesByGroup[firstGroupId] = await transport.listMessages(firstGroupId);
-    if (firstGroup && firstGroup.unreadCount > 0) {
-      unreadBoundaryByGroup[firstGroupId] = {
-        readSeq: firstGroup.readSeq,
-        count: firstGroup.unreadCount,
-      };
-    }
-  }
-
-  useSettingsStore.getState().hydrateSettings({
-    currentUser,
-    initialized: true,
-    isLoading: false,
-  });
-  useAgentStore.getState().hydrateAgents(availableAgents);
-  useContactsStore.getState().hydrateContacts({
-    friendRequests: createInitialFriendRequests(),
-    groupInvitations: createInitialGroupInvitations(),
-    friendsByMemberId: createInitialFriendsByMemberId(),
-  });
-  useKnowledgeStore
-    .getState()
-    .hydrateKnowledge(createInitialKnowledgeFilesByGroup());
-  useGroupStore.getState().hydrateGroups(groups, firstGroupId);
-  useMessageStore.getState().hydrateMessages({
-    messagesByGroup,
-    unreadBoundaryByGroup,
-    selfUser: currentUser,
-    agents: availableAgents,
-  });
-
   unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
     useMessageStore.getState().applyRealtimeEvent(event);
+    useIssueStore.getState().applyRealtimeEvent(event);
+
+    if (event.type === 'group.updated') {
+      useGroupStore.getState().upsertGroup(event.group);
+    } else if (event.type === 'issue.created' && event.group) {
+      useGroupStore.getState().upsertGroup(event.group);
+    } else if (event.type === 'agent.updated') {
+      useAgentStore.getState().upsertAgent(event.agent);
+    }
 
     const groupState = useGroupStore.getState();
     const settingsState = useSettingsStore.getState();
@@ -129,6 +80,100 @@ export async function bootstrapWorkspace(
       }
     }
   });
+}
+
+async function hydrateWorkspaceFromTransport(
+  transport: ChatTransport
+): Promise<void> {
+  useSettingsStore.getState().setLoading(true);
+
+  const workspaces = await transport.listWorkspaces();
+  const currentWsId = transport.getWorkspaceId();
+  const resolvedWorkspaceId = workspaces.some((ws) => ws.id === currentWsId)
+    ? currentWsId
+    : (workspaces[0]?.id ?? currentWsId);
+
+  if (resolvedWorkspaceId && resolvedWorkspaceId !== currentWsId) {
+    transport.setWorkspaceId(resolvedWorkspaceId);
+  }
+
+  const [
+    currentUser,
+    userSettings,
+    workspaceMembers,
+    availableAgents,
+    groups,
+    contacts,
+  ] = await Promise.all([
+    transport.getCurrentUser(),
+    transport.getUserSettings(),
+    transport.listWorkspaceMembers(resolvedWorkspaceId),
+    transport.listAvailableAgents(),
+    transport.listGroups(),
+    transport.listContacts(),
+  ]);
+
+  const firstGroup = groups[0] ?? null;
+  const firstGroupId = firstGroup?.id ?? null;
+  const messagesByGroup: Record<string, readonly ChatMessage[]> = {};
+  const unreadBoundaryByGroup: Record<
+    string,
+    UnreadBoundarySnapshot | undefined
+  > = {};
+  const knowledgeByGroup: Record<string, readonly KnowledgeFile[]> = {};
+
+  if (firstGroupId) {
+    const [initialMessages, initialKnowledge] = await Promise.all([
+      transport.listMessages(firstGroupId),
+      transport.listKnowledgeFiles(firstGroupId),
+    ]);
+    messagesByGroup[firstGroupId] = initialMessages;
+    knowledgeByGroup[firstGroupId] = initialKnowledge;
+
+    if (firstGroup && firstGroup.unreadCount > 0) {
+      unreadBoundaryByGroup[firstGroupId] = {
+        readSeq: firstGroup.readSeq,
+        count: firstGroup.unreadCount,
+      };
+    }
+  }
+
+  const friendsByMemberId: Record<string, readonly Sender[]> =
+    transport instanceof MockChatTransport
+      ? {
+          ...createInitialFriendsByMemberId(),
+          [currentUser.id]: contacts.friends,
+        }
+      : {
+          [currentUser.id]: contacts.friends,
+        };
+
+  useSettingsStore.getState().hydrateSettings({
+    currentUser,
+    settings: userSettings,
+    initialized: true,
+    isLoading: false,
+  });
+  useSettingsStore
+    .getState()
+    .hydrateWorkspaces(workspaces, resolvedWorkspaceId, workspaceMembers);
+  useAgentStore.getState().hydrateAgents(availableAgents);
+  useContactsStore.getState().hydrateContacts({
+    friendRequests: contacts.friendRequests,
+    groupInvitations: contacts.groupInvitations,
+    friendsByMemberId,
+  });
+  useKnowledgeStore.getState().hydrateKnowledge(knowledgeByGroup);
+  useGroupStore.getState().hydrateGroups(groups, firstGroupId);
+  useMessageStore.getState().hydrateMessages({
+    messagesByGroup,
+    unreadBoundaryByGroup,
+    selfUser: currentUser,
+    agents: availableAgents,
+  });
+  await useIssueStore.getState().hydrate(resolvedWorkspaceId);
+
+  subscribeTransportEvents(transport);
 
   if (firstGroup && firstGroup.unreadCount > 0) {
     await transport.markGroupRead(firstGroup.id, firstGroup.lastSeq);
@@ -137,6 +182,93 @@ export async function bootstrapWorkspace(
   void getDesktopBridge().setBadgeCount(
     computeTotalUnread(useGroupStore.getState().groups)
   );
+}
+
+export async function bootstrapWorkspace(
+  customTransport?: ChatTransport
+): Promise<void> {
+  if (useSettingsStore.getState().initialized && !customTransport) {
+    return;
+  }
+
+  unsubscribeTransport?.();
+  unsubscribeTransport = null;
+
+  if (customTransport) {
+    setChatTransport(customTransport);
+  }
+  const transport = getChatTransport();
+  await hydrateWorkspaceFromTransport(transport);
+}
+
+export async function switchWorkspace(workspaceId: string): Promise<void> {
+  const trimmed = workspaceId.trim();
+  if (!trimmed) {
+    return;
+  }
+
+  unsubscribeTransport?.();
+  unsubscribeTransport = null;
+
+  const transport = getChatTransport();
+  transport.setWorkspaceId(trimmed);
+
+  resetAgentStore();
+  resetContactsStore();
+  resetKnowledgeStore();
+  resetGroupStore();
+  resetMessageStore();
+  resetIssueStore();
+
+  await hydrateWorkspaceFromTransport(transport);
+}
+
+async function isBackendHealthy(): Promise<boolean> {
+  if (typeof fetch !== 'function') {
+    return false;
+  }
+  const controller =
+    typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer =
+    controller && typeof window !== 'undefined'
+      ? window.setTimeout(() => controller.abort(), HEALTH_PROBE_TIMEOUT_MS)
+      : null;
+
+  try {
+    const res = await fetch('/api/health', {
+      method: 'GET',
+      signal: controller?.signal,
+    });
+    return res.ok;
+  } catch {
+    return false;
+  } finally {
+    if (timer !== null && typeof window !== 'undefined') {
+      window.clearTimeout(timer);
+    }
+  }
+}
+
+export async function bootstrapAppTransport(): Promise<void> {
+  if (useSettingsStore.getState().initialized) {
+    return;
+  }
+
+  const mode = import.meta.env.MODE;
+  const apiMode = import.meta.env.VITE_API_MODE;
+
+  if (mode === 'test' || apiMode === 'mock') {
+    await bootstrapWorkspace();
+    return;
+  }
+
+  const healthy = await isBackendHealthy();
+  if (healthy) {
+    await bootstrapWorkspace(new HttpChatTransport({ baseUrl: '' }));
+    return;
+  }
+
+  await bootstrapWorkspace(new MockChatTransport());
 }
 
 export function disposeWorkspace(): void {
@@ -152,5 +284,6 @@ export function resetWorkspaceStores(): void {
   resetKnowledgeStore();
   resetGroupStore();
   resetMessageStore();
+  resetIssueStore();
   setChatTransport(new MockChatTransport());
 }

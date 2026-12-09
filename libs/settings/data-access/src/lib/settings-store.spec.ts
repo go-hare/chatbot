@@ -1,8 +1,13 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  DEFAULT_WORKSPACE_ID,
+  MockChatTransport,
   SELF_USER,
+  createInitialWorkspaceMembers,
+  createInitialWorkspaces,
   domainEventBus,
   resetDomainEventBus,
+  setChatTransport,
   type DomainEvent,
 } from '@chatbot/shared-data-access-api';
 import { resetSettingsStore, useSettingsStore } from './settings-store';
@@ -11,6 +16,7 @@ describe('useSettingsStore', () => {
   afterEach(() => {
     resetSettingsStore();
     resetDomainEventBus();
+    setChatTransport(new MockChatTransport());
   });
 
   it('hydrates settings, merges partial updates, and emits user.updated on profile edit', () => {
@@ -39,5 +45,43 @@ describe('useSettingsStore', () => {
     expect(updatedUser?.intro).toBe('负责多 Agent 架构');
     expect(updatedUser?.acceptFriendRequests).toBe(false);
     expect(emitted).toEqual([{ type: 'user.updated', user: updatedUser }]);
+  });
+
+  it('hydrates workspaces, creates and switches to a new workspace, and resets cleanly', async () => {
+    setChatTransport(new MockChatTransport());
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    const initialWorkspaces = createInitialWorkspaces();
+    const initialMembers = createInitialWorkspaceMembers();
+    useSettingsStore
+      .getState()
+      .hydrateWorkspaces(initialWorkspaces, DEFAULT_WORKSPACE_ID, initialMembers);
+
+    expect(useSettingsStore.getState().workspaces).toHaveLength(2);
+    expect(useSettingsStore.getState().activeWorkspaceId).toBe(
+      DEFAULT_WORKSPACE_ID
+    );
+    expect(useSettingsStore.getState().workspaceMembers).toHaveLength(4);
+
+    const created = await useSettingsStore
+      .getState()
+      .createWorkspace('Pachat 产品团队', '产品协作空间', 'PROD');
+
+    expect(created.name).toBe('Pachat 产品团队');
+    expect(created.issuePrefix).toBe('PROD');
+    expect(useSettingsStore.getState().activeWorkspaceId).toBe(created.id);
+    expect(
+      useSettingsStore.getState().workspaces.some((w) => w.id === created.id)
+    ).toBe(true);
+    expect(emitted).toContainEqual({
+      type: 'workspace.switched',
+      workspaceId: created.id,
+    });
+
+    resetSettingsStore();
+    expect(useSettingsStore.getState().workspaces).toEqual([]);
+    expect(useSettingsStore.getState().activeWorkspaceId).toBe('');
+    expect(useSettingsStore.getState().workspaceMembers).toEqual([]);
   });
 });

@@ -4,9 +4,12 @@ import {
   getChatTransport,
 } from '@chatbot/shared-data-access-api';
 import type {
+  AgentConfigPatch,
   AgentProfilePatch,
   AgentSender,
+  AgentSkillsBundle,
   PairingCode,
+  SkillRoot,
   WakeMode,
 } from '@chatbot/shared-util-domain';
 
@@ -31,6 +34,7 @@ export function applyAgentProfilePatch(
 export interface AgentStoreState {
   readonly availableAgents: readonly AgentSender[];
   readonly hydrateAgents: (agents: readonly AgentSender[]) => void;
+  readonly upsertAgent: (agent: AgentSender) => void;
   readonly updateAgentWakeMode: (
     agentId: string,
     mode: WakeMode
@@ -44,6 +48,28 @@ export interface AgentStoreState {
     agentId: string,
     patch: AgentProfilePatch
   ) => void;
+  readonly updateAgentConfig: (
+    agentId: string,
+    patch: AgentConfigPatch
+  ) => Promise<AgentSender>;
+  readonly getAgentEnv: (agentId: string) => Promise<Record<string, string>>;
+  readonly putAgentEnv: (
+    agentId: string,
+    env: Record<string, string>
+  ) => Promise<Record<string, string>>;
+  readonly listAgentSkills: (agentId: string) => Promise<AgentSkillsBundle>;
+  readonly syncAgentSkills: (agentId: string) => Promise<AgentSkillsBundle>;
+  readonly toggleAgentSkill: (
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot,
+    enabled: boolean
+  ) => Promise<AgentSkillsBundle>;
+  readonly importAgentSkill: (
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot
+  ) => Promise<AgentSkillsBundle>;
   readonly createPairingCode: (groupId: string) => Promise<PairingCode>;
   readonly resetAgentStore: () => void;
 }
@@ -53,6 +79,17 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
 
   hydrateAgents(agents: readonly AgentSender[]) {
     set({ availableAgents: agents });
+  },
+
+  upsertAgent(agent: AgentSender) {
+    set((state) => ({
+      availableAgents: state.availableAgents.some((a) => a.id === agent.id)
+        ? state.availableAgents.map((item) =>
+            item.id === agent.id ? agent : item
+          )
+        : [...state.availableAgents, agent],
+    }));
+    domainEventBus.emit({ type: 'agent.updated', agent });
   },
 
   async updateAgentWakeMode(agentId: string, mode: WakeMode) {
@@ -123,6 +160,87 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
     if (updatedAgent) {
       domainEventBus.emit({ type: 'agent.updated', agent: updatedAgent });
     }
+  },
+
+  async updateAgentConfig(agentId: string, patch: AgentConfigPatch) {
+    const updated = await getChatTransport().updateAgentConfig(agentId, patch);
+    get().upsertAgent(updated);
+    return updated;
+  },
+
+  async getAgentEnv(agentId: string) {
+    return getChatTransport().getAgentEnv(agentId);
+  },
+
+  async putAgentEnv(agentId: string, env: Record<string, string>) {
+    const saved = await getChatTransport().putAgentEnv(agentId, env);
+    const keyCount = Object.keys(saved).length;
+    const existing = get().availableAgents.find((a) => a.id === agentId);
+    if (existing) {
+      get().upsertAgent({
+        ...existing,
+        hasCustomEnv: keyCount > 0,
+        customEnvKeyCount: keyCount,
+      });
+    }
+    return saved;
+  },
+
+  async listAgentSkills(agentId: string) {
+    return getChatTransport().listAgentSkills(agentId);
+  },
+
+  async syncAgentSkills(agentId: string) {
+    const bundle = await getChatTransport().syncAgentSkills(agentId);
+    const existing = get().availableAgents.find((a) => a.id === agentId);
+    if (existing) {
+      get().upsertAgent({
+        ...existing,
+        skills: bundle.skills,
+        runtimeSkills: bundle.runtimeSkills,
+      });
+    }
+    return bundle;
+  },
+
+  async toggleAgentSkill(
+    agentId: string,
+    skillKey: string,
+    root: SkillRoot,
+    enabled: boolean
+  ) {
+    const bundle = await getChatTransport().toggleAgentSkill(
+      agentId,
+      skillKey,
+      root,
+      enabled
+    );
+    const existing = get().availableAgents.find((a) => a.id === agentId);
+    if (existing) {
+      get().upsertAgent({
+        ...existing,
+        skills: bundle.skills,
+        runtimeSkills: bundle.runtimeSkills,
+      });
+    }
+    return bundle;
+  },
+
+  async importAgentSkill(agentId: string, skillKey: string, root: SkillRoot) {
+    const bundle = await getChatTransport().importAgentSkill(
+      agentId,
+      skillKey,
+      root
+    );
+    const existing = get().availableAgents.find((a) => a.id === agentId);
+    if (existing) {
+      get().upsertAgent({
+        ...existing,
+        skills: bundle.skills,
+        runtimeSkills: bundle.runtimeSkills,
+      });
+    }
+    return bundle;
   },
 
   async createPairingCode(groupId: string) {

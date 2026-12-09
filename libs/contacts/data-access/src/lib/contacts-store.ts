@@ -5,10 +5,21 @@ import {
 } from '@chatbot/shared-data-access-api';
 import {
   isAgentSender,
+  type AgentSkillsBundle,
   type FriendRequest,
   type GroupInvitation,
   type Sender,
 } from '@chatbot/shared-util-domain';
+
+export async function fetchAgentPublicSkills(
+  agentId: string
+): Promise<AgentSkillsBundle | null> {
+  try {
+    return await getChatTransport().listAgentSkills(agentId);
+  } catch {
+    return null;
+  }
+}
 
 export interface HydrateContactsInput {
   readonly friendRequests: readonly FriendRequest[];

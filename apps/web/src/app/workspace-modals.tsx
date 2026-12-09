@@ -188,6 +188,8 @@ export function WorkspaceModals({
         onOpenChange={closeWhen('agent-settings')}
         agent={agentSettingsAgent}
         groupCount={agentSettingsGroupCount}
+        currentUserId={currentUser?.id}
+        ownAgents={availableAgents}
         onOpenWakeModal={(agent) => ui.openAgentWake(agent.id)}
         onOpenProfileCard={(agent) => ui.openAgentCard(agent.id)}
         onReconnectAgent={ui.openPairingForAgent}

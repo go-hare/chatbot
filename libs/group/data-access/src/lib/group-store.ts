@@ -118,6 +118,7 @@ export interface GroupStoreState {
     groups: readonly ChatGroup[],
     activeGroupId: string | null
   ) => void;
+  readonly upsertGroup: (group: ChatGroup) => void;
   readonly selectGroup: (groupId: string) => Promise<void>;
   readonly createGroup: (
     input: CreateGroupInput,
@@ -150,6 +151,18 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
     ensureGroupStoreSubscriptions();
     set({ groups, activeGroupId });
     void getDesktopBridge().setBadgeCount(computeTotalUnread(groups));
+  },
+
+  upsertGroup(group: ChatGroup) {
+    set((state) => {
+      const exists = state.groups.some((item) => item.id === group.id);
+      return {
+        groups: exists
+          ? state.groups.map((item) => (item.id === group.id ? group : item))
+          : [group, ...state.groups],
+      };
+    });
+    void getDesktopBridge().setBadgeCount(computeTotalUnread(get().groups));
   },
 
   async selectGroup(groupId: string) {

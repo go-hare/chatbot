@@ -185,4 +185,71 @@ describe('MemberProfileModal', () => {
       screen.getByRole('button', { name: '暂不接收好友' })
     ).toBeDisabled();
   });
+
+  it('drills into read-only 技能与插件 view for other users agents without exposing settings, env, mcp, or delete actions', () => {
+    const peerAgentWithSkills: AgentSender = {
+      ...OTHER_AGENT,
+      skills: [
+        {
+          id: 'sk-1',
+          key: 'doc-search',
+          name: '长文档检索',
+          description: '支持跨文档语义定位与摘要',
+          root: 'workspace',
+          enabled: true,
+        },
+        {
+          id: 'sk-2',
+          key: 'disabled-secret',
+          name: '未启用内部技能',
+          description: '不应公开展示',
+          root: 'workspace',
+          enabled: false,
+        },
+      ],
+      runtimeSkills: [
+        {
+          id: 'sk-3',
+          key: 'pstack-audit',
+          name: 'pstack 质量审查',
+          description: '自动审查交付产物',
+          root: 'plugin',
+          plugin: 'pstack',
+          enabled: true,
+        },
+      ],
+    };
+
+    render(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={peerAgentWithSkills}
+        isOwnAgent={false}
+      />
+    );
+
+    expect(screen.getByText('苏杭 的 agent')).toBeTruthy();
+    expect(screen.getByText('1 个技能 · 1 个插件')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: /技能与插件/ }));
+    expect(
+      screen.getByRole('heading', { name: 'DeepSeek 助手 的技能与插件' })
+    ).toBeTruthy();
+    expect(screen.getByText('长文档检索')).toBeTruthy();
+    expect(screen.getByText('pstack 质量审查')).toBeTruthy();
+    expect(screen.getByText('skill')).toBeTruthy();
+    expect(screen.getByText('plugin · pstack')).toBeTruthy();
+    expect(screen.queryByText('未启用内部技能')).toBeNull();
+
+    // Strictly read-only: no settings, env, MCP, or delete controls
+    expect(screen.queryByRole('button', { name: '设置' })).toBeNull();
+    expect(screen.queryByText(/环境变量/)).toBeNull();
+    expect(screen.queryByText(/MCP/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /删除/ })).toBeNull();
+    expect(screen.queryByRole('switch')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    expect(screen.getByRole('heading', { name: 'DeepSeek 助手' })).toBeTruthy();
+  });
 });

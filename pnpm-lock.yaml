@@ -180,6 +180,12 @@ importers:
       '@chatbot/group-feature':
         specifier: workspace:*
         version: link:../../libs/group/feature
+      '@chatbot/issue-data-access':
+        specifier: workspace:*
+        version: link:../../libs/issue/data-access
+      '@chatbot/issue-feature':
+        specifier: workspace:*
+        version: link:../../libs/issue/feature
       '@chatbot/knowledge-data-access':
         specifier: workspace:*
         version: link:../../libs/knowledge/data-access

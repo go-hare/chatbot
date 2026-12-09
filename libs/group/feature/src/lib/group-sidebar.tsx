@@ -7,6 +7,8 @@ import {
   type AgentSender,
   type ChatGroup,
   type HumanSender,
+  type Workspace,
+  type WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 import {
   AgentAvatar,
@@ -16,6 +18,7 @@ import {
   cn,
 } from '@chatbot/shared-ui';
 import { Plus, Settings } from 'lucide-react';
+import { WorkspaceSwitcher } from './workspace-switcher';
 
 export interface GroupSidebarProps {
   readonly currentUser: HumanSender | null;
@@ -24,6 +27,15 @@ export interface GroupSidebarProps {
   readonly activeGroupId: string | null;
   readonly contactsSlot?: ReactNode;
   readonly pendingContactsCount?: number;
+  readonly workspaces?: readonly Workspace[];
+  readonly activeWorkspaceId?: string;
+  readonly workspaceMembers?: readonly WorkspaceMember[];
+  readonly organizationAgents?: readonly AgentSender[];
+  readonly onSwitchWorkspace?: (workspaceId: string) => void | Promise<void>;
+  readonly onCreateWorkspace?: (
+    name: string,
+    issuePrefix?: string
+  ) => void | Promise<void>;
   readonly onSelectGroup: (groupId: string) => void;
   readonly onOpenCreateGroup: () => void;
   readonly onOpenProfile: () => void;
@@ -51,6 +63,12 @@ export function GroupSidebar({
   activeGroupId,
   contactsSlot,
   pendingContactsCount = 0,
+  workspaces,
+  activeWorkspaceId,
+  workspaceMembers,
+  organizationAgents,
+  onSwitchWorkspace,
+  onCreateWorkspace,
   onSelectGroup,
   onOpenCreateGroup,
   onOpenProfile,
@@ -191,7 +209,11 @@ export function GroupSidebar({
               <span className="truncate text-ui-md font-semibold text-ink">
                 {rowTitle}
               </span>
-              {group.isSample ? (
+              {group.issueId ? (
+                <span className="inline-flex shrink-0 items-center rounded-full bg-brand-violet-soft px-[7px] py-[1px] text-2xs font-semibold text-brand-violet">
+                  任务
+                </span>
+              ) : group.isSample ? (
                 <span className="inline-flex shrink-0 items-center rounded-full bg-status-warn-bg px-[7px] py-[1px] text-2xs font-semibold text-status-warn-ink">
                   示例
                 </span>
@@ -279,6 +301,17 @@ export function GroupSidebar({
             </button>
           </AppTooltip>
         </div>
+
+        {!selectedAgent && workspaces && workspaces.length > 0 ? (
+          <WorkspaceSwitcher
+            workspaces={workspaces}
+            activeWorkspaceId={activeWorkspaceId}
+            members={workspaceMembers}
+            agents={organizationAgents}
+            onSwitchWorkspace={onSwitchWorkspace}
+            onCreateWorkspace={onCreateWorkspace}
+          />
+        ) : null}
 
         <div
           role="tablist"

@@ -1,0 +1,705 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useAgentStore } from '@chatbot/agent-data-access';
+import type {
+  AgentPermissionMode,
+  AgentSender,
+  AgentToolDetailsVisibility,
+  ConversationStarter,
+} from '@chatbot/shared-util-domain';
+import { AgentAvatar, Modal, cn } from '@chatbot/shared-ui';
+import {
+  Archive,
+  ArrowLeft,
+  Check,
+  Loader2,
+  Plus,
+  RotateCcw,
+  Trash2,
+} from 'lucide-react';
+
+const THINKING_LEVEL_OPTIONS: readonly {
+  readonly value: string;
+  readonly label: string;
+}[] = [
+  { value: '', label: '默认' },
+  { value: 'low', label: 'low' },
+  { value: 'medium', label: 'medium' },
+  { value: 'high', label: 'high' },
+  { value: 'xhigh', label: 'xhigh' },
+  { value: 'max', label: 'max' },
+];
+
+interface EnvRow {
+  readonly id: number;
+  readonly key: string;
+  readonly value: string;
+}
+
+export interface AgentAllSettingsViewProps {
+  readonly initialAgent: AgentSender;
+  readonly ownAgents: readonly AgentSender[];
+  readonly onBack: () => void;
+}
+
+export function AgentAllSettingsView({
+  initialAgent,
+  ownAgents,
+  onBack,
+}: AgentAllSettingsViewProps) {
+  const updateAgentConfig = useAgentStore((s) => s.updateAgentConfig);
+  const getAgentEnv = useAgentStore((s) => s.getAgentEnv);
+  const putAgentEnv = useAgentStore((s) => s.putAgentEnv);
+
+  const switcherAgents = useMemo(() => {
+    if (ownAgents.some((a) => a.id === initialAgent.id)) {
+      return ownAgents;
+    }
+    return [initialAgent, ...ownAgents];
+  }, [ownAgents, initialAgent]);
+
+  const [selectedAgentId, setSelectedAgentId] = useState(initialAgent.id);
+
+  useEffect(() => {
+    setSelectedAgentId(initialAgent.id);
+  }, [initialAgent.id]);
+
+  const activeAgent =
+    switcherAgents.find((a) => a.id === selectedAgentId) ?? initialAgent;
+  const activeAgentRef = useRef(activeAgent);
+  activeAgentRef.current = activeAgent;
+
+  const [instructions, setInstructions] = useState(
+    () => activeAgent.instructions ?? ''
+  );
+  const [starters, setStarters] = useState<ConversationStarter[]>(() =>
+    (activeAgent.conversationStarters ?? [])
+      .slice(0, 3)
+      .map((s) => ({ ...s }))
+  );
+  const [model, setModel] = useState(() => activeAgent.model ?? '');
+  const [thinkingLevel, setThinkingLevel] = useState(
+    () => activeAgent.thinkingLevel ?? ''
+  );
+  const [maxConcurrentTasks, setMaxConcurrentTasks] = useState<number>(
+    () => activeAgent.maxConcurrentTasks ?? 3
+  );
+  const [customArgsText, setCustomArgsText] = useState(() =>
+    (activeAgent.customArgs ?? []).join(' ')
+  );
+  const [mcpConfigJson, setMcpConfigJson] = useState(
+    () => activeAgent.mcpConfigJson ?? ''
+  );
+  const [permissionMode, setPermissionMode] = useState<AgentPermissionMode>(
+    () => activeAgent.permissionMode ?? 'public_to'
+  );
+  const [toolDetailsVisibility, setToolDetailsVisibility] =
+    useState<AgentToolDetailsVisibility>(
+      () => activeAgent.toolDetailsVisibility ?? 'everyone'
+    );
+  const [isArchived, setIsArchived] = useState(() =>
+    Boolean(activeAgent.archivedAt)
+  );
+
+  const [envRows, setEnvRows] = useState<EnvRow[]>([]);
+  const [envCounter, setEnvCounter] = useState(1);
+  const [envSaving, setEnvSaving] = useState(false);
+  const [envStatus, setEnvStatus] = useState<string | null>(null);
+
+  const [saving, setSaving] = useState(false);
+  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+
+  useEffect(() => {
+    const target = activeAgentRef.current;
+    setInstructions(target.instructions ?? '');
+    setStarters(
+      (target.conversationStarters ?? []).slice(0, 3).map((s) => ({ ...s }))
+    );
+    setModel(target.model ?? '');
+    setThinkingLevel(target.thinkingLevel ?? '');
+    setMaxConcurrentTasks(target.maxConcurrentTasks ?? 3);
+    setCustomArgsText((target.customArgs ?? []).join(' '));
+    setMcpConfigJson(target.mcpConfigJson ?? '');
+    setPermissionMode(target.permissionMode ?? 'public_to');
+    setToolDetailsVisibility(target.toolDetailsVisibility ?? 'everyone');
+    setIsArchived(Boolean(target.archivedAt));
+    setSaveStatus(null);
+    setEnvStatus(null);
+
+    let cancelled = false;
+    void getAgentEnv(activeAgent.id)
+      .then((envMap) => {
+        if (cancelled) {
+          return;
+        }
+        const entries = Object.entries(envMap);
+        setEnvRows(
+          entries.map(([key, value], idx) => ({
+            id: idx + 1,
+            key,
+            value,
+          }))
+        );
+        setEnvCounter(entries.length + 1);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setEnvRows([]);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [activeAgent.id, getAgentEnv]);
+
+  const handleAddStarter = () => {
+    if (starters.length >= 3) {
+      return;
+    }
+    setStarters((prev) => [...prev, { label: '', prompt: '' }]);
+  };
+
+  const handleUpdateStarter = (
+    index: number,
+    field: 'label' | 'prompt',
+    value: string
+  ) => {
+    setStarters((prev) =>
+      prev.map((item, idx) =>
+        idx === index ? { ...item, [field]: value } : item
+      )
+    );
+  };
+
+  const handleRemoveStarter = (index: number) => {
+    setStarters((prev) => prev.filter((_, idx) => idx !== index));
+  };
+
+  const handleAddEnvRow = () => {
+    setEnvRows((prev) => [...prev, { id: envCounter, key: '', value: '' }]);
+    setEnvCounter((prev) => prev + 1);
+  };
+
+  const handleSaveEnv = async () => {
+    if (envSaving) {
+      return;
+    }
+    setEnvSaving(true);
+    setEnvStatus(null);
+    try {
+      const payload: Record<string, string> = {};
+      for (const row of envRows) {
+        const key = row.key.trim();
+        if (key) {
+          payload[key] = row.value;
+        }
+      }
+      await putAgentEnv(activeAgent.id, payload);
+      setEnvStatus(`已保存 ${Object.keys(payload).length} 项环境变量`);
+    } catch {
+      setEnvStatus('环境变量保存失败');
+    } finally {
+      setEnvSaving(false);
+    }
+  };
+
+  const handleSaveConfig = async () => {
+    if (saving) {
+      return;
+    }
+    setSaving(true);
+    setSaveStatus(null);
+    try {
+      const cleanedStarters = starters
+        .map((s) => ({ label: s.label.trim(), prompt: s.prompt.trim() }))
+        .filter((s) => s.label.length > 0 || s.prompt.length > 0);
+      const parsedArgs = customArgsText
+        .split(/[\s,]+/)
+        .map((arg) => arg.trim())
+        .filter(Boolean);
+
+      await updateAgentConfig(activeAgent.id, {
+        instructions: instructions.trim(),
+        conversationStarters: cleanedStarters,
+        model: model.trim(),
+        thinkingLevel: thinkingLevel || undefined,
+        maxConcurrentTasks: Math.max(1, Math.min(20, maxConcurrentTasks || 1)),
+        customArgs: parsedArgs,
+        mcpConfigJson: mcpConfigJson.trim(),
+        permissionMode,
+        toolDetailsVisibility,
+        archived: isArchived,
+      });
+      setSaveStatus(`已保存 ${activeAgent.name} 的配置`);
+    } catch {
+      setSaveStatus('保存配置失败，请重试');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleToggleArchive = async () => {
+    const nextArchived = !isArchived;
+    setIsArchived(nextArchived);
+    try {
+      await updateAgentConfig(activeAgent.id, { archived: nextArchived });
+      setSaveStatus(
+        nextArchived
+          ? `已归档 ${activeAgent.name}`
+          : `已恢复 ${activeAgent.name}`
+      );
+    } catch {
+      setIsArchived(!nextArchived);
+      setSaveStatus('更新归档状态失败');
+    }
+  };
+
+  return (
+    <div className="space-y-4">
+      <div className="flex items-center gap-2 pr-9">
+        <button
+          type="button"
+          onClick={onBack}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-surface-subtle px-2.5 py-1 text-ui-xs font-semibold text-ink transition-colors hover:bg-surface-hover"
+        >
+          <ArrowLeft className="h-3.5 w-3.5" />
+          <span>返回</span>
+        </button>
+        <Modal.Heading className="truncate text-[17px] font-bold tracking-[-0.015em] text-ink">
+          我的全部 Agent 设置
+        </Modal.Heading>
+      </div>
+
+      <div
+        role="tablist"
+        aria-label="选择要配置的 Agent"
+        className="flex items-center gap-1.5 overflow-x-auto pb-1"
+      >
+        {switcherAgents.map((item) => {
+          const isSelected = item.id === activeAgent.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              aria-label={item.name}
+              aria-selected={isSelected}
+              onClick={() => setSelectedAgentId(item.id)}
+              className={cn(
+                'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full border px-3 py-1.5 text-ui-xs font-semibold transition-colors',
+                isSelected
+                  ? 'border-line-ink bg-surface-inverse text-surface'
+                  : 'border-line bg-surface-muted text-ink-secondary hover:bg-surface-hover hover:text-ink'
+              )}
+            >
+              <span aria-hidden="true" className="inline-flex">
+                <AgentAvatar sender={item} size="xs" showStatusDot={false} />
+              </span>
+              <span>{item.name}</span>
+            </button>
+          );
+        })}
+      </div>
+
+      {/* 1. 指令与开场白 */}
+      <section className="space-y-2.5 rounded-bubble border border-line bg-surface p-4">
+        <h3 className="text-ui-md font-bold text-ink">指令与开场白</h3>
+
+        <div>
+          <label
+            htmlFor="agent-cfg-instructions"
+            className="mb-1 block text-ui-xs font-semibold text-ink-secondary"
+          >
+            系统指令
+          </label>
+          <textarea
+            id="agent-cfg-instructions"
+            rows={3}
+            value={instructions}
+            onChange={(event) => setInstructions(event.target.value)}
+            placeholder="为该 Agent 编写默认职责、输出风格与边界约束…"
+            className="ui-input w-full px-3 py-2 text-ui-sm leading-relaxed"
+          />
+        </div>
+
+        <div className="space-y-2">
+          <div className="flex items-center justify-between">
+            <span className="text-ui-xs font-semibold text-ink-secondary">
+              开场白建议（最多 3 条）
+            </span>
+            {starters.length < 3 ? (
+              <button
+                type="button"
+                onClick={handleAddStarter}
+                className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-surface-subtle px-2.5 py-1 text-2xs font-semibold text-ink hover:bg-surface-hover"
+              >
+                <Plus className="h-3 w-3" />
+                <span>添加开场白</span>
+              </button>
+            ) : null}
+          </div>
+
+          {starters.length === 0 ? (
+            <p className="text-ui-xs text-ink-subtle">
+              暂无开场白，添加后可在新会话中一键引导触发。
+            </p>
+          ) : (
+            <div className="space-y-2">
+              {starters.map((starter, index) => (
+                <div
+                  key={index}
+                  className="flex items-start gap-2 rounded-item bg-surface-muted p-2"
+                >
+                  <div className="flex-1 space-y-1.5">
+                    <input
+                      type="text"
+                      aria-label={`开场白标题 ${index + 1}`}
+                      placeholder="短标签（如 架构审查）"
+                      value={starter.label}
+                      onChange={(event) =>
+                        handleUpdateStarter(index, 'label', event.target.value)
+                      }
+                      className="ui-input h-8 w-full px-2.5 text-ui-xs"
+                    />
+                    <input
+                      type="text"
+                      aria-label={`开场白提示词 ${index + 1}`}
+                      placeholder="完整提示词内容…"
+                      value={starter.prompt}
+                      onChange={(event) =>
+                        handleUpdateStarter(index, 'prompt', event.target.value)
+                      }
+                      className="ui-input h-8 w-full px-2.5 text-ui-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    aria-label={`删除开场白 ${index + 1}`}
+                    onClick={() => handleRemoveStarter(index)}
+                    className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:bg-danger-bg hover:text-danger"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* 2. 模型与执行 */}
+      <section className="space-y-3 rounded-bubble border border-line bg-surface p-4">
+        <h3 className="text-ui-md font-bold text-ink">模型与执行</h3>
+
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+          <div>
+            <label
+              htmlFor="agent-cfg-model"
+              className="mb-1 block text-ui-xs font-semibold text-ink-secondary"
+            >
+              模型
+            </label>
+            <input
+              id="agent-cfg-model"
+              type="text"
+              value={model}
+              onChange={(event) => setModel(event.target.value)}
+              placeholder="如 claude-opus-4-6"
+              className="ui-input h-9 w-full px-3 text-ui-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="agent-cfg-thinking"
+              className="mb-1 block text-ui-xs font-semibold text-ink-secondary"
+            >
+              思考深度
+            </label>
+            <select
+              id="agent-cfg-thinking"
+              value={thinkingLevel}
+              onChange={(event) => setThinkingLevel(event.target.value)}
+              className="ui-input h-9 w-full px-3 text-ui-sm"
+            >
+              {THINKING_LEVEL_OPTIONS.map((opt) => (
+                <option key={opt.value || 'default'} value={opt.value}>
+                  {opt.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div>
+            <label
+              htmlFor="agent-cfg-concurrency"
+              className="mb-1 block text-ui-xs font-semibold text-ink-secondary"
+            >
+              最大并发任务
+            </label>
+            <input
+              id="agent-cfg-concurrency"
+              type="number"
+              min={1}
+              max={20}
+              value={maxConcurrentTasks}
+              onChange={(event) =>
+                setMaxConcurrentTasks(Number(event.target.value) || 1)
+              }
+              className="ui-input h-9 w-full px-3 text-ui-sm"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="agent-cfg-args"
+              className="mb-1 block text-ui-xs font-semibold text-ink-secondary"
+            >
+              自定义参数
+            </label>
+            <input
+              id="agent-cfg-args"
+              type="text"
+              value={customArgsText}
+              onChange={(event) => setCustomArgsText(event.target.value)}
+              placeholder="--verbose --max-turns=8"
+              className="ui-input h-9 w-full px-3 font-mono text-ui-xs"
+            />
+          </div>
+        </div>
+      </section>
+
+      {/* 3. 环境变量（仅归属人） */}
+      <section className="space-y-2.5 rounded-bubble border border-line bg-surface p-4">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <h3 className="text-ui-md font-bold text-ink">
+              环境变量（仅归属人）
+            </h3>
+            <p className="text-2xs text-ink-muted">
+              仅归属人可见并注入该 Agent 运行时，不向其他成员展示。
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={handleAddEnvRow}
+            className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-full bg-surface-subtle px-2.5 py-1 text-2xs font-semibold text-ink hover:bg-surface-hover"
+          >
+            <Plus className="h-3 w-3" />
+            <span>新增变量</span>
+          </button>
+        </div>
+
+        {envRows.length === 0 ? (
+          <p className="text-ui-xs text-ink-subtle">暂无自定义环境变量</p>
+        ) : (
+          <div className="space-y-1.5">
+            {envRows.map((row) => (
+              <div key={row.id} className="flex items-center gap-1.5">
+                <input
+                  type="text"
+                  aria-label="环境变量名"
+                  placeholder="KEY"
+                  value={row.key}
+                  onChange={(event) =>
+                    setEnvRows((prev) =>
+                      prev.map((item) =>
+                        item.id === row.id
+                          ? { ...item, key: event.target.value }
+                          : item
+                      )
+                    )
+                  }
+                  className="ui-input h-8 w-[42%] px-2.5 font-mono text-ui-xs"
+                />
+                <input
+                  type="text"
+                  aria-label="环境变量值"
+                  placeholder="VALUE"
+                  value={row.value}
+                  onChange={(event) =>
+                    setEnvRows((prev) =>
+                      prev.map((item) =>
+                        item.id === row.id
+                          ? { ...item, value: event.target.value }
+                          : item
+                      )
+                    )
+                  }
+                  className="ui-input h-8 flex-1 px-2.5 font-mono text-ui-xs"
+                />
+                <button
+                  type="button"
+                  aria-label={`删除环境变量 ${row.key || row.id}`}
+                  onClick={() =>
+                    setEnvRows((prev) =>
+                      prev.filter((item) => item.id !== row.id)
+                    )
+                  }
+                  className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:bg-danger-bg hover:text-danger"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between gap-2 pt-1">
+          <span className="text-2xs text-status-online-ink">
+            {envStatus ?? ''}
+          </span>
+          <button
+            type="button"
+            disabled={envSaving}
+            onClick={() => void handleSaveEnv()}
+            className="ui-btn-secondary inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui-xs font-semibold disabled:opacity-60"
+          >
+            {envSaving ? <Loader2 className="h-3 w-3 animate-spin" /> : null}
+            <span>保存环境变量</span>
+          </button>
+        </div>
+      </section>
+
+      {/* 4. MCP 配置 */}
+      <section className="space-y-2 rounded-bubble border border-line bg-surface p-4">
+        <label
+          htmlFor="agent-cfg-mcp"
+          className="block text-ui-md font-bold text-ink"
+        >
+          MCP 配置
+        </label>
+        <textarea
+          id="agent-cfg-mcp"
+          rows={3}
+          value={mcpConfigJson}
+          onChange={(event) => setMcpConfigJson(event.target.value)}
+          placeholder='{"mcpServers": {"github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}}}'
+          className="ui-input w-full px-3 py-2 font-mono text-ui-xs leading-relaxed"
+        />
+      </section>
+
+      {/* 5. 权限与隐私 */}
+      <section className="space-y-3 rounded-bubble border border-line bg-surface p-4">
+        <h3 className="text-ui-md font-bold text-ink">权限与隐私</h3>
+
+        <div>
+          <div className="mb-1.5 text-ui-xs font-semibold text-ink-secondary">
+            谁可以触发此 Agent
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 rounded-item bg-surface-muted p-1">
+            <button
+              type="button"
+              aria-pressed={permissionMode === 'private'}
+              onClick={() => setPermissionMode('private')}
+              className={cn(
+                'cursor-pointer rounded-chip px-3 py-1.5 text-ui-xs font-semibold transition-colors',
+                permissionMode === 'private'
+                  ? 'bg-surface text-ink shadow-card'
+                  : 'text-ink-muted hover:text-ink'
+              )}
+            >
+              仅自己可触发
+            </button>
+            <button
+              type="button"
+              aria-pressed={permissionMode === 'public_to'}
+              onClick={() => setPermissionMode('public_to')}
+              className={cn(
+                'cursor-pointer rounded-chip px-3 py-1.5 text-ui-xs font-semibold transition-colors',
+                permissionMode === 'public_to'
+                  ? 'bg-surface text-ink shadow-card'
+                  : 'text-ink-muted hover:text-ink'
+              )}
+            >
+              全组织可触发
+            </button>
+          </div>
+        </div>
+
+        <div>
+          <div className="mb-1.5 text-ui-xs font-semibold text-ink-secondary">
+            工具调用明细可见性
+          </div>
+          <div className="grid grid-cols-2 gap-1.5 rounded-item bg-surface-muted p-1">
+            <button
+              type="button"
+              aria-pressed={toolDetailsVisibility === 'everyone'}
+              onClick={() => setToolDetailsVisibility('everyone')}
+              className={cn(
+                'cursor-pointer rounded-chip px-3 py-1.5 text-ui-xs font-semibold transition-colors',
+                toolDetailsVisibility === 'everyone'
+                  ? 'bg-surface text-ink shadow-card'
+                  : 'text-ink-muted hover:text-ink'
+              )}
+            >
+              所有人可见工具明细
+            </button>
+            <button
+              type="button"
+              aria-pressed={toolDetailsVisibility === 'restricted'}
+              onClick={() => setToolDetailsVisibility('restricted')}
+              className={cn(
+                'cursor-pointer rounded-chip px-3 py-1.5 text-ui-xs font-semibold transition-colors',
+                toolDetailsVisibility === 'restricted'
+                  ? 'bg-surface text-ink shadow-card'
+                  : 'text-ink-muted hover:text-ink'
+              )}
+            >
+              仅归属人可见
+            </button>
+          </div>
+        </div>
+
+        <div className="flex items-center justify-between gap-2 border-t border-line pt-3">
+          <div className="text-ui-xs text-ink-muted">
+            {isArchived
+              ? '当前已归档，不会在组织列表中被新群组选择'
+              : '归档后可随时恢复，历史消息记录保持完整'}
+          </div>
+          <button
+            type="button"
+            onClick={() => void handleToggleArchive()}
+            className={cn(
+              'inline-flex shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 py-1.5 text-ui-xs font-semibold transition-colors',
+              isArchived
+                ? 'bg-status-online-bg text-status-online-ink hover:opacity-90'
+                : 'bg-danger-bg text-danger hover:opacity-90'
+            )}
+          >
+            {isArchived ? (
+              <>
+                <RotateCcw className="h-3.5 w-3.5" />
+                <span>恢复</span>
+              </>
+            ) : (
+              <>
+                <Archive className="h-3.5 w-3.5" />
+                <span>归档</span>
+              </>
+            )}
+          </button>
+        </div>
+      </section>
+
+      <div className="flex items-center justify-between gap-3 pt-1">
+        <span role="status" className="text-ui-xs font-medium text-status-online-ink">
+          {saveStatus ?? ''}
+        </span>
+        <button
+          type="button"
+          disabled={saving}
+          onClick={() => void handleSaveConfig()}
+          className="ui-btn-primary inline-flex h-10 cursor-pointer items-center gap-1.5 rounded-full px-5 text-ui-md font-semibold disabled:opacity-60"
+        >
+          {saving ? (
+            <Loader2 className="h-4 w-4 animate-spin" />
+          ) : (
+            <Check className="h-4 w-4" />
+          )}
+          <span>保存配置</span>
+        </button>
+      </div>
+    </div>
+  );
+}

@@ -5,12 +5,14 @@ import { ContactsPanel } from '@chatbot/contacts-feature';
 import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
 import { useGroupStore } from '@chatbot/group-data-access';
 import { GroupMembersPanel, GroupSidebar, IdentityRail } from '@chatbot/group-feature';
+import { useIssueStore } from '@chatbot/issue-data-access';
+import { IssueBoardView } from '@chatbot/issue-feature';
 import { KnowledgeBaseView } from '@chatbot/knowledge-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { AvatarThemeProvider, PACHAT_TOKENS } from '@chatbot/shared-ui';
 import type { AgentSender } from '@chatbot/shared-util-domain';
 import { AnimatePresence, motion } from 'framer-motion';
-import { bootstrapWorkspace } from './bootstrap-workspace';
+import { bootstrapAppTransport, switchWorkspace } from './bootstrap-workspace';
 import { ChatHeader } from './chat-header';
 import { OnboardingBanner } from './onboarding-banner';
 import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state';
@@ -23,7 +25,7 @@ export function App() {
   const { activeGroup } = view;
 
   useEffect(() => {
-    void bootstrapWorkspace();
+    void bootstrapAppTransport();
   }, []);
 
   const handleSelectIdentity = (id: 'self' | string) => {
@@ -47,6 +49,30 @@ export function App() {
     ui.resetToSelfChat();
   };
 
+  const handleOpenIssueChat = (groupId: string) => {
+    ui.setActivePaneTab('messages');
+    ui.closeMembersDrawer();
+    ui.setActiveView('chats');
+    void useGroupStore.getState().selectGroup(groupId);
+  };
+
+  const handleSwitchWorkspace = async (workspaceId: string) => {
+    await switchWorkspace(workspaceId);
+    ui.resetToSelfChat();
+  };
+
+  const handleCreateWorkspace = async (name: string, issuePrefix?: string) => {
+    const created = await useSettingsStore
+      .getState()
+      .createWorkspace(name, undefined, issuePrefix);
+    await switchWorkspace(created.id);
+    ui.resetToSelfChat();
+  };
+
+  const handleUpdateIssueStatus = async (issueId: string, statusKey: string) => {
+    await useIssueStore.getState().updateIssue(issueId, { status: statusKey });
+  };
+
   const handleGroupClosed = () => {
     ui.closeMembersDrawer();
     ui.closeAddMembersAnchor();
@@ -68,8 +94,11 @@ export function App() {
           agents={view.railAgents}
           selectedIdentityId={ui.selectedIdentityId}
           isFindActive={ui.activeView === 'find'}
+          isIssuesActive={ui.activeView === 'issues'}
+          openIssuesCount={view.openIssuesCount}
           onSelectIdentity={handleSelectIdentity}
           onOpenPairingModal={ui.openPairingPick}
+          onOpenIssues={ui.openIssues}
           onOpenFindPeople={ui.openFindPeople}
           onOpenProfile={ui.openProfile}
           onOpenSettings={ui.openSettings}
@@ -77,6 +106,14 @@ export function App() {
 
         {ui.activeView === 'find' ? (
           <FindPeopleView availableAgents={view.availableAgents} onStartMatchGroup={handleStartMatchGroup} onOpenPairingModal={ui.openPairingPick} />
+        ) : ui.activeView === 'issues' ? (
+          <IssueBoardView
+            workspaceName={view.activeWorkspace?.name}
+            members={view.workspaceMembers}
+            availableAgents={view.availableAgents}
+            filterAgentId={view.selectedRailAgent?.id ?? null}
+            onOpenIssueChat={handleOpenIssueChat}
+          />
         ) : (
           <>
             <GroupSidebar
@@ -85,6 +122,12 @@ export function App() {
               groups={view.groups}
               activeGroupId={view.activeGroupId}
               pendingContactsCount={view.pendingContactsCount}
+              workspaces={view.workspaces}
+              activeWorkspaceId={view.activeWorkspaceId}
+              workspaceMembers={view.workspaceMembers}
+              organizationAgents={view.availableAgents}
+              onSwitchWorkspace={handleSwitchWorkspace}
+              onCreateWorkspace={handleCreateWorkspace}
               contactsSlot={
                 <ContactsPanel
                   currentUser={view.currentUser}
@@ -115,6 +158,10 @@ export function App() {
                 activePaneTab={ui.activePaneTab}
                 addMembersOpen={ui.addMembersAnchor !== null}
                 membersDrawerOpen={ui.membersDrawerOpen}
+                boundIssue={view.boundIssue}
+                issueStatuses={view.issueStatuses}
+                onUpdateIssueStatus={handleUpdateIssueStatus}
+                onOpenIssuesBoard={ui.openIssues}
                 onSelectDirectPartner={ui.openMemberProfile}
                 onToggleMembersDrawer={ui.toggleMembersDrawer}
                 onToggleAddMembers={ui.toggleAddMembersAnchor}

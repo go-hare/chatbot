@@ -2,15 +2,18 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentSender, HumanSender } from '@chatbot/shared-util-domain';
 import { AgentAvatar, cn } from '@chatbot/shared-ui';
-import { Plus, SlidersHorizontal, User } from 'lucide-react';
+import { Kanban, Plus, SlidersHorizontal, User } from 'lucide-react';
 
 export interface IdentityRailProps {
   readonly currentUser: HumanSender | null;
   readonly agents: readonly AgentSender[];
   readonly selectedIdentityId: 'self' | string;
   readonly isFindActive?: boolean;
+  readonly isIssuesActive?: boolean;
+  readonly openIssuesCount?: number;
   readonly onSelectIdentity: (id: 'self' | string) => void;
   readonly onOpenPairingModal: () => void;
+  readonly onOpenIssues?: () => void;
   readonly onOpenFindPeople: () => void;
   readonly onOpenProfile?: () => void;
   readonly onOpenSettings?: () => void;
@@ -54,13 +57,17 @@ export function IdentityRail({
   agents,
   selectedIdentityId,
   isFindActive = false,
+  isIssuesActive = false,
+  openIssuesCount = 0,
   onSelectIdentity,
   onOpenPairingModal,
+  onOpenIssues,
   onOpenFindPeople,
   onOpenProfile,
   onOpenSettings,
 }: IdentityRailProps) {
-  const isSelfSelected = !isFindActive && selectedIdentityId === 'self';
+  const isSelfSelected =
+    !isFindActive && !isIssuesActive && selectedIdentityId === 'self';
   const starGradId = useId();
   const railRef = useRef<HTMLElement | null>(null);
   const accountButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -185,7 +192,8 @@ export function IdentityRail({
         />
 
         {agents.map((agent) => {
-          const isSelected = !isFindActive && selectedIdentityId === agent.id;
+          const isSelected =
+            !isFindActive && !isIssuesActive && selectedIdentityId === agent.id;
           const wakePill = wakePillConfig(agent);
 
           return (
@@ -265,6 +273,52 @@ export function IdentityRail({
           aria-hidden="true"
           className="mb-2.5 h-[1px] w-[40px] shrink-0 bg-line-strong"
         />
+
+        <button
+          type="button"
+          aria-label="看板"
+          title="团队任务看板"
+          aria-current={isIssuesActive ? 'true' : undefined}
+          onClick={() => onOpenIssues?.()}
+          className="group relative flex w-[72px] flex-col items-center gap-1.5 rounded-control px-0.5 py-1.5 transition-colors hover:bg-line-subtle"
+        >
+          {isIssuesActive ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-[10px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-surface-inverse"
+            />
+          ) : null}
+          <span
+            className={cn(
+              'relative flex h-[42px] w-[42px] items-center justify-center rounded-control border transition-all duration-200',
+              isIssuesActive
+                ? 'border-brand-violet/25 bg-brand-violet-soft text-brand-violet ring-2 ring-line-ink ring-offset-2 ring-offset-surface'
+                : 'border-line bg-surface text-ink-secondary shadow-card group-hover:-translate-y-0.5 group-hover:text-ink'
+            )}
+          >
+            <Kanban className="h-5 w-5" />
+            {openIssuesCount > 0 ? (
+              <span
+                data-testid="rail-issues-count"
+                aria-label={`${openIssuesCount} 项进行中任务`}
+                className="absolute -top-1 -right-1 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-brand-violet px-1 text-[9.5px] leading-none font-bold text-surface ring-2 ring-surface tabular-nums"
+              >
+                {openIssuesCount > 99 ? '99+' : openIssuesCount}
+              </span>
+            ) : null}
+          </span>
+          <span
+            className={cn(
+              'text-center text-2xs leading-[1.25] font-semibold',
+              isIssuesActive
+                ? 'text-ink'
+                : 'text-ink-secondary group-hover:text-ink'
+            )}
+          >
+            看板
+          </span>
+        </button>
+
         <button
           type="button"
           aria-label="扩列"
