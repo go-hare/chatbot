@@ -1,0 +1,64 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  AVAILABLE_AGENTS,
+  MockChatTransport,
+  domainEventBus,
+  resetDomainEventBus,
+  setChatTransport,
+  type DomainEvent,
+} from '@chatbot/shared-data-access-api';
+import { resetAgentStore, useAgentStore } from './agent-store';
+
+describe('useAgentStore', () => {
+  afterEach(() => {
+    resetAgentStore();
+    resetDomainEventBus();
+    setChatTransport(new MockChatTransport());
+  });
+
+  it('updates agent profile, platform, and wake mode while emitting agent.updated events', async () => {
+    setChatTransport(new MockChatTransport());
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    useAgentStore.getState().hydrateAgents(AVAILABLE_AGENTS);
+
+    useAgentStore.getState().updateAgentProfile('agent-claude', {
+      name: 'Claude 首席架构师',
+      avatar: 'data:image/png;base64,TEST',
+      intro: '新的架构简介',
+      acceptFriendRequests: false,
+    });
+
+    const afterProfile = useAgentStore
+      .getState()
+      .availableAgents.find((a) => a.id === 'agent-claude');
+    expect(afterProfile?.name).toBe('Claude 首席架构师');
+    expect(afterProfile?.avatar).toBe('data:image/png;base64,TEST');
+    expect(afterProfile?.intro).toBe('新的架构简介');
+    expect(afterProfile?.acceptFriendRequests).toBe(false);
+
+    useAgentStore.getState().updateAgentPlatform('agent-claude', 'kimi', 'Kimi');
+    const afterPlatform = useAgentStore
+      .getState()
+      .availableAgents.find((a) => a.id === 'agent-claude');
+    expect(afterPlatform?.platform).toBe('kimi');
+    expect(afterPlatform?.badge).toBe('Kimi');
+
+    await useAgentStore
+      .getState()
+      .updateAgentWakeMode('agent-claude', { kind: 'checkin', intervalMinutes: 30 });
+    const afterWake = useAgentStore
+      .getState()
+      .availableAgents.find((a) => a.id === 'agent-claude');
+    expect(afterWake?.wakeMode).toEqual({ kind: 'checkin', intervalMinutes: 30 });
+    expect(afterWake?.wakeState).toBe('fallback');
+    // Profile edits preserved across wake mode update
+    expect(afterWake?.name).toBe('Claude 首席架构师');
+
+    expect(emitted.filter((event) => event.type === 'agent.updated')).toHaveLength(3);
+
+    const code = await useAgentStore.getState().createPairingCode('grp-arch');
+    expect(code.code).toMatch(/^\d{3}-\d{3}$/);
+  });
+});

@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { useChatStore } from '@chatbot/feature-chat';
-import { isAgentSender, type AgentSender, type Sender } from '@chatbot/shared-domain';
+import { useAgentStore } from '@chatbot/agent-data-access';
+import { useContactsStore } from '@chatbot/contacts-data-access';
+import { useGroupStore } from '@chatbot/group-data-access';
+import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
+import { useSettingsStore } from '@chatbot/settings-data-access';
+import { isAgentSender, type AgentSender, type Sender } from '@chatbot/shared-util-domain';
 
 export type MainPaneTab = 'messages' | 'knowledge';
 export type ActiveView = 'chats' | 'find';
@@ -159,15 +163,15 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
 export type WorkspaceUiState = ReturnType<typeof useWorkspaceUiState>;
 
 export function useWorkspaceView(selectedIdentityId: 'self' | string) {
-  const currentUser = useChatStore((s) => s.currentUser);
-  const availableAgents = useChatStore((s) => s.availableAgents);
-  const friendRequests = useChatStore((s) => s.friendRequests);
-  const groupInvitations = useChatStore((s) => s.groupInvitations);
-  const friendsByMemberId = useChatStore((s) => s.friendsByMemberId);
-  const groups = useChatStore((s) => s.groups);
-  const activeGroupId = useChatStore((s) => s.activeGroupId);
-  const knowledgeFilesByGroup = useChatStore((s) => s.knowledgeFilesByGroup);
-  const avatarTheme = useChatStore((s) => s.settings.avatarTheme);
+  const currentUser = useSettingsStore((s) => s.currentUser);
+  const settings = useSettingsStore((s) => s.settings);
+  const availableAgents = useAgentStore((s) => s.availableAgents);
+  const friendRequests = useContactsStore((s) => s.friendRequests);
+  const groupInvitations = useContactsStore((s) => s.groupInvitations);
+  const friendsByMemberId = useContactsStore((s) => s.friendsByMemberId);
+  const groups = useGroupStore((s) => s.groups);
+  const activeGroupId = useGroupStore((s) => s.activeGroupId);
+  const knowledgeFilesByGroup = useKnowledgeStore((s) => s.knowledgeFilesByGroup);
 
   const derived = useMemo(() => {
     const activeGroup = groups.find((group) => group.id === activeGroupId) ?? null;
@@ -221,13 +225,14 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
 
   return {
     currentUser,
+    settings,
     availableAgents,
     friendRequests,
     groupInvitations,
     friendsByMemberId,
     groups,
     activeGroupId,
-    avatarTheme,
+    avatarTheme: settings.avatarTheme,
     ...derived,
   };
 }

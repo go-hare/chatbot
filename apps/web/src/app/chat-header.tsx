@@ -1,5 +1,5 @@
-import type { ChatGroup, Sender } from '@chatbot/shared-domain';
-import { cn } from '@chatbot/ui';
+import type { ChatGroup, Sender } from '@chatbot/shared-util-domain';
+import { cn } from '@chatbot/shared-ui';
 import { BookOpen, MessageCircle, Plus } from 'lucide-react';
 import type { MainPaneTab } from './use-workspace-ui-state';
 

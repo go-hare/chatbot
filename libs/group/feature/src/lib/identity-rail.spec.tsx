@@ -1,0 +1,84 @@
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { AgentSender, HumanSender } from '@chatbot/shared-util-domain';
+import { IdentityRail } from './identity-rail';
+
+const selfUser: HumanSender = {
+  kind: 'human',
+  id: 'human-self',
+  name: '林深',
+  isSelf: true,
+};
+
+const claudeAgent: AgentSender = {
+  kind: 'agent',
+  id: 'agent-claude',
+  name: 'Claude 架构师',
+  platform: 'claude',
+  badge: 'Claude',
+  wakeState: 'online',
+  wakeMode: { kind: 'oncall' },
+};
+
+describe('IdentityRail', () => {
+  it('opens bottom-left account menu, triggers profile/settings callbacks, and dismisses on Escape or outside click', () => {
+    const onOpenProfile = vi.fn();
+    const onOpenSettings = vi.fn();
+
+    render(
+      <div>
+        <button type="button">外部区域</button>
+        <IdentityRail
+          currentUser={selfUser}
+          agents={[claudeAgent]}
+          selectedIdentityId="self"
+          onSelectIdentity={vi.fn()}
+          onOpenPairingModal={vi.fn()}
+          onOpenFindPeople={vi.fn()}
+          onOpenProfile={onOpenProfile}
+          onOpenSettings={onOpenSettings}
+        />
+      </div>
+    );
+
+    const accountBtn = screen.getByRole('button', { name: '账号与设置' });
+    expect(accountBtn).toHaveAttribute('aria-haspopup', 'menu');
+    expect(accountBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
+
+    // Open menu
+    fireEvent.click(accountBtn);
+    expect(accountBtn).toHaveAttribute('aria-expanded', 'true');
+    const menu = screen.getByRole('menu', { name: '账号与设置' });
+    expect(within(menu).getByText('林深')).toBeTruthy();
+    expect(
+      within(menu).getByRole('menuitem', { name: '个人资料' })
+    ).toBeTruthy();
+    expect(
+      within(menu).getByRole('menuitem', { name: /偏好设置/ })
+    ).toBeTruthy();
+
+    // Dismiss on Escape
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
+    expect(accountBtn).toHaveAttribute('aria-expanded', 'false');
+
+    // Reopen and dismiss on outside pointerdown
+    fireEvent.click(accountBtn);
+    expect(screen.getByRole('menu', { name: '账号与设置' })).toBeTruthy();
+    fireEvent.pointerDown(screen.getByRole('button', { name: '外部区域' }));
+    expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
+
+    // Open -> click 个人资料 closes menu and invokes onOpenProfile
+    fireEvent.click(accountBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: '个人资料' }));
+    expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
+    expect(onOpenProfile).toHaveBeenCalledTimes(1);
+
+    // Open -> click 偏好设置 closes menu and invokes onOpenSettings
+    fireEvent.click(accountBtn);
+    fireEvent.click(screen.getByRole('menuitem', { name: /偏好设置/ }));
+    expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+});

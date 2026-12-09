@@ -1,21 +1,23 @@
 import { useCallback, useMemo } from 'react';
+import { useAgentStore } from '@chatbot/agent-data-access';
 import {
   AgentPairingModal,
   AgentProfileCardModal,
   AgentSettingsModal,
   AgentWakeModal,
-} from '@chatbot/feature-agent';
-import { useChatStore } from '@chatbot/feature-chat';
-import { InviteOthersModal, MemberProfileModal } from '@chatbot/feature-contacts';
-import { AddMembersPopover, CreateGroupModal } from '@chatbot/feature-group';
-import { ProfileCardModal, SettingsModal } from '@chatbot/feature-settings';
-import { SEED_HUMAN_CONTACTS } from '@chatbot/shared-api-client';
+} from '@chatbot/agent-feature';
+import { InviteOthersModal, MemberProfileModal } from '@chatbot/contacts-feature';
+import { useGroupStore } from '@chatbot/group-data-access';
+import { AddMembersPopover, CreateGroupModal } from '@chatbot/group-feature';
+import { useSettingsStore } from '@chatbot/settings-data-access';
+import { ProfileCardModal, SettingsModal } from '@chatbot/settings-feature';
+import { SEED_HUMAN_CONTACTS } from '@chatbot/shared-data-access-api';
 import type {
   AgentSender,
   ChatGroup,
   CreateGroupInput,
   Sender,
-} from '@chatbot/shared-domain';
+} from '@chatbot/shared-util-domain';
 import type { ActiveModal, WorkspaceUiState } from './use-workspace-ui-state';
 
 export interface WorkspaceModalsProps {
@@ -31,10 +33,10 @@ export function WorkspaceModals({
   railAgents,
   activeAgents,
 }: WorkspaceModalsProps) {
-  const currentUser = useChatStore((s) => s.currentUser);
-  const availableAgents = useChatStore((s) => s.availableAgents);
-  const groups = useChatStore((s) => s.groups);
-  const settings = useChatStore((s) => s.settings);
+  const currentUser = useSettingsStore((s) => s.currentUser);
+  const settings = useSettingsStore((s) => s.settings);
+  const availableAgents = useAgentStore((s) => s.availableAgents);
+  const groups = useGroupStore((s) => s.groups);
   const { activeModal } = ui;
 
   const findAgent = useCallback(
@@ -103,7 +105,7 @@ export function WorkspaceModals({
   const handleAddMember = useCallback(
     async (member: Sender) => {
       if (activeGroup) {
-        await useChatStore.getState().addMemberToGroup(activeGroup.id, member);
+        await useGroupStore.getState().addMemberToGroup(activeGroup.id, member);
       }
     },
     [activeGroup]
@@ -111,7 +113,13 @@ export function WorkspaceModals({
 
   const handleCreateGroup = useCallback(
     async (input: CreateGroupInput) => {
-      await useChatStore.getState().createGroup(input);
+      await useGroupStore
+        .getState()
+        .createGroup(
+          input,
+          useSettingsStore.getState().currentUser,
+          useAgentStore.getState().availableAgents
+        );
       ui.setSelectedIdentityId('self');
       ui.setActivePaneTab('messages');
     },
@@ -122,7 +130,13 @@ export function WorkspaceModals({
     async (sender: Sender) => {
       ui.closeModal();
       ui.resetToSelfChat();
-      await useChatStore.getState().openDirectChatWith(sender);
+      await useGroupStore
+        .getState()
+        .openDirectChatWith(
+          sender,
+          useSettingsStore.getState().currentUser,
+          useAgentStore.getState().availableAgents
+        );
     },
     [ui]
   );
@@ -159,7 +173,7 @@ export function WorkspaceModals({
         initialPlatformId={activeModal.kind === 'pairing' ? activeModal.initialPlatformId : null}
         ownAgentsNotInGroup={ownAgentsNotInGroup}
         onAddOwnAgent={handleAddMember}
-        onGenerateCode={(groupId) => useChatStore.getState().createPairingCode(groupId)}
+        onGenerateCode={(groupId) => useAgentStore.getState().createPairingCode(groupId)}
       />
 
       <InviteOthersModal
@@ -180,7 +194,7 @@ export function WorkspaceModals({
         onOpenProfileCard={(agent) => ui.openAgentCard(agent.id)}
         onReconnectAgent={ui.openPairingForAgent}
         onUpdateAgentPlatform={(id, platform, badge) =>
-          useChatStore.getState().updateAgentPlatform(id, platform, badge)
+          useAgentStore.getState().updateAgentPlatform(id, platform, badge)
         }
       />
 
@@ -188,7 +202,7 @@ export function WorkspaceModals({
         isOpen={agentCardAgent !== null}
         onOpenChange={closeWhen('agent-card')}
         agent={agentCardAgent}
-        onSaveAgentProfile={(id, patch) => useChatStore.getState().updateAgentProfile(id, patch)}
+        onSaveAgentProfile={(id, patch) => useAgentStore.getState().updateAgentProfile(id, patch)}
       />
 
       <MemberProfileModal
@@ -206,21 +220,21 @@ export function WorkspaceModals({
         isOpen={wakeModalAgent !== null}
         onOpenChange={closeWhen('agent-wake')}
         agent={wakeModalAgent}
-        onSaveWakeMode={(id, wakeMode) => useChatStore.getState().updateAgentWakeMode(id, wakeMode)}
+        onSaveWakeMode={(id, wakeMode) => useAgentStore.getState().updateAgentWakeMode(id, wakeMode)}
       />
 
       <ProfileCardModal
         isOpen={activeModal.kind === 'profile'}
         onOpenChange={closeWhen('profile')}
         user={currentUser}
-        onSaveProfile={(patch) => useChatStore.getState().updateUserProfile(patch)}
+        onSaveProfile={(patch) => useSettingsStore.getState().updateUserProfile(patch)}
       />
 
       <SettingsModal
         isOpen={activeModal.kind === 'settings'}
         onOpenChange={closeWhen('settings')}
         settings={settings}
-        onUpdateSettings={(patch) => useChatStore.getState().updateSettings(patch)}
+        onUpdateSettings={(patch) => useSettingsStore.getState().updateSettings(patch)}
         currentUser={currentUser}
       />
     </>

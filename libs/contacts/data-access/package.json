@@ -1,0 +1,24 @@
+{
+  "name": "@chatbot/contacts-data-access",
+  "version": "0.0.1",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "import": "./src/index.ts",
+      "default": "./src/index.ts"
+    },
+    "./package.json": "./package.json"
+  },
+  "nx": {
+    "name": "contacts-data-access",
+    "tags": ["scope:contacts", "type:data-access"]
+  },
+  "dependencies": {
+    "@chatbot/shared-data-access-api": "workspace:*",
+    "@chatbot/shared-util-domain": "workspace:*"
+  }
+}

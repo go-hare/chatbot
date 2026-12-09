@@ -1,6 +1,6 @@
 import { useMemo } from 'react';
-import type { AgentSender } from '@chatbot/shared-domain';
-import { AgentAvatar } from '@chatbot/ui';
+import type { AgentSender } from '@chatbot/shared-util-domain';
+import { AgentAvatar } from '@chatbot/shared-ui';
 import { Plus, X } from 'lucide-react';
 
 const BANNER_FALLBACK_CLAUDE: AgentSender = {

@@ -1,8 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { useChatStore } from '@chatbot/feature-chat';
-import { MockChatTransport } from '@chatbot/shared-api-client';
+import { useGroupStore } from '@chatbot/group-data-access';
+import { useSettingsStore } from '@chatbot/settings-data-access';
+import { MockChatTransport } from '@chatbot/shared-data-access-api';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
+import { bootstrapWorkspace } from './bootstrap-workspace';
 
 describe('App', () => {
   afterEach(() => {
@@ -289,7 +291,7 @@ describe('App', () => {
   });
 
   it('switches into official Pachat Agent Perspective when clicking an Agent in IdentityRail and restores self composer via 到「我」里亲自发言', async () => {
-    await useChatStore.getState().initialize(new MockChatTransport());
+    await bootstrapWorkspace(new MockChatTransport());
     render(<App />);
 
     await waitFor(() => {
@@ -422,7 +424,7 @@ describe('App', () => {
   });
 
   it('aligns the chat message stream with official Pachat across thinking row, collab pills, TldrBody, system rows, read-receipt popover, and embedded bubble reactions', async () => {
-    await useChatStore.getState().initialize(new MockChatTransport());
+    await bootstrapWorkspace(new MockChatTransport());
     render(<App />);
 
     await waitFor(() => {
@@ -442,7 +444,7 @@ describe('App', () => {
     // 2. Inline thinking row renders inside viewport with overlapping avatars & Pachat copy for 1 / 2 / 3 agents
     const setThinkingAgents = (agentIds: readonly string[]) => {
       act(() => {
-        useChatStore.setState((state) => ({
+        useGroupStore.setState((state) => ({
           groups: state.groups.map((group) =>
             group.id !== 'grp-arch'
               ? group
@@ -484,7 +486,7 @@ describe('App', () => {
 
     // 3. Collab role pill (管家 / 做 / 审) appears in .who and appends system row
     act(() => {
-      useChatStore.getState().updateGroupSettings('grp-arch', {
+      useGroupStore.getState().updateGroupSettings('grp-arch', {
         collab: { mode: 'lead', leadAgentId: 'agent-claude' },
       });
     });
@@ -497,7 +499,7 @@ describe('App', () => {
     expect(claudeMsgRow).toHaveTextContent('管家');
 
     act(() => {
-      useChatStore.getState().updateGroupSettings('grp-arch', {
+      useGroupStore.getState().updateGroupSettings('grp-arch', {
         collab: {
           mode: 'pair',
           doerAgentId: 'agent-claude',
@@ -518,7 +520,7 @@ describe('App', () => {
 
     // 4. TldrBody collapses long Agent messages when expandLongMessages is false and expands/collapses on click
     act(() => {
-      useChatStore.getState().updateSettings({ expandLongMessages: false });
+      useSettingsStore.getState().updateSettings({ expandLongMessages: false });
     });
     expect(
       screen.getByText(
@@ -536,7 +538,7 @@ describe('App', () => {
     expect(screen.queryByRole('button', { name: '收起' })).toBeNull();
 
     act(() => {
-      useChatStore.getState().updateSettings({ expandLongMessages: true });
+      useSettingsStore.getState().updateSettings({ expandLongMessages: true });
     });
 
     // 5. Read-receipt ring (.rr) opens .rr-pop showing 已读 / 未读 members and closes on Escape
@@ -578,7 +580,7 @@ describe('App', () => {
   });
 
   it('renders seeded Pachat file cards and image lightbox, and sends attachment-only messages from the composer', async () => {
-    await useChatStore.getState().initialize(new MockChatTransport());
+    await bootstrapWorkspace(new MockChatTransport());
     render(<App />);
 
     await waitFor(() => {

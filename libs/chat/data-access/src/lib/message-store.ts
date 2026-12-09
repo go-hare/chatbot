@@ -1,0 +1,587 @@
+import { create } from 'zustand';
+import {
+  domainEventBus,
+  getChatTransport,
+} from '@chatbot/shared-data-access-api';
+import {
+  MAX_MESSAGE_ATTACHMENTS,
+  applyRealtimeEventToMessages,
+  formatMessagePreview,
+  isSelfSender,
+  type AgentSender,
+  type ChatMessage,
+  type HumanSender,
+  type MessageAttachment,
+  type RealtimeEvent,
+  type Sender,
+} from '@chatbot/shared-util-domain';
+
+export interface UnreadBoundarySnapshot {
+  readonly readSeq: number;
+  readonly count: number;
+}
+
+export interface HydrateMessagesInput {
+  readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
+  readonly unreadBoundaryByGroup?: Readonly<
+    Record<string, UnreadBoundarySnapshot | undefined>
+  >;
+  readonly selfUser?: HumanSender | null;
+  readonly agents?: readonly AgentSender[];
+}
+
+let attachmentCounter = 1;
+let systemMessageCounter = 1;
+let knownSelfUser: HumanSender | null = null;
+const knownAgentsById = new Map<string, AgentSender>();
+
+function revokeBlobUrl(url?: string): void {
+  if (
+    url &&
+    url.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function isMatchingSelfSender(sender: Sender, selfUser: HumanSender): boolean {
+  return (
+    sender.kind === 'human' &&
+    (sender.id === selfUser.id || Boolean(sender.isSelf))
+  );
+}
+
+function normalizeSender(sender: Sender): Sender {
+  if (knownSelfUser && isMatchingSelfSender(sender, knownSelfUser)) {
+    return knownSelfUser;
+  }
+  if (sender.kind === 'agent') {
+    const latest = knownAgentsById.get(sender.id);
+    if (latest) {
+      return {
+        ...latest,
+        wakeState: sender.wakeState,
+      };
+    }
+  }
+  return sender;
+}
+
+function normalizeMessages(
+  messages: readonly ChatMessage[]
+): readonly ChatMessage[] {
+  return messages.map((message) => {
+    const nextSender = normalizeSender(message.sender);
+    return nextSender === message.sender
+      ? message
+      : { ...message, sender: nextSender };
+  });
+}
+
+const FALLBACK_SYSTEM_SENDER: HumanSender = {
+  kind: 'human',
+  id: 'system',
+  name: '系统',
+  isSelf: false,
+};
+
+export function appendSystemMessageToMap(
+  messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>,
+  groupId: string,
+  text: string,
+  actor?: Sender | null
+): Readonly<Record<string, readonly ChatMessage[]>> {
+  const existing = messagesByGroup[groupId];
+  const resolvedActor = actor ?? knownSelfUser ?? FALLBACK_SYSTEM_SENDER;
+  if (!existing) {
+    return messagesByGroup;
+  }
+
+  const maxSeq = existing.reduce(
+    (max, item) => (item.seq > max ? item.seq : max),
+    0
+  );
+  const nextSeq = Number((maxSeq + 0.001).toFixed(4));
+  const id = `sys-${groupId}-${++systemMessageCounter}-${Date.now()}`;
+  const systemMessage: ChatMessage = {
+    id,
+    groupId,
+    seq: nextSeq,
+    opKey: id,
+    kind: 'system',
+    sender: resolvedActor,
+    text,
+    attachments: [],
+    createdAt: new Date().toISOString(),
+    status: 'sent',
+  };
+
+  return {
+    ...messagesByGroup,
+    [groupId]: [...existing, systemMessage],
+  };
+}
+
+export interface MessageStoreState {
+  readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
+  readonly unreadBoundaryByGroup: Readonly<
+    Record<string, UnreadBoundarySnapshot | undefined>
+  >;
+  readonly replyTargetByGroup: Readonly<Record<string, ChatMessage | null>>;
+  readonly pendingAttachmentsByGroup: Readonly<
+    Record<string, readonly MessageAttachment[]>
+  >;
+  readonly attachmentErrorByGroup: Readonly<Record<string, string | null>>;
+  readonly hydrateMessages: (input: HydrateMessagesInput) => void;
+  readonly loadGroupMessages: (groupId: string) => Promise<void>;
+  readonly sendMessage: (groupId: string, text: string) => Promise<void>;
+  readonly recallMessage: (groupId: string, seq: number) => Promise<void>;
+  readonly cancelResponse: (groupId: string) => Promise<void>;
+  readonly setReplyTarget: (
+    groupId: string,
+    message: ChatMessage | null
+  ) => void;
+  readonly addPendingAttachments: (
+    groupId: string,
+    files: FileList | readonly File[]
+  ) => string | null;
+  readonly removePendingAttachment: (groupId: string, id: string) => void;
+  readonly appendSystemMessage: (
+    groupId: string,
+    text: string,
+    actor?: Sender | null
+  ) => void;
+  readonly applyRealtimeEvent: (event: RealtimeEvent) => void;
+  readonly resetMessageStore: () => void;
+}
+
+const INITIAL_STATE = {
+  messagesByGroup: {} as Readonly<Record<string, readonly ChatMessage[]>>,
+  unreadBoundaryByGroup: {} as Readonly<
+    Record<string, UnreadBoundarySnapshot | undefined>
+  >,
+  replyTargetByGroup: {} as Readonly<Record<string, ChatMessage | null>>,
+  pendingAttachmentsByGroup: {} as Readonly<
+    Record<string, readonly MessageAttachment[]>
+  >,
+  attachmentErrorByGroup: {} as Readonly<Record<string, string | null>>,
+};
+
+export const useMessageStore = create<MessageStoreState>()((set, get) => ({
+  ...INITIAL_STATE,
+
+  hydrateMessages(input: HydrateMessagesInput) {
+    ensureMessageStoreSubscriptions();
+    if (input.selfUser !== undefined) {
+      knownSelfUser = input.selfUser;
+    }
+    if (input.agents) {
+      knownAgentsById.clear();
+      for (const agent of input.agents) {
+        knownAgentsById.set(agent.id, agent);
+      }
+    }
+
+    const normalizedByGroup: Record<string, readonly ChatMessage[]> = {};
+    for (const [groupId, messages] of Object.entries(input.messagesByGroup)) {
+      normalizedByGroup[groupId] = normalizeMessages(messages);
+    }
+
+    set({
+      messagesByGroup: normalizedByGroup,
+      unreadBoundaryByGroup: input.unreadBoundaryByGroup ?? {},
+      replyTargetByGroup: {},
+      pendingAttachmentsByGroup: {},
+      attachmentErrorByGroup: {},
+    });
+  },
+
+  async loadGroupMessages(groupId: string) {
+    if (get().messagesByGroup[groupId]) {
+      return;
+    }
+    const fetched = await getChatTransport().listMessages(groupId);
+    set((state) => ({
+      messagesByGroup: {
+        ...state.messagesByGroup,
+        [groupId]: normalizeMessages(fetched),
+      },
+    }));
+  },
+
+  async sendMessage(groupId: string, text: string) {
+    const trimmed = text.trim();
+    const pendingAttachments = get().pendingAttachmentsByGroup[groupId] ?? [];
+    if (!trimmed && pendingAttachments.length === 0) {
+      return;
+    }
+
+    const replyTarget = get().replyTargetByGroup[groupId] ?? null;
+
+    set((state) => ({
+      replyTargetByGroup: {
+        ...state.replyTargetByGroup,
+        [groupId]: null,
+      },
+      unreadBoundaryByGroup: {
+        ...state.unreadBoundaryByGroup,
+        [groupId]: undefined,
+      },
+      pendingAttachmentsByGroup: {
+        ...state.pendingAttachmentsByGroup,
+        [groupId]: [],
+      },
+      attachmentErrorByGroup: {
+        ...state.attachmentErrorByGroup,
+        [groupId]: null,
+      },
+    }));
+
+    const sent = await getChatTransport().sendMessage({
+      groupId,
+      text: trimmed,
+      attachments: pendingAttachments,
+      replyToSeq: replyTarget?.seq,
+    });
+
+    const alreadyRecorded = (get().messagesByGroup[groupId] ?? []).some(
+      (message) => message.id === sent.id || message.opKey === sent.opKey
+    );
+    if (!alreadyRecorded) {
+      get().applyRealtimeEvent({ type: 'message.created', message: sent });
+    }
+  },
+
+  async recallMessage(groupId: string, seq: number) {
+    await getChatTransport().recallMessage(groupId, seq);
+  },
+
+  async cancelResponse(groupId: string) {
+    await getChatTransport().cancelActiveResponse(groupId);
+  },
+
+  setReplyTarget(groupId: string, message: ChatMessage | null) {
+    set((state) => ({
+      replyTargetByGroup: {
+        ...state.replyTargetByGroup,
+        [groupId]: message,
+      },
+    }));
+  },
+
+  addPendingAttachments(
+    groupId: string,
+    files: FileList | readonly File[]
+  ): string | null {
+    const incoming = Array.from(files);
+    if (incoming.length === 0) {
+      return null;
+    }
+
+    const existing = get().pendingAttachmentsByGroup[groupId] ?? [];
+    const remaining = Math.max(0, MAX_MESSAGE_ATTACHMENTS - existing.length);
+    const exceeded = incoming.length > remaining;
+    const accepted = incoming.slice(0, remaining);
+    const errorMessage = exceeded
+      ? `一条消息里的图片和文件加起来最多 ${MAX_MESSAGE_ATTACHMENTS} 个。`
+      : null;
+
+    const nextItems: MessageAttachment[] = accepted.map((file) => ({
+      id: `att-local-${++attachmentCounter}-${Date.now()}`,
+      name: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+      url:
+        typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+          ? URL.createObjectURL(file)
+          : '',
+    }));
+
+    set((state) => ({
+      pendingAttachmentsByGroup: {
+        ...state.pendingAttachmentsByGroup,
+        [groupId]: [
+          ...(state.pendingAttachmentsByGroup[groupId] ?? []),
+          ...nextItems,
+        ],
+      },
+      attachmentErrorByGroup: {
+        ...state.attachmentErrorByGroup,
+        [groupId]: errorMessage,
+      },
+    }));
+
+    return errorMessage;
+  },
+
+  removePendingAttachment(groupId: string, id: string) {
+    set((state) => {
+      const current = state.pendingAttachmentsByGroup[groupId] ?? [];
+      const removed = current.find((item) => item.id === id);
+      if (removed) {
+        revokeBlobUrl(removed.url);
+      }
+      return {
+        pendingAttachmentsByGroup: {
+          ...state.pendingAttachmentsByGroup,
+          [groupId]: current.filter((item) => item.id !== id),
+        },
+        attachmentErrorByGroup: {
+          ...state.attachmentErrorByGroup,
+          [groupId]: null,
+        },
+      };
+    });
+  },
+
+  appendSystemMessage(groupId: string, text: string, actor?: Sender | null) {
+    set((state) => ({
+      messagesByGroup: appendSystemMessageToMap(
+        state.messagesByGroup,
+        groupId,
+        text,
+        actor
+      ),
+    }));
+  },
+
+  applyRealtimeEvent(event: RealtimeEvent) {
+    let normalizedEvent: RealtimeEvent = event;
+    if (event.type === 'message.created') {
+      const nextSender = normalizeSender(event.message.sender);
+      if (nextSender !== event.message.sender) {
+        normalizedEvent = {
+          ...event,
+          message: {
+            ...event.message,
+            sender: nextSender,
+          },
+        };
+      }
+    }
+
+    if (
+      normalizedEvent.type === 'message.created' ||
+      normalizedEvent.type === 'message.delta' ||
+      normalizedEvent.type === 'message.completed' ||
+      normalizedEvent.type === 'message.recalled'
+    ) {
+      const groupId =
+        normalizedEvent.type === 'message.created'
+          ? normalizedEvent.message.groupId
+          : normalizedEvent.groupId;
+
+      let updatedMessages: readonly ChatMessage[] = [];
+      set((state) => {
+        const currentMessages = state.messagesByGroup[groupId] ?? [];
+        updatedMessages = applyRealtimeEventToMessages(
+          currentMessages,
+          normalizedEvent
+        );
+        return {
+          messagesByGroup: {
+            ...state.messagesByGroup,
+            [groupId]: updatedMessages,
+          },
+        };
+      });
+
+      if (normalizedEvent.type === 'message.created') {
+        const msg = normalizedEvent.message;
+        domainEventBus.emit({
+          type: 'group.activity',
+          groupId: msg.groupId,
+          preview: formatMessagePreview(msg),
+          updatedAt: msg.createdAt,
+          seq: msg.seq,
+          incrementUnread: !isSelfSender(msg.sender),
+        });
+      } else if (
+        normalizedEvent.type === 'message.delta' ||
+        normalizedEvent.type === 'message.completed'
+      ) {
+        const targetMsg = updatedMessages.find(
+          (m) => m.id === normalizedEvent.messageId
+        );
+        if (targetMsg) {
+          domainEventBus.emit({
+            type: 'group.activity',
+            groupId,
+            preview: formatMessagePreview(targetMsg),
+            updatedAt: targetMsg.createdAt,
+            seq: targetMsg.seq,
+            incrementUnread: false,
+          });
+        }
+      }
+      return;
+    }
+
+    if (normalizedEvent.type === 'agent.thinking') {
+      domainEventBus.emit({
+        type: 'group.thinking',
+        groupId: normalizedEvent.groupId,
+        agentId: normalizedEvent.agentId,
+        thinking: normalizedEvent.thinking,
+      });
+      return;
+    }
+
+    if (normalizedEvent.type === 'group.read') {
+      domainEventBus.emit({
+        type: 'message.read-sync',
+        groupId: normalizedEvent.groupId,
+        readSeq: normalizedEvent.readSeq,
+      });
+    }
+  },
+
+  resetMessageStore() {
+    knownSelfUser = null;
+    knownAgentsById.clear();
+    set({ ...INITIAL_STATE });
+  },
+}));
+
+let unsubscribeMessageBus: (() => void) | null = null;
+
+export function ensureMessageStoreSubscriptions(): void {
+  if (unsubscribeMessageBus) {
+    return;
+  }
+  unsubscribeMessageBus = domainEventBus.subscribe((event) => {
+    switch (event.type) {
+      case 'system.notice': {
+        useMessageStore
+          .getState()
+          .appendSystemMessage(event.groupId, event.text, event.actor);
+        break;
+      }
+
+      case 'group.selected': {
+        if (event.unreadCount > 0) {
+          useMessageStore.setState((state) => ({
+            unreadBoundaryByGroup: {
+              ...state.unreadBoundaryByGroup,
+              [event.groupId]: {
+                readSeq: event.prevReadSeq,
+                count: event.unreadCount,
+              },
+            },
+          }));
+        }
+        if (!useMessageStore.getState().messagesByGroup[event.groupId]) {
+          void useMessageStore.getState().loadGroupMessages(event.groupId);
+        }
+        break;
+      }
+
+      case 'group.created': {
+        useMessageStore.setState((state) => ({
+          messagesByGroup: {
+            ...state.messagesByGroup,
+            [event.group.id]: normalizeMessages(event.initialMessages ?? []),
+          },
+        }));
+        break;
+      }
+
+      case 'group.joined': {
+        useMessageStore.setState((state) => ({
+          messagesByGroup: {
+            ...state.messagesByGroup,
+            [event.group.id]: normalizeMessages(event.messages),
+          },
+        }));
+        break;
+      }
+
+      case 'group.removed': {
+        useMessageStore.setState((state) => {
+          const nextMessages = { ...state.messagesByGroup };
+          const nextUnread = { ...state.unreadBoundaryByGroup };
+          const nextReply = { ...state.replyTargetByGroup };
+          const nextPending = { ...state.pendingAttachmentsByGroup };
+          const nextErrors = { ...state.attachmentErrorByGroup };
+
+          for (const att of nextPending[event.groupId] ?? []) {
+            revokeBlobUrl(att.url);
+          }
+
+          delete nextMessages[event.groupId];
+          delete nextUnread[event.groupId];
+          delete nextReply[event.groupId];
+          delete nextPending[event.groupId];
+          delete nextErrors[event.groupId];
+
+          return {
+            messagesByGroup: nextMessages,
+            unreadBoundaryByGroup: nextUnread,
+            replyTargetByGroup: nextReply,
+            pendingAttachmentsByGroup: nextPending,
+            attachmentErrorByGroup: nextErrors,
+          };
+        });
+        break;
+      }
+
+      case 'user.updated': {
+        knownSelfUser = event.user;
+        useMessageStore.setState((state) => {
+          const nextMessagesByGroup: Record<string, readonly ChatMessage[]> = {};
+          for (const [groupId, messages] of Object.entries(
+            state.messagesByGroup
+          )) {
+            nextMessagesByGroup[groupId] = messages.map((message) =>
+              isMatchingSelfSender(message.sender, event.user)
+                ? { ...message, sender: event.user }
+                : message
+            );
+          }
+          return { messagesByGroup: nextMessagesByGroup };
+        });
+        break;
+      }
+
+      case 'agent.updated': {
+        knownAgentsById.set(event.agent.id, event.agent);
+        useMessageStore.setState((state) => {
+          const nextMessagesByGroup: Record<string, readonly ChatMessage[]> = {};
+          for (const [groupId, messages] of Object.entries(
+            state.messagesByGroup
+          )) {
+            nextMessagesByGroup[groupId] = messages.map((message) =>
+              message.sender.kind === 'agent' &&
+              message.sender.id === event.agent.id
+                ? {
+                    ...message,
+                    sender: {
+                      ...event.agent,
+                      wakeState: message.sender.wakeState,
+                    },
+                  }
+                : message
+            );
+          }
+          return { messagesByGroup: nextMessagesByGroup };
+        });
+        break;
+      }
+
+      default:
+        break;
+    }
+  });
+}
+
+domainEventBus.onReset(() => {
+  unsubscribeMessageBus = null;
+});
+
+ensureMessageStoreSubscriptions();
+
+export function resetMessageStore(): void {
+  useMessageStore.getState().resetMessageStore();
+}

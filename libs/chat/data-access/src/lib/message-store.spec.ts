@@ -1,0 +1,147 @@
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  AGENT_CLAUDE,
+  AVAILABLE_AGENTS,
+  MockChatTransport,
+  SELF_USER,
+  domainEventBus,
+  resetDomainEventBus,
+  setChatTransport,
+  type DomainEvent,
+} from '@chatbot/shared-data-access-api';
+import { resetMessageStore, useMessageStore } from './message-store';
+
+describe('useMessageStore', () => {
+  afterEach(() => {
+    resetMessageStore();
+    resetDomainEventBus();
+    setChatTransport(new MockChatTransport());
+  });
+
+  async function hydrateArchGroup() {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+    const archMessages = await transport.listMessages('grp-arch');
+    useMessageStore.getState().hydrateMessages({
+      messagesByGroup: { 'grp-arch': archMessages },
+      selfUser: SELF_USER,
+      agents: AVAILABLE_AGENTS,
+    });
+    return transport;
+  }
+
+  it('caps pending attachments at 8, accepts File[] input, and sends attachment-only messages while emitting group.activity', async () => {
+    await hydrateArchGroup();
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    const nineFiles = Array.from({ length: 9 }, (_, index) =>
+      new File([`payload-${index}`], `spec-${index + 1}.md`, {
+        type: 'text/markdown',
+      })
+    );
+
+    const err = useMessageStore
+      .getState()
+      .addPendingAttachments('grp-arch', nineFiles);
+    expect(err).toBe('一条消息里的图片和文件加起来最多 8 个。');
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toHaveLength(8);
+    expect(useMessageStore.getState().attachmentErrorByGroup['grp-arch']).toBe(
+      '一条消息里的图片和文件加起来最多 8 个。'
+    );
+
+    const firstId =
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']?.[0]
+        ?.id ?? '';
+    useMessageStore.getState().removePendingAttachment('grp-arch', firstId);
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toHaveLength(7);
+    expect(
+      useMessageStore.getState().attachmentErrorByGroup['grp-arch']
+    ).toBeNull();
+
+    // Send file-only message
+    await useMessageStore.getState().sendMessage('grp-arch', '   ');
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toEqual([]);
+    const sentFileMsg =
+      useMessageStore.getState().messagesByGroup['grp-arch']?.at(-1);
+    expect(sentFileMsg?.text).toBe('');
+    expect(sentFileMsg?.attachments).toHaveLength(7);
+    const fileActivity = [...emitted]
+      .reverse()
+      .find((e) => e.type === 'group.activity');
+    expect(fileActivity?.type === 'group.activity' && fileActivity.preview).toBe(
+      '林深: [文件] spec-2.md'
+    );
+
+    // Send image-only message
+    const imageFile = new File(['png-bytes'], 'diagram.png', {
+      type: 'image/png',
+    });
+    useMessageStore.getState().addPendingAttachments('grp-arch', [imageFile]);
+    await useMessageStore.getState().sendMessage('grp-arch', '');
+    const sentImgMsg =
+      useMessageStore.getState().messagesByGroup['grp-arch']?.at(-1);
+    expect(sentImgMsg?.text).toBe('');
+    expect(sentImgMsg?.attachments).toHaveLength(1);
+    expect(sentImgMsg?.attachments[0]?.mimeType).toBe('image/png');
+    const imgActivity = [...emitted]
+      .reverse()
+      .find((e) => e.type === 'group.activity');
+    expect(imgActivity?.type === 'group.activity' && imgActivity.preview).toBe(
+      '林深: [图片]'
+    );
+  });
+
+  it('reacts to system.notice, agent.updated, user.updated, group.selected, and group.removed via domainEventBus', async () => {
+    await hydrateArchGroup();
+
+    // system.notice appends centered system message row
+    domainEventBus.emit({
+      type: 'system.notice',
+      groupId: 'grp-arch',
+      text: 'Kimi 助手 加入了群聊',
+      actor: SELF_USER,
+    });
+    const lastAfterNotice =
+      useMessageStore.getState().messagesByGroup['grp-arch']?.at(-1);
+    expect(lastAfterNotice?.kind).toBe('system');
+    expect(lastAfterNotice?.text).toBe('Kimi 助手 加入了群聊');
+
+    // agent.updated syncs sender metadata in existing messages
+    domainEventBus.emit({
+      type: 'agent.updated',
+      agent: {
+        ...AGENT_CLAUDE,
+        name: 'Claude 首席架构师',
+        intro: '新的架构简介',
+      },
+    });
+    const claudeMsg = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.sender.id === 'agent-claude');
+    expect(claudeMsg?.sender.name).toBe('Claude 首席架构师');
+    expect(claudeMsg?.sender.intro).toBe('新的架构简介');
+
+    // group.selected records unread boundary and loads missing group messages
+    domainEventBus.emit({
+      type: 'group.selected',
+      groupId: 'grp-workbench',
+      prevReadSeq: 1,
+      unreadCount: 2,
+      lastSeq: 3,
+    });
+    expect(
+      useMessageStore.getState().unreadBoundaryByGroup['grp-workbench']
+    ).toEqual({ readSeq: 1, count: 2 });
+
+    // group.removed cleans up maps
+    domainEventBus.emit({ type: 'group.removed', groupId: 'grp-arch' });
+    expect(useMessageStore.getState().messagesByGroup['grp-arch']).toBeUndefined();
+  });
+});

@@ -22,29 +22,25 @@ export default [
           enforceBuildableLibDependency: true,
           allow: ['^.*/eslint(\\.base)?\\.config\\.[cm]?[jt]s$'],
           depConstraints: [
+            // Vertical: Library Type rules
             {
-              sourceTag: 'type:domain',
-              onlyDependOnLibsWithTags: ['type:domain'],
+              sourceTag: 'type:util',
+              onlyDependOnLibsWithTags: ['type:util'],
             },
             {
-              sourceTag: 'type:contract',
-              onlyDependOnLibsWithTags: ['type:domain', 'type:contract'],
-            },
-            {
-              sourceTag: 'type:data',
-              onlyDependOnLibsWithTags: ['type:domain', 'type:contract', 'type:data'],
+              sourceTag: 'type:data-access',
+              onlyDependOnLibsWithTags: ['type:data-access', 'type:util'],
             },
             {
               sourceTag: 'type:ui',
-              onlyDependOnLibsWithTags: ['type:ui', 'type:domain'],
+              onlyDependOnLibsWithTags: ['type:ui', 'type:util'],
             },
             {
               sourceTag: 'type:feature',
               onlyDependOnLibsWithTags: [
+                'type:data-access',
                 'type:ui',
-                'type:domain',
-                'type:contract',
-                'type:data',
+                'type:util',
               ],
             },
             {
@@ -52,11 +48,43 @@ export default [
               onlyDependOnLibsWithTags: [
                 'type:app',
                 'type:feature',
+                'type:data-access',
                 'type:ui',
-                'type:data',
-                'type:contract',
-                'type:domain',
+                'type:util',
               ],
+            },
+            // Horizontal: Domain Scope rules
+            {
+              sourceTag: 'scope:shared',
+              onlyDependOnLibsWithTags: ['scope:shared'],
+            },
+            {
+              sourceTag: 'scope:chat',
+              onlyDependOnLibsWithTags: ['scope:chat', 'scope:shared'],
+            },
+            {
+              sourceTag: 'scope:group',
+              onlyDependOnLibsWithTags: ['scope:group', 'scope:shared'],
+            },
+            {
+              sourceTag: 'scope:agent',
+              onlyDependOnLibsWithTags: ['scope:agent', 'scope:shared'],
+            },
+            {
+              sourceTag: 'scope:contacts',
+              onlyDependOnLibsWithTags: ['scope:contacts', 'scope:shared'],
+            },
+            {
+              sourceTag: 'scope:knowledge',
+              onlyDependOnLibsWithTags: ['scope:knowledge', 'scope:shared'],
+            },
+            {
+              sourceTag: 'scope:discover',
+              onlyDependOnLibsWithTags: ['scope:discover', 'scope:shared'],
+            },
+            {
+              sourceTag: 'scope:settings',
+              onlyDependOnLibsWithTags: ['scope:settings', 'scope:shared'],
             },
           ],
         },

@@ -1,0 +1,79 @@
+import { cn } from '@chatbot/shared-ui';
+
+export interface ReactionEntry {
+  readonly emoji: string;
+  readonly count: number;
+  readonly mine: boolean;
+}
+
+export function toggleReactionEntry(
+  prev: readonly ReactionEntry[],
+  emoji: string
+): readonly ReactionEntry[] {
+  const existing = prev.find((item) => item.emoji === emoji);
+  if (!existing) {
+    return [...prev, { emoji, count: 1, mine: true }];
+  }
+  if (existing.mine) {
+    return existing.count <= 1
+      ? prev.filter((item) => item.emoji !== emoji)
+      : prev.map((item) =>
+          item.emoji === emoji
+            ? { ...item, count: item.count - 1, mine: false }
+            : item
+        );
+  }
+  return prev.map((item) =>
+    item.emoji === emoji
+      ? { ...item, count: item.count + 1, mine: true }
+      : item
+  );
+}
+
+export interface MessageReactionsProps {
+  readonly reactions: readonly ReactionEntry[];
+  readonly isRightAligned: boolean;
+  readonly disabled?: boolean;
+  readonly onToggle: (emoji: string) => void;
+  readonly className?: string;
+}
+
+export function MessageReactions({
+  reactions,
+  isRightAligned,
+  disabled = false,
+  onToggle,
+  className,
+}: MessageReactionsProps) {
+  if (reactions.length === 0) {
+    return null;
+  }
+
+  return (
+    <div
+      className={cn(
+        'mt-2 flex flex-wrap gap-1.5',
+        isRightAligned && 'justify-end',
+        className
+      )}
+    >
+      {reactions.map((item) => (
+        <button
+          key={item.emoji}
+          type="button"
+          disabled={disabled}
+          onClick={() => onToggle(item.emoji)}
+          className={cn(
+            'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[13px] font-medium transition-colors disabled:cursor-default',
+            item.mine
+              ? 'bg-[#e4e0fb] text-[#4a39b8] hover:bg-[#d9d3f8] disabled:hover:bg-[#e4e0fb]'
+              : 'bg-[#0000000e] text-[#000000b8] hover:bg-[#00000017] disabled:hover:bg-[#0000000e]'
+          )}
+        >
+          <span>{item.emoji}</span>
+          <span>{item.count}</span>
+        </button>
+      ))}
+    </div>
+  );
+}

@@ -21,17 +21,23 @@
     "src/test-setup.ts"
   ],
   "references": [
-    { "path": "../../libs/shared/domain/tsconfig.lib.json" },
-    { "path": "../../libs/shared/desktop-contract/tsconfig.lib.json" },
-    { "path": "../../libs/shared/api-client/tsconfig.lib.json" },
-    { "path": "../../libs/ui/tsconfig.lib.json" },
-    { "path": "../../libs/chat-ui/tsconfig.lib.json" },
-    { "path": "../../libs/features/chat/tsconfig.lib.json" },
-    { "path": "../../libs/features/group/tsconfig.lib.json" },
-    { "path": "../../libs/features/agent/tsconfig.lib.json" },
-    { "path": "../../libs/features/contacts/tsconfig.lib.json" },
-    { "path": "../../libs/features/discover/tsconfig.lib.json" },
-    { "path": "../../libs/features/knowledge/tsconfig.lib.json" },
-    { "path": "../../libs/features/settings/tsconfig.lib.json" }
+    { "path": "../../libs/shared/util-domain/tsconfig.lib.json" },
+    { "path": "../../libs/shared/util-desktop/tsconfig.lib.json" },
+    { "path": "../../libs/shared/data-access-api/tsconfig.lib.json" },
+    { "path": "../../libs/shared/ui/tsconfig.lib.json" },
+    { "path": "../../libs/settings/data-access/tsconfig.lib.json" },
+    { "path": "../../libs/agent/data-access/tsconfig.lib.json" },
+    { "path": "../../libs/contacts/data-access/tsconfig.lib.json" },
+    { "path": "../../libs/knowledge/data-access/tsconfig.lib.json" },
+    { "path": "../../libs/group/data-access/tsconfig.lib.json" },
+    { "path": "../../libs/chat/data-access/tsconfig.lib.json" },
+    { "path": "../../libs/chat/ui/tsconfig.lib.json" },
+    { "path": "../../libs/chat/feature/tsconfig.lib.json" },
+    { "path": "../../libs/group/feature/tsconfig.lib.json" },
+    { "path": "../../libs/agent/feature/tsconfig.lib.json" },
+    { "path": "../../libs/contacts/feature/tsconfig.lib.json" },
+    { "path": "../../libs/knowledge/feature/tsconfig.lib.json" },
+    { "path": "../../libs/discover/feature/tsconfig.lib.json" },
+    { "path": "../../libs/settings/feature/tsconfig.lib.json" }
   ]
 }
