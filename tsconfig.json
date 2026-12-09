@@ -5,6 +5,8 @@
   "references": [
     { "path": "./libs/shared/domain" },
     { "path": "./libs/shared/desktop-contract" },
-    { "path": "./libs/shared/api-client" }
+    { "path": "./libs/shared/api-client" },
+    { "path": "./libs/ui" },
+    { "path": "./libs/chat-ui" }
   ]
 }
