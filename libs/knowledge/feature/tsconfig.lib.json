@@ -21,6 +21,7 @@
     "src/test-setup.ts"
   ],
   "references": [
+    { "path": "../data-access/tsconfig.lib.json" },
     { "path": "../../shared/util-domain/tsconfig.lib.json" },
     { "path": "../../shared/ui/tsconfig.lib.json" }
   ]

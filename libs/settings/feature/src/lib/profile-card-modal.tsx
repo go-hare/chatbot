@@ -1,4 +1,5 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { useSettingsStore } from '@chatbot/settings-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type { HumanSender, UserProfilePatch } from '@chatbot/shared-util-domain';
 import { Modal, SELF_AVATAR_TONE, ToggleSwitch, cn } from '@chatbot/shared-ui';
@@ -18,8 +19,8 @@ export type ProfileView = 'edit' | 'share';
 export interface ProfileCardModalProps {
   readonly isOpen: boolean;
   readonly onOpenChange: (isOpen: boolean) => void;
-  readonly user: HumanSender | null;
-  readonly onSaveProfile: (patch: UserProfilePatch) => void;
+  readonly user?: HumanSender | null;
+  readonly onSaveProfile?: (patch: UserProfilePatch) => void;
 }
 
 function initialsForProfile(name: string): string {
@@ -33,9 +34,15 @@ function initialsForProfile(name: string): string {
 export function ProfileCardModal({
   isOpen,
   onOpenChange,
-  user,
-  onSaveProfile,
+  user: userProp,
+  onSaveProfile: onSaveProfileProp,
 }: ProfileCardModalProps) {
+  const storeCurrentUser = useSettingsStore((s) => s.currentUser);
+  const storeUpdateUserProfile = useSettingsStore((s) => s.updateUserProfile);
+
+  const user = userProp !== undefined ? userProp : storeCurrentUser;
+  const onSaveProfile = onSaveProfileProp ?? storeUpdateUserProfile;
+
   const [view, setView] = useState<ProfileView>('edit');
   const [draftName, setDraftName] = useState('');
   const [draftIntro, setDraftIntro] = useState('');

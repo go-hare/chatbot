@@ -18,6 +18,7 @@
     "tags": ["scope:group", "type:feature"]
   },
   "dependencies": {
+    "@chatbot/group-data-access": "workspace:*",
     "@chatbot/shared-ui": "workspace:*",
     "@chatbot/shared-util-domain": "workspace:*"
   }

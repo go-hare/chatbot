@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { useAgentStore } from '@chatbot/agent-data-access';
 import {
   PRIMARY_PLATFORM_IDS,
   resolveAgentPlatformMeta,
@@ -39,6 +40,9 @@ export function AgentSettingsModal({
   onReconnectAgent,
   onUpdateAgentPlatform,
 }: AgentSettingsModalProps) {
+  const storeUpdateAgentPlatform = useAgentStore((s) => s.updateAgentPlatform);
+  const updateAgentPlatform = onUpdateAgentPlatform ?? storeUpdateAgentPlatform;
+
   const [platformPickerOpen, setPlatformPickerOpen] = useState(false);
   const [morePlatformsOpen, setMorePlatformsOpen] = useState(false);
   const [wakeTestState, setWakeTestState] = useState<WakeTestState>({
@@ -87,7 +91,7 @@ export function AgentSettingsModal({
     if (!agent) {
       return;
     }
-    onUpdateAgentPlatform?.(agent.id, option.platform, option.badge);
+    updateAgentPlatform(agent.id, option.platform, option.badge);
     setPlatformPickerOpen(false);
   };
 

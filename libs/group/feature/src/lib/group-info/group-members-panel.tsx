@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useGroupStore } from '@chatbot/group-data-access';
 import {
   isAgentSender,
   type AgentSender,
@@ -27,11 +28,12 @@ export interface GroupMembersPanelProps {
   readonly onOpenAddMembers: (anchorRect: DOMRect) => void;
   readonly onOpenWakeSettings?: (agent: AgentSender) => void;
   readonly onSelectSender?: (sender: Sender) => void;
-  readonly onUpdateGroupSettings: (patch: GroupSettingsPatch) => void;
-  readonly onRemoveMember: (memberId: string) => void;
-  readonly onTransferOwner: (memberId: string) => void;
-  readonly onLeaveGroup: () => void;
-  readonly onDissolveGroup: () => void;
+  readonly onUpdateGroupSettings?: (patch: GroupSettingsPatch) => void;
+  readonly onRemoveMember?: (memberId: string) => void;
+  readonly onTransferOwner?: (memberId: string) => void;
+  readonly onLeaveGroup?: () => void;
+  readonly onDissolveGroup?: () => void;
+  readonly onGroupClosed?: () => void;
 }
 
 export function GroupMembersPanel({
@@ -47,7 +49,67 @@ export function GroupMembersPanel({
   onTransferOwner,
   onLeaveGroup,
   onDissolveGroup,
+  onGroupClosed,
 }: GroupMembersPanelProps) {
+  const storeUpdateGroupSettings = useGroupStore((s) => s.updateGroupSettings);
+  const storeRemoveMemberFromGroup = useGroupStore(
+    (s) => s.removeMemberFromGroup
+  );
+  const storeTransferGroupOwner = useGroupStore((s) => s.transferGroupOwner);
+  const storeLeaveGroup = useGroupStore((s) => s.leaveGroup);
+  const storeDissolveGroup = useGroupStore((s) => s.dissolveGroup);
+
+  const handleUpdateGroupSettings = useCallback(
+    (patch: GroupSettingsPatch) => {
+      if (onUpdateGroupSettings) {
+        onUpdateGroupSettings(patch);
+        return;
+      }
+      storeUpdateGroupSettings(group.id, patch);
+    },
+    [group.id, onUpdateGroupSettings, storeUpdateGroupSettings]
+  );
+
+  const handleRemoveMember = useCallback(
+    (memberId: string) => {
+      if (onRemoveMember) {
+        onRemoveMember(memberId);
+        return;
+      }
+      storeRemoveMemberFromGroup(group.id, memberId);
+    },
+    [group.id, onRemoveMember, storeRemoveMemberFromGroup]
+  );
+
+  const handleTransferOwner = useCallback(
+    (memberId: string) => {
+      if (onTransferOwner) {
+        onTransferOwner(memberId);
+        return;
+      }
+      storeTransferGroupOwner(group.id, memberId);
+    },
+    [group.id, onTransferOwner, storeTransferGroupOwner]
+  );
+
+  const handleLeaveGroup = useCallback(() => {
+    if (onLeaveGroup) {
+      onLeaveGroup();
+      return;
+    }
+    onGroupClosed?.();
+    storeLeaveGroup(group.id);
+  }, [group.id, onGroupClosed, onLeaveGroup, storeLeaveGroup]);
+
+  const handleDissolveGroup = useCallback(() => {
+    if (onDissolveGroup) {
+      onDissolveGroup();
+      return;
+    }
+    onGroupClosed?.();
+    storeDissolveGroup(group.id);
+  }, [group.id, onDissolveGroup, onGroupClosed, storeDissolveGroup]);
+
   const agents = useMemo(
     () => group.members.filter(isAgentSender),
     [group.members]
@@ -80,7 +142,7 @@ export function GroupMembersPanel({
 
   const handleTogglePublic = () => {
     if (group.visibility === 'public') {
-      onUpdateGroupSettings({ visibility: 'private' });
+      handleUpdateGroupSettings({ visibility: 'private' });
       return;
     }
     setActiveModal('make-public');
@@ -92,8 +154,8 @@ export function GroupMembersPanel({
         group={group}
         onClose={onClose}
         onSelectSender={onSelectSender}
-        onUpdateGroupSettings={onUpdateGroupSettings}
-        onLeaveGroup={onLeaveGroup}
+        onUpdateGroupSettings={handleUpdateGroupSettings}
+        onLeaveGroup={handleLeaveGroup}
       />
     );
   }
@@ -116,17 +178,17 @@ export function GroupMembersPanel({
         onSelectSender={onSelectSender}
         onMentionAgent={onMentionAgent}
         onOpenWakeSettings={onOpenWakeSettings}
-        onUpdateGroupSettings={onUpdateGroupSettings}
-        onRemoveMember={onRemoveMember}
-        onTransferOwner={onTransferOwner}
-        onLeaveGroup={onLeaveGroup}
+        onUpdateGroupSettings={handleUpdateGroupSettings}
+        onRemoveMember={handleRemoveMember}
+        onTransferOwner={handleTransferOwner}
+        onLeaveGroup={handleLeaveGroup}
       />
 
       <EditGroupModal
         isOpen={activeModal === 'edit-info'}
         group={group}
         onClose={closeModal}
-        onSave={onUpdateGroupSettings}
+        onSave={handleUpdateGroupSettings}
       />
 
       <CollabModeModal
@@ -134,7 +196,7 @@ export function GroupMembersPanel({
         group={group}
         agents={agents}
         onClose={closeModal}
-        onSave={(collab) => onUpdateGroupSettings({ collab })}
+        onSave={(collab) => handleUpdateGroupSettings({ collab })}
       />
 
       <MakePublicModal
@@ -142,7 +204,7 @@ export function GroupMembersPanel({
         initialCategory={group.category ?? GROUP_CATEGORIES[0]}
         onClose={closeModal}
         onConfirm={(category) =>
-          onUpdateGroupSettings({ visibility: 'public', category })
+          handleUpdateGroupSettings({ visibility: 'public', category })
         }
       />
 
@@ -150,7 +212,7 @@ export function GroupMembersPanel({
         isOpen={activeModal === 'dissolve'}
         groupName={group.name}
         onClose={closeModal}
-        onConfirm={onDissolveGroup}
+        onConfirm={handleDissolveGroup}
       />
     </>
   );

@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSettingsStore } from '@chatbot/settings-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   DEFAULT_USER_SETTINGS,
@@ -15,8 +16,8 @@ export type SettingsPage = 'main' | 'languages' | 'avatarTheme';
 export interface SettingsModalProps {
   readonly isOpen: boolean;
   readonly onOpenChange: (isOpen: boolean) => void;
-  readonly settings: UserSettings;
-  readonly onUpdateSettings: (partial: Partial<UserSettings>) => void;
+  readonly settings?: UserSettings;
+  readonly onUpdateSettings?: (partial: Partial<UserSettings>) => void;
   readonly currentUser?: HumanSender | null;
 }
 
@@ -58,10 +59,19 @@ const ROW_BASE_CLASS =
 export function SettingsModal({
   isOpen,
   onOpenChange,
-  settings,
-  onUpdateSettings,
-  currentUser = null,
+  settings: settingsProp,
+  onUpdateSettings: onUpdateSettingsProp,
+  currentUser: currentUserProp,
 }: SettingsModalProps) {
+  const storeSettings = useSettingsStore((s) => s.settings);
+  const storeCurrentUser = useSettingsStore((s) => s.currentUser);
+  const storeUpdateSettings = useSettingsStore((s) => s.updateSettings);
+
+  const settings = settingsProp ?? storeSettings;
+  const currentUser =
+    currentUserProp !== undefined ? currentUserProp : storeCurrentUser;
+  const onUpdateSettings = onUpdateSettingsProp ?? storeUpdateSettings;
+
   const [page, setPage] = useState<SettingsPage>('main');
   const capabilities = getDesktopBridge().getCapabilities();
 

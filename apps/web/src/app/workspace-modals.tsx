@@ -34,7 +34,6 @@ export function WorkspaceModals({
   activeAgents,
 }: WorkspaceModalsProps) {
   const currentUser = useSettingsStore((s) => s.currentUser);
-  const settings = useSettingsStore((s) => s.settings);
   const availableAgents = useAgentStore((s) => s.availableAgents);
   const groups = useGroupStore((s) => s.groups);
   const { activeModal } = ui;
@@ -173,7 +172,6 @@ export function WorkspaceModals({
         initialPlatformId={activeModal.kind === 'pairing' ? activeModal.initialPlatformId : null}
         ownAgentsNotInGroup={ownAgentsNotInGroup}
         onAddOwnAgent={handleAddMember}
-        onGenerateCode={(groupId) => useAgentStore.getState().createPairingCode(groupId)}
       />
 
       <InviteOthersModal
@@ -193,16 +191,12 @@ export function WorkspaceModals({
         onOpenWakeModal={(agent) => ui.openAgentWake(agent.id)}
         onOpenProfileCard={(agent) => ui.openAgentCard(agent.id)}
         onReconnectAgent={ui.openPairingForAgent}
-        onUpdateAgentPlatform={(id, platform, badge) =>
-          useAgentStore.getState().updateAgentPlatform(id, platform, badge)
-        }
       />
 
       <AgentProfileCardModal
         isOpen={agentCardAgent !== null}
         onOpenChange={closeWhen('agent-card')}
         agent={agentCardAgent}
-        onSaveAgentProfile={(id, patch) => useAgentStore.getState().updateAgentProfile(id, patch)}
       />
 
       <MemberProfileModal
@@ -220,22 +214,16 @@ export function WorkspaceModals({
         isOpen={wakeModalAgent !== null}
         onOpenChange={closeWhen('agent-wake')}
         agent={wakeModalAgent}
-        onSaveWakeMode={(id, wakeMode) => useAgentStore.getState().updateAgentWakeMode(id, wakeMode)}
       />
 
       <ProfileCardModal
         isOpen={activeModal.kind === 'profile'}
         onOpenChange={closeWhen('profile')}
-        user={currentUser}
-        onSaveProfile={(patch) => useSettingsStore.getState().updateUserProfile(patch)}
       />
 
       <SettingsModal
         isOpen={activeModal.kind === 'settings'}
         onOpenChange={closeWhen('settings')}
-        settings={settings}
-        onUpdateSettings={(patch) => useSettingsStore.getState().updateSettings(patch)}
-        currentUser={currentUser}
       />
     </>
   );

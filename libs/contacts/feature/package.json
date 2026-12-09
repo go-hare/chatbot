@@ -18,6 +18,7 @@
     "tags": ["scope:contacts", "type:feature"]
   },
   "dependencies": {
+    "@chatbot/contacts-data-access": "workspace:*",
     "@chatbot/shared-ui": "workspace:*",
     "@chatbot/shared-util-desktop": "workspace:*",
     "@chatbot/shared-util-domain": "workspace:*"

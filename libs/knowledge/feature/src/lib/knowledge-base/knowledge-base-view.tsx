@@ -6,11 +6,14 @@ import {
   type ChangeEvent,
   type DragEvent,
 } from 'react';
+import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
 import {
+  isSelfSender,
   KNOWLEDGE_GROUP_QUOTA_BYTES,
   KNOWLEDGE_MAX_FILE_BYTES,
   type ChatGroup,
   type KnowledgeFile,
+  type Sender,
 } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
 import { Upload, X } from 'lucide-react';
@@ -21,19 +24,39 @@ import { KnowledgeHeader } from './knowledge-header';
 
 export { formatKnowledgeBytes } from './knowledge-header';
 
+const EMPTY_KNOWLEDGE_FILES: readonly KnowledgeFile[] = [];
+
 export interface KnowledgeBaseViewProps {
   readonly group: ChatGroup;
-  readonly files: readonly KnowledgeFile[];
-  readonly onUploadFiles: (files: FileList | readonly File[]) => void;
-  readonly onDeleteFile: (fileId: string) => void;
+  readonly files?: readonly KnowledgeFile[];
+  readonly uploader?: Sender | null;
+  readonly onUploadFiles?: (files: FileList | readonly File[]) => void;
+  readonly onDeleteFile?: (fileId: string) => void;
 }
 
 export function KnowledgeBaseView({
   group,
-  files,
+  files: filesProp,
+  uploader,
   onUploadFiles,
   onDeleteFile,
 }: KnowledgeBaseViewProps) {
+  const storeFiles = useKnowledgeStore(
+    (s) => s.knowledgeFilesByGroup[group.id]
+  );
+  const storeUploadKnowledgeFiles = useKnowledgeStore(
+    (s) => s.uploadKnowledgeFiles
+  );
+  const storeDeleteKnowledgeFile = useKnowledgeStore(
+    (s) => s.deleteKnowledgeFile
+  );
+
+  const files = filesProp ?? storeFiles ?? EMPTY_KNOWLEDGE_FILES;
+  const resolvedUploader = useMemo(
+    () => uploader ?? group.members.find(isSelfSender) ?? null,
+    [group.members, uploader]
+  );
+
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const dragDepthRef = useRef(0);
   const [isDragOver, setIsDragOver] = useState(false);
@@ -95,10 +118,21 @@ export function KnowledgeBaseView({
       }
 
       if (accepted.length > 0) {
-        onUploadFiles(accepted);
+        if (onUploadFiles) {
+          onUploadFiles(accepted);
+        } else {
+          storeUploadKnowledgeFiles(group.id, accepted, resolvedUploader);
+        }
       }
     },
-    [files, onUploadFiles, totalBytes]
+    [
+      files,
+      group.id,
+      onUploadFiles,
+      resolvedUploader,
+      storeUploadKnowledgeFiles,
+      totalBytes,
+    ]
   );
 
   const handleFileInputChange = useCallback(
@@ -153,9 +187,13 @@ export function KnowledgeBaseView({
     if (!pendingDeleteFile) {
       return;
     }
-    onDeleteFile(pendingDeleteFile.id);
+    if (onDeleteFile) {
+      onDeleteFile(pendingDeleteFile.id);
+    } else {
+      storeDeleteKnowledgeFile(group.id, pendingDeleteFile.id);
+    }
     setPendingDeleteFile(null);
-  }, [onDeleteFile, pendingDeleteFile]);
+  }, [group.id, onDeleteFile, pendingDeleteFile, storeDeleteKnowledgeFile]);
 
   return (
     <div

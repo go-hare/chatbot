@@ -1,12 +1,10 @@
 import { useEffect } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
-import { useContactsStore } from '@chatbot/contacts-data-access';
 import { ContactsPanel } from '@chatbot/contacts-feature';
 import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
 import { useGroupStore } from '@chatbot/group-data-access';
 import { GroupMembersPanel, GroupSidebar, IdentityRail } from '@chatbot/group-feature';
-import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
 import { KnowledgeBaseView } from '@chatbot/knowledge-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { AvatarThemeProvider, PACHAT_TOKENS } from '@chatbot/shared-ui';
@@ -49,20 +47,9 @@ export function App() {
     ui.resetToSelfChat();
   };
 
-  const handleRespondGroupInvitation = async (invitationId: string, action: 'accept' | 'ignore') => {
-    await useContactsStore.getState().respondGroupInvitation(invitationId, action);
-    if (action === 'accept') {
-      ui.setSelectedIdentityId('self');
-      ui.setActivePaneTab('messages');
-      ui.setActiveView('chats');
-    }
-  };
-
-  const closeAndMutateGroup = (mutate: (groupId: string) => void) => {
-    if (!view.activeGroup) return;
+  const handleGroupClosed = () => {
     ui.closeMembersDrawer();
     ui.closeAddMembersAnchor();
-    mutate(view.activeGroup.id);
   };
 
   const onboardingBanner =
@@ -97,19 +84,15 @@ export function App() {
               selectedAgent={view.selectedRailAgent}
               groups={view.groups}
               activeGroupId={view.activeGroupId}
-              pendingContactsCount={view.friendRequests.length + view.groupInvitations.length}
+              pendingContactsCount={view.pendingContactsCount}
               contactsSlot={
                 <ContactsPanel
                   currentUser={view.currentUser}
                   selectedAgent={view.selectedRailAgent}
                   ownAgents={view.railAgents}
-                  friendRequests={view.friendRequests}
-                  groupInvitations={view.groupInvitations}
-                  friendsByMemberId={view.friendsByMemberId}
                   onAddFriend={ui.openInviteOthers}
-                  onRespondFriendRequest={(id, action) => useContactsStore.getState().respondFriendRequest(id, action)}
-                  onRespondGroupInvitation={(id, action) => void handleRespondGroupInvitation(id, action)}
                   onSelectSender={ui.openMemberProfile}
+                  onGroupInvitationAccepted={ui.resetToSelfChat}
                 />
               }
               onSelectGroup={(groupId) => {
@@ -143,13 +126,7 @@ export function App() {
                   {ui.activePaneTab === 'knowledge' && activeGroup ? (
                     <KnowledgeBaseView
                       group={activeGroup}
-                      files={view.activeKnowledgeFiles}
-                      onUploadFiles={(files) =>
-                        useKnowledgeStore
-                          .getState()
-                          .uploadKnowledgeFiles(activeGroup.id, files, useSettingsStore.getState().currentUser)
-                      }
-                      onDeleteFile={(fileId) => useKnowledgeStore.getState().deleteKnowledgeFile(activeGroup.id, fileId)}
+                      uploader={view.currentUser ?? undefined}
                     />
                   ) : (
                     <ChatWorkspace
@@ -186,16 +163,7 @@ export function App() {
                           onOpenAddMembers={ui.openAddMembersAnchor}
                           onOpenWakeSettings={(agent) => ui.openAgentWake(agent.id)}
                           onSelectSender={ui.openMemberProfile}
-                          onUpdateGroupSettings={(patch) =>
-                            useGroupStore.getState().updateGroupSettings(activeGroup.id, patch, {
-                              actor: useSettingsStore.getState().currentUser,
-                              availableAgents: useAgentStore.getState().availableAgents,
-                            })
-                          }
-                          onRemoveMember={(id) => useGroupStore.getState().removeMemberFromGroup(activeGroup.id, id)}
-                          onTransferOwner={(id) => useGroupStore.getState().transferGroupOwner(activeGroup.id, id)}
-                          onLeaveGroup={() => closeAndMutateGroup((id) => useGroupStore.getState().leaveGroup(id))}
-                          onDissolveGroup={() => closeAndMutateGroup((id) => useGroupStore.getState().dissolveGroup(id))}
+                          onGroupClosed={handleGroupClosed}
                         />
                       </motion.div>
                     </>

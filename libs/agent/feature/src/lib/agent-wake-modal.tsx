@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useAgentStore } from '@chatbot/agent-data-access';
 import {
   formatWakeModeLabel,
   resolveAgentWakeMode,
@@ -21,7 +22,7 @@ export interface AgentWakeModalProps {
   readonly isOpen: boolean;
   readonly onOpenChange: (isOpen: boolean) => void;
   readonly agent: AgentSender | null;
-  readonly onSaveWakeMode: (agentId: string, mode: WakeMode) => Promise<void>;
+  readonly onSaveWakeMode?: (agentId: string, mode: WakeMode) => Promise<void>;
 }
 
 export function AgentWakeModal({
@@ -30,6 +31,9 @@ export function AgentWakeModal({
   agent,
   onSaveWakeMode,
 }: AgentWakeModalProps) {
+  const storeUpdateAgentWakeMode = useAgentStore((s) => s.updateAgentWakeMode);
+  const saveWakeMode = onSaveWakeMode ?? storeUpdateAgentWakeMode;
+
   const initialMode: WakeMode = agent
     ? resolveAgentWakeMode(agent)
     : { kind: 'oncall' };
@@ -68,7 +72,7 @@ export function AgentWakeModal({
     }
     setSaving(true);
     try {
-      await onSaveWakeMode(agent.id, currentSelection);
+      await saveWakeMode(agent.id, currentSelection);
       onOpenChange(false);
     } finally {
       setSaving(false);

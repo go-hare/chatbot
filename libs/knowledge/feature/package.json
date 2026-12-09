@@ -18,6 +18,7 @@
     "tags": ["scope:knowledge", "type:feature"]
   },
   "dependencies": {
+    "@chatbot/knowledge-data-access": "workspace:*",
     "@chatbot/shared-ui": "workspace:*",
     "@chatbot/shared-util-domain": "workspace:*"
   }

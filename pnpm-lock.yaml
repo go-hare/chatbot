@@ -216,6 +216,9 @@ importers:
 
   libs/agent/feature:
     dependencies:
+      '@chatbot/agent-data-access':
+        specifier: workspace:*
+        version: link:../data-access
       '@chatbot/shared-ui':
         specifier: workspace:*
         version: link:../../shared/ui
@@ -270,6 +273,9 @@ importers:
 
   libs/contacts/feature:
     dependencies:
+      '@chatbot/contacts-data-access':
+        specifier: workspace:*
+        version: link:../data-access
       '@chatbot/shared-ui':
         specifier: workspace:*
         version: link:../../shared/ui
@@ -303,6 +309,9 @@ importers:
 
   libs/group/feature:
     dependencies:
+      '@chatbot/group-data-access':
+        specifier: workspace:*
+        version: link:../data-access
       '@chatbot/shared-ui':
         specifier: workspace:*
         version: link:../../shared/ui
@@ -321,6 +330,9 @@ importers:
 
   libs/knowledge/feature:
     dependencies:
+      '@chatbot/knowledge-data-access':
+        specifier: workspace:*
+        version: link:../data-access
       '@chatbot/shared-ui':
         specifier: workspace:*
         version: link:../../shared/ui
@@ -339,6 +351,9 @@ importers:
 
   libs/settings/feature:
     dependencies:
+      '@chatbot/settings-data-access':
+        specifier: workspace:*
+        version: link:../data-access
       '@chatbot/shared-ui':
         specifier: workspace:*
         version: link:../../shared/ui

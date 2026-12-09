@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { useAgentStore } from '@chatbot/agent-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type { AgentSender, PairingCode } from '@chatbot/shared-util-domain';
 import { Modal } from '@chatbot/shared-ui';
@@ -34,7 +35,7 @@ export interface AgentPairingModalProps {
   readonly initialPlatformId?: string | null;
   readonly ownAgentsNotInGroup?: readonly AgentSender[];
   readonly onAddOwnAgent?: (agent: AgentSender) => Promise<void>;
-  readonly onGenerateCode: (groupId: string) => Promise<PairingCode>;
+  readonly onGenerateCode?: (groupId: string) => Promise<PairingCode>;
   readonly onMockConnected?: (platform: AgentPlatformOption) => void;
 }
 
@@ -50,6 +51,9 @@ export function AgentPairingModal({
   onGenerateCode,
   onMockConnected,
 }: AgentPairingModalProps) {
+  const storeCreatePairingCode = useAgentStore((s) => s.createPairingCode);
+  const generateCode = onGenerateCode ?? storeCreatePairingCode;
+
   const [step, setStep] = useState<ConnectStep>(() => {
     const initialPlatform = findPlatformOption(initialPlatformId);
     if (initialPlatform) {
@@ -92,12 +96,12 @@ export function AgentPairingModal({
     }
     setLoading(true);
     try {
-      const next = await onGenerateCode(groupId);
+      const next = await generateCode(groupId);
       setPairing(next);
     } finally {
       setLoading(false);
     }
-  }, [groupId, onGenerateCode]);
+  }, [generateCode, groupId]);
 
   useEffect(() => {
     const snapshot =
@@ -124,7 +128,7 @@ export function AgentPairingModal({
 
     let cancelled = false;
     setLoading(true);
-    void onGenerateCode(groupId)
+    void generateCode(groupId)
       .then((next) => {
         if (!cancelled) {
           setPairing(next);
@@ -144,7 +148,7 @@ export function AgentPairingModal({
     groupId,
     initialMode,
     initialPlatformId,
-    onGenerateCode,
+    generateCode,
     clearCopyState,
   ]);
 

@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react';
+import { useCallback, useMemo, useState } from 'react';
+import { useContactsStore } from '@chatbot/contacts-data-access';
 import type {
   AgentSender,
   FriendRequest,
@@ -15,18 +16,19 @@ export interface ContactsPanelProps {
   readonly currentUser: HumanSender | null;
   readonly selectedAgent: AgentSender | null;
   readonly ownAgents: readonly AgentSender[];
-  readonly friendRequests: readonly FriendRequest[];
-  readonly groupInvitations: readonly GroupInvitation[];
-  readonly friendsByMemberId: Readonly<Record<string, readonly Sender[]>>;
+  readonly friendRequests?: readonly FriendRequest[];
+  readonly groupInvitations?: readonly GroupInvitation[];
+  readonly friendsByMemberId?: Readonly<Record<string, readonly Sender[]>>;
   readonly onAddFriend: (forMember: Sender) => void;
-  readonly onRespondFriendRequest: (
+  readonly onRespondFriendRequest?: (
     requestId: string,
     action: 'accept' | 'ignore'
   ) => void;
-  readonly onRespondGroupInvitation: (
+  readonly onRespondGroupInvitation?: (
     invitationId: string,
     action: 'accept' | 'ignore'
-  ) => void;
+  ) => void | Promise<void>;
+  readonly onGroupInvitationAccepted?: () => void;
   readonly onSelectSender: (sender: Sender) => void;
 }
 
@@ -34,14 +36,50 @@ export function ContactsPanel({
   currentUser,
   selectedAgent,
   ownAgents,
-  friendRequests,
-  groupInvitations,
-  friendsByMemberId,
+  friendRequests: friendRequestsProp,
+  groupInvitations: groupInvitationsProp,
+  friendsByMemberId: friendsByMemberIdProp,
   onAddFriend,
   onRespondFriendRequest,
   onRespondGroupInvitation,
+  onGroupInvitationAccepted,
   onSelectSender,
 }: ContactsPanelProps) {
+  const storeFriendRequests = useContactsStore((s) => s.friendRequests);
+  const storeGroupInvitations = useContactsStore((s) => s.groupInvitations);
+  const storeFriendsByMemberId = useContactsStore((s) => s.friendsByMemberId);
+  const storeRespondFriendRequest = useContactsStore(
+    (s) => s.respondFriendRequest
+  );
+  const storeRespondGroupInvitation = useContactsStore(
+    (s) => s.respondGroupInvitation
+  );
+
+  const friendRequests = friendRequestsProp ?? storeFriendRequests;
+  const groupInvitations = groupInvitationsProp ?? storeGroupInvitations;
+  const friendsByMemberId = friendsByMemberIdProp ?? storeFriendsByMemberId;
+  const handleRespondFriendRequest =
+    onRespondFriendRequest ?? storeRespondFriendRequest;
+
+  const handleRespondGroupInvitation = useCallback(
+    (invitationId: string, action: 'accept' | 'ignore') => {
+      if (onRespondGroupInvitation) {
+        void onRespondGroupInvitation(invitationId, action);
+        return;
+      }
+      void storeRespondGroupInvitation(invitationId, action).then(() => {
+        if (action === 'accept') {
+          onGroupInvitationAccepted?.();
+        }
+      });
+    },
+    [
+      onGroupInvitationAccepted,
+      onRespondGroupInvitation,
+      storeRespondGroupInvitation,
+    ]
+  );
+
   const [foldOverrides, setFoldOverrides] = useState<
     Readonly<Record<string, boolean>>
   >({});
@@ -153,7 +191,7 @@ export function ContactsPanel({
                 currentUser={currentUser}
                 ownAgentIds={ownAgentIds}
                 onSelectSender={onSelectSender}
-                onRespond={onRespondFriendRequest}
+                onRespond={handleRespondFriendRequest}
               />
             ))}
             {groupInvitations.map((invitation) => (
@@ -161,7 +199,7 @@ export function ContactsPanel({
                 key={invitation.id}
                 invitation={invitation}
                 onSelectSender={onSelectSender}
-                onRespond={onRespondGroupInvitation}
+                onRespond={handleRespondGroupInvitation}
               />
             ))}
           </div>

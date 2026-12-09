@@ -1,4 +1,5 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react';
+import { useAgentStore } from '@chatbot/agent-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   resolveAgentPlatformMeta,
@@ -23,7 +24,7 @@ export interface AgentProfileCardModalProps {
   readonly isOpen: boolean;
   readonly onOpenChange: (isOpen: boolean) => void;
   readonly agent: AgentSender | null;
-  readonly onSaveAgentProfile: (
+  readonly onSaveAgentProfile?: (
     agentId: string,
     patch: AgentProfilePatch
   ) => void;
@@ -66,6 +67,9 @@ export function AgentProfileCardModal({
   agent,
   onSaveAgentProfile,
 }: AgentProfileCardModalProps) {
+  const storeUpdateAgentProfile = useAgentStore((s) => s.updateAgentProfile);
+  const saveAgentProfile = onSaveAgentProfile ?? storeUpdateAgentProfile;
+
   const [view, setView] = useState<AgentCardView>('edit');
   const [draftName, setDraftName] = useState('');
   const [draftIntro, setDraftIntro] = useState('');
@@ -158,7 +162,7 @@ export function AgentProfileCardModal({
       intro: trimmedIntro,
       acceptFriendRequests: draftAcceptFriendRequests,
     };
-    onSaveAgentProfile(agent.id, patch);
+    saveAgentProfile(agent.id, patch);
     onOpenChange(false);
   };
 

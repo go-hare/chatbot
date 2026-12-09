@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { useContactsStore } from '@chatbot/contacts-data-access';
 import { useGroupStore } from '@chatbot/group-data-access';
-import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { isAgentSender, type AgentSender, type Sender } from '@chatbot/shared-util-domain';
 
@@ -166,16 +165,14 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
   const currentUser = useSettingsStore((s) => s.currentUser);
   const settings = useSettingsStore((s) => s.settings);
   const availableAgents = useAgentStore((s) => s.availableAgents);
-  const friendRequests = useContactsStore((s) => s.friendRequests);
-  const groupInvitations = useContactsStore((s) => s.groupInvitations);
-  const friendsByMemberId = useContactsStore((s) => s.friendsByMemberId);
+  const pendingContactsCount = useContactsStore(
+    (s) => s.friendRequests.length + s.groupInvitations.length
+  );
   const groups = useGroupStore((s) => s.groups);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
-  const knowledgeFilesByGroup = useKnowledgeStore((s) => s.knowledgeFilesByGroup);
 
   const derived = useMemo(() => {
     const activeGroup = groups.find((group) => group.id === activeGroupId) ?? null;
-    const activeKnowledgeFiles = activeGroupId ? (knowledgeFilesByGroup[activeGroupId] ?? []) : [];
     const ownAgentIds = availableAgents.map((agent) => agent.id);
     const thinkingIds = new Set<string>();
     for (const group of groups) {
@@ -212,7 +209,6 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
 
     return {
       activeGroup,
-      activeKnowledgeFiles,
       ownAgentIds,
       railAgents,
       selectedRailAgent,
@@ -221,15 +217,13 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
       directPartner,
       chatHeaderTitle,
     };
-  }, [groups, activeGroupId, knowledgeFilesByGroup, availableAgents, currentUser, selectedIdentityId]);
+  }, [groups, activeGroupId, availableAgents, currentUser, selectedIdentityId]);
 
   return {
     currentUser,
     settings,
     availableAgents,
-    friendRequests,
-    groupInvitations,
-    friendsByMemberId,
+    pendingContactsCount,
     groups,
     activeGroupId,
     avatarTheme: settings.avatarTheme,
