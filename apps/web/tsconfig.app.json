@@ -28,6 +28,10 @@
     { "path": "../../libs/chat-ui/tsconfig.lib.json" },
     { "path": "../../libs/features/chat/tsconfig.lib.json" },
     { "path": "../../libs/features/group/tsconfig.lib.json" },
+    { "path": "../../libs/features/agent/tsconfig.lib.json" },
+    { "path": "../../libs/features/contacts/tsconfig.lib.json" },
+    { "path": "../../libs/features/discover/tsconfig.lib.json" },
+    { "path": "../../libs/features/knowledge/tsconfig.lib.json" },
     { "path": "../../libs/features/settings/tsconfig.lib.json" }
   ]
 }

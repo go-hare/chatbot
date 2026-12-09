@@ -3,8 +3,6 @@ import { describe, expect, it, vi } from 'vitest';
 import type {
   AgentSender,
   ChatGroup,
-  FriendRequest,
-  GroupInvitation,
   HumanSender,
 } from '@chatbot/shared-domain';
 import { GroupSidebar } from './group-sidebar';
@@ -58,49 +56,30 @@ const sampleGroups: ChatGroup[] = [
   },
 ];
 
-const sampleFriendRequests: FriendRequest[] = [
-  {
-    id: 'fr-1',
-    from: humanYun,
-    to: selfUser,
-    note: '一起协作',
-    createdAt: '2026-12-09T09:30:00.000Z',
-  },
-];
-
-const sampleGroupInvitations: GroupInvitation[] = [
-  {
-    id: 'gi-1',
-    inviters: [humanYun],
-    groupName: 'AI 产品增长讨论',
-    groupTopic: '增长讨论',
-    groupMembers: [humanYun, claudeAgent],
-    createdAt: '2026-12-09T09:20:00.000Z',
-  },
-];
-
 describe('GroupSidebar', () => {
-  it('renders IM conversation rows, pending contacts badge, and delegates contacts tab interactions', () => {
+  it('renders IM conversation rows, pending contacts badge, and mounts contactsSlot on tab switch', () => {
     const onSelectGroup = vi.fn();
     const onOpenCreateGroup = vi.fn();
     const onOpenProfile = vi.fn();
-    const onSelectSender = vi.fn();
-    const onAddFriend = vi.fn();
+    const onSlotAction = vi.fn();
 
     render(
       <GroupSidebar
         currentUser={selfUser}
-        availableAgents={[claudeAgent]}
-        friendRequests={sampleFriendRequests}
-        groupInvitations={sampleGroupInvitations}
-        friendsByMemberId={{ [selfUser.id]: [humanYun] }}
         groups={sampleGroups}
         activeGroupId="grp-1"
+        pendingContactsCount={2}
+        contactsSlot={
+          <div data-testid="mock-contacts-slot">
+            <span>新请求 (2)</span>
+            <button type="button" onClick={onSlotAction}>
+              添加好友
+            </button>
+          </div>
+        }
         onSelectGroup={onSelectGroup}
         onOpenCreateGroup={onOpenCreateGroup}
         onOpenProfile={onOpenProfile}
-        onSelectSender={onSelectSender}
-        onAddFriend={onAddFriend}
       />
     );
 
@@ -109,6 +88,7 @@ describe('GroupSidebar', () => {
     expect(screen.getByText('示例')).toBeTruthy();
     expect(screen.getByText('Claude: @林深 请检查最新边界规则')).toBeTruthy();
     expect(screen.getByTestId('contacts-pending-badge')).toHaveTextContent('2');
+    expect(screen.queryByTestId('mock-contacts-slot')).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '打开你的资料' }));
     fireEvent.click(screen.getByRole('button', { name: '你的资料' }));
@@ -121,12 +101,10 @@ describe('GroupSidebar', () => {
     expect(onOpenCreateGroup).toHaveBeenCalledTimes(1);
 
     fireEvent.click(screen.getByRole('tab', { name: /通讯录/ }));
+    expect(screen.getByTestId('mock-contacts-slot')).toBeTruthy();
     expect(screen.getByText('新请求 (2)')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '添加好友' }));
-    expect(onAddFriend).toHaveBeenCalledWith(selfUser);
-
-    fireEvent.click(screen.getByRole('button', { name: /周云.*真人/ }));
-    expect(onSelectSender).toHaveBeenCalledWith(humanYun);
+    expect(onSlotAction).toHaveBeenCalledTimes(1);
   });
 
   it('renders clean agent header, flips DM row to 你 with currentUser avatar, and handles empty group state', () => {
@@ -158,7 +136,6 @@ describe('GroupSidebar', () => {
       <GroupSidebar
         currentUser={selfUser}
         selectedAgent={claudeAgent}
-        availableAgents={[claudeAgent]}
         groups={groupsWithDirect}
         activeGroupId="grp-1"
         onSelectGroup={vi.fn()}
@@ -175,7 +152,6 @@ describe('GroupSidebar', () => {
       screen.queryByRole('button', { name: /设置 .* 的唤醒模式/ })
     ).toBeNull();
 
-    // Regular group keeps its group name, while DM with currentUser renders as "你" with currentUser avatar
     expect(screen.getByText('架构评审室')).toBeTruthy();
     const dmButton = screen.getByRole('button', {
       name: /Claude: 好的，直接发我/,
@@ -190,12 +166,10 @@ describe('GroupSidebar', () => {
     expect(onOpenAgentSettings).toHaveBeenCalledWith(claudeAgent);
     expect(onOpenProfile).not.toHaveBeenCalled();
 
-    // Agent with 0 groups displays Pachat empty count copy
     rerender(
       <GroupSidebar
         currentUser={selfUser}
         selectedAgent={claudeAgent}
-        availableAgents={[claudeAgent]}
         groups={[sampleGroups[1]]}
         activeGroupId={null}
         onSelectGroup={vi.fn()}

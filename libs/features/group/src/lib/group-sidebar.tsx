@@ -1,14 +1,12 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import {
   doesMessageMentionAgent,
   doesMessageMentionHuman,
   isAgentSender,
+  resolveAgentPlatformMeta,
   type AgentSender,
   type ChatGroup,
-  type FriendRequest,
-  type GroupInvitation,
   type HumanSender,
-  type Sender,
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
@@ -18,32 +16,18 @@ import {
   cn,
 } from '@chatbot/ui';
 import { Plus, Settings } from 'lucide-react';
-import { resolveAgentPlatformMeta } from './agent-platform-catalog';
-import { ContactsPanel } from './contacts-panel';
 
 export interface GroupSidebarProps {
   readonly currentUser: HumanSender | null;
   readonly selectedAgent?: AgentSender | null;
-  readonly availableAgents?: readonly AgentSender[];
-  readonly friendRequests?: readonly FriendRequest[];
-  readonly groupInvitations?: readonly GroupInvitation[];
-  readonly friendsByMemberId?: Readonly<Record<string, readonly Sender[]>>;
   readonly groups: readonly ChatGroup[];
   readonly activeGroupId: string | null;
+  readonly contactsSlot?: ReactNode;
+  readonly pendingContactsCount?: number;
   readonly onSelectGroup: (groupId: string) => void;
   readonly onOpenCreateGroup: () => void;
   readonly onOpenProfile: () => void;
   readonly onOpenAgentSettings?: (agent: AgentSender) => void;
-  readonly onSelectSender?: (sender: Sender) => void;
-  readonly onAddFriend?: (forMember: Sender) => void;
-  readonly onRespondFriendRequest?: (
-    requestId: string,
-    action: 'accept' | 'ignore'
-  ) => void;
-  readonly onRespondGroupInvitation?: (
-    invitationId: string,
-    action: 'accept' | 'ignore'
-  ) => void;
 }
 
 type SidebarTab = 'chats' | 'contacts';
@@ -63,20 +47,14 @@ function formatShortTime(iso: string): string {
 export function GroupSidebar({
   currentUser,
   selectedAgent = null,
-  availableAgents = [],
-  friendRequests = [],
-  groupInvitations = [],
-  friendsByMemberId = {},
   groups,
   activeGroupId,
+  contactsSlot,
+  pendingContactsCount = 0,
   onSelectGroup,
   onOpenCreateGroup,
   onOpenProfile,
   onOpenAgentSettings,
-  onSelectSender,
-  onAddFriend,
-  onRespondFriendRequest,
-  onRespondGroupInvitation,
 }: GroupSidebarProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
 
@@ -104,23 +82,6 @@ export function GroupSidebar({
     () => sortedGroups.filter((group) => !group.pinned),
     [sortedGroups]
   );
-
-  const contactAgents = useMemo(() => {
-    if (availableAgents.length > 0) {
-      return availableAgents;
-    }
-    const map = new Map<string, AgentSender>();
-    for (const group of groups) {
-      for (const member of group.members) {
-        if (member.kind === 'agent' && !map.has(member.id)) {
-          map.set(member.id, member);
-        }
-      }
-    }
-    return Array.from(map.values());
-  }, [availableAgents, groups]);
-
-  const totalPendingRequests = friendRequests.length + groupInvitations.length;
 
   const selectedAgentPlatformLabel = useMemo(() => {
     if (!selectedAgent) {
@@ -351,12 +312,12 @@ export function GroupSidebar({
             )}
           >
             <span>通讯录</span>
-            {totalPendingRequests > 0 ? (
+            {pendingContactsCount > 0 ? (
               <span
                 data-testid="contacts-pending-badge"
                 className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#ff3b30] px-[5px] text-[10.5px] leading-none font-bold text-white tabular-nums"
               >
-                {totalPendingRequests > 99 ? '99+' : totalPendingRequests}
+                {pendingContactsCount > 99 ? '99+' : pendingContactsCount}
               </span>
             ) : null}
           </button>
@@ -395,22 +356,7 @@ export function GroupSidebar({
           )}
         </div>
       ) : (
-        <ContactsPanel
-          currentUser={currentUser}
-          selectedAgent={selectedAgent}
-          ownAgents={contactAgents}
-          friendRequests={friendRequests}
-          groupInvitations={groupInvitations}
-          friendsByMemberId={friendsByMemberId}
-          onAddFriend={(member) => onAddFriend?.(member)}
-          onRespondFriendRequest={(requestId, action) =>
-            onRespondFriendRequest?.(requestId, action)
-          }
-          onRespondGroupInvitation={(invitationId, action) =>
-            onRespondGroupInvitation?.(invitationId, action)
-          }
-          onSelectSender={(sender) => onSelectSender?.(sender)}
-        />
+        contactsSlot ?? null
       )}
     </aside>
   );

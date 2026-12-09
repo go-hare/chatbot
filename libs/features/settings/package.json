@@ -15,7 +15,7 @@
   },
   "nx": {
     "name": "feature-settings",
-    "tags": ["scope:feature", "type:feature"]
+    "tags": ["scope:settings", "type:feature"]
   },
   "dependencies": {
     "@chatbot/shared-desktop-contract": "workspace:*",

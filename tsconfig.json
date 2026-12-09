@@ -10,6 +10,10 @@
     { "path": "./libs/chat-ui" },
     { "path": "./libs/features/chat" },
     { "path": "./libs/features/group" },
+    { "path": "./libs/features/agent" },
+    { "path": "./libs/features/contacts" },
+    { "path": "./libs/features/discover" },
+    { "path": "./libs/features/knowledge" },
     { "path": "./libs/features/settings" },
     { "path": "./apps/web" }
   ]

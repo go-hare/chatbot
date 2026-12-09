@@ -1,24 +1,25 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  ChatWorkspace,
-  KnowledgeBaseView,
-  useChatStore,
-} from '@chatbot/feature-chat';
-import {
-  AddMembersPopover,
   AgentPairingModal,
   AgentProfileCardModal,
   AgentSettingsModal,
   AgentWakeModal,
+} from '@chatbot/feature-agent';
+import { ChatWorkspace, useChatStore } from '@chatbot/feature-chat';
+import {
+  ContactsPanel,
+  InviteOthersModal,
+  MemberProfileModal,
+} from '@chatbot/feature-contacts';
+import { FindPeopleView, type FindMatchCard } from '@chatbot/feature-discover';
+import {
+  AddMembersPopover,
   CreateGroupModal,
-  FindPeopleView,
   GroupMembersPanel,
   GroupSidebar,
   IdentityRail,
-  InviteOthersModal,
-  MemberProfileModal,
-  type FindMatchCard,
 } from '@chatbot/feature-group';
+import { KnowledgeBaseView } from '@chatbot/feature-knowledge';
 import { ProfileCardModal, SettingsModal } from '@chatbot/feature-settings';
 import { SEED_HUMAN_CONTACTS } from '@chatbot/shared-api-client';
 import {
@@ -564,22 +565,31 @@ export function App() {
             <GroupSidebar
               currentUser={currentUser}
               selectedAgent={selectedRailAgent}
-              availableAgents={railAgents}
-              friendRequests={friendRequests}
-              groupInvitations={groupInvitations}
-              friendsByMemberId={friendsByMemberId}
               groups={groups}
               activeGroupId={activeGroupId}
+              pendingContactsCount={
+                friendRequests.length + groupInvitations.length
+              }
+              contactsSlot={
+                <ContactsPanel
+                  currentUser={currentUser}
+                  selectedAgent={selectedRailAgent}
+                  ownAgents={railAgents}
+                  friendRequests={friendRequests}
+                  groupInvitations={groupInvitations}
+                  friendsByMemberId={friendsByMemberId}
+                  onAddFriend={handleAddFriend}
+                  onRespondFriendRequest={respondFriendRequest}
+                  onRespondGroupInvitation={(invitationId, action) => {
+                    void handleRespondGroupInvitation(invitationId, action);
+                  }}
+                  onSelectSender={handleSelectSender}
+                />
+              }
               onSelectGroup={handleSelectGroup}
               onOpenCreateGroup={() => setCreateGroupOpen(true)}
               onOpenProfile={() => setProfileModalOpen(true)}
               onOpenAgentSettings={(agent) => setAgentSettingsModalId(agent.id)}
-              onSelectSender={handleSelectSender}
-              onAddFriend={handleAddFriend}
-              onRespondFriendRequest={respondFriendRequest}
-              onRespondGroupInvitation={(invitationId, action) => {
-                void handleRespondGroupInvitation(invitationId, action);
-              }}
             />
 
             <main className="flex min-w-0 flex-1 flex-col bg-white select-text">

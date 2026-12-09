@@ -15,10 +15,9 @@
   },
   "nx": {
     "name": "feature-group",
-    "tags": ["scope:feature", "type:feature"]
+    "tags": ["scope:group", "type:feature"]
   },
   "dependencies": {
-    "@chatbot/shared-desktop-contract": "workspace:*",
     "@chatbot/shared-domain": "workspace:*",
     "@chatbot/ui": "workspace:*"
   }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
 import {
+  resolveAgentPlatformMeta,
   resolveAgentWakeMode,
   type AgentSender,
   type Sender,
@@ -16,7 +17,6 @@ import {
   UserCheck,
   UserPlus,
 } from 'lucide-react';
-import { resolveAgentPlatformMeta } from './agent-platform-catalog';
 
 type MemberActionRole = 'self' | 'own-agent' | 'peer';
 

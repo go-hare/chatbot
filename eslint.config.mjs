@@ -45,7 +45,6 @@ export default [
                 'type:domain',
                 'type:contract',
                 'type:data',
-                'type:feature',
               ],
             },
             {

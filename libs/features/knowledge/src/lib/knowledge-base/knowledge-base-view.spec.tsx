@@ -1,44 +1,77 @@
 import { useState } from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
 import {
-  AGENT_CLAUDE,
-  AGENT_CODEX,
-  INITIAL_KNOWLEDGE_FILES_BY_GROUP,
-  SELF_USER,
-} from '@chatbot/shared-api-client';
-import type { ChatGroup, KnowledgeFile } from '@chatbot/shared-domain';
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
+import type {
+  AgentSender,
+  ChatGroup,
+  HumanSender,
+  KnowledgeFile,
+} from '@chatbot/shared-domain';
 import { KnowledgeBaseView } from './knowledge-base-view';
 
-if (typeof window !== 'undefined' && !window.ResizeObserver) {
-  window.ResizeObserver = class ResizeObserverStub {
-    observe() {
-      /* jsdom stub */
-    }
-    unobserve() {
-      /* jsdom stub */
-    }
-    disconnect() {
-      /* jsdom stub */
-    }
-  };
-}
+const SELF_USER: HumanSender = {
+  kind: 'human',
+  id: 'human-self',
+  name: '林深',
+  isSelf: true,
+};
 
-if (typeof globalThis.CSS === 'undefined') {
-  Object.defineProperty(globalThis, 'CSS', {
-    value: {
-      escape: (value: string) => value.replace(/([^\w-])/g, '\\$1'),
-    },
-    configurable: true,
-  });
-}
+const AGENT_CLAUDE: AgentSender = {
+  kind: 'agent',
+  id: 'agent-claude',
+  name: 'Claude 架构师',
+  platform: 'claude',
+  badge: 'Claude',
+  wakeState: 'online',
+};
 
-if (
-  typeof Element !== 'undefined' &&
-  typeof Element.prototype.getAnimations !== 'function'
-) {
-  Element.prototype.getAnimations = () => [];
-}
+const AGENT_CODEX: AgentSender = {
+  kind: 'agent',
+  id: 'agent-codex',
+  name: 'Codex 工程师',
+  platform: 'codex',
+  badge: 'Codex',
+  wakeState: 'online',
+};
+
+const SEEDED_ARCH_FILES: readonly KnowledgeFile[] = [
+  {
+    id: 'kb-arch-1',
+    groupId: 'grp-arch',
+    name: 'pachat-tokens-v1.json',
+    bytes: 4301,
+    mimeType: 'application/json',
+    uploadedBy: SELF_USER,
+    uploadedAt: '2026-12-09T09:38:00.000Z',
+    url: 'data:application/json;charset=utf-8,%7B%22surface%22%3A%22%23f5f5f7%22%2C%22ink%22%3A%22%23000000db%22%7D',
+  },
+  {
+    id: 'kb-arch-2',
+    groupId: 'grp-arch',
+    name: 'cloudwego-gateway-spec.md',
+    bytes: 19046,
+    mimeType: 'text/markdown',
+    uploadedBy: AGENT_CLAUDE,
+    uploadedAt: '2026-12-09T09:15:00.000Z',
+    url: 'data:text/markdown;charset=utf-8,%23%20CloudWeGo%20Gateway%20Spec%0A%0AGateway%20routing%20and%20streaming%20protocol.%0A',
+  },
+  {
+    id: 'kb-arch-3',
+    groupId: 'grp-arch',
+    name: 'multi-agent-protocol-v2.pdf',
+    bytes: 1488978,
+    mimeType: 'application/pdf',
+    uploadedBy: AGENT_CODEX,
+    uploadedAt: '2026-12-08T18:20:00.000Z',
+    url: 'data:application/pdf;base64,JVBERi0xLjQK',
+  },
+];
 
 const ARCH_GROUP: ChatGroup = {
   id: 'grp-arch',
@@ -106,10 +139,8 @@ describe('KnowledgeBaseView', () => {
   });
 
   it('renders populated file count, usage bar, file rows, supports uploading a file, and removes a row after delete confirmation', async () => {
-    const seededFiles = INITIAL_KNOWLEDGE_FILES_BY_GROUP['grp-arch'] ?? [];
-
     render(
-      <KnowledgeBaseHarness group={ARCH_GROUP} initialFiles={seededFiles} />
+      <KnowledgeBaseHarness group={ARCH_GROUP} initialFiles={SEEDED_ARCH_FILES} />
     );
 
     expect(screen.getByText('3 个文件')).toBeTruthy();
@@ -126,7 +157,6 @@ describe('KnowledgeBaseView', () => {
     expect(screen.getByText('MD')).toBeTruthy();
     expect(screen.getByText('PDF')).toBeTruthy();
 
-    // Upload a new file via the hidden file input
     const fileInput = screen.getByLabelText('上传知识库文件') as HTMLInputElement;
     const uploadedFile = new File(['hello world'], 'release-checklist.csv', {
       type: 'text/csv',
@@ -137,7 +167,6 @@ describe('KnowledgeBaseView', () => {
     expect(screen.getByText('release-checklist.csv')).toBeTruthy();
     expect(screen.getByText('CSV')).toBeTruthy();
 
-    // Open row dropdown menu -> click 删除 -> confirm in modal -> row removed
     const moreButton = screen.getByRole('button', {
       name: '更多操作 release-checklist.csv',
     });
@@ -174,7 +203,6 @@ describe('KnowledgeBaseView', () => {
     ).toBeTruthy();
     expect(screen.getByRole('button', { name: '上传文件' })).toBeTruthy();
 
-    // Uploading transitions cleanly from empty state to populated file list
     const fileInput = screen.getByLabelText('上传知识库文件') as HTMLInputElement;
     const firstFile = new File(['# Notes'], 'architecture-notes.md', {
       type: 'text/markdown',
@@ -192,7 +220,8 @@ describe('KnowledgeBaseView', () => {
       groupId: ARCH_GROUP.id,
       name: 'dataset-archive.xlsx',
       bytes: 46 * 1024 * 1024,
-      mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      mimeType:
+        'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
       uploadedBy: SELF_USER,
       uploadedAt: '2026-12-09T09:00:00.000Z',
     };

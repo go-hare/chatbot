@@ -1,6 +1,10 @@
 import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
-import type { AgentProfilePatch, AgentSender } from '@chatbot/shared-domain';
+import {
+  resolveAgentPlatformMeta,
+  type AgentProfilePatch,
+  type AgentSender,
+} from '@chatbot/shared-domain';
 import { AgentAvatar, Modal, PlatformBadge, ToggleSwitch } from '@chatbot/ui';
 import {
   ArrowLeft,
@@ -12,7 +16,6 @@ import {
   Share,
   Upload,
 } from 'lucide-react';
-import { resolveAgentPlatformMeta } from './agent-platform-catalog';
 
 export type AgentCardView = 'edit' | 'share';
 

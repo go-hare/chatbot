@@ -10,8 +10,12 @@
   },
   "dependencies": {
     "@chatbot/chat-ui": "workspace:*",
+    "@chatbot/feature-agent": "workspace:*",
     "@chatbot/feature-chat": "workspace:*",
+    "@chatbot/feature-contacts": "workspace:*",
+    "@chatbot/feature-discover": "workspace:*",
     "@chatbot/feature-group": "workspace:*",
+    "@chatbot/feature-knowledge": "workspace:*",
     "@chatbot/feature-settings": "workspace:*",
     "@chatbot/shared-api-client": "workspace:*",
     "@chatbot/shared-desktop-contract": "workspace:*",

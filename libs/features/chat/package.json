@@ -15,7 +15,7 @@
   },
   "nx": {
     "name": "feature-chat",
-    "tags": ["scope:feature", "type:feature"]
+    "tags": ["scope:chat", "type:feature"]
   },
   "dependencies": {
     "@chatbot/chat-ui": "workspace:*",

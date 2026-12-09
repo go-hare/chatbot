@@ -153,12 +153,24 @@ importers:
       '@chatbot/chat-ui':
         specifier: workspace:*
         version: link:../../libs/chat-ui
+      '@chatbot/feature-agent':
+        specifier: workspace:*
+        version: link:../../libs/features/agent
       '@chatbot/feature-chat':
         specifier: workspace:*
         version: link:../../libs/features/chat
+      '@chatbot/feature-contacts':
+        specifier: workspace:*
+        version: link:../../libs/features/contacts
+      '@chatbot/feature-discover':
+        specifier: workspace:*
+        version: link:../../libs/features/discover
       '@chatbot/feature-group':
         specifier: workspace:*
         version: link:../../libs/features/group
+      '@chatbot/feature-knowledge':
+        specifier: workspace:*
+        version: link:../../libs/features/knowledge
       '@chatbot/feature-settings':
         specifier: workspace:*
         version: link:../../libs/features/settings
@@ -184,6 +196,18 @@ importers:
         specifier: workspace:*
         version: link:../ui
 
+  libs/features/agent:
+    dependencies:
+      '@chatbot/shared-desktop-contract':
+        specifier: workspace:*
+        version: link:../../shared/desktop-contract
+      '@chatbot/shared-domain':
+        specifier: workspace:*
+        version: link:../../shared/domain
+      '@chatbot/ui':
+        specifier: workspace:*
+        version: link:../../ui
+
   libs/features/chat:
     dependencies:
       '@chatbot/chat-ui':
@@ -202,11 +226,38 @@ importers:
         specifier: workspace:*
         version: link:../../ui
 
-  libs/features/group:
+  libs/features/contacts:
     dependencies:
       '@chatbot/shared-desktop-contract':
         specifier: workspace:*
         version: link:../../shared/desktop-contract
+      '@chatbot/shared-domain':
+        specifier: workspace:*
+        version: link:../../shared/domain
+      '@chatbot/ui':
+        specifier: workspace:*
+        version: link:../../ui
+
+  libs/features/discover:
+    dependencies:
+      '@chatbot/shared-domain':
+        specifier: workspace:*
+        version: link:../../shared/domain
+      '@chatbot/ui':
+        specifier: workspace:*
+        version: link:../../ui
+
+  libs/features/group:
+    dependencies:
+      '@chatbot/shared-domain':
+        specifier: workspace:*
+        version: link:../../shared/domain
+      '@chatbot/ui':
+        specifier: workspace:*
+        version: link:../../ui
+
+  libs/features/knowledge:
+    dependencies:
       '@chatbot/shared-domain':
         specifier: workspace:*
         version: link:../../shared/domain

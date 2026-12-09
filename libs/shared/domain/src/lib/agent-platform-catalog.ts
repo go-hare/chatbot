@@ -1,4 +1,4 @@
-import type { AgentSender } from '@chatbot/shared-domain';
+import type { AgentSender } from './models';
 
 export interface AgentPlatformMeta {
   readonly id: string;
