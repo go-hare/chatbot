@@ -10,32 +10,37 @@ import {
 import { useAvatarTheme } from './avatar-theme-context';
 import { WAKE_STATE_META, pickSenderAvatarTone } from './tokens';
 
+export type AgentAvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+
 export interface AgentAvatarProps {
   readonly sender: Sender;
-  readonly size?: 'xs' | 'sm' | 'md' | 'lg';
+  readonly size?: AgentAvatarSize;
   readonly showStatusDot?: boolean;
   readonly className?: string;
 }
 
-const SIZE_CLASSES: Record<'xs' | 'sm' | 'md' | 'lg', string> = {
+const SIZE_CLASSES: Record<AgentAvatarSize, string> = {
   xs: 'h-5 w-5 text-[10px]',
   sm: 'h-7 w-7 text-[11px]',
   md: 'h-9 w-9 text-[13px]',
   lg: 'h-11 w-11 text-[15px]',
+  xl: 'h-16 w-16 text-[20px]',
 };
 
-const AGENT_ICON_SIZE_CLASSES: Record<'xs' | 'sm' | 'md' | 'lg', string> = {
+const AGENT_ICON_SIZE_CLASSES: Record<AgentAvatarSize, string> = {
   xs: 'h-3.5 w-3.5',
   sm: 'h-5 w-5',
   md: 'h-[26px] w-[26px]',
   lg: 'h-8 w-8',
+  xl: 'h-10 w-10',
 };
 
-const HEROUI_SIZE_MAP: Record<'xs' | 'sm' | 'md' | 'lg', 'sm' | 'md' | 'lg'> = {
+const HEROUI_SIZE_MAP: Record<AgentAvatarSize, 'sm' | 'md' | 'lg'> = {
   xs: 'sm',
   sm: 'sm',
   md: 'md',
   lg: 'lg',
+  xl: 'lg',
 };
 
 function initialsForName(name: string, maxChars: number): string {

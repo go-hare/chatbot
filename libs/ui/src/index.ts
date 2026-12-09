@@ -1,4 +1,12 @@
-export { Button, Input, Surface, Tabs, TextArea, cn } from '@heroui/react';
+export {
+  Button,
+  Input,
+  Modal,
+  Surface,
+  Tabs,
+  TextArea,
+  cn,
+} from '@heroui/react';
 export * from './lib/tokens';
 export * from './lib/app-modal';
 export * from './lib/app-popover';
