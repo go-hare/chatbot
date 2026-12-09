@@ -7,7 +7,7 @@ import { useSettingsStore } from '@chatbot/settings-data-access';
 import { isAgentSender, type AgentSender, type Sender } from '@chatbot/shared-util-domain';
 
 export type MainPaneTab = 'messages' | 'knowledge';
-export type ActiveView = 'chats' | 'issues' | 'find';
+export type ActiveView = 'chats' | 'issues' | 'workspace' | 'find';
 
 export interface PendingMentionRequest {
   readonly name: string;
@@ -101,6 +101,10 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     setMembersDrawerOpen(false);
     setActiveView('issues');
   }, []);
+  const openWorkspace = useCallback(() => {
+    setMembersDrawerOpen(false);
+    setActiveView('workspace');
+  }, []);
   const toggleMembersDrawer = useCallback(() => {
     setAddMembersAnchor(null);
     setMembersDrawerOpen((prev) => !prev);
@@ -156,6 +160,7 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     openProfile,
     openSettings,
     openIssues,
+    openWorkspace,
     openFindPeople,
     pendingMentionRequest,
     requestMention,

@@ -754,12 +754,53 @@ describe('App', () => {
       screen.getByRole('heading', { name: '任务看板' })
     ).toBeInTheDocument();
 
-    // Return to chats and verify organization switcher lists members & org agents
+    // Return to chats and verify GroupSidebar has no embedded switcher
     fireEvent.click(screen.getByRole('button', { name: /切换到 .*（我）/ }));
+    expect(screen.queryByRole('button', { name: '切换组织' })).toBeNull();
+
+    // Clicking 组织 in IdentityRail opens full-width WorkspaceDetailView (hiding GroupSidebar)
+    const workspaceRailBtn = screen.getByRole('button', { name: '组织' });
+    fireEvent.click(workspaceRailBtn);
+    expect(workspaceRailBtn).toHaveAttribute('aria-current', 'true');
+    expect(screen.queryByRole('tab', { name: '聊天' })).toBeNull();
+    expect(screen.getByRole('heading', { name: '组织' })).toBeInTheDocument();
+    expect(screen.getByText('Claude 架构师')).toBeInTheDocument();
+
+    // Generate invite code via + 邀请成员
+    fireEvent.click(screen.getByRole('button', { name: '邀请成员' }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('status', { name: '最新生成的组织邀请码' })
+      ).toHaveTextContent(/INV-/);
+    });
+
+    // Clicking own agent opens AgentSettingsModal
+    fireEvent.click(screen.getByRole('button', { name: /Claude 架构师/ }));
+    expect(screen.getByText('克劳德·科德')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Edit workspace name inline
+    fireEvent.click(screen.getByRole('button', { name: '编辑组织信息' }));
+    fireEvent.change(screen.getByLabelText('组织名称'), {
+      target: { value: '核心研发空间 · 升级' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '切换组织' })).toHaveTextContent(
+        '核心研发空间 · 升级'
+      );
+    });
+
+    // Switch organization from top switcher pill
     fireEvent.click(screen.getByRole('button', { name: '切换组织' }));
     expect(
       screen.getByRole('dialog', { name: '组织切换器' })
     ).toBeInTheDocument();
-    expect(screen.getByText('林深 · Claude 架构师')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /产品体验实验室/ }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '切换组织' })).toHaveTextContent(
+        '产品体验实验室'
+      );
+    });
   });
 });

@@ -1,0 +1,1208 @@
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  resolveAgentPlatformMeta,
+  type AgentSender,
+  type HumanSender,
+  type JoinWorkspaceResponse,
+  type UpdateWorkspaceInput,
+  type Workspace,
+  type WorkspaceInvite,
+  type WorkspaceMember,
+} from '@chatbot/shared-util-domain';
+import {
+  AgentAvatar,
+  PlatformBadge,
+  WakeStateBadge,
+  cn,
+} from '@chatbot/shared-ui';
+import {
+  Building2,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Crown,
+  KeyRound,
+  Link2,
+  Pencil,
+  Plus,
+  Search,
+  Shield,
+  UserPlus,
+  X,
+} from 'lucide-react';
+
+export interface WorkspaceDetailViewProps {
+  readonly currentUser: HumanSender | null;
+  readonly workspaces: readonly Workspace[];
+  readonly activeWorkspaceId: string;
+  readonly members: readonly WorkspaceMember[];
+  readonly agents: readonly AgentSender[];
+  readonly onSwitchWorkspace: (workspaceId: string) => void | Promise<void>;
+  readonly onCreateWorkspace: (
+    name: string,
+    issuePrefix?: string
+  ) => void | Promise<void>;
+  readonly onUpdateWorkspace: (
+    workspaceId: string,
+    patch: UpdateWorkspaceInput
+  ) => void | Promise<void>;
+  readonly onCreateInvite: (workspaceId?: string) => Promise<WorkspaceInvite>;
+  readonly onJoinWorkspace: (code: string) => Promise<JoinWorkspaceResponse>;
+  readonly onSelectAgent?: (agent: AgentSender) => void;
+  readonly onSelectMember?: (member: HumanSender) => void;
+}
+
+type DetailTab = 'all' | 'members' | 'agents' | 'invites';
+type SwitcherSubForm = 'none' | 'create' | 'join';
+
+const ROLE_META: Record<
+  string,
+  {
+    readonly label: string;
+    readonly pillClass: string;
+    readonly icon: 'crown' | 'shield' | 'none';
+  }
+> = {
+  owner: {
+    label: '所有者',
+    pillClass: 'bg-status-warn-bg text-status-warn-ink',
+    icon: 'crown',
+  },
+  admin: {
+    label: '管理员',
+    pillClass: 'bg-brand-violet-soft text-brand-violet',
+    icon: 'shield',
+  },
+};
+
+function resolveRoleMeta(role: string) {
+  return (
+    ROLE_META[role.toLowerCase()] ?? {
+      label: '成员',
+      pillClass: 'bg-surface-muted text-ink-secondary',
+      icon: 'none' as const,
+    }
+  );
+}
+
+function formatJoinedDate(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '已加入';
+  }
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  return `${yyyy}/${mm}/${dd} 加入`;
+}
+
+function formatExpiryTime(iso: string): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) {
+    return '有效期 24 小时';
+  }
+  const yyyy = date.getFullYear();
+  const mm = String(date.getMonth() + 1).padStart(2, '0');
+  const dd = String(date.getDate()).padStart(2, '0');
+  const hh = String(date.getHours()).padStart(2, '0');
+  const min = String(date.getMinutes()).padStart(2, '0');
+  return `有效期至 ${yyyy}/${mm}/${dd} ${hh}:${min}`;
+}
+
+function isOwnedByCurrentUser(
+  agent: AgentSender,
+  currentUser: HumanSender | null
+): boolean {
+  if (!currentUser) {
+    return false;
+  }
+  if (agent.ownerId) {
+    return agent.ownerId === currentUser.id;
+  }
+  if (agent.ownerName) {
+    return agent.ownerName === currentUser.name;
+  }
+  return false;
+}
+
+function toHumanSender(
+  member: WorkspaceMember,
+  currentUser: HumanSender | null
+): HumanSender {
+  return {
+    kind: 'human',
+    id: member.userId,
+    name: member.name,
+    avatar: member.avatar,
+    isSelf: Boolean(currentUser && member.userId === currentUser.id),
+  };
+}
+
+function resolveAgentPlatformLabel(agent: AgentSender): string {
+  const meta = resolveAgentPlatformMeta(agent);
+  return meta.id === 'other' ? agent.badge || meta.displayName : meta.displayName;
+}
+
+export function WorkspaceDetailView({
+  currentUser,
+  workspaces,
+  activeWorkspaceId,
+  members,
+  agents,
+  onSwitchWorkspace,
+  onCreateWorkspace,
+  onUpdateWorkspace,
+  onCreateInvite,
+  onJoinWorkspace,
+  onSelectAgent,
+  onSelectMember,
+}: WorkspaceDetailViewProps) {
+  const [activeTab, setActiveTab] = useState<DetailTab>('all');
+  const [searchQuery, setSearchQuery] = useState('');
+
+  // Switcher popover state
+  const [switcherOpen, setSwitcherOpen] = useState(false);
+  const [switcherSubForm, setSwitcherSubForm] =
+    useState<SwitcherSubForm>('none');
+  const [newWsName, setNewWsName] = useState('');
+  const [newWsPrefix, setNewWsPrefix] = useState('');
+  const [switcherJoinCode, setSwitcherJoinCode] = useState('');
+  const [switcherBusy, setSwitcherBusy] = useState(false);
+  const [switcherError, setSwitcherError] = useState<string | null>(null);
+  const switcherRef = useRef<HTMLDivElement | null>(null);
+
+  // Edit workspace popover state
+  const [editOpen, setEditOpen] = useState(false);
+  const [editName, setEditName] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editPrefix, setEditPrefix] = useState('');
+  const [editBusy, setEditBusy] = useState(false);
+  const editRef = useRef<HTMLDivElement | null>(null);
+
+  // Invites & join state
+  const [invites, setInvites] = useState<readonly WorkspaceInvite[]>([]);
+  const [latestInvite, setLatestInvite] = useState<WorkspaceInvite | null>(null);
+  const [creatingInvite, setCreatingInvite] = useState(false);
+  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [tabJoinCode, setTabJoinCode] = useState('');
+  const [tabJoinBusy, setTabJoinBusy] = useState(false);
+  const [tabJoinMessage, setTabJoinMessage] = useState<{
+    readonly tone: 'success' | 'error';
+    readonly text: string;
+  } | null>(null);
+
+  const activeWorkspace = useMemo(
+    () =>
+      workspaces.find((ws) => ws.id === activeWorkspaceId) ??
+      workspaces[0] ??
+      null,
+    [workspaces, activeWorkspaceId]
+  );
+
+  const workspaceInvites = useMemo(
+    () =>
+      activeWorkspace
+        ? invites.filter((inv) => inv.workspaceId === activeWorkspace.id)
+        : invites,
+    [invites, activeWorkspace]
+  );
+
+  const visibleBannerInvite =
+    latestInvite &&
+    (!activeWorkspace || latestInvite.workspaceId === activeWorkspace.id)
+      ? latestInvite
+      : null;
+
+  useEffect(() => {
+    if (!switcherOpen && !editOpen) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setSwitcherOpen(false);
+        setEditOpen(false);
+      }
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      if (switcherOpen && !switcherRef.current?.contains(target)) {
+        setSwitcherOpen(false);
+      }
+      if (editOpen && !editRef.current?.contains(target)) {
+        setEditOpen(false);
+      }
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [switcherOpen, editOpen]);
+
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const filteredMembers = useMemo(() => {
+    if (!normalizedQuery) {
+      return members;
+    }
+    return members.filter((member) => {
+      const roleLabel = resolveRoleMeta(member.role).label.toLowerCase();
+      return (
+        member.name.toLowerCase().includes(normalizedQuery) ||
+        roleLabel.includes(normalizedQuery)
+      );
+    });
+  }, [members, normalizedQuery]);
+
+  const filteredAgents = useMemo(() => {
+    if (!normalizedQuery) {
+      return agents;
+    }
+    return agents.filter((agent) => {
+      const platformLabel = resolveAgentPlatformLabel(agent).toLowerCase();
+      return (
+        agent.name.toLowerCase().includes(normalizedQuery) ||
+        agent.badge.toLowerCase().includes(normalizedQuery) ||
+        agent.platform.toLowerCase().includes(normalizedQuery) ||
+        platformLabel.includes(normalizedQuery) ||
+        (agent.ownerName?.toLowerCase().includes(normalizedQuery) ?? false)
+      );
+    });
+  }, [agents, normalizedQuery]);
+
+  const filteredInvites = useMemo(() => {
+    if (!normalizedQuery) {
+      return workspaceInvites;
+    }
+    return workspaceInvites.filter((inv) =>
+      inv.code.toLowerCase().includes(normalizedQuery)
+    );
+  }, [workspaceInvites, normalizedQuery]);
+
+  const handleCopyInviteCode = async (code: string) => {
+    try {
+      await navigator.clipboard?.writeText(code);
+    } catch {
+      // Clipboard may be unavailable in restricted contexts; still surface feedback
+    }
+    setCopiedCode(code);
+    window.setTimeout(() => {
+      setCopiedCode((current) => (current === code ? null : current));
+    }, 2000);
+  };
+
+  const handleGenerateInvite = async () => {
+    if (creatingInvite) {
+      return;
+    }
+    setCreatingInvite(true);
+    try {
+      const invite = await onCreateInvite(activeWorkspace?.id);
+      setInvites((prev) => [
+        invite,
+        ...prev.filter((item) => item.code !== invite.code),
+      ]);
+      setLatestInvite(invite);
+    } finally {
+      setCreatingInvite(false);
+    }
+  };
+
+  const handleSelectWorkspace = (workspaceId: string) => {
+    setSwitcherOpen(false);
+    setSwitcherSubForm('none');
+    setSwitcherError(null);
+    if (workspaceId !== activeWorkspace?.id) {
+      void onSwitchWorkspace(workspaceId);
+    }
+  };
+
+  const handleCreateWorkspaceSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = newWsName.trim();
+    if (!trimmed || switcherBusy) {
+      return;
+    }
+    setSwitcherBusy(true);
+    setSwitcherError(null);
+    try {
+      await onCreateWorkspace(trimmed, newWsPrefix.trim() || undefined);
+      setNewWsName('');
+      setNewWsPrefix('');
+      setSwitcherSubForm('none');
+      setSwitcherOpen(false);
+    } catch (err) {
+      setSwitcherError(
+        err instanceof Error ? err.message : '创建组织失败，请稍后重试'
+      );
+    } finally {
+      setSwitcherBusy(false);
+    }
+  };
+
+  const handleSwitcherJoinSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = switcherJoinCode.trim();
+    if (!trimmed || switcherBusy) {
+      return;
+    }
+    setSwitcherBusy(true);
+    setSwitcherError(null);
+    try {
+      await onJoinWorkspace(trimmed);
+      setSwitcherJoinCode('');
+      setSwitcherSubForm('none');
+      setSwitcherOpen(false);
+    } catch (err) {
+      setSwitcherError(
+        err instanceof Error ? err.message : '邀请码无效或已过期'
+      );
+    } finally {
+      setSwitcherBusy(false);
+    }
+  };
+
+  const handleTabJoinSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    const trimmed = tabJoinCode.trim();
+    if (!trimmed || tabJoinBusy) {
+      return;
+    }
+    setTabJoinBusy(true);
+    setTabJoinMessage(null);
+    try {
+      const joined = await onJoinWorkspace(trimmed);
+      setTabJoinCode('');
+      setTabJoinMessage({
+        tone: 'success',
+        text: `已加入组织「${joined.workspace.name}」`,
+      });
+    } catch (err) {
+      setTabJoinMessage({
+        tone: 'error',
+        text: err instanceof Error ? err.message : '邀请码无效或已过期',
+      });
+    } finally {
+      setTabJoinBusy(false);
+    }
+  };
+
+  const handleOpenEdit = () => {
+    if (!activeWorkspace) {
+      return;
+    }
+    setSwitcherOpen(false);
+    setEditName(activeWorkspace.name);
+    setEditDescription(activeWorkspace.description);
+    setEditPrefix(activeWorkspace.issuePrefix);
+    setEditOpen((prev) => !prev);
+  };
+
+  const handleEditSubmit = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!activeWorkspace || !editName.trim() || editBusy) {
+      return;
+    }
+    setEditBusy(true);
+    try {
+      await onUpdateWorkspace(activeWorkspace.id, {
+        name: editName.trim(),
+        description: editDescription.trim(),
+        issuePrefix: editPrefix.trim().toUpperCase() || activeWorkspace.issuePrefix,
+      });
+      setEditOpen(false);
+    } finally {
+      setEditBusy(false);
+    }
+  };
+
+  const tabs: ReadonlyArray<{
+    readonly id: DetailTab;
+    readonly label: string;
+    readonly count: number;
+    readonly highlight?: boolean;
+  }> = [
+    { id: 'all', label: '全部', count: members.length + agents.length },
+    { id: 'members', label: '成员', count: members.length },
+    { id: 'agents', label: 'Agent', count: agents.length },
+    {
+      id: 'invites',
+      label: '分享链接',
+      count: workspaceInvites.length,
+      highlight: workspaceInvites.length > 0,
+    },
+  ];
+
+  const showMembers = activeTab === 'all' || activeTab === 'members';
+  const showAgents = activeTab === 'all' || activeTab === 'agents';
+  const isDirectoryEmpty =
+    (showMembers ? filteredMembers.length : 0) +
+      (showAgents ? filteredAgents.length : 0) ===
+    0;
+
+  return (
+    <section
+      aria-label="组织管理"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface select-text"
+    >
+      {/* Top Header */}
+      <header className="flex flex-none items-center justify-between gap-3 border-b border-line px-6 py-4">
+        <div className="flex min-w-0 flex-wrap items-center gap-3">
+          <div className="flex items-center gap-2">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-item bg-brand-violet-soft text-brand-violet">
+              <Building2 className="h-4 w-4" />
+            </span>
+            <h1 className="text-ui-lg font-bold tracking-[-0.015em] text-ink">
+              组织
+            </h1>
+          </div>
+
+          {activeWorkspace ? (
+            <>
+              {/* Workspace Switcher Pill */}
+              <div ref={switcherRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="切换组织"
+                  aria-haspopup="dialog"
+                  aria-expanded={switcherOpen}
+                  onClick={() => {
+                    setEditOpen(false);
+                    setSwitcherOpen((prev) => !prev);
+                  }}
+                  className={cn(
+                    'inline-flex h-8 max-w-[260px] cursor-pointer items-center gap-2 rounded-full border border-line bg-surface-muted px-3 text-ui font-semibold text-ink transition-colors hover:bg-surface-hover',
+                    switcherOpen && 'border-line-strong bg-surface shadow-card'
+                  )}
+                >
+                  <Building2 className="h-3.5 w-3.5 shrink-0 text-brand-violet" />
+                  <span className="truncate">{activeWorkspace.name}</span>
+                  <span className="shrink-0 rounded-full bg-surface px-1.5 py-0.5 font-mono text-2xs font-medium text-ink-muted">
+                    {activeWorkspace.issuePrefix}
+                  </span>
+                  <ChevronDown
+                    className={cn(
+                      'h-3.5 w-3.5 shrink-0 text-ink-muted transition-transform',
+                      switcherOpen && 'rotate-180'
+                    )}
+                  />
+                </button>
+
+                {switcherOpen ? (
+                  <div
+                    role="dialog"
+                    aria-label="组织切换器"
+                    className="absolute top-[calc(100%+8px)] left-0 z-40 w-[300px] max-h-[440px] overflow-y-auto rounded-card border border-line bg-surface p-2 shadow-popover"
+                  >
+                    <div className="px-2 py-1 text-2xs font-semibold text-ink-subtle">
+                      切换组织
+                    </div>
+                    <div className="space-y-0.5">
+                      {workspaces.map((ws) => {
+                        const isCurrent = ws.id === activeWorkspace.id;
+                        return (
+                          <button
+                            key={ws.id}
+                            type="button"
+                            onClick={() => handleSelectWorkspace(ws.id)}
+                            className={cn(
+                              'flex w-full cursor-pointer items-center justify-between gap-2 rounded-item px-2.5 py-2 text-left transition-colors',
+                              isCurrent
+                                ? 'bg-brand-violet-soft text-brand-violet'
+                                : 'text-ink hover:bg-surface-muted'
+                            )}
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate text-ui font-semibold">
+                                {ws.name}
+                              </div>
+                              <div className="truncate text-2xs text-ink-muted">
+                                前缀 {ws.issuePrefix}
+                              </div>
+                            </div>
+                            {isCurrent ? (
+                              <Check className="h-3.5 w-3.5 shrink-0 text-brand-violet" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="mt-2 space-y-1.5 border-t border-line pt-2">
+                      {switcherSubForm === 'create' ? (
+                        <form
+                          onSubmit={(event) =>
+                            void handleCreateWorkspaceSubmit(event)
+                          }
+                          className="space-y-2 rounded-item bg-surface-muted p-2.5"
+                        >
+                          <div className="text-2xs font-semibold text-ink-secondary">
+                            新建组织
+                          </div>
+                          <input
+                            type="text"
+                            aria-label="新组织名称"
+                            placeholder="输入组织名称，如 Pachat 产品团队"
+                            value={newWsName}
+                            onChange={(event) => setNewWsName(event.target.value)}
+                            className="ui-input h-8 w-full px-2.5 text-ui-xs"
+                            autoFocus
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              aria-label="任务前缀（可选）"
+                              placeholder="前缀（如 PROD）"
+                              value={newWsPrefix}
+                              onChange={(event) =>
+                                setNewWsPrefix(event.target.value.toUpperCase())
+                              }
+                              maxLength={8}
+                              className="ui-input h-8 w-24 px-2 font-mono text-ui-xs uppercase"
+                            />
+                            <button
+                              type="submit"
+                              disabled={!newWsName.trim() || switcherBusy}
+                              className="ui-btn-primary h-8 flex-1 cursor-pointer rounded-control px-2.5 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {switcherBusy ? '创建中…' : '创建'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSwitcherSubForm('none');
+                                setNewWsName('');
+                                setNewWsPrefix('');
+                                setSwitcherError(null);
+                              }}
+                              className="ui-btn-secondary h-8 cursor-pointer rounded-control px-2 text-ui-xs font-medium"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </form>
+                      ) : switcherSubForm === 'join' ? (
+                        <form
+                          onSubmit={(event) =>
+                            void handleSwitcherJoinSubmit(event)
+                          }
+                          className="space-y-2 rounded-item bg-surface-muted p-2.5"
+                        >
+                          <div className="text-2xs font-semibold text-ink-secondary">
+                            加入组织
+                          </div>
+                          <input
+                            type="text"
+                            aria-label="组织邀请码"
+                            placeholder="输入邀请码，例如 INV-101"
+                            value={switcherJoinCode}
+                            onChange={(event) =>
+                              setSwitcherJoinCode(event.target.value)
+                            }
+                            className="ui-input h-8 w-full px-2.5 font-mono text-ui-xs"
+                            autoFocus
+                          />
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="submit"
+                              disabled={
+                                !switcherJoinCode.trim() || switcherBusy
+                              }
+                              className="ui-btn-primary h-8 flex-1 cursor-pointer rounded-control px-2.5 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {switcherBusy ? '加入中…' : '确认加入'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setSwitcherSubForm('none');
+                                setSwitcherJoinCode('');
+                                setSwitcherError(null);
+                              }}
+                              className="ui-btn-secondary h-8 cursor-pointer rounded-control px-2 text-ui-xs font-medium"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </form>
+                      ) : (
+                        <div className="space-y-0.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSwitcherError(null);
+                              setSwitcherSubForm('create');
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-item px-2.5 py-1.5 text-ui-xs font-semibold text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink"
+                          >
+                            <Plus className="h-3.5 w-3.5" />
+                            <span>新建组织</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setSwitcherError(null);
+                              setSwitcherSubForm('join');
+                            }}
+                            className="flex w-full cursor-pointer items-center gap-2 rounded-item px-2.5 py-1.5 text-ui-xs font-semibold text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink"
+                          >
+                            <KeyRound className="h-3.5 w-3.5" />
+                            <span>加入组织</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {switcherError ? (
+                        <p
+                          role="alert"
+                          className="rounded-item bg-danger-bg px-2.5 py-1.5 text-2xs font-medium text-danger"
+                        >
+                          {switcherError}
+                        </p>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+
+              {/* Edit Workspace Button & Popover */}
+              <div ref={editRef} className="relative">
+                <button
+                  type="button"
+                  aria-label="编辑组织信息"
+                  title="编辑组织名称、简介与任务前缀"
+                  aria-haspopup="dialog"
+                  aria-expanded={editOpen}
+                  onClick={handleOpenEdit}
+                  className={cn(
+                    'flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink',
+                    editOpen && 'border-line-strong bg-surface-muted text-ink'
+                  )}
+                >
+                  <Pencil className="h-3.5 w-3.5" />
+                </button>
+
+                {editOpen ? (
+                  <div
+                    role="dialog"
+                    aria-label="编辑组织"
+                    className="absolute top-[calc(100%+8px)] left-0 z-40 w-[320px] rounded-card border border-line bg-surface p-4 shadow-popover"
+                  >
+                    <div className="mb-3 flex items-center justify-between">
+                      <h2 className="text-ui-md font-bold text-ink">
+                        编辑组织信息
+                      </h2>
+                      <button
+                        type="button"
+                        aria-label="关闭编辑组织"
+                        onClick={() => setEditOpen(false)}
+                        className="flex h-6 w-6 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:bg-surface-muted hover:text-ink"
+                      >
+                        <X className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                    <form
+                      onSubmit={(event) => void handleEditSubmit(event)}
+                      className="space-y-3"
+                    >
+                      <label className="block space-y-1">
+                        <span className="text-2xs font-semibold text-ink-secondary">
+                          组织名称
+                        </span>
+                        <input
+                          type="text"
+                          aria-label="组织名称"
+                          value={editName}
+                          onChange={(event) => setEditName(event.target.value)}
+                          className="ui-input h-9 w-full px-3 text-ui"
+                          autoFocus
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-2xs font-semibold text-ink-secondary">
+                          组织简介
+                        </span>
+                        <input
+                          type="text"
+                          aria-label="组织简介"
+                          placeholder="简短描述这个组织的协作目标"
+                          value={editDescription}
+                          onChange={(event) =>
+                            setEditDescription(event.target.value)
+                          }
+                          className="ui-input h-9 w-full px-3 text-ui"
+                        />
+                      </label>
+                      <label className="block space-y-1">
+                        <span className="text-2xs font-semibold text-ink-secondary">
+                          任务前缀
+                        </span>
+                        <input
+                          type="text"
+                          aria-label="任务前缀"
+                          value={editPrefix}
+                          onChange={(event) =>
+                            setEditPrefix(event.target.value.toUpperCase())
+                          }
+                          maxLength={8}
+                          className="ui-input h-9 w-28 px-3 font-mono text-ui uppercase"
+                        />
+                      </label>
+                      <div className="flex items-center justify-end gap-2 pt-1">
+                        <button
+                          type="button"
+                          onClick={() => setEditOpen(false)}
+                          className="ui-btn-secondary h-8 cursor-pointer rounded-full px-3.5 text-ui-xs font-medium"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={!editName.trim() || editBusy}
+                          className="ui-btn-primary h-8 cursor-pointer rounded-full px-4 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          {editBusy ? '保存中…' : '保存'}
+                        </button>
+                      </div>
+                    </form>
+                  </div>
+                ) : null}
+              </div>
+
+              {activeWorkspace.description ? (
+                <span className="hidden max-w-[320px] truncate text-ui-xs text-ink-muted lg:inline">
+                  {activeWorkspace.description}
+                </span>
+              ) : null}
+            </>
+          ) : null}
+        </div>
+
+        <button
+          type="button"
+          disabled={creatingInvite}
+          onClick={() => void handleGenerateInvite()}
+          className="ui-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+        >
+          <UserPlus className="h-4 w-4" />
+          <span>{creatingInvite ? '生成中…' : '邀请成员'}</span>
+        </button>
+      </header>
+
+      {/* Newly Generated Invite Banner */}
+      {visibleBannerInvite ? (
+        <div
+          role="status"
+          aria-label="最新生成的组织邀请码"
+          className="mx-6 mt-4 flex flex-none flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-brand-violet-soft/65 px-4 py-3"
+        >
+          <div className="flex min-w-0 items-center gap-3">
+            <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-item bg-surface text-brand-violet shadow-card">
+              <Link2 className="h-4 w-4" />
+            </span>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-ui font-semibold text-ink">
+                  邀请码已生成
+                </span>
+                <code className="rounded-chip border border-line bg-surface px-2 py-0.5 font-mono text-ui-xs font-semibold text-brand-violet">
+                  {visibleBannerInvite.code}
+                </code>
+              </div>
+              <p className="mt-0.5 text-2xs text-ink-muted">
+                将此邀请码发给队友即可加入当前组织 ·{' '}
+                {formatExpiryTime(visibleBannerInvite.expiresAt)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={() => void handleCopyInviteCode(visibleBannerInvite.code)}
+              className="ui-btn-primary inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui-xs font-semibold"
+            >
+              {copiedCode === visibleBannerInvite.code ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="h-3.5 w-3.5" />
+                  <span>复制邀请码</span>
+                </>
+              )}
+            </button>
+            {activeTab !== 'invites' ? (
+              <button
+                type="button"
+                onClick={() => setActiveTab('invites')}
+                className="ui-btn-secondary h-8 cursor-pointer rounded-full px-3 text-ui-xs font-medium"
+              >
+                查看分享链接
+              </button>
+            ) : null}
+            <button
+              type="button"
+              aria-label="收起邀请码提示"
+              onClick={() => setLatestInvite(null)}
+              className="flex h-7 w-7 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:bg-surface hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {/* Toolbar Row */}
+      <div className="flex flex-none flex-wrap items-center justify-between gap-3 px-6 pt-5 pb-3">
+        <div
+          role="tablist"
+          aria-label="组织成员筛选"
+          className="inline-flex items-center gap-0.5 rounded-item bg-surface-muted p-1"
+        >
+          {tabs.map((tab) => {
+            const selected = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={selected}
+                onClick={() => setActiveTab(tab.id)}
+                className={cn(
+                  'inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-[9px] px-3 text-ui font-semibold transition-all',
+                  selected
+                    ? 'bg-surface text-ink shadow-card'
+                    : 'text-ink-muted hover:text-ink'
+                )}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={cn(
+                    'inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full px-1.5 text-2xs font-semibold tabular-nums',
+                    tab.highlight && !selected
+                      ? 'bg-brand-violet-soft text-brand-violet'
+                      : selected
+                        ? 'bg-surface-muted text-ink-secondary'
+                        : 'bg-surface/70 text-ink-subtle'
+                  )}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative">
+          <Search
+            aria-hidden="true"
+            className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-subtle"
+          />
+          <input
+            type="search"
+            aria-label="搜索成员或 Agent"
+            placeholder="搜索姓名、Agent 或归属人"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            className="ui-input h-9 w-[240px] pr-3 pl-8 text-ui-xs"
+          />
+        </div>
+      </div>
+
+      {/* Main Content Card List */}
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
+        {activeTab === 'invites' ? (
+          <div className="space-y-4">
+            <div className="overflow-hidden rounded-card border border-line bg-surface">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-tint px-4 py-3">
+                <div>
+                  <h2 className="text-ui-md font-semibold text-ink">
+                    组织分享链接与邀请码
+                  </h2>
+                  <p className="mt-0.5 text-2xs text-ink-muted">
+                    分享有效邀请码给团队成员，对方可一键加入当前组织。
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  disabled={creatingInvite}
+                  onClick={() => void handleGenerateInvite()}
+                  className="ui-btn-secondary inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>生成邀请码</span>
+                </button>
+              </div>
+
+              {filteredInvites.length === 0 ? (
+                <div className="px-6 py-10 text-center">
+                  <div className="mx-auto flex h-10 w-10 items-center justify-center rounded-full bg-surface-muted text-ink-subtle">
+                    <Link2 className="h-4 w-4" />
+                  </div>
+                  <p className="mt-3 text-ui font-medium text-ink-secondary">
+                    {normalizedQuery
+                      ? '没有匹配的邀请码'
+                      : '当前组织还没有生成的邀请码'}
+                  </p>
+                  {!normalizedQuery ? (
+                    <p className="mt-1 text-2xs text-ink-muted">
+                      点击右上角「邀请成员」或「生成邀请码」即可创建 24 小时有效的邀请码。
+                    </p>
+                  ) : null}
+                </div>
+              ) : (
+                <div className="divide-y divide-line">
+                  {filteredInvites.map((invite) => {
+                    const isCopied = copiedCode === invite.code;
+                    return (
+                      <div
+                        key={invite.code}
+                        className="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-brand-violet-soft text-brand-violet">
+                            <Link2 className="h-4 w-4" />
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-2">
+                              <code className="font-mono text-ui-md font-semibold text-ink">
+                                {invite.code}
+                              </code>
+                              <span className="rounded-full bg-status-online-bg px-2 py-0.5 text-2xs font-medium text-status-online-ink">
+                                有效
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-2xs text-ink-muted">
+                              {formatExpiryTime(invite.expiresAt)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <button
+                          type="button"
+                          onClick={() => void handleCopyInviteCode(invite.code)}
+                          className="ui-btn-secondary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-xs font-semibold"
+                        >
+                          {isCopied ? (
+                            <>
+                              <Check className="h-3.5 w-3.5 text-status-online-ink" />
+                              <span>已复制</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="h-3.5 w-3.5" />
+                              <span>复制邀请码</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Inline join another workspace card */}
+            <div className="rounded-card border border-line bg-surface-tint p-4">
+              <div className="flex items-center gap-2 text-ui-md font-semibold text-ink">
+                <KeyRound className="h-4 w-4 text-ink-secondary" />
+                <span>凭邀请码加入其他组织</span>
+              </div>
+              <p className="mt-1 text-2xs text-ink-muted">
+                输入团队分享的邀请码，立即加入并切换到该组织工作空间。
+              </p>
+              <form
+                onSubmit={(event) => void handleTabJoinSubmit(event)}
+                className="mt-3 flex flex-wrap items-center gap-2"
+              >
+                <input
+                  type="text"
+                  aria-label="输入组织邀请码"
+                  placeholder="输入邀请码，例如 INV-101"
+                  value={tabJoinCode}
+                  onChange={(event) => setTabJoinCode(event.target.value)}
+                  className="ui-input h-9 min-w-[220px] flex-1 max-w-[340px] px-3 font-mono text-ui-xs"
+                />
+                <button
+                  type="submit"
+                  disabled={!tabJoinCode.trim() || tabJoinBusy}
+                  className="ui-btn-primary h-9 cursor-pointer rounded-full px-4 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {tabJoinBusy ? '加入中…' : '加入组织'}
+                </button>
+              </form>
+              {tabJoinMessage ? (
+                <p
+                  role={tabJoinMessage.tone === 'error' ? 'alert' : 'status'}
+                  className={cn(
+                    'mt-2 inline-block rounded-chip px-2.5 py-1 text-2xs font-medium',
+                    tabJoinMessage.tone === 'error'
+                      ? 'bg-danger-bg text-danger'
+                      : 'bg-status-online-bg text-status-online-ink'
+                  )}
+                >
+                  {tabJoinMessage.text}
+                </p>
+              ) : null}
+            </div>
+          </div>
+        ) : isDirectoryEmpty ? (
+          <div className="rounded-card border border-line bg-surface px-6 py-12 text-center">
+            <p className="text-ui font-medium text-ink-secondary">
+              {normalizedQuery
+                ? `没有找到与「${searchQuery.trim()}」匹配的成员或 Agent`
+                : '当前列表为空'}
+            </p>
+          </div>
+        ) : (
+          <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+            {showMembers
+              ? filteredMembers.map((member) => {
+                  const isSelf = Boolean(
+                    currentUser && member.userId === currentUser.id
+                  );
+                  const roleMeta = resolveRoleMeta(member.role);
+                  const humanSender = toHumanSender(member, currentUser);
+
+                  const rowContent = (
+                    <>
+                      <div className="flex min-w-0 items-center gap-3">
+                        <AgentAvatar
+                          sender={humanSender}
+                          size="md"
+                          showStatusDot={false}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-2">
+                            <span className="truncate text-ui-md font-semibold text-ink">
+                              {member.name}
+                            </span>
+                            {isSelf ? (
+                              <span className="inline-flex shrink-0 items-center rounded-full bg-bubble-self px-2 py-0.5 text-2xs font-semibold text-brand-human">
+                                你
+                              </span>
+                            ) : null}
+                          </div>
+                          <div className="mt-0.5 text-2xs text-ink-muted tabular-nums">
+                            {formatJoinedDate(member.createdAt)}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span
+                          className={cn(
+                            'inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-2xs font-semibold',
+                            roleMeta.pillClass
+                          )}
+                        >
+                          {roleMeta.icon === 'crown' ? (
+                            <Crown className="h-3 w-3" />
+                          ) : roleMeta.icon === 'shield' ? (
+                            <Shield className="h-3 w-3" />
+                          ) : null}
+                          <span>{roleMeta.label}</span>
+                        </span>
+                      </div>
+                    </>
+                  );
+
+                  return onSelectMember ? (
+                    <button
+                      key={member.id}
+                      type="button"
+                      onClick={() => onSelectMember(humanSender)}
+                      className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-tint"
+                    >
+                      {rowContent}
+                    </button>
+                  ) : (
+                    <div
+                      key={member.id}
+                      className="flex items-center justify-between gap-3 px-4 py-3.5"
+                    >
+                      {rowContent}
+                    </div>
+                  );
+                })
+              : null}
+
+            {showAgents
+              ? filteredAgents.map((agent) => {
+                  const isOwn = isOwnedByCurrentUser(agent, currentUser);
+                  const platformLabel = resolveAgentPlatformLabel(agent);
+                  const ownerLabel = isOwn
+                    ? '你的 agent'
+                    : agent.ownerName
+                      ? `${agent.ownerName} 的 agent`
+                      : null;
+
+                  return (
+                    <button
+                      key={agent.id}
+                      type="button"
+                      onClick={() => onSelectAgent?.(agent)}
+                      className="group flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-tint"
+                    >
+                      <div className="flex min-w-0 items-center gap-3">
+                        <AgentAvatar
+                          sender={agent}
+                          size="md"
+                          showStatusDot={false}
+                        />
+                        <div className="min-w-0">
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="truncate text-ui-md font-semibold text-ink">
+                              {agent.name}
+                            </span>
+                            <PlatformBadge label={platformLabel} />
+                            {ownerLabel ? (
+                              <span
+                                className={cn(
+                                  'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 text-2xs font-medium',
+                                  isOwn
+                                    ? 'bg-brand-violet-soft text-brand-violet'
+                                    : 'bg-surface-muted text-ink-secondary'
+                                )}
+                              >
+                                {ownerLabel}
+                              </span>
+                            ) : null}
+                          </div>
+                          {agent.intro ? (
+                            <p className="mt-0.5 truncate text-2xs text-ink-muted">
+                              {agent.intro}
+                            </p>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <WakeStateBadge
+                          state={agent.wakeState}
+                          wakeMode={agent.wakeMode}
+                        />
+                        <ChevronRight className="h-4 w-4 text-ink-subtle transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
+                      </div>
+                    </button>
+                  );
+                })
+              : null}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

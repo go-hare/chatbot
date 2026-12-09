@@ -2,7 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentSender, HumanSender } from '@chatbot/shared-util-domain';
 import { AgentAvatar, cn } from '@chatbot/shared-ui';
-import { Kanban, Plus, SlidersHorizontal, User } from 'lucide-react';
+import { Building2, Kanban, Plus, SlidersHorizontal, User } from 'lucide-react';
 
 export interface IdentityRailProps {
   readonly currentUser: HumanSender | null;
@@ -10,10 +10,13 @@ export interface IdentityRailProps {
   readonly selectedIdentityId: 'self' | string;
   readonly isFindActive?: boolean;
   readonly isIssuesActive?: boolean;
+  readonly isWorkspaceActive?: boolean;
+  readonly activeWorkspaceName?: string;
   readonly openIssuesCount?: number;
   readonly onSelectIdentity: (id: 'self' | string) => void;
   readonly onOpenPairingModal: () => void;
   readonly onOpenIssues?: () => void;
+  readonly onOpenWorkspace?: () => void;
   readonly onOpenFindPeople: () => void;
   readonly onOpenProfile?: () => void;
   readonly onOpenSettings?: () => void;
@@ -58,16 +61,22 @@ export function IdentityRail({
   selectedIdentityId,
   isFindActive = false,
   isIssuesActive = false,
+  isWorkspaceActive = false,
+  activeWorkspaceName,
   openIssuesCount = 0,
   onSelectIdentity,
   onOpenPairingModal,
   onOpenIssues,
+  onOpenWorkspace,
   onOpenFindPeople,
   onOpenProfile,
   onOpenSettings,
 }: IdentityRailProps) {
   const isSelfSelected =
-    !isFindActive && !isIssuesActive && selectedIdentityId === 'self';
+    !isFindActive &&
+    !isIssuesActive &&
+    !isWorkspaceActive &&
+    selectedIdentityId === 'self';
   const starGradId = useId();
   const railRef = useRef<HTMLElement | null>(null);
   const accountButtonRef = useRef<HTMLButtonElement | null>(null);
@@ -193,7 +202,10 @@ export function IdentityRail({
 
         {agents.map((agent) => {
           const isSelected =
-            !isFindActive && !isIssuesActive && selectedIdentityId === agent.id;
+            !isFindActive &&
+            !isIssuesActive &&
+            !isWorkspaceActive &&
+            selectedIdentityId === agent.id;
           const wakePill = wakePillConfig(agent);
 
           return (
@@ -316,6 +328,46 @@ export function IdentityRail({
             )}
           >
             看板
+          </span>
+        </button>
+
+        <button
+          type="button"
+          aria-label="组织"
+          title={
+            activeWorkspaceName
+              ? `当前组织：${activeWorkspaceName}`
+              : '组织与成员管理'
+          }
+          aria-current={isWorkspaceActive ? 'true' : undefined}
+          onClick={() => onOpenWorkspace?.()}
+          className="group relative flex w-[72px] flex-col items-center gap-1.5 rounded-control px-0.5 py-1.5 transition-colors hover:bg-line-subtle"
+        >
+          {isWorkspaceActive ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-[10px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-surface-inverse"
+            />
+          ) : null}
+          <span
+            className={cn(
+              'relative flex h-[42px] w-[42px] items-center justify-center rounded-control border transition-all duration-200',
+              isWorkspaceActive
+                ? 'border-brand-violet/25 bg-brand-violet-soft text-brand-violet ring-2 ring-line-ink ring-offset-2 ring-offset-surface'
+                : 'border-line bg-surface text-ink-secondary shadow-card group-hover:-translate-y-0.5 group-hover:text-ink'
+            )}
+          >
+            <Building2 className="h-5 w-5" />
+          </span>
+          <span
+            className={cn(
+              'text-center text-2xs leading-[1.25] font-semibold',
+              isWorkspaceActive
+                ? 'text-ink'
+                : 'text-ink-secondary group-hover:text-ink'
+            )}
+          >
+            组织
           </span>
         </button>
 

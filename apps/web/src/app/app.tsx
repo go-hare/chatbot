@@ -4,13 +4,22 @@ import { ChatWorkspace } from '@chatbot/chat-feature';
 import { ContactsPanel } from '@chatbot/contacts-feature';
 import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
 import { useGroupStore } from '@chatbot/group-data-access';
-import { GroupMembersPanel, GroupSidebar, IdentityRail } from '@chatbot/group-feature';
+import {
+  GroupMembersPanel,
+  GroupSidebar,
+  IdentityRail,
+  WorkspaceDetailView,
+} from '@chatbot/group-feature';
 import { useIssueStore } from '@chatbot/issue-data-access';
 import { IssueBoardView } from '@chatbot/issue-feature';
 import { KnowledgeBaseView } from '@chatbot/knowledge-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { AvatarThemeProvider, PACHAT_TOKENS } from '@chatbot/shared-ui';
-import type { AgentSender } from '@chatbot/shared-util-domain';
+import type {
+  AgentSender,
+  HumanSender,
+  UpdateWorkspaceInput,
+} from '@chatbot/shared-util-domain';
 import { AnimatePresence, motion } from 'framer-motion';
 import { bootstrapAppTransport, switchWorkspace } from './bootstrap-workspace';
 import { ChatHeader } from './chat-header';
@@ -58,7 +67,7 @@ export function App() {
 
   const handleSwitchWorkspace = async (workspaceId: string) => {
     await switchWorkspace(workspaceId);
-    ui.resetToSelfChat();
+    ui.switchToSelf();
   };
 
   const handleCreateWorkspace = async (name: string, issuePrefix?: string) => {
@@ -66,7 +75,44 @@ export function App() {
       .getState()
       .createWorkspace(name, undefined, issuePrefix);
     await switchWorkspace(created.id);
-    ui.resetToSelfChat();
+    ui.switchToSelf();
+  };
+
+  const handleUpdateWorkspace = async (
+    workspaceId: string,
+    patch: UpdateWorkspaceInput
+  ) => {
+    await useSettingsStore.getState().updateWorkspace(workspaceId, patch);
+  };
+
+  const handleCreateWorkspaceInvite = (workspaceId?: string) =>
+    useSettingsStore.getState().createWorkspaceInvite(workspaceId);
+
+  const handleJoinWorkspace = async (code: string) => {
+    const joined = await useSettingsStore.getState().joinWorkspace(code);
+    await switchWorkspace(joined.workspace.id);
+    ui.switchToSelf();
+    return joined;
+  };
+
+  const handleSelectWorkspaceAgent = (agent: AgentSender) => {
+    const isOwn =
+      agent.ownerId && view.currentUser
+        ? agent.ownerId === view.currentUser.id
+        : view.ownAgentIds.includes(agent.id);
+    if (isOwn) {
+      ui.openAgentSettings(agent.id);
+    } else {
+      ui.openMemberProfile(agent);
+    }
+  };
+
+  const handleSelectWorkspaceMember = (member: HumanSender) => {
+    if (view.currentUser && member.id === view.currentUser.id) {
+      ui.openProfile();
+    } else {
+      ui.openMemberProfile(member);
+    }
   };
 
   const handleUpdateIssueStatus = async (issueId: string, statusKey: string) => {
@@ -95,10 +141,13 @@ export function App() {
           selectedIdentityId={ui.selectedIdentityId}
           isFindActive={ui.activeView === 'find'}
           isIssuesActive={ui.activeView === 'issues'}
+          isWorkspaceActive={ui.activeView === 'workspace'}
+          activeWorkspaceName={view.activeWorkspace?.name}
           openIssuesCount={view.openIssuesCount}
           onSelectIdentity={handleSelectIdentity}
           onOpenPairingModal={ui.openPairingPick}
           onOpenIssues={ui.openIssues}
+          onOpenWorkspace={ui.openWorkspace}
           onOpenFindPeople={ui.openFindPeople}
           onOpenProfile={ui.openProfile}
           onOpenSettings={ui.openSettings}
@@ -114,6 +163,21 @@ export function App() {
             filterAgentId={view.selectedRailAgent?.id ?? null}
             onOpenIssueChat={handleOpenIssueChat}
           />
+        ) : ui.activeView === 'workspace' ? (
+          <WorkspaceDetailView
+            currentUser={view.currentUser}
+            workspaces={view.workspaces}
+            activeWorkspaceId={view.activeWorkspaceId}
+            members={view.workspaceMembers}
+            agents={view.railAgents}
+            onSwitchWorkspace={handleSwitchWorkspace}
+            onCreateWorkspace={handleCreateWorkspace}
+            onUpdateWorkspace={handleUpdateWorkspace}
+            onCreateInvite={handleCreateWorkspaceInvite}
+            onJoinWorkspace={handleJoinWorkspace}
+            onSelectAgent={handleSelectWorkspaceAgent}
+            onSelectMember={handleSelectWorkspaceMember}
+          />
         ) : (
           <>
             <GroupSidebar
@@ -122,12 +186,6 @@ export function App() {
               groups={view.groups}
               activeGroupId={view.activeGroupId}
               pendingContactsCount={view.pendingContactsCount}
-              workspaces={view.workspaces}
-              activeWorkspaceId={view.activeWorkspaceId}
-              workspaceMembers={view.workspaceMembers}
-              organizationAgents={view.availableAgents}
-              onSwitchWorkspace={handleSwitchWorkspace}
-              onCreateWorkspace={handleCreateWorkspace}
               contactsSlot={
                 <ContactsPanel
                   currentUser={view.currentUser}

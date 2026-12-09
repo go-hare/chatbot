@@ -112,4 +112,44 @@ describe('IdentityRail', () => {
     fireEvent.click(issuesBtn);
     expect(onOpenIssues).toHaveBeenCalledTimes(1);
   });
+
+  it('renders 组织 entry below 看板 and above 扩列 with active indicator and workspace tooltip', () => {
+    const onOpenWorkspace = vi.fn();
+
+    render(
+      <IdentityRail
+        currentUser={selfUser}
+        agents={[claudeAgent]}
+        selectedIdentityId="self"
+        isWorkspaceActive={true}
+        activeWorkspaceName="核心研发空间"
+        onSelectIdentity={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+        onOpenWorkspace={onOpenWorkspace}
+        onOpenFindPeople={vi.fn()}
+      />
+    );
+
+    const issuesBtn = screen.getByRole('button', { name: '看板' });
+    const workspaceBtn = screen.getByRole('button', { name: '组织' });
+    const findBtn = screen.getByRole('button', { name: '扩列' });
+    const selfBtn = screen.getByRole('button', { name: /切换到 林深（我）/ });
+
+    expect(workspaceBtn).toHaveAttribute('aria-current', 'true');
+    expect(workspaceBtn).toHaveAttribute('title', '当前组织：核心研发空间');
+    expect(selfBtn).not.toHaveAttribute('aria-current', 'true');
+
+    // DOM order: 看板 -> 组织 -> 扩列
+    expect(
+      issuesBtn.compareDocumentPosition(workspaceBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      workspaceBtn.compareDocumentPosition(findBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(workspaceBtn);
+    expect(onOpenWorkspace).toHaveBeenCalledTimes(1);
+  });
 });

@@ -6,9 +6,12 @@ import {
 import {
   DEFAULT_USER_SETTINGS,
   type HumanSender,
+  type JoinWorkspaceResponse,
+  type UpdateWorkspaceInput,
   type UserProfilePatch,
   type UserSettings,
   type Workspace,
+  type WorkspaceInvite,
   type WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 
@@ -38,6 +41,14 @@ export interface SettingsStoreState {
     description?: string,
     issuePrefix?: string
   ) => Promise<Workspace>;
+  readonly updateWorkspace: (
+    workspaceId: string,
+    patch: UpdateWorkspaceInput
+  ) => Promise<Workspace>;
+  readonly createWorkspaceInvite: (
+    workspaceId?: string
+  ) => Promise<WorkspaceInvite>;
+  readonly joinWorkspace: (code: string) => Promise<JoinWorkspaceResponse>;
   readonly setLoading: (isLoading: boolean) => void;
   readonly updateSettings: (partial: Partial<UserSettings>) => void;
   readonly updateUserProfile: (patch: UserProfilePatch) => void;
@@ -110,6 +121,50 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
     });
 
     return created;
+  },
+
+  async updateWorkspace(workspaceId: string, patch: UpdateWorkspaceInput) {
+    const transport = getChatTransport();
+    const updated = await transport.updateWorkspace(workspaceId, patch);
+
+    set((state) => ({
+      workspaces: state.workspaces.some((ws) => ws.id === updated.id)
+        ? state.workspaces.map((ws) => (ws.id === updated.id ? updated : ws))
+        : [...state.workspaces, updated],
+    }));
+
+    return updated;
+  },
+
+  async createWorkspaceInvite(workspaceId?: string) {
+    const transport = getChatTransport();
+    const targetWorkspaceId =
+      workspaceId ?? (get().activeWorkspaceId || undefined);
+    return transport.createWorkspaceInvite(targetWorkspaceId);
+  },
+
+  async joinWorkspace(code: string) {
+    const trimmedCode = code.trim();
+    if (!trimmedCode) {
+      throw new Error('Invite code is required');
+    }
+    const transport = getChatTransport();
+    const joined = await transport.joinWorkspace(trimmedCode);
+
+    set((state) => ({
+      workspaces: state.workspaces.some((ws) => ws.id === joined.workspace.id)
+        ? state.workspaces.map((ws) =>
+            ws.id === joined.workspace.id ? joined.workspace : ws
+          )
+        : [...state.workspaces, joined.workspace],
+      workspaceMembers:
+        state.activeWorkspaceId === joined.workspace.id &&
+        !state.workspaceMembers.some((m) => m.userId === joined.member.userId)
+          ? [...state.workspaceMembers, joined.member]
+          : state.workspaceMembers,
+    }));
+
+    return joined;
   },
 
   setLoading(isLoading: boolean) {

@@ -98,7 +98,10 @@ export function WorkspaceModals({
 
   const viewingMemberIsOwnAgent = Boolean(
     resolvedViewingMember?.kind === 'agent' &&
-      availableAgents.some((a) => a.id === resolvedViewingMember.id)
+      availableAgents.some((a) => a.id === resolvedViewingMember.id) &&
+      (!resolvedViewingMember.ownerId ||
+        !currentUser ||
+        resolvedViewingMember.ownerId === currentUser.id)
   );
 
   const handleAddMember = useCallback(

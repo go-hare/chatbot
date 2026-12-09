@@ -84,4 +84,49 @@ describe('useSettingsStore', () => {
     expect(useSettingsStore.getState().activeWorkspaceId).toBe('');
     expect(useSettingsStore.getState().workspaceMembers).toEqual([]);
   });
+
+  it('updates workspace metadata, generates workspace invite codes, and joins workspaces by code', async () => {
+    setChatTransport(new MockChatTransport());
+
+    const initialWorkspaces = createInitialWorkspaces();
+    const initialMembers = createInitialWorkspaceMembers();
+    useSettingsStore
+      .getState()
+      .hydrateWorkspaces(initialWorkspaces, DEFAULT_WORKSPACE_ID, initialMembers);
+
+    const updated = await useSettingsStore
+      .getState()
+      .updateWorkspace(DEFAULT_WORKSPACE_ID, {
+        name: '核心平台工程',
+        description: '多 Agent 协作平台',
+        issuePrefix: 'CORE',
+      });
+
+    expect(updated.name).toBe('核心平台工程');
+    expect(updated.description).toBe('多 Agent 协作平台');
+    expect(updated.issuePrefix).toBe('CORE');
+    expect(
+      useSettingsStore
+        .getState()
+        .workspaces.find((ws) => ws.id === DEFAULT_WORKSPACE_ID)?.name
+    ).toBe('核心平台工程');
+
+    const invite = await useSettingsStore
+      .getState()
+      .createWorkspaceInvite('ws-design');
+    expect(invite.code).toMatch(/^INV-/);
+    expect(invite.workspaceId).toBe('ws-design');
+
+    const joined = await useSettingsStore.getState().joinWorkspace(invite.code);
+    expect(joined.workspace.id).toBe('ws-design');
+    expect(
+      useSettingsStore
+        .getState()
+        .workspaces.some((ws) => ws.id === joined.workspace.id)
+    ).toBe(true);
+
+    await expect(
+      useSettingsStore.getState().joinWorkspace('   ')
+    ).rejects.toThrow('Invite code is required');
+  });
 });
