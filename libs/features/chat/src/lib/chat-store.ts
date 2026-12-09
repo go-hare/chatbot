@@ -4,11 +4,14 @@ import {
   createInitialFriendRequests,
   createInitialFriendsByMemberId,
   createInitialGroupInvitations,
+  createInitialKnowledgeFilesByGroup,
   type ChatTransport,
 } from '@chatbot/shared-api-client';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
 import {
   DEFAULT_USER_SETTINGS,
+  KNOWLEDGE_GROUP_QUOTA_BYTES,
+  KNOWLEDGE_MAX_FILE_BYTES,
   applyRealtimeEventToGroups,
   applyRealtimeEventToMessages,
   isAgentSender,
@@ -21,6 +24,7 @@ import {
   type FriendRequest,
   type GroupInvitation,
   type HumanSender,
+  type KnowledgeFile,
   type MessageAttachment,
   type PairingCode,
   type RealtimeEvent,
@@ -54,6 +58,9 @@ export interface ChatStoreState {
   readonly pendingAttachmentsByGroup: Readonly<
     Record<string, readonly MessageAttachment[]>
   >;
+  readonly knowledgeFilesByGroup: Readonly<
+    Record<string, readonly KnowledgeFile[]>
+  >;
   readonly settings: UserSettings;
   readonly initialize: (transport?: ChatTransport) => Promise<void>;
   readonly selectGroup: (groupId: string) => Promise<void>;
@@ -86,6 +93,11 @@ export interface ChatStoreState {
   ) => void;
   readonly addPendingAttachments: (groupId: string, files: FileList) => void;
   readonly removePendingAttachment: (groupId: string, id: string) => void;
+  readonly uploadKnowledgeFiles: (
+    groupId: string,
+    files: FileList | readonly File[]
+  ) => void;
+  readonly deleteKnowledgeFile: (groupId: string, fileId: string) => void;
   readonly updateSettings: (partial: Partial<UserSettings>) => void;
   readonly updateUserProfile: (patch: UserProfilePatch) => void;
   readonly respondFriendRequest: (
@@ -101,6 +113,34 @@ export interface ChatStoreState {
 
 let unsubscribeTransport: (() => void) | null = null;
 let attachmentCounter = 1;
+let knowledgeFileCounter = 1;
+
+function revokeBlobUrl(url?: string): void {
+  if (
+    url &&
+    url.startsWith('blob:') &&
+    typeof URL !== 'undefined' &&
+    typeof URL.revokeObjectURL === 'function'
+  ) {
+    URL.revokeObjectURL(url);
+  }
+}
+
+function mapKnowledgeFileUploaders(
+  filesByGroup: Readonly<Record<string, readonly KnowledgeFile[]>>,
+  updater: (sender: Sender) => Sender
+): Record<string, readonly KnowledgeFile[]> {
+  const next: Record<string, readonly KnowledgeFile[]> = {};
+  for (const [groupId, files] of Object.entries(filesByGroup)) {
+    next[groupId] = files.map((file) => {
+      const updated = updater(file.uploadedBy);
+      return updated === file.uploadedBy
+        ? file
+        : { ...file, uploadedBy: updated };
+    });
+  }
+  return next;
+}
 
 function computeTotalUnread(groups: readonly ChatGroup[]): number {
   return groups.reduce((acc, group) => acc + group.unreadCount, 0);
@@ -184,6 +224,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   unreadBoundaryByGroup: {},
   replyTargetByGroup: {},
   pendingAttachmentsByGroup: {},
+  knowledgeFilesByGroup: {},
   settings: DEFAULT_USER_SETTINGS,
 
   async initialize(customTransport?: ChatTransport) {
@@ -311,6 +352,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       friendRequests: createInitialFriendRequests(),
       groupInvitations: createInitialGroupInvitations(),
       friendsByMemberId: createInitialFriendsByMemberId(),
+      knowledgeFilesByGroup: createInitialKnowledgeFilesByGroup(),
       groups,
       activeGroupId: firstGroupId,
       messagesByGroup,
@@ -516,10 +558,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         );
       }
 
+      const nextKnowledgeFilesByGroup = mapKnowledgeFileUploaders(
+        state.knowledgeFilesByGroup,
+        (sender) =>
+          sender.kind === 'agent' && sender.id === agentId
+            ? { ...sender, platform: nextPlatform, badge: nextBadge }
+            : sender
+      );
+
       return {
         availableAgents: nextAvailableAgents,
         groups: nextGroups,
         messagesByGroup: nextMessagesByGroup,
+        knowledgeFilesByGroup: nextKnowledgeFilesByGroup,
       };
     });
   },
@@ -551,10 +602,19 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         );
       }
 
+      const nextKnowledgeFilesByGroup = mapKnowledgeFileUploaders(
+        state.knowledgeFilesByGroup,
+        (sender) =>
+          sender.kind === 'agent' && sender.id === agentId
+            ? applyAgentProfilePatch(sender, patch)
+            : sender
+      );
+
       return {
         availableAgents: nextAvailableAgents,
         groups: nextGroups,
         messagesByGroup: nextMessagesByGroup,
+        knowledgeFilesByGroup: nextKnowledgeFilesByGroup,
       };
     });
   },
@@ -641,6 +701,107 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     }));
   },
 
+  uploadKnowledgeFiles(groupId: string, files: FileList | readonly File[]) {
+    const incoming = Array.from(files);
+    if (incoming.length === 0) {
+      return;
+    }
+
+    set((state) => {
+      if (!state.currentUser) {
+        return state;
+      }
+
+      const nextExisting = [...(state.knowledgeFilesByGroup[groupId] ?? [])];
+      const prepended: KnowledgeFile[] = [];
+      let changed = false;
+
+      for (const file of incoming) {
+        if (file.size > KNOWLEDGE_MAX_FILE_BYTES) {
+          continue;
+        }
+
+        const existingIndex = nextExisting.findIndex(
+          (item) => item.name === file.name
+        );
+        const prependedIndex = prepended.findIndex(
+          (item) => item.name === file.name
+        );
+        const replacedBytes =
+          prependedIndex >= 0
+            ? prepended[prependedIndex].bytes
+            : existingIndex >= 0
+              ? nextExisting[existingIndex].bytes
+              : 0;
+
+        const currentTotalBytes =
+          nextExisting.reduce((sum, item) => sum + item.bytes, 0) +
+          prepended.reduce((sum, item) => sum + item.bytes, 0);
+
+        if (
+          currentTotalBytes - replacedBytes + file.size >
+          KNOWLEDGE_GROUP_QUOTA_BYTES
+        ) {
+          continue;
+        }
+
+        const entry: KnowledgeFile = {
+          id: `kb-local-${++knowledgeFileCounter}-${Date.now()}`,
+          groupId,
+          name: file.name,
+          bytes: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          uploadedBy: state.currentUser,
+          uploadedAt: new Date().toISOString(),
+          url:
+            typeof URL !== 'undefined' &&
+            typeof URL.createObjectURL === 'function'
+              ? URL.createObjectURL(file)
+              : undefined,
+        };
+
+        if (prependedIndex >= 0) {
+          revokeBlobUrl(prepended[prependedIndex].url);
+          prepended[prependedIndex] = entry;
+        } else if (existingIndex >= 0) {
+          revokeBlobUrl(nextExisting[existingIndex].url);
+          nextExisting[existingIndex] = entry;
+        } else {
+          prepended.push(entry);
+        }
+        changed = true;
+      }
+
+      if (!changed) {
+        return state;
+      }
+
+      return {
+        knowledgeFilesByGroup: {
+          ...state.knowledgeFilesByGroup,
+          [groupId]: [...prepended, ...nextExisting],
+        },
+      };
+    });
+  },
+
+  deleteKnowledgeFile(groupId: string, fileId: string) {
+    set((state) => {
+      const current = state.knowledgeFilesByGroup[groupId] ?? [];
+      const target = current.find((item) => item.id === fileId);
+      if (!target) {
+        return state;
+      }
+      revokeBlobUrl(target.url);
+      return {
+        knowledgeFilesByGroup: {
+          ...state.knowledgeFilesByGroup,
+          [groupId]: current.filter((item) => item.id !== fileId),
+        },
+      };
+    });
+  },
+
   updateSettings(partial: Partial<UserSettings>) {
     set((state) => ({
       settings: {
@@ -691,10 +852,16 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         );
       }
 
+      const nextKnowledgeFilesByGroup = mapKnowledgeFileUploaders(
+        state.knowledgeFilesByGroup,
+        (sender) => (isMatchingSelfSender(sender, nextUser) ? nextUser : sender)
+      );
+
       return {
         currentUser: nextUser,
         groups: nextGroups,
         messagesByGroup: nextMessagesByGroup,
+        knowledgeFilesByGroup: nextKnowledgeFilesByGroup,
       };
     });
   },

@@ -5,6 +5,7 @@ import type {
   FriendRequest,
   GroupInvitation,
   HumanSender,
+  KnowledgeFile,
   Sender,
 } from '@chatbot/shared-domain';
 
@@ -454,4 +455,69 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
       },
     ],
   };
+}
+
+export const INITIAL_KNOWLEDGE_FILES_BY_GROUP: Readonly<
+  Record<string, readonly KnowledgeFile[]>
+> = {
+  'grp-arch': [
+    {
+      id: 'kb-arch-1',
+      groupId: 'grp-arch',
+      name: 'pachat-tokens-v1.json',
+      bytes: 4301,
+      mimeType: 'application/json',
+      uploadedBy: SELF_USER,
+      uploadedAt: '2026-12-09T09:38:00.000Z',
+      url: 'data:application/json;charset=utf-8,%7B%22surface%22%3A%22%23f5f5f7%22%2C%22ink%22%3A%22%23000000db%22%7D',
+    },
+    {
+      id: 'kb-arch-2',
+      groupId: 'grp-arch',
+      name: 'cloudwego-gateway-spec.md',
+      bytes: 19046,
+      mimeType: 'text/markdown',
+      uploadedBy: AGENT_CLAUDE,
+      uploadedAt: '2026-12-09T09:15:00.000Z',
+      url: 'data:text/markdown;charset=utf-8,%23%20CloudWeGo%20Gateway%20Spec%0A%0AGateway%20routing%20and%20streaming%20protocol.%0A',
+    },
+    {
+      id: 'kb-arch-3',
+      groupId: 'grp-arch',
+      name: 'multi-agent-protocol-v2.pdf',
+      bytes: 1488978,
+      mimeType: 'application/pdf',
+      uploadedBy: AGENT_CODEX,
+      uploadedAt: '2026-12-08T18:20:00.000Z',
+      url: 'data:application/pdf;base64,JVBERi0xLjQK',
+    },
+  ],
+  'grp-workbench': [],
+  'grp-direct-claude': [],
+  'grp-collab': [],
+  'grp-ops': [
+    {
+      id: 'kb-ops-1',
+      groupId: 'grp-ops',
+      name: 'weekly-launch-plan.md',
+      bytes: 2140,
+      mimeType: 'text/markdown',
+      uploadedBy: AGENT_CODEX,
+      uploadedAt: '2026-12-09T08:50:00.000Z',
+      url: 'data:text/markdown;charset=utf-8,%23%20Weekly%20Launch%20Plan%0A',
+    },
+  ],
+};
+
+export function createInitialKnowledgeFilesByGroup(): Record<
+  string,
+  KnowledgeFile[]
+> {
+  const result: Record<string, KnowledgeFile[]> = {};
+  for (const [groupId, files] of Object.entries(
+    INITIAL_KNOWLEDGE_FILES_BY_GROUP
+  )) {
+    result[groupId] = files.map((file) => ({ ...file }));
+  }
+  return result;
 }

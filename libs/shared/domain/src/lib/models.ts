@@ -72,6 +72,20 @@ export interface MessageAttachment {
   readonly url: string;
 }
 
+export interface KnowledgeFile {
+  readonly id: string;
+  readonly groupId: string;
+  readonly name: string;
+  readonly bytes: number;
+  readonly mimeType: string;
+  readonly uploadedBy: Sender;
+  readonly uploadedAt: string;
+  readonly url?: string;
+}
+
+export const KNOWLEDGE_GROUP_QUOTA_BYTES = 50 * 1024 * 1024;
+export const KNOWLEDGE_MAX_FILE_BYTES = 10 * 1024 * 1024;
+
 export interface ChatMessage {
   readonly id: string;
   readonly groupId: string;

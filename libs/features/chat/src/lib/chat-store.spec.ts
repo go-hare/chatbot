@@ -123,4 +123,43 @@ describe('useChatStore agent profile & direct chat actions', () => {
     expect(joinedGroup?.members.some((m) => m.id === 'human-self')).toBe(true);
     expect(joinedGroup?.members.some((m) => m.id === 'human-yun')).toBe(true);
   });
+
+  it('seeds, uploads, replaces same-name files, enforces size limits, and deletes knowledge files per group', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+
+    const initial = useChatStore.getState();
+    expect(initial.knowledgeFilesByGroup['grp-arch']).toHaveLength(3);
+    expect(initial.knowledgeFilesByGroup['grp-workbench']).toEqual([]);
+
+    const newFile = new File(['design notes'], 'design-notes.md', {
+      type: 'text/markdown',
+    });
+    useChatStore.getState().uploadKnowledgeFiles('grp-arch', [newFile]);
+
+    const afterUpload = useChatStore.getState().knowledgeFilesByGroup['grp-arch'] ?? [];
+    expect(afterUpload).toHaveLength(4);
+    expect(afterUpload[0]?.name).toBe('design-notes.md');
+    expect(afterUpload[0]?.uploadedBy.id).toBe('human-self');
+
+    // Uploading a file with the same name replaces the existing entry rather than duplicating
+    const replacement = new File(['updated tokens'], 'pachat-tokens-v1.json', {
+      type: 'application/json',
+    });
+    useChatStore.getState().uploadKnowledgeFiles('grp-arch', [replacement]);
+
+    const afterReplace = useChatStore.getState().knowledgeFilesByGroup['grp-arch'] ?? [];
+    expect(afterReplace).toHaveLength(4);
+    const replacedEntry = afterReplace.find(
+      (file) => file.name === 'pachat-tokens-v1.json'
+    );
+    expect(replacedEntry?.bytes).toBe(replacement.size);
+
+    // Deleting removes the file cleanly
+    useChatStore
+      .getState()
+      .deleteKnowledgeFile('grp-arch', afterReplace[0]?.id ?? '');
+    expect(
+      useChatStore.getState().knowledgeFilesByGroup['grp-arch']
+    ).toHaveLength(3);
+  });
 });

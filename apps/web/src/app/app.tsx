@@ -68,11 +68,13 @@ export function App() {
   const friendsByMemberId = useChatStore((s) => s.friendsByMemberId);
   const groups = useChatStore((s) => s.groups);
   const activeGroupId = useChatStore((s) => s.activeGroupId);
-  const messagesByGroup = useChatStore((s) => s.messagesByGroup);
+  const knowledgeFilesByGroup = useChatStore((s) => s.knowledgeFilesByGroup);
   const settings = useChatStore((s) => s.settings);
   const selectGroup = useChatStore((s) => s.selectGroup);
   const createGroup = useChatStore((s) => s.createGroup);
   const addMemberToGroup = useChatStore((s) => s.addMemberToGroup);
+  const uploadKnowledgeFiles = useChatStore((s) => s.uploadKnowledgeFiles);
+  const deleteKnowledgeFile = useChatStore((s) => s.deleteKnowledgeFile);
   const updateAgentWakeMode = useChatStore((s) => s.updateAgentWakeMode);
   const updateAgentPlatform = useChatStore((s) => s.updateAgentPlatform);
   const updateAgentProfile = useChatStore((s) => s.updateAgentProfile);
@@ -138,9 +140,9 @@ export function App() {
     [groups, activeGroupId]
   );
 
-  const activeMessages = useMemo(
-    () => (activeGroupId ? (messagesByGroup[activeGroupId] ?? []) : []),
-    [activeGroupId, messagesByGroup]
+  const activeKnowledgeFiles = useMemo(
+    () => (activeGroupId ? (knowledgeFilesByGroup[activeGroupId] ?? []) : []),
+    [activeGroupId, knowledgeFilesByGroup]
   );
 
   const activeAgents = useMemo(
@@ -639,8 +641,13 @@ export function App() {
             {activePaneTab === 'knowledge' && activeGroup ? (
               <KnowledgeBaseView
                 group={activeGroup}
-                messages={activeMessages}
-                onBackToMessages={() => setActivePaneTab('messages')}
+                files={activeKnowledgeFiles}
+                onUploadFiles={(files) =>
+                  uploadKnowledgeFiles(activeGroup.id, files)
+                }
+                onDeleteFile={(fileId) =>
+                  deleteKnowledgeFile(activeGroup.id, fileId)
+                }
               />
             ) : (
               <ChatWorkspace

@@ -56,10 +56,12 @@ describe('App', () => {
       expect(screen.getByText('每 30 分钟巡检')).toBeInTheDocument();
     });
 
-    // Switching to "知识库" renders the group's knowledge base view
+    // Switching to "知识库" renders the group's Pachat knowledge base view
     fireEvent.click(screen.getByRole('tab', { name: '知识库' }));
-    expect(screen.getByText(/群知识库/)).toBeInTheDocument();
+    expect(screen.getByText('3 个文件')).toBeInTheDocument();
     expect(screen.getByText('pachat-tokens-v1.json')).toBeInTheDocument();
+    expect(screen.getByText('cloudwego-gateway-spec.md')).toBeInTheDocument();
+    expect(screen.getByText('multi-agent-protocol-v2.pdf')).toBeInTheDocument();
 
     // Clicking "扩列" switches to the full-pane dark cosmic FindPeopleView and hides GroupSidebar
     const findButton = screen.getByRole('button', { name: '扩列' });
