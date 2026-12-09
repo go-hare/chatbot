@@ -115,7 +115,7 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 
-    // Selecting an Agent in IdentityRail shows the Agent gear, supports platform switching, and transitions to AgentWakeModal
+    // Selecting an Agent in IdentityRail shows the Agent gear, supports platform switching, AgentProfileCardModal handoff, and transitions to AgentWakeModal
     fireEvent.click(
       screen.getByRole('button', { name: '查看 Claude 参与的群' })
     );
@@ -126,6 +126,34 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '修改' }));
     fireEvent.click(screen.getByRole('button', { name: 'Kimi' }));
     expect(screen.getByText('月之暗面')).toBeInTheDocument();
+
+    // Clicking 身份卡 hands off to AgentProfileCardModal and persists the edited name
+    fireEvent.click(screen.getByRole('button', { name: /身份卡/ }));
+    expect(
+      screen.getByRole('heading', { name: 'Agent 身份卡' })
+    ).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Agent 名称'), {
+      target: { value: 'Claude 首席架构师' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: 'Agent 身份卡' })).toBeNull();
+      expect(screen.getAllByText('Claude 首席架构师').length).toBeGreaterThanOrEqual(
+        1
+      );
+    });
+
+    // Clicking a contact in 通讯录 opens MemberProfileModal
+    fireEvent.click(screen.getByRole('tab', { name: '通讯录' }));
+    fireEvent.click(screen.getByRole('button', { name: /周云/ }));
+    expect(screen.getByRole('heading', { name: '周云' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '发消息' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Re-opening Agent settings transitions to AgentWakeModal on 状态 click
+    fireEvent.click(
+      screen.getByRole('button', { name: '打开 Claude 首席架构师 设置' })
+    );
     expect(screen.getByRole('button', { name: '状态' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '状态' }));
     expect(

@@ -5,6 +5,7 @@ import {
   type AgentSender,
   type ChatGroup,
   type HumanSender,
+  type Sender,
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
@@ -20,6 +21,7 @@ export interface GroupSidebarProps {
   readonly currentUser: HumanSender | null;
   readonly selectedAgent?: AgentSender | null;
   readonly availableAgents?: readonly AgentSender[];
+  readonly extraHumanContacts?: readonly HumanSender[];
   readonly groups: readonly ChatGroup[];
   readonly activeGroupId: string | null;
   readonly onSelectGroup: (groupId: string) => void;
@@ -27,6 +29,7 @@ export interface GroupSidebarProps {
   readonly onOpenProfile: () => void;
   readonly onOpenAgentSettings?: (agent: AgentSender) => void;
   readonly onContactAgent?: (agent: AgentSender) => void;
+  readonly onSelectSender?: (sender: Sender) => void;
 }
 
 type SidebarTab = 'chats' | 'contacts';
@@ -47,6 +50,7 @@ export function GroupSidebar({
   currentUser,
   selectedAgent = null,
   availableAgents = [],
+  extraHumanContacts = [],
   groups,
   activeGroupId,
   onSelectGroup,
@@ -54,6 +58,7 @@ export function GroupSidebar({
   onOpenProfile,
   onOpenAgentSettings,
   onContactAgent,
+  onSelectSender,
 }: GroupSidebarProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
 
@@ -94,8 +99,13 @@ export function GroupSidebar({
         }
       }
     }
+    for (const human of extraHumanContacts) {
+      if (!map.has(human.id)) {
+        map.set(human.id, human);
+      }
+    }
     return Array.from(map.values());
-  }, [currentUser, groups]);
+  }, [currentUser, groups, extraHumanContacts]);
 
   const contactAgents = useMemo(() => {
     if (availableAgents.length > 0) {
@@ -330,8 +340,14 @@ export function GroupSidebar({
               <button
                 key={agent.id}
                 type="button"
-                onClick={() => onContactAgent?.(agent)}
-                className="flex w-full items-center gap-2.5 rounded-[14px] px-2.5 py-2 text-left transition-colors hover:bg-black/[0.04]"
+                onClick={() => {
+                  if (onSelectSender) {
+                    onSelectSender(agent);
+                  } else {
+                    onContactAgent?.(agent);
+                  }
+                }}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-[14px] px-2.5 py-2 text-left transition-colors hover:bg-black/[0.04]"
               >
                 <AgentAvatar sender={agent} size="sm" />
                 <div className="min-w-0 flex-1">
@@ -355,9 +371,11 @@ export function GroupSidebar({
               人类协作者 ({humanContacts.length})
             </div>
             {humanContacts.map((human) => (
-              <div
+              <button
                 key={human.id}
-                className="flex items-center gap-2.5 rounded-[14px] px-2.5 py-2"
+                type="button"
+                onClick={() => onSelectSender?.(human)}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-[14px] px-2.5 py-2 text-left transition-colors hover:bg-black/[0.04]"
               >
                 <AgentAvatar sender={human} size="sm" showStatusDot={false} />
                 <span className="truncate text-[13px] font-semibold text-[#141414]">
@@ -368,7 +386,7 @@ export function GroupSidebar({
                     我
                   </span>
                 ) : null}
-              </div>
+              </button>
             ))}
           </div>
         </div>

@@ -8,6 +8,7 @@ import {
   canRecallMessage,
   isAgentSender,
   type ChatMessage,
+  type Sender,
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
@@ -31,6 +32,7 @@ import { ReasoningBlock } from './reasoning-block';
 export interface ChatMessageActionsProps {
   readonly onReply?: (message: ChatMessage) => void;
   readonly onRecall?: (message: ChatMessage) => void;
+  readonly onSelectSender?: (sender: Sender) => void;
 }
 
 const QUICK_REACTIONS = ['👍', '❤️', '🎉', '👀'] as const;
@@ -54,6 +56,7 @@ function BubbleMarkdown() {
 export function createChatMessageItem({
   onReply,
   onRecall,
+  onSelectSender,
 }: ChatMessageActionsProps) {
   return function ChatMessageItem() {
     const messageState = useAuiState((s) => s.message);
@@ -182,7 +185,26 @@ export function createChatMessageItem({
         >
           {!isSelf && chatMessage ? (
             <div className="shrink-0 pt-0.5">
-              <AgentAvatar sender={chatMessage.sender} size="md" showStatusDot />
+              {onSelectSender ? (
+                <button
+                  type="button"
+                  aria-label={`查看 ${chatMessage.sender.name} 的资料`}
+                  onClick={() => onSelectSender(chatMessage.sender)}
+                  className="cursor-pointer rounded-full transition-opacity hover:opacity-85"
+                >
+                  <AgentAvatar
+                    sender={chatMessage.sender}
+                    size="md"
+                    showStatusDot
+                  />
+                </button>
+              ) : (
+                <AgentAvatar
+                  sender={chatMessage.sender}
+                  size="md"
+                  showStatusDot
+                />
+              )}
             </div>
           ) : null}
 
@@ -253,9 +275,19 @@ export function createChatMessageItem({
             {!isSelf && chatMessage ? (
               <div className="mb-1.5 flex w-full items-center justify-between gap-3">
                 <div className="flex min-w-0 items-center gap-1.5">
-                  <span className="truncate text-[13px] font-medium text-[#141414]">
-                    {chatMessage.sender.name}
-                  </span>
+                  {onSelectSender ? (
+                    <button
+                      type="button"
+                      onClick={() => onSelectSender(chatMessage.sender)}
+                      className="cursor-pointer truncate text-[13px] font-medium text-[#141414] transition-colors hover:underline"
+                    >
+                      {chatMessage.sender.name}
+                    </button>
+                  ) : (
+                    <span className="truncate text-[13px] font-medium text-[#141414]">
+                      {chatMessage.sender.name}
+                    </span>
+                  )}
                   {isAgentSender(chatMessage.sender) ? (
                     <span className="inline-flex shrink-0 items-center rounded-full bg-[#ebe9fe] px-2 py-[1px] text-[11px] font-medium text-[#5b4ce6]">
                       你的 agent

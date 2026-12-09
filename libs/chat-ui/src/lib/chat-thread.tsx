@@ -24,6 +24,7 @@ export interface ChatThreadProps {
   readonly onClearReply: () => void;
   readonly onReplyMessage: (message: ChatMessage) => void;
   readonly onRecallMessage: (message: ChatMessage) => void;
+  readonly onSelectSender?: (sender: Sender) => void;
   readonly pendingAttachments: readonly MessageAttachment[];
   readonly onAddFiles: (files: FileList) => void;
   readonly onRemoveAttachment: (id: string) => void;
@@ -48,6 +49,7 @@ export function ChatThread({
   onClearReply,
   onReplyMessage,
   onRecallMessage,
+  onSelectSender,
   pendingAttachments,
   onAddFiles,
   onRemoveAttachment,
@@ -65,8 +67,9 @@ export function ChatThread({
       createChatMessageItem({
         onReply: onReplyMessage,
         onRecall: onRecallMessage,
+        onSelectSender,
       }),
-    [onReplyMessage, onRecallMessage]
+    [onReplyMessage, onRecallMessage, onSelectSender]
   );
 
   return (

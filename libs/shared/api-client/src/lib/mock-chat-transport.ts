@@ -216,12 +216,51 @@ export class MockChatTransport implements ChatTransport {
 
   async createGroup(input: CreateGroupInput): Promise<ChatGroup> {
     const id = `grp-${++this.idCounter}`;
+    const now = new Date().toISOString();
+
+    if (input.directPeer) {
+      const peer = input.directPeer;
+      const isSelfPeer = peer.kind === 'human' && (peer.id === SELF_USER.id || Boolean(peer.isSelf));
+      const members: Sender[] = isSelfPeer ? [SELF_USER] : [SELF_USER, peer];
+      const welcomeText =
+        peer.kind === 'agent'
+          ? `你好，我是 ${peer.name}。这里是我们的一对一协作窗口，直接发消息就能开始。`
+          : `你好，我是 ${peer.name}，随时可以在这里直接沟通。`;
+      const welcomeMessage: ChatMessage = {
+        id: `msg-${id}-1`,
+        groupId: id,
+        seq: 1,
+        opKey: `welcome-${id}`,
+        sender: peer,
+        text: welcomeText,
+        attachments: [],
+        createdAt: now,
+        status: 'sent',
+      };
+      const previewAuthor = peer.kind === 'agent' ? peer.badge : peer.name;
+      const group: ChatGroup = {
+        id,
+        name: input.name.trim() || peer.name,
+        topic: input.topic.trim() || `与 ${peer.name} 的 1 对 1 对话`,
+        category: input.category?.trim() || '私聊',
+        unreadCount: 0,
+        lastSeq: 1,
+        readSeq: 1,
+        members,
+        pinned: false,
+        lastMessagePreview: `${previewAuthor}: ${welcomeText}`,
+        updatedAt: now,
+      };
+      this.groups = [group, ...this.groups];
+      this.messagesByGroup[id] = [welcomeMessage];
+      return { ...group, members: [...group.members] };
+    }
+
     const selectedAgents = this.availableAgents.filter((agent) =>
       input.agentIds.includes(agent.id)
     );
     const agents =
       selectedAgents.length > 0 ? selectedAgents : [this.availableAgents[0]];
-    const now = new Date().toISOString();
 
     const welcomeMessage: ChatMessage = {
       id: `msg-${id}-1`,

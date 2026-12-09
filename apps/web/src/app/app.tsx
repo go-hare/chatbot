@@ -6,6 +6,7 @@ import {
 } from '@chatbot/feature-chat';
 import {
   AgentPairingModal,
+  AgentProfileCardModal,
   AgentSettingsModal,
   AgentWakeModal,
   CreateGroupModal,
@@ -14,6 +15,7 @@ import {
   GroupSidebar,
   IdentityRail,
   InviteOthersModal,
+  MemberProfileModal,
   type FindMatchCard,
 } from '@chatbot/feature-group';
 import { ProfileCardModal, SettingsModal } from '@chatbot/feature-settings';
@@ -70,6 +72,8 @@ export function App() {
   const addMemberToGroup = useChatStore((s) => s.addMemberToGroup);
   const updateAgentWakeMode = useChatStore((s) => s.updateAgentWakeMode);
   const updateAgentPlatform = useChatStore((s) => s.updateAgentPlatform);
+  const updateAgentProfile = useChatStore((s) => s.updateAgentProfile);
+  const openDirectChatWith = useChatStore((s) => s.openDirectChatWith);
   const createPairingCode = useChatStore((s) => s.createPairingCode);
   const updateSettings = useChatStore((s) => s.updateSettings);
   const updateUserProfile = useChatStore((s) => s.updateUserProfile);
@@ -91,6 +95,10 @@ export function App() {
   const [agentSettingsModalId, setAgentSettingsModalId] = useState<
     string | null
   >(null);
+  const [agentCardModalAgentId, setAgentCardModalAgentId] = useState<
+    string | null
+  >(null);
+  const [viewingMember, setViewingMember] = useState<Sender | null>(null);
   const [wakeModalAgentId, setWakeModalAgentId] = useState<string | null>(null);
   const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
@@ -212,6 +220,58 @@ export function App() {
     );
   }, [wakeModalAgentId, railAgents, activeAgents]);
 
+  const agentCardModalAgent = useMemo(() => {
+    if (!agentCardModalAgentId) {
+      return null;
+    }
+    return (
+      railAgents.find((agent) => agent.id === agentCardModalAgentId) ??
+      activeAgents.find((agent) => agent.id === agentCardModalAgentId) ??
+      null
+    );
+  }, [agentCardModalAgentId, railAgents, activeAgents]);
+
+  const resolvedViewingMember = useMemo<Sender | null>(() => {
+    if (!viewingMember) {
+      return null;
+    }
+    if (
+      viewingMember.kind === 'human' &&
+      currentUser &&
+      (viewingMember.id === currentUser.id || Boolean(viewingMember.isSelf))
+    ) {
+      return currentUser;
+    }
+    if (viewingMember.kind === 'agent') {
+      return (
+        railAgents.find((agent) => agent.id === viewingMember.id) ??
+        activeAgents.find((agent) => agent.id === viewingMember.id) ??
+        viewingMember
+      );
+    }
+    for (const group of groups) {
+      const match = group.members.find(
+        (member) => member.id === viewingMember.id
+      );
+      if (match) {
+        return match;
+      }
+    }
+    return viewingMember;
+  }, [viewingMember, currentUser, railAgents, activeAgents, groups]);
+
+  const viewingMemberIsOwnAgent = useMemo(
+    () =>
+      Boolean(
+        resolvedViewingMember &&
+          resolvedViewingMember.kind === 'agent' &&
+          availableAgents.some(
+            (agent) => agent.id === resolvedViewingMember.id
+          )
+      ),
+    [resolvedViewingMember, availableAgents]
+  );
+
   const openPairingPick = useCallback(() => {
     setPairingModal({
       isOpen: true,
@@ -332,6 +392,22 @@ export function App() {
     setPendingMentionRequest(null);
   }, []);
 
+  const handleSelectSender = useCallback((sender: Sender) => {
+    setViewingMember(sender);
+  }, []);
+
+  const handleMessageSender = useCallback(
+    async (sender: Sender) => {
+      setViewingMember(null);
+      setMembersDrawerOpen(false);
+      setSelectedIdentityId('self');
+      setActivePaneTab('messages');
+      setActiveView('chats');
+      await openDirectChatWith(sender);
+    },
+    [openDirectChatWith]
+  );
+
   const bannerClaudeAgent = useMemo(
     () =>
       availableAgents.find((agent) => agent.id === 'agent-claude') ??
@@ -415,6 +491,7 @@ export function App() {
               currentUser={currentUser}
               selectedAgent={selectedRailAgent}
               availableAgents={railAgents}
+              extraHumanContacts={SEED_HUMAN_CONTACTS}
               groups={groups}
               activeGroupId={activeGroupId}
               onSelectGroup={handleSelectGroup}
@@ -422,6 +499,7 @@ export function App() {
               onOpenProfile={() => setProfileModalOpen(true)}
               onOpenAgentSettings={(agent) => setAgentSettingsModalId(agent.id)}
               onContactAgent={handleContactAgent}
+              onSelectSender={handleSelectSender}
             />
 
             <main className="flex min-w-0 flex-1 flex-col bg-white select-text">
@@ -563,6 +641,7 @@ export function App() {
                 topBannerSlot={onboardingBanner}
                 pendingMentionRequest={pendingMentionRequest}
                 onConsumeMentionRequest={handleConsumeMentionRequest}
+                onSelectSender={handleSelectSender}
               />
             )}
           </div>
@@ -596,6 +675,7 @@ export function App() {
                       openPairingPick();
                     }}
                     onOpenWakeSettings={(agent) => setWakeModalAgentId(agent.id)}
+                    onSelectSender={handleSelectSender}
                   />
                 </motion.div>
               </>
@@ -649,11 +729,52 @@ export function App() {
           setAgentSettingsModalId(null);
           setWakeModalAgentId(agent.id);
         }}
+        onOpenProfileCard={(agent) => {
+          setAgentSettingsModalId(null);
+          setAgentCardModalAgentId(agent.id);
+        }}
         onReconnectAgent={(agent) => {
           setAgentSettingsModalId(null);
           openPairingForAgent(agent);
         }}
         onUpdateAgentPlatform={updateAgentPlatform}
+      />
+
+      <AgentProfileCardModal
+        isOpen={agentCardModalAgent !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setAgentCardModalAgentId(null);
+          }
+        }}
+        agent={agentCardModalAgent}
+        onSaveAgentProfile={updateAgentProfile}
+      />
+
+      <MemberProfileModal
+        isOpen={resolvedViewingMember !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setViewingMember(null);
+          }
+        }}
+        member={resolvedViewingMember}
+        isOwnAgent={viewingMemberIsOwnAgent}
+        onMessageSender={(sender) => {
+          void handleMessageSender(sender);
+        }}
+        onEditSelf={() => {
+          setViewingMember(null);
+          setProfileModalOpen(true);
+        }}
+        onEditAgentCard={(agent) => {
+          setViewingMember(null);
+          setAgentCardModalAgentId(agent.id);
+        }}
+        onOpenAgentSettings={(agent) => {
+          setViewingMember(null);
+          setAgentSettingsModalId(agent.id);
+        }}
       />
 
       <AgentWakeModal

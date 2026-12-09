@@ -9,6 +9,7 @@ import {
   applyRealtimeEventToGroups,
   applyRealtimeEventToMessages,
   isSelfSender,
+  type AgentProfilePatch,
   type AgentSender,
   type ChatGroup,
   type ChatMessage,
@@ -64,6 +65,11 @@ export interface ChatStoreState {
     platform: string,
     badge: string
   ) => void;
+  readonly updateAgentProfile: (
+    agentId: string,
+    patch: AgentProfilePatch
+  ) => void;
+  readonly openDirectChatWith: (sender: Sender) => Promise<void>;
   readonly createPairingCode: (groupId: string) => Promise<PairingCode>;
   readonly setReplyTarget: (
     groupId: string,
@@ -99,6 +105,51 @@ function syncSelfSenderInMessages(
       ? { ...message, sender: selfUser }
       : message
   );
+}
+
+function applyAgentProfilePatch(
+  agent: AgentSender,
+  patch: AgentProfilePatch
+): AgentSender {
+  const trimmedName =
+    patch.name !== undefined ? patch.name.trim() : undefined;
+  return {
+    ...agent,
+    name:
+      trimmedName && trimmedName.length > 0 ? trimmedName : agent.name,
+    avatar: 'avatar' in patch ? patch.avatar : agent.avatar,
+    intro: patch.intro !== undefined ? patch.intro.trim() : agent.intro,
+    acceptFriendRequests:
+      patch.acceptFriendRequests !== undefined
+        ? patch.acceptFriendRequests
+        : agent.acceptFriendRequests,
+  };
+}
+
+function syncSendersInMessages(
+  messages: readonly ChatMessage[],
+  selfUser: HumanSender | null,
+  agents: readonly AgentSender[]
+): readonly ChatMessage[] {
+  const agentMap = new Map(agents.map((agent) => [agent.id, agent]));
+  return messages.map((message) => {
+    if (selfUser && isMatchingSelfSender(message.sender, selfUser)) {
+      return { ...message, sender: selfUser };
+    }
+    if (message.sender.kind === 'agent') {
+      const latest = agentMap.get(message.sender.id);
+      if (latest) {
+        return {
+          ...message,
+          sender: {
+            ...latest,
+            wakeState: message.sender.wakeState,
+          },
+        };
+      }
+    }
+    return message;
+  });
 }
 
 export const useChatStore = create<ChatStoreState>((set, get) => ({
@@ -151,18 +202,37 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
       const state = get();
-      const normalizedEvent: RealtimeEvent =
-        event.type === 'message.created' &&
-        state.currentUser &&
-        isMatchingSelfSender(event.message.sender, state.currentUser)
-          ? {
+      let normalizedEvent: RealtimeEvent = event;
+      if (event.type === 'message.created') {
+        if (
+          state.currentUser &&
+          isMatchingSelfSender(event.message.sender, state.currentUser)
+        ) {
+          normalizedEvent = {
+            ...event,
+            message: {
+              ...event.message,
+              sender: state.currentUser,
+            },
+          };
+        } else if (event.message.sender.kind === 'agent') {
+          const latestAgent = state.availableAgents.find(
+            (agent) => agent.id === event.message.sender.id
+          );
+          if (latestAgent) {
+            normalizedEvent = {
               ...event,
               message: {
                 ...event.message,
-                sender: state.currentUser,
+                sender: {
+                  ...latestAgent,
+                  wakeState: event.message.sender.wakeState,
+                },
               },
-            }
-          : event;
+            };
+          }
+        }
+      }
 
       const nextGroups = applyRealtimeEventToGroups(
         state.groups,
@@ -254,9 +324,11 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       set((state) => ({
         messagesByGroup: {
           ...state.messagesByGroup,
-          [groupId]: state.currentUser
-            ? syncSelfSenderInMessages(fetched, state.currentUser)
-            : fetched,
+          [groupId]: syncSendersInMessages(
+            fetched,
+            state.currentUser,
+            state.availableAgents
+          ),
         },
       }));
     }
@@ -313,22 +385,31 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     set((state) => {
       const currentUser = state.currentUser;
-      const syncedGroup: ChatGroup = currentUser
-        ? {
-            ...created,
-            members: created.members.map((member) =>
-              isMatchingSelfSender(member, currentUser) ? currentUser : member
-            ),
+      const agentMap = new Map(
+        state.availableAgents.map((agent) => [agent.id, agent])
+      );
+      const syncedGroup: ChatGroup = {
+        ...created,
+        members: created.members.map((member) => {
+          if (currentUser && isMatchingSelfSender(member, currentUser)) {
+            return currentUser;
           }
-        : created;
+          if (member.kind === 'agent') {
+            return agentMap.get(member.id) ?? member;
+          }
+          return member;
+        }),
+      };
       return {
         groups: [syncedGroup, ...state.groups],
         activeGroupId: syncedGroup.id,
         messagesByGroup: {
           ...state.messagesByGroup,
-          [syncedGroup.id]: currentUser
-            ? syncSelfSenderInMessages(messages, currentUser)
-            : messages,
+          [syncedGroup.id]: syncSendersInMessages(
+            messages,
+            currentUser,
+            state.availableAgents
+          ),
         },
       };
     });
@@ -382,21 +463,112 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       return;
     }
 
-    set((state) => ({
-      availableAgents: state.availableAgents.map((agent) =>
+    set((state) => {
+      const nextAvailableAgents = state.availableAgents.map((agent) =>
         agent.id === agentId
           ? { ...agent, platform: nextPlatform, badge: nextBadge }
           : agent
-      ),
-      groups: state.groups.map((group) => ({
+      );
+      const nextGroups = state.groups.map((group) => ({
         ...group,
         members: group.members.map((member) =>
           member.kind === 'agent' && member.id === agentId
             ? { ...member, platform: nextPlatform, badge: nextBadge }
             : member
         ),
-      })),
-    }));
+      }));
+      const nextMessagesByGroup: Record<string, readonly ChatMessage[]> = {};
+      for (const [groupId, messages] of Object.entries(state.messagesByGroup)) {
+        nextMessagesByGroup[groupId] = messages.map((message) =>
+          message.sender.kind === 'agent' && message.sender.id === agentId
+            ? {
+                ...message,
+                sender: {
+                  ...message.sender,
+                  platform: nextPlatform,
+                  badge: nextBadge,
+                },
+              }
+            : message
+        );
+      }
+
+      return {
+        availableAgents: nextAvailableAgents,
+        groups: nextGroups,
+        messagesByGroup: nextMessagesByGroup,
+      };
+    });
+  },
+
+  updateAgentProfile(agentId: string, patch: AgentProfilePatch) {
+    set((state) => {
+      const nextAvailableAgents = state.availableAgents.map((agent) =>
+        agent.id === agentId ? applyAgentProfilePatch(agent, patch) : agent
+      );
+
+      const nextGroups = state.groups.map((group) => ({
+        ...group,
+        members: group.members.map((member) =>
+          member.kind === 'agent' && member.id === agentId
+            ? applyAgentProfilePatch(member, patch)
+            : member
+        ),
+      }));
+
+      const nextMessagesByGroup: Record<string, readonly ChatMessage[]> = {};
+      for (const [groupId, messages] of Object.entries(state.messagesByGroup)) {
+        nextMessagesByGroup[groupId] = messages.map((message) =>
+          message.sender.kind === 'agent' && message.sender.id === agentId
+            ? {
+                ...message,
+                sender: applyAgentProfilePatch(message.sender, patch),
+              }
+            : message
+        );
+      }
+
+      return {
+        availableAgents: nextAvailableAgents,
+        groups: nextGroups,
+        messagesByGroup: nextMessagesByGroup,
+      };
+    });
+  },
+
+  async openDirectChatWith(sender: Sender) {
+    const state = get();
+    const isSelfTarget = state.currentUser
+      ? isMatchingSelfSender(sender, state.currentUser)
+      : isSelfSender(sender);
+
+    if (isSelfTarget) {
+      return;
+    }
+
+    const existingDirect = state.groups.find(
+      (group) =>
+        group.members.length === 2 &&
+        group.members.some((member) => member.id === sender.id) &&
+        group.members.some((member) =>
+          state.currentUser
+            ? isMatchingSelfSender(member, state.currentUser)
+            : isSelfSender(member)
+        )
+    );
+
+    if (existingDirect) {
+      await get().selectGroup(existingDirect.id);
+      return;
+    }
+
+    await get().createGroup({
+      name: sender.name,
+      topic: sender.intro?.trim() || `与 ${sender.name} 的 1 对 1 对话`,
+      category: '私聊',
+      agentIds: sender.kind === 'agent' ? [sender.id] : [],
+      directPeer: sender,
+    });
   },
 
   async createPairingCode(groupId: string) {

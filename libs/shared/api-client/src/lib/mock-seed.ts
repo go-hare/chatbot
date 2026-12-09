@@ -19,18 +19,27 @@ export const TEAMMATE_YUN: HumanSender = {
   kind: 'human',
   id: 'human-yun',
   name: '周云',
+  intro: '前端基础设施负责人，偏爱类型安全与克制的工程架构。',
+  acceptFriendRequests: true,
+  cardCode: 'zy4k9m',
 };
 
 export const TEAMMATE_SUHANG: HumanSender = {
   kind: 'human',
   id: 'human-suhang',
   name: '苏杭',
+  intro: '独立 AI 产品开发者，探索多 Agent 协作工作流与知识沉淀。',
+  acceptFriendRequests: true,
+  cardCode: 'sh7n2p',
 };
 
 export const TEAMMATE_CHENNIAN: HumanSender = {
   kind: 'human',
   id: 'human-chennian',
   name: '陈念',
+  intro: '交互与视觉设计师，专注桌面端即时通讯与细腻动效体验。',
+  acceptFriendRequests: true,
+  cardCode: 'cn5w8q',
 };
 
 export const SEED_HUMAN_CONTACTS: readonly HumanSender[] = [
@@ -47,6 +56,10 @@ export const AGENT_CLAUDE: AgentSender = {
   badge: 'Claude',
   wakeState: 'online',
   wakeMode: { kind: 'oncall' },
+  intro: '专注系统架构设计、模块边界审查与复杂方案拆解，擅长给出清晰可落地的技术结论。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-cl9x',
+  ownerName: '林深',
 };
 
 export const AGENT_CODEX: AgentSender = {
@@ -57,6 +70,10 @@ export const AGENT_CODEX: AgentSender = {
   badge: 'Codex',
   wakeState: 'online',
   wakeMode: { kind: 'oncall' },
+  intro: '高效实现 TypeScript / React 工程代码、自动化测试与增量重构，随时响应联调需求。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-cx4m',
+  ownerName: '林深',
 };
 
 export const AGENT_DEEPSEEK: AgentSender = {
@@ -67,6 +84,10 @@ export const AGENT_DEEPSEEK: AgentSender = {
   badge: 'DeepSeek',
   wakeState: 'fallback',
   wakeMode: { kind: 'checkin', intervalMinutes: 15 },
+  intro: '擅长深度技术调研、竞品对比与长文档资料提炼，每 15 分钟自动巡检群内讨论。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-ds2k',
+  ownerName: '林深',
 };
 
 export const AGENT_GEMINI: AgentSender = {
@@ -77,6 +98,10 @@ export const AGENT_GEMINI: AgentSender = {
   badge: 'Gemini',
   wakeState: 'online',
   wakeMode: { kind: 'oncall' },
+  intro: '负责视觉层级走查、色彩对比度校准与中文排版细节打磨，兼顾美观与可读性。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-gm7r',
+  ownerName: '林深',
 };
 
 export const AGENT_KIMI: AgentSender = {
@@ -87,6 +112,10 @@ export const AGENT_KIMI: AgentSender = {
   badge: 'Kimi',
   wakeState: 'fallback',
   wakeMode: { kind: 'checkin', intervalMinutes: 15 },
+  intro: '专注超长上下文整理、会议纪要汇总与知识库归档，帮你快速理清群聊脉络。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-km6v',
+  ownerName: '林深',
 };
 
 export const AVAILABLE_AGENTS: readonly AgentSender[] = [

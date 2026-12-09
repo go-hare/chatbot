@@ -1,0 +1,188 @@
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import type { AgentSender, HumanSender } from '@chatbot/shared-domain';
+import { MemberProfileModal } from './member-profile-modal';
+
+const SELF_HUMAN: HumanSender = {
+  kind: 'human',
+  id: 'human-self',
+  name: '林深',
+  isSelf: true,
+  intro: '全栈架构师，专注多 Agent 协作工具与桌面端交互设计。',
+  acceptFriendRequests: true,
+  cardCode: 'ls8x2k',
+};
+
+const PEER_HUMAN: HumanSender = {
+  kind: 'human',
+  id: 'human-yun',
+  name: '周云',
+  intro: '前端基础设施负责人，偏爱类型安全与克制的工程架构。',
+  acceptFriendRequests: true,
+  cardCode: 'zy4k9m',
+};
+
+const OWN_AGENT: AgentSender = {
+  kind: 'agent',
+  id: 'agent-claude',
+  name: 'Claude 架构师',
+  platform: 'claude',
+  badge: 'Claude',
+  wakeState: 'online',
+  wakeMode: { kind: 'oncall' },
+  intro: '专注系统架构设计、模块边界审查与复杂方案拆解。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-cl9x',
+  ownerName: '林深',
+};
+
+const OTHER_AGENT: AgentSender = {
+  kind: 'agent',
+  id: 'agent-other-ds',
+  name: 'DeepSeek 助手',
+  platform: 'deepseek',
+  badge: 'DeepSeek',
+  wakeState: 'fallback',
+  wakeMode: { kind: 'checkin', intervalMinutes: 15 },
+  intro: '擅长长文档检索与竞品分析。',
+  acceptFriendRequests: false,
+  cardCode: 'ag-ext1',
+  ownerName: '苏杭',
+};
+
+describe('MemberProfileModal', () => {
+  it('renders self human profile with 人类 + 我 pills and triggers onEditSelf', () => {
+    const onEditSelf = vi.fn();
+
+    render(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={SELF_HUMAN}
+        onEditSelf={onEditSelf}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: '林深' })).toBeTruthy();
+    expect(screen.getByText('人类')).toBeTruthy();
+    expect(screen.getByText('我')).toBeTruthy();
+    expect(screen.getByText(SELF_HUMAN.intro ?? '')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑我的资料' }));
+    expect(onEditSelf).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders own agent profile with status ring, platform badge, 你的 agent pill, and handoff actions', () => {
+    const onMessageSender = vi.fn();
+    const onEditAgentCard = vi.fn();
+    const onOpenAgentSettings = vi.fn();
+
+    const { rerender } = render(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={OWN_AGENT}
+        isOwnAgent={true}
+        onMessageSender={onMessageSender}
+        onEditAgentCard={onEditAgentCard}
+        onOpenAgentSettings={onOpenAgentSettings}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: 'Claude 架构师' })).toBeTruthy();
+    expect(screen.getByText('Claude Code')).toBeTruthy();
+    expect(screen.getByText('你的 agent')).toBeTruthy();
+    expect(
+      document.querySelector('[data-status-ring="online"]')
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '发私聊' }));
+    expect(onMessageSender).toHaveBeenCalledWith(OWN_AGENT);
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑身份卡' }));
+    expect(onEditAgentCard).toHaveBeenCalledWith(OWN_AGENT);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Agent 设置' }));
+    expect(onOpenAgentSettings).toHaveBeenCalledWith(OWN_AGENT);
+
+    // Status ring updates for thinking and offline states
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={{ ...OWN_AGENT, wakeState: 'thinking' }}
+        isOwnAgent={true}
+      />
+    );
+    expect(
+      document.querySelector('[data-status-ring="thinking"]')
+    ).not.toBeNull();
+
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={{ ...OWN_AGENT, wakeState: 'offline', wakeMode: { kind: 'paused' } }}
+        isOwnAgent={true}
+      />
+    );
+    expect(
+      document.querySelector('[data-status-ring="offline"]')
+    ).not.toBeNull();
+  });
+
+  it('renders peer human and other agent profiles with 发消息, toggleable 加好友, and copy card link', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const onMessageSender = vi.fn();
+
+    const { rerender } = render(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={PEER_HUMAN}
+        onMessageSender={onMessageSender}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: '周云' })).toBeTruthy();
+    expect(screen.getByText('人类')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '发消息' }));
+    expect(onMessageSender).toHaveBeenCalledWith(PEER_HUMAN);
+
+    const addFriendBtn = screen.getByRole('button', { name: '加好友' });
+    fireEvent.click(addFriendBtn);
+    expect(screen.getByText('已发送好友申请')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '复制名片链接' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        'https://chatbot.local/c/zy4k9m'
+      );
+    });
+
+    // Other user's agent shows owner pill, amber checkin ring, and disabled friend request when acceptFriendRequests is false
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={OTHER_AGENT}
+        isOwnAgent={false}
+        onMessageSender={onMessageSender}
+      />
+    );
+
+    expect(screen.getByText('苏杭 的 agent')).toBeTruthy();
+    expect(screen.getByText('DeepSeek')).toBeTruthy();
+    expect(
+      document.querySelector('[data-status-ring="checkin"]')
+    ).not.toBeNull();
+    expect(
+      screen.getByRole('button', { name: '暂不接收好友' })
+    ).toBeDisabled();
+  });
+});

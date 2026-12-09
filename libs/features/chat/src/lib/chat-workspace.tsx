@@ -6,7 +6,11 @@ import {
   type AppendMessage,
 } from '@assistant-ui/react';
 import { ChatThread } from '@chatbot/chat-ui';
-import { isAgentSender, type ChatMessage } from '@chatbot/shared-domain';
+import {
+  isAgentSender,
+  type ChatMessage,
+  type Sender,
+} from '@chatbot/shared-domain';
 import { useChatStore } from './chat-store';
 import { MentionPopover } from './mention-popover';
 import { convertChatMessageToThreadMessageLike } from './message-adapter';
@@ -18,6 +22,7 @@ interface ChatWorkspaceInnerProps {
   readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
+  readonly onSelectSender?: (sender: Sender) => void;
 }
 
 function ChatWorkspaceInner({
@@ -27,6 +32,7 @@ function ChatWorkspaceInner({
   topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
+  onSelectSender,
 }: ChatWorkspaceInnerProps) {
   const aui = useAui();
   const currentUser = useChatStore((s) => s.currentUser);
@@ -142,6 +148,7 @@ function ChatWorkspaceInner({
       onClearReply={() => setReplyTarget(groupId, null)}
       onReplyMessage={handleReplyMessage}
       onRecallMessage={handleRecallMessage}
+      onSelectSender={onSelectSender}
       pendingAttachments={pendingAttachmentsByGroup[groupId] ?? []}
       onAddFiles={(files) => addPendingAttachments(groupId, files)}
       onRemoveAttachment={(id) => removePendingAttachment(groupId, id)}
@@ -168,12 +175,14 @@ export interface ChatWorkspaceProps {
   readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
+  readonly onSelectSender?: (sender: Sender) => void;
 }
 
 export function ChatWorkspace({
   topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
+  onSelectSender,
 }: ChatWorkspaceProps) {
   const currentUser = useChatStore((s) => s.currentUser);
   const activeGroupId = useChatStore((s) => s.activeGroupId);
@@ -262,6 +271,7 @@ export function ChatWorkspace({
         topBannerSlot={topBannerSlot}
         pendingMentionRequest={pendingMentionRequest}
         onConsumeMentionRequest={onConsumeMentionRequest}
+        onSelectSender={onSelectSender}
       />
     </AssistantRuntimeProvider>
   );

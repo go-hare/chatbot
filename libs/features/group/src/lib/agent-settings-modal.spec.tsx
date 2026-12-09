@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { AgentSender } from '@chatbot/shared-domain';
 import { AgentSettingsModal } from './agent-settings-modal';
@@ -33,13 +33,23 @@ const PAUSED_AGENT: AgentSender = {
   wakeMode: { kind: 'paused' },
 };
 
+const GLM_AGENT: AgentSender = {
+  kind: 'agent',
+  id: 'agent-glm',
+  name: 'GLM 助手',
+  platform: 'glm',
+  badge: 'GLM',
+  wakeState: 'online',
+  wakeMode: { kind: 'oncall' },
+};
+
 describe('AgentSettingsModal', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
-  it('renders centered header, standalone platform card, and switches platform inline', () => {
+  it('renders centered header, standalone platform card, and switches primary platform inline', () => {
     const onUpdateAgentPlatform = vi.fn();
     const { rerender } = render(
       <AgentSettingsModal
@@ -84,6 +94,74 @@ describe('AgentSettingsModal', () => {
 
     expect(screen.getByText('DeepSeek · 在 1 个群里')).toBeTruthy();
     expect(screen.getByText('深度求索')).toBeTruthy();
+  });
+
+  it('expands 更多平台 drawer, selects secondary and 未列出 / 其他平台 options, auto-expands for secondary platforms, and cancels without changing', () => {
+    const onUpdateAgentPlatform = vi.fn();
+    const { rerender } = render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={CLAUDE_AGENT}
+        groupCount={2}
+        onOpenWakeModal={vi.fn()}
+        onReconnectAgent={vi.fn()}
+        onUpdateAgentPlatform={onUpdateAgentPlatform}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '修改' }));
+    expect(screen.queryByRole('button', { name: 'GLM' })).toBeNull();
+
+    // Cancel closes without invoking callback
+    fireEvent.click(screen.getByRole('button', { name: '取消' }));
+    expect(screen.queryByRole('group', { name: '选择 Agent 平台' })).toBeNull();
+    expect(onUpdateAgentPlatform).not.toHaveBeenCalled();
+
+    // Expand 更多平台 drawer and pick GLM
+    fireEvent.click(screen.getByRole('button', { name: '修改' }));
+    fireEvent.click(screen.getByRole('button', { name: '更多平台' }));
+    expect(screen.getByRole('button', { name: 'GLM' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'Grok' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '豆包' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: 'MiniMax' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: '未列出 / 其他平台' })
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '未列出 / 其他平台' }));
+    expect(onUpdateAgentPlatform).toHaveBeenCalledWith(
+      'agent-claude',
+      'other',
+      'Agent'
+    );
+
+    // Secondary platform agent auto-expands 更多平台 when picker opens
+    rerender(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={GLM_AGENT}
+        groupCount={2}
+        onOpenWakeModal={vi.fn()}
+        onReconnectAgent={vi.fn()}
+        onUpdateAgentPlatform={onUpdateAgentPlatform}
+      />
+    );
+
+    expect(screen.getByText('智谱清言')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '修改' }));
+    expect(screen.getByRole('button', { name: 'GLM' })).toBeTruthy();
+    expect(
+      screen.getByRole('button', { name: 'GLM' }).getAttribute('aria-pressed')
+    ).toBe('true');
+
+    fireEvent.click(screen.getByRole('button', { name: '豆包' }));
+    expect(onUpdateAgentPlatform).toHaveBeenCalledWith(
+      'agent-glm',
+      'doubao',
+      '豆包'
+    );
   });
 
   it('renders wake status pill, runs simulated test wake without opening wake modal, and opens wake modal on row click', () => {
@@ -147,12 +225,8 @@ describe('AgentSettingsModal', () => {
     expect(screen.getByText('月之暗面')).toBeTruthy();
   });
 
-  it('handles identity card copy, reconnect action, and delete agent notice', async () => {
-    const writeText = vi.fn().mockResolvedValue(undefined);
-    Object.defineProperty(navigator, 'clipboard', {
-      configurable: true,
-      value: { writeText },
-    });
+  it('hands off 身份卡 row to onOpenProfileCard, triggers reconnect, and toggles delete notice', () => {
+    const onOpenProfileCard = vi.fn();
     const onReconnectAgent = vi.fn();
 
     render(
@@ -162,21 +236,13 @@ describe('AgentSettingsModal', () => {
         agent={CLAUDE_AGENT}
         groupCount={2}
         onOpenWakeModal={vi.fn()}
+        onOpenProfileCard={onOpenProfileCard}
         onReconnectAgent={onReconnectAgent}
       />
     );
 
-    expect(screen.queryByText('agent-claude')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: /身份卡/ }));
-    expect(screen.getByText('agent-claude')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '复制身份卡' }));
-    await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith(
-        expect.stringContaining('Claude Code')
-      );
-      expect(screen.getByText('已复制身份卡')).toBeTruthy();
-    });
+    expect(onOpenProfileCard).toHaveBeenCalledWith(CLAUDE_AGENT);
 
     fireEvent.click(screen.getByRole('button', { name: /重新接入/ }));
     expect(onReconnectAgent).toHaveBeenCalledWith(CLAUDE_AGENT);

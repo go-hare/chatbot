@@ -1,142 +1,27 @@
 import { useEffect, useRef, useState } from 'react';
-import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
 import {
-  formatWakeModeLabel,
   resolveAgentWakeMode,
   type AgentSender,
   type WakeMode,
 } from '@chatbot/shared-domain';
 import { AgentAvatar, Modal, cn } from '@chatbot/ui';
 import {
-  Check,
+  ChevronDown,
   ChevronRight,
-  Copy,
   IdCard,
   Loader2,
   Radio,
   RefreshCw,
   Trash2,
 } from 'lucide-react';
-
-interface AgentPlatformMeta {
-  readonly id: string;
-  readonly displayName: string;
-  readonly localizedName: string;
-  readonly platform: string;
-  readonly badge: string;
-  readonly aliases?: readonly string[];
-}
-
-const PLATFORM_PICKER_OPTIONS: readonly AgentPlatformMeta[] = [
-  {
-    id: 'claude',
-    displayName: 'Claude Code',
-    localizedName: '克劳德·科德',
-    platform: 'claude',
-    badge: 'Claude',
-    aliases: ['claude_code', 'claude-code', 'anthropic'],
-  },
-  {
-    id: 'codex',
-    displayName: 'Codex',
-    localizedName: '代码协作引擎',
-    platform: 'codex',
-    badge: 'Codex',
-    aliases: ['openai', 'gpt', 'chatgpt'],
-  },
-  {
-    id: 'deepseek',
-    displayName: 'DeepSeek',
-    localizedName: '深度求索',
-    platform: 'deepseek',
-    badge: 'DeepSeek',
-    aliases: ['deep_seek', 'deep-seek'],
-  },
-  {
-    id: 'gemini',
-    displayName: 'Gemini',
-    localizedName: '双子星',
-    platform: 'gemini',
-    badge: 'Gemini',
-    aliases: ['google', 'antigravity'],
-  },
-  {
-    id: 'cursor',
-    displayName: 'Cursor',
-    localizedName: '光标编程助手',
-    platform: 'cursor',
-    badge: 'Cursor',
-  },
-  {
-    id: 'kimi',
-    displayName: 'Kimi',
-    localizedName: '月之暗面',
-    platform: 'kimi',
-    badge: 'Kimi',
-    aliases: ['moonshot'],
-  },
-  {
-    id: 'qwen',
-    displayName: 'Qwen',
-    localizedName: '通义千问',
-    platform: 'qwen',
-    badge: 'Qwen',
-  },
-  {
-    id: 'openclaw',
-    displayName: 'OpenClaw',
-    localizedName: '开源爪助手',
-    platform: 'openclaw',
-    badge: 'OpenClaw',
-    aliases: ['open_claw', 'open-claw'],
-  },
-];
-
-const EXTRA_PLATFORM_OPTIONS: readonly AgentPlatformMeta[] = [
-  {
-    id: 'glm',
-    displayName: 'GLM',
-    localizedName: '智谱清言',
-    platform: 'glm',
-    badge: 'GLM',
-    aliases: ['zhipu'],
-  },
-  {
-    id: 'grok',
-    displayName: 'Grok',
-    localizedName: 'xAI 智能助手',
-    platform: 'grok',
-    badge: 'Grok',
-    aliases: ['xai'],
-  },
-  {
-    id: 'doubao',
-    displayName: '豆包',
-    localizedName: '字节豆包',
-    platform: 'doubao',
-    badge: '豆包',
-    aliases: ['trae'],
-  },
-  {
-    id: 'minimax',
-    displayName: 'MiniMax',
-    localizedName: '海螺智能',
-    platform: 'minimax',
-    badge: 'MiniMax',
-  },
-  {
-    id: 'custom',
-    displayName: '自定义 Agent',
-    localizedName: '通用命令行接入',
-    platform: 'custom',
-    badge: 'CLI',
-  },
-];
-
-const ALL_PLATFORM_OPTIONS: readonly AgentPlatformMeta[] = [
-  ...PLATFORM_PICKER_OPTIONS,
-  ...EXTRA_PLATFORM_OPTIONS,
-];
+import {
+  MORE_PLATFORM_OPTIONS,
+  OTHER_PLATFORM_OPTION,
+  PLATFORM_PICKER_OPTIONS,
+  PRIMARY_PLATFORM_IDS,
+  resolveAgentPlatformMeta,
+  type AgentPlatformMeta,
+} from './agent-platform-catalog';
 
 const WAKE_MODE_STATUS_META: Record<
   WakeMode['kind'],
@@ -171,45 +56,6 @@ type WakeTestState =
 const SIMULATED_WAKE_DELAY_MS = 450;
 const SIMULATED_WAKE_LATENCY_MS = 280;
 
-function resolveAgentPlatformMeta(agent: AgentSender): AgentPlatformMeta {
-  const candidates = [agent.platform, agent.badge]
-    .map((value) => value.trim().toLowerCase())
-    .filter(Boolean);
-
-  for (const candidate of candidates) {
-    const exactMatch = ALL_PLATFORM_OPTIONS.find(
-      (option) =>
-        option.id === candidate ||
-        option.platform.toLowerCase() === candidate ||
-        option.badge.toLowerCase() === candidate ||
-        option.displayName.toLowerCase() === candidate ||
-        option.aliases?.includes(candidate)
-    );
-    if (exactMatch) {
-      return exactMatch;
-    }
-  }
-
-  for (const candidate of candidates) {
-    const partialMatch = ALL_PLATFORM_OPTIONS.find(
-      (option) =>
-        candidate.includes(option.id) ||
-        option.aliases?.some((alias) => candidate.includes(alias))
-    );
-    if (partialMatch) {
-      return partialMatch;
-    }
-  }
-
-  return {
-    id: agent.platform.toLowerCase() || 'custom',
-    displayName: agent.badge || agent.platform || 'AI Agent',
-    localizedName: '智能协作助手',
-    platform: agent.platform,
-    badge: agent.badge,
-  };
-}
-
 function toPickerPreviewSender(option: AgentPlatformMeta): AgentSender {
   return {
     kind: 'agent',
@@ -227,6 +73,7 @@ export interface AgentSettingsModalProps {
   readonly agent: AgentSender | null;
   readonly groupCount: number;
   readonly onOpenWakeModal: (agent: AgentSender) => void;
+  readonly onOpenProfileCard?: (agent: AgentSender) => void;
   readonly onReconnectAgent: (agent: AgentSender) => void;
   readonly onUpdateAgentPlatform?: (
     agentId: string,
@@ -241,47 +88,54 @@ export function AgentSettingsModal({
   agent,
   groupCount,
   onOpenWakeModal,
+  onOpenProfileCard,
   onReconnectAgent,
   onUpdateAgentPlatform,
 }: AgentSettingsModalProps) {
   const [platformPickerOpen, setPlatformPickerOpen] = useState(false);
+  const [morePlatformsOpen, setMorePlatformsOpen] = useState(false);
   const [wakeTestState, setWakeTestState] = useState<WakeTestState>({
     kind: 'idle',
   });
-  const [profileExpanded, setProfileExpanded] = useState(false);
-  const [copiedProfile, setCopiedProfile] = useState(false);
   const [removeNoticeOpen, setRemoveNoticeOpen] = useState(false);
 
-  const copyTimerRef = useRef<number | null>(null);
   const wakeTestTimerRef = useRef<number | null>(null);
+
+  const wakeMode = agent ? resolveAgentWakeMode(agent) : null;
+  const statusMeta = wakeMode ? WAKE_MODE_STATUS_META[wakeMode.kind] : null;
+  const platformMeta = agent ? resolveAgentPlatformMeta(agent) : null;
+  const isSecondaryPlatform = Boolean(
+    platformMeta && !PRIMARY_PLATFORM_IDS.has(platformMeta.id)
+  );
 
   useEffect(() => {
     setPlatformPickerOpen(false);
+    setMorePlatformsOpen(isSecondaryPlatform);
     setWakeTestState({ kind: 'idle' });
-    setProfileExpanded(false);
-    setCopiedProfile(false);
     setRemoveNoticeOpen(false);
     if (wakeTestTimerRef.current !== null) {
       window.clearTimeout(wakeTestTimerRef.current);
       wakeTestTimerRef.current = null;
     }
-  }, [isOpen, agent?.id]);
+  }, [isOpen, agent?.id, isSecondaryPlatform]);
 
   useEffect(() => {
     return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
       if (wakeTestTimerRef.current !== null) {
         window.clearTimeout(wakeTestTimerRef.current);
       }
     };
   }, []);
 
-  const wakeMode = agent ? resolveAgentWakeMode(agent) : null;
-  const wakeModeLabel = wakeMode ? formatWakeModeLabel(wakeMode) : '';
-  const statusMeta = wakeMode ? WAKE_MODE_STATUS_META[wakeMode.kind] : null;
-  const platformMeta = agent ? resolveAgentPlatformMeta(agent) : null;
+  const handleTogglePlatformPicker = () => {
+    setPlatformPickerOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setMorePlatformsOpen(isSecondaryPlatform);
+      }
+      return next;
+    });
+  };
 
   const handleSelectPlatform = (option: AgentPlatformMeta) => {
     if (!agent) {
@@ -306,24 +160,6 @@ export function AgentSettingsModal({
         latencyMs: SIMULATED_WAKE_LATENCY_MS,
       });
     }, SIMULATED_WAKE_DELAY_MS);
-  };
-
-  const handleCopyProfile = async () => {
-    if (!agent || !wakeMode || !platformMeta) {
-      return;
-    }
-    const cardText = `${agent.name}（${platformMeta.displayName} / ${platformMeta.localizedName}）· 唤醒策略：${wakeModeLabel} · ID：${agent.id}`;
-    const ok = await getDesktopBridge().copyText(cardText);
-    if (ok) {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-      setCopiedProfile(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedProfile(false);
-        copyTimerRef.current = null;
-      }, 2000);
-    }
   };
 
   return (
@@ -376,7 +212,7 @@ export function AgentSettingsModal({
                   <button
                     type="button"
                     aria-expanded={platformPickerOpen}
-                    onClick={() => setPlatformPickerOpen((prev) => !prev)}
+                    onClick={handleTogglePlatformPicker}
                     className="h-[34px] shrink-0 cursor-pointer rounded-full border border-[#0000001c] bg-white px-4 text-[13.5px] font-semibold text-[#141414] transition-colors hover:bg-[#f5f5f7]"
                   >
                     {platformPickerOpen ? '收起' : '修改'}
@@ -387,36 +223,121 @@ export function AgentSettingsModal({
                   <div
                     role="group"
                     aria-label="选择 Agent 平台"
-                    className="mt-3 grid grid-cols-4 gap-2 border-t border-[#0000000e] pt-3"
+                    className="mt-3 space-y-2.5 border-t border-[#0000000e] pt-3"
                   >
-                    {PLATFORM_PICKER_OPTIONS.map((option) => {
-                      const isActive = option.id === platformMeta.id;
-                      return (
-                        <button
-                          key={option.id}
-                          type="button"
-                          aria-pressed={isActive}
-                          onClick={() => handleSelectPlatform(option)}
+                    <div className="grid grid-cols-4 gap-2">
+                      {PLATFORM_PICKER_OPTIONS.map((option) => {
+                        const isActive = option.id === platformMeta.id;
+                        return (
+                          <button
+                            key={option.id}
+                            type="button"
+                            aria-pressed={isActive}
+                            onClick={() => handleSelectPlatform(option)}
+                            className={cn(
+                              'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border px-1.5 py-2 transition-colors',
+                              isActive
+                                ? 'border-[#141414] bg-[#f5f5f7] font-semibold text-[#141414]'
+                                : 'border-[#00000012] bg-white text-[#5f5f64] hover:border-[#00000024] hover:bg-[#fafafa] hover:text-[#141414]'
+                            )}
+                          >
+                            <span aria-hidden="true" className="inline-flex">
+                              <AgentAvatar
+                                sender={toPickerPreviewSender(option)}
+                                size="sm"
+                                showStatusDot={false}
+                              />
+                            </span>
+                            <span className="max-w-full truncate text-[11.5px] leading-tight">
+                              {option.displayName}
+                            </span>
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        aria-expanded={morePlatformsOpen}
+                        onClick={() => setMorePlatformsOpen((prev) => !prev)}
+                        className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-[#f5f5f7] px-3 py-1 text-[12px] font-medium text-[#5f5f64] transition-colors hover:bg-[#ececf0] hover:text-[#141414]"
+                      >
+                        <span>更多平台</span>
+                        <ChevronDown
                           className={cn(
-                            'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border px-1.5 py-2 transition-colors',
-                            isActive
-                              ? 'border-[#141414] bg-[#f5f5f7] font-semibold text-[#141414]'
-                              : 'border-[#00000012] bg-white text-[#5f5f64] hover:border-[#00000024] hover:bg-[#fafafa] hover:text-[#141414]'
+                            'h-3.5 w-3.5 transition-transform duration-200',
+                            morePlatformsOpen && 'rotate-180'
+                          )}
+                        />
+                      </button>
+                    </div>
+
+                    {morePlatformsOpen ? (
+                      <div className="space-y-2 rounded-[16px] bg-[#f6f6f8] p-2.5">
+                        <div className="grid grid-cols-4 gap-2">
+                          {MORE_PLATFORM_OPTIONS.map((option) => {
+                            const isActive = option.id === platformMeta.id;
+                            return (
+                              <button
+                                key={option.id}
+                                type="button"
+                                aria-pressed={isActive}
+                                onClick={() => handleSelectPlatform(option)}
+                                className={cn(
+                                  'flex cursor-pointer flex-col items-center justify-center gap-1.5 rounded-[12px] border px-1.5 py-2 transition-colors',
+                                  isActive
+                                    ? 'border-[#141414] bg-white font-semibold text-[#141414] shadow-[0_1px_3px_rgba(0,0,0,0.06)]'
+                                    : 'border-[#0000000f] bg-white text-[#5f5f64] hover:border-[#00000024] hover:text-[#141414]'
+                                )}
+                              >
+                                <span
+                                  aria-hidden="true"
+                                  className="inline-flex"
+                                >
+                                  <AgentAvatar
+                                    sender={toPickerPreviewSender(option)}
+                                    size="sm"
+                                    showStatusDot={false}
+                                  />
+                                </span>
+                                <span className="max-w-full truncate text-[11.5px] leading-tight">
+                                  {option.displayName}
+                                </span>
+                              </button>
+                            );
+                          })}
+                        </div>
+
+                        <button
+                          type="button"
+                          aria-pressed={
+                            OTHER_PLATFORM_OPTION.id === platformMeta.id
+                          }
+                          onClick={() =>
+                            handleSelectPlatform(OTHER_PLATFORM_OPTION)
+                          }
+                          className={cn(
+                            'flex min-h-[38px] w-full cursor-pointer items-center justify-center rounded-[12px] border-[1.5px] border-dashed px-3 text-[12.5px] font-semibold transition-colors',
+                            OTHER_PLATFORM_OPTION.id === platformMeta.id
+                              ? 'border-[#141414] bg-white text-[#141414]'
+                              : 'border-[#bdbdc5] bg-transparent text-[#3a3a3e] hover:bg-white'
                           )}
                         >
-                          <span aria-hidden="true" className="inline-flex">
-                            <AgentAvatar
-                              sender={toPickerPreviewSender(option)}
-                              size="sm"
-                              showStatusDot={false}
-                            />
-                          </span>
-                          <span className="max-w-full truncate text-[11.5px] leading-tight">
-                            {option.displayName}
-                          </span>
+                          未列出 / 其他平台
                         </button>
-                      );
-                    })}
+                      </div>
+                    ) : null}
+
+                    <div className="flex justify-end pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => setPlatformPickerOpen(false)}
+                        className="h-[30px] cursor-pointer rounded-full bg-[#0000000d] px-3.5 text-[12.5px] font-semibold text-[#141414] transition-colors hover:bg-[#00000014]"
+                      >
+                        取消
+                      </button>
+                    </div>
                   </div>
                 ) : null}
               </section>
@@ -502,85 +423,24 @@ export function AgentSettingsModal({
                   </div>
                 </div>
 
-                <div className="bg-white">
-                  <button
-                    type="button"
-                    aria-expanded={profileExpanded}
-                    onClick={() => setProfileExpanded((prev) => !prev)}
-                    className="flex w-full cursor-pointer items-center gap-3.5 px-4 py-3.5 text-left transition-colors hover:bg-[#f5f5f7]"
-                  >
-                    <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414]">
-                      <IdCard className="h-[18px] w-[18px]" />
+                <button
+                  type="button"
+                  onClick={() => onOpenProfileCard?.(agent)}
+                  className="flex w-full cursor-pointer items-center gap-3.5 bg-white px-4 py-3.5 text-left transition-colors hover:bg-[#f5f5f7]"
+                >
+                  <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-[#f2f2f5] text-[#141414]">
+                    <IdCard className="h-[18px] w-[18px]" />
+                  </span>
+                  <span className="min-w-0 flex-1">
+                    <span className="block text-[15px] font-bold text-[#141414]">
+                      身份卡
                     </span>
-                    <span className="min-w-0 flex-1">
-                      <span className="block text-[15px] font-bold text-[#141414]">
-                        身份卡
-                      </span>
-                      <span className="mt-0.5 block text-[13px] text-[#6e6e73]">
-                        别人看到的样子。
-                      </span>
+                    <span className="mt-0.5 block text-[13px] text-[#6e6e73]">
+                      别人看到的样子。
                     </span>
-                    <ChevronRight
-                      className={cn(
-                        'h-4 w-4 shrink-0 text-[#8e8e93] transition-transform duration-150',
-                        profileExpanded && 'rotate-90'
-                      )}
-                    />
-                  </button>
-
-                  {profileExpanded ? (
-                    <div className="border-t border-[#0000000a] bg-[#fafafa] px-4 py-3">
-                      <div className="flex items-center gap-3 rounded-[14px] border border-[#0000000f] bg-white p-3">
-                        <AgentAvatar
-                          sender={agent}
-                          size="md"
-                          showStatusDot={false}
-                        />
-                        <div className="min-w-0 flex-1">
-                          <div className="truncate text-[14px] font-semibold text-[#141414]">
-                            {agent.name}
-                          </div>
-                          <div className="truncate text-[12px] text-[#6e6e73]">
-                            {platformMeta.displayName} · {platformMeta.localizedName}
-                          </div>
-                        </div>
-                      </div>
-                      <dl className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2 text-[12px]">
-                        <div>
-                          <dt className="text-[#6e6e73]">唤醒策略</dt>
-                          <dd className="mt-0.5 font-medium text-[#141414]">
-                            {wakeModeLabel}
-                          </dd>
-                        </div>
-                        <div>
-                          <dt className="text-[#6e6e73]">Agent ID</dt>
-                          <dd className="mt-0.5 truncate font-mono text-[11.5px] font-medium text-[#141414]">
-                            {agent.id}
-                          </dd>
-                        </div>
-                      </dl>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          void handleCopyProfile();
-                        }}
-                        className="mt-3 inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-white px-3 py-1.5 text-[12px] font-medium text-[#141414] shadow-[0_1px_2px_rgba(0,0,0,0.06)] ring-1 ring-black/[0.08] transition-colors hover:bg-[#f2f2f5]"
-                      >
-                        {copiedProfile ? (
-                          <>
-                            <Check className="h-3.5 w-3.5 text-[#22a25a]" />
-                            <span>已复制身份卡</span>
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="h-3.5 w-3.5 text-[#6e6e73]" />
-                            <span>复制身份卡</span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  ) : null}
-                </div>
+                  </span>
+                  <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
+                </button>
 
                 <button
                   type="button"

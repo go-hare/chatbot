@@ -2,6 +2,7 @@ import {
   isAgentSender,
   type AgentSender,
   type ChatGroup,
+  type Sender,
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
@@ -19,6 +20,7 @@ export interface GroupMembersPanelProps {
   readonly onMentionAgent: (agent: AgentSender) => void;
   readonly onOpenPairingModal: () => void;
   readonly onOpenWakeSettings?: (agent: AgentSender) => void;
+  readonly onSelectSender?: (sender: Sender) => void;
 }
 
 export function GroupMembersPanel({
@@ -27,6 +29,7 @@ export function GroupMembersPanel({
   onMentionAgent,
   onOpenPairingModal,
   onOpenWakeSettings,
+  onSelectSender,
 }: GroupMembersPanelProps) {
   const agents = group.members.filter(isAgentSender);
   const humans = group.members.filter((member) => member.kind === 'human');
@@ -79,12 +82,33 @@ export function GroupMembersPanel({
                 key={agent.id}
                 className="flex items-center gap-2.5 rounded-2xl border border-[#0000000e] bg-[#fafafa] px-3 py-2.5"
               >
-                <AgentPoseSprite agent={agent} className="h-12 w-12" />
+                {onSelectSender ? (
+                  <button
+                    type="button"
+                    aria-label={`查看 ${agent.name} 的资料`}
+                    onClick={() => onSelectSender(agent)}
+                    className="shrink-0 cursor-pointer rounded-xl transition-opacity hover:opacity-85"
+                  >
+                    <AgentPoseSprite agent={agent} className="h-12 w-12" />
+                  </button>
+                ) : (
+                  <AgentPoseSprite agent={agent} className="h-12 w-12" />
+                )}
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1.5">
-                    <span className="truncate text-[13px] font-medium text-[#141414]">
-                      {agent.name}
-                    </span>
+                    {onSelectSender ? (
+                      <button
+                        type="button"
+                        onClick={() => onSelectSender(agent)}
+                        className="cursor-pointer truncate text-[13px] font-medium text-[#141414] transition-colors hover:underline"
+                      >
+                        {agent.name}
+                      </button>
+                    ) : (
+                      <span className="truncate text-[13px] font-medium text-[#141414]">
+                        {agent.name}
+                      </span>
+                    )}
                   </div>
                   <div className="mt-1 flex flex-wrap items-center gap-1.5">
                     <PlatformBadge label={agent.badge} />
@@ -142,22 +166,49 @@ export function GroupMembersPanel({
             人类成员 ({humans.length})
           </div>
           <div className="space-y-1.5">
-            {humans.map((human) => (
-              <div
-                key={human.id}
-                className="flex items-center gap-2.5 rounded-2xl border border-[#0000000e] bg-[#fafafa] px-3 py-2"
-              >
-                <AgentAvatar sender={human} size="sm" showStatusDot={false} />
-                <span className="truncate text-[13px] font-medium text-[#141414]">
-                  {human.name}
-                </span>
-                {human.isSelf ? (
-                  <span className="ml-auto rounded-full bg-[#141414] px-2 py-0.5 text-[11px] font-medium text-white">
-                    你
+            {humans.map((human) =>
+              onSelectSender ? (
+                <button
+                  key={human.id}
+                  type="button"
+                  onClick={() => onSelectSender(human)}
+                  className="flex w-full cursor-pointer items-center gap-2.5 rounded-2xl border border-[#0000000e] bg-[#fafafa] px-3 py-2 text-left transition-colors hover:bg-[#f2f2f5]"
+                >
+                  <AgentAvatar
+                    sender={human}
+                    size="sm"
+                    showStatusDot={false}
+                  />
+                  <span className="truncate text-[13px] font-medium text-[#141414]">
+                    {human.name}
                   </span>
-                ) : null}
-              </div>
-            ))}
+                  {human.isSelf ? (
+                    <span className="ml-auto rounded-full bg-[#141414] px-2 py-0.5 text-[11px] font-medium text-white">
+                      你
+                    </span>
+                  ) : null}
+                </button>
+              ) : (
+                <div
+                  key={human.id}
+                  className="flex items-center gap-2.5 rounded-2xl border border-[#0000000e] bg-[#fafafa] px-3 py-2"
+                >
+                  <AgentAvatar
+                    sender={human}
+                    size="sm"
+                    showStatusDot={false}
+                  />
+                  <span className="truncate text-[13px] font-medium text-[#141414]">
+                    {human.name}
+                  </span>
+                  {human.isSelf ? (
+                    <span className="ml-auto rounded-full bg-[#141414] px-2 py-0.5 text-[11px] font-medium text-white">
+                      你
+                    </span>
+                  ) : null}
+                </div>
+              )
+            )}
           </div>
         </div>
       </ScrollArea>

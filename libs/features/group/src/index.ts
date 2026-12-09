@@ -5,5 +5,8 @@ export * from './lib/group-members-panel';
 export * from './lib/agent-pairing-modal';
 export * from './lib/invite-others-modal';
 export * from './lib/agent-wake-modal';
+export * from './lib/agent-platform-catalog';
 export * from './lib/agent-settings-modal';
+export * from './lib/agent-profile-card-modal';
+export * from './lib/member-profile-modal';
 export * from './lib/find-people-view';

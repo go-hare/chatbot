@@ -33,6 +33,13 @@ export interface UserProfilePatch {
   readonly acceptFriendRequests?: boolean;
 }
 
+export interface AgentProfilePatch {
+  readonly name?: string;
+  readonly avatar?: string | undefined;
+  readonly intro?: string;
+  readonly acceptFriendRequests?: boolean;
+}
+
 export interface AgentSender {
   readonly kind: 'agent';
   readonly id: string;
@@ -42,6 +49,10 @@ export interface AgentSender {
   readonly badge: string;
   readonly wakeState: AgentWakeState;
   readonly wakeMode?: WakeMode;
+  readonly intro?: string;
+  readonly acceptFriendRequests?: boolean;
+  readonly cardCode?: string;
+  readonly ownerName?: string;
 }
 
 export type Sender = HumanSender | AgentSender;
@@ -134,6 +145,7 @@ export interface CreateGroupInput {
   readonly topic: string;
   readonly category?: string;
   readonly agentIds: readonly string[];
+  readonly directPeer?: Sender;
 }
 
 export interface PairingCode {
