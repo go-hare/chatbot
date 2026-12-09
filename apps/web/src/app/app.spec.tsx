@@ -1,8 +1,12 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 
 describe('App', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it('boots into the 3-region IM layout, toggles the members drawer on demand, and switches to the knowledge base tab', async () => {
     render(<App />);
 
@@ -43,5 +47,41 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('tab', { name: '知识库' }));
     expect(screen.getByText(/群知识库/)).toBeInTheDocument();
     expect(screen.getByText('pachat-tokens-v1.json')).toBeInTheDocument();
+
+    // Clicking "扩列" switches to the full-pane dark cosmic FindPeopleView and hides GroupSidebar
+    const findButton = screen.getByRole('button', { name: '扩列' });
+    fireEvent.click(findButton);
+    expect(findButton).toHaveAttribute('aria-current', 'true');
+    expect(screen.queryByRole('tab', { name: '聊天' })).toBeNull();
+    expect(screen.getByText(/替你去扩列/)).toBeInTheDocument();
+
+    // Clicking "我" in the IdentityRail returns to the chats view with GroupSidebar visible
+    fireEvent.click(screen.getByRole('button', { name: /切换到 .*（我）/ }));
+    expect(findButton).not.toHaveAttribute('aria-current', 'true');
+    expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
+
+    // Completing FindPeople flow and clicking "拉群认识" creates a real group and switches back to chats
+    vi.useFakeTimers();
+    fireEvent.click(findButton);
+    fireEvent.click(screen.getByRole('button', { name: '开始扩列' }));
+    fireEvent.click(screen.getByRole('button', { name: '独立 AI 产品开发者' }));
+    fireEvent.click(screen.getByRole('button', { name: '全栈产品工程师' }));
+    fireEvent.click(screen.getByRole('button', { name: '派它出发' }));
+
+    act(() => {
+      vi.advanceTimersByTime(1400);
+    });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: '拉群认识' }));
+    });
+
+    vi.useRealTimers();
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '与苏杭的扩列小群' })
+      ).toBeInTheDocument();
+    });
+    expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
   });
 });

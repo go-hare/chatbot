@@ -7,10 +7,11 @@ import {
 import {
   AgentPairingModal,
   CreateGroupModal,
-  DiscoverGroupsModal,
+  FindPeopleView,
   GroupMembersPanel,
   GroupSidebar,
   IdentityRail,
+  type FindMatchCard,
 } from '@chatbot/feature-group';
 import { SettingsModal } from '@chatbot/feature-settings';
 import {
@@ -38,6 +39,7 @@ import {
 } from 'lucide-react';
 
 type MainPaneTab = 'messages' | 'knowledge';
+type ActiveView = 'chats' | 'find';
 
 const BANNER_FALLBACK_CLAUDE: AgentSender = {
   kind: 'agent',
@@ -61,6 +63,7 @@ export function App() {
   const createPairingCode = useChatStore((s) => s.createPairingCode);
   const updateSettings = useChatStore((s) => s.updateSettings);
 
+  const [activeView, setActiveView] = useState<ActiveView>('chats');
   const [selectedIdentityId, setSelectedIdentityId] = useState<'self' | string>(
     'self'
   );
@@ -69,7 +72,6 @@ export function App() {
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [pairingModalOpen, setPairingModalOpen] = useState(false);
-  const [discoverModalOpen, setDiscoverModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pendingMentionRequest, setPendingMentionRequest] = useState<{
     readonly name: string;
@@ -132,6 +134,7 @@ export function App() {
 
   const handleSelectIdentity = useCallback(
     (id: 'self' | string) => {
+      setActiveView('chats');
       setSelectedIdentityId(id);
       if (id === 'self') {
         return;
@@ -149,6 +152,22 @@ export function App() {
       }
     },
     [activeGroup, groups, selectGroup]
+  );
+
+  const handleStartMatchGroup = useCallback(
+    async (match: FindMatchCard, selectedAgent: AgentSender) => {
+      const agentIds = Array.from(new Set([selectedAgent.id, match.agent.id]));
+      await createGroup({
+        name: match.suggestedGroupName,
+        topic: `${match.personName} · ${match.summary}`,
+        agentIds,
+      });
+      setSelectedIdentityId('self');
+      setActivePaneTab('messages');
+      setMembersDrawerOpen(false);
+      setActiveView('chats');
+    },
+    [createGroup]
   );
 
   const handleSelectGroup = useCallback(
@@ -253,29 +272,44 @@ export function App() {
 
   return (
     <AvatarThemeProvider value={settings.avatarTheme}>
-      <div className="flex h-screen w-screen overflow-hidden bg-white text-[#141414] select-none">
-      <IdentityRail
-        currentUser={currentUser}
-        agents={railAgents}
-        selectedIdentityId={selectedIdentityId}
-        onSelectIdentity={handleSelectIdentity}
-        onOpenPairingModal={() => setPairingModalOpen(true)}
-        onOpenDiscoverModal={() => setDiscoverModalOpen(true)}
-      />
+      <div
+        data-find={activeView === 'find' ? '' : undefined}
+        className="flex h-screen w-screen overflow-hidden bg-white text-[#141414] select-none"
+      >
+        <IdentityRail
+          currentUser={currentUser}
+          agents={railAgents}
+          selectedIdentityId={selectedIdentityId}
+          isFindActive={activeView === 'find'}
+          onSelectIdentity={handleSelectIdentity}
+          onOpenPairingModal={() => setPairingModalOpen(true)}
+          onOpenFindPeople={() => {
+            setMembersDrawerOpen(false);
+            setActiveView('find');
+          }}
+        />
 
-      <GroupSidebar
-        currentUser={currentUser}
-        selectedAgent={selectedRailAgent}
-        availableAgents={availableAgents}
-        groups={groups}
-        activeGroupId={activeGroupId}
-        onSelectGroup={handleSelectGroup}
-        onOpenCreateGroup={() => setCreateGroupOpen(true)}
-        onOpenSettings={() => setSettingsModalOpen(true)}
-        onContactAgent={handleContactAgent}
-      />
+        {activeView === 'find' ? (
+          <FindPeopleView
+            availableAgents={availableAgents}
+            onStartMatchGroup={handleStartMatchGroup}
+            onOpenPairingModal={() => setPairingModalOpen(true)}
+          />
+        ) : (
+          <>
+            <GroupSidebar
+              currentUser={currentUser}
+              selectedAgent={selectedRailAgent}
+              availableAgents={availableAgents}
+              groups={groups}
+              activeGroupId={activeGroupId}
+              onSelectGroup={handleSelectGroup}
+              onOpenCreateGroup={() => setCreateGroupOpen(true)}
+              onOpenSettings={() => setSettingsModalOpen(true)}
+              onContactAgent={handleContactAgent}
+            />
 
-      <main className="flex min-w-0 flex-1 flex-col bg-white select-text">
+            <main className="flex min-w-0 flex-1 flex-col bg-white select-text">
         <header className="min-h-[72px] shrink-0 border-b border-[#00000012] bg-white px-6 py-3">
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
@@ -436,7 +470,9 @@ export function App() {
             ) : null}
           </AnimatePresence>
         </div>
-      </main>
+            </main>
+          </>
+        )}
 
       <CreateGroupModal
         isOpen={createGroupOpen}
@@ -451,13 +487,6 @@ export function App() {
         groupId={activeGroup?.id ?? null}
         groupName={activeGroup?.name ?? ''}
         onGenerateCode={createPairingCode}
-      />
-
-      <DiscoverGroupsModal
-        isOpen={discoverModalOpen}
-        onOpenChange={setDiscoverModalOpen}
-        availableAgents={availableAgents}
-        onJoinTemplate={handleCreateGroup}
       />
 
       <SettingsModal

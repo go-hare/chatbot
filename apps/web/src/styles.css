@@ -68,12 +68,74 @@ body,
   }
 }
 
+@keyframes fu-twinkle {
+  0%,
+  100% {
+    opacity: 0.3;
+    transform: scale(0.92);
+  }
+  50% {
+    opacity: 0.95;
+    transform: scale(1.15);
+  }
+}
+
+@keyframes fu-radar-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fu-pulse {
+  0% {
+    opacity: 0.65;
+    transform: scale(0.58);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.65);
+  }
+}
+
+@keyframes fu-float-slow {
+  0%,
+  100% {
+    transform: translateY(0px);
+  }
+  50% {
+    transform: translateY(-7px);
+  }
+}
+
 .animate-crosspet-float {
   animation: crosspet-float 2.2s ease-in-out infinite;
 }
 
+.fu-twinkle {
+  animation: fu-twinkle 3.8s ease-in-out infinite;
+}
+
+.fu-radar-sweep {
+  animation: fu-radar-spin 5.5s linear infinite;
+}
+
+.fu-pulse {
+  animation: fu-pulse 3.15s cubic-bezier(0.22, 1, 0.36, 1) infinite;
+}
+
+.fu-float-slow {
+  animation: fu-float-slow 5.2s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
-  .animate-crosspet-float {
+  .animate-crosspet-float,
+  .fu-twinkle,
+  .fu-radar-sweep,
+  .fu-pulse,
+  .fu-float-slow {
     animation: none;
   }
 }

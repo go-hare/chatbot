@@ -1,15 +1,16 @@
 import { useId } from 'react';
 import type { AgentSender, HumanSender } from '@chatbot/shared-domain';
-import { AgentAvatar, AppTooltip, cn } from '@chatbot/ui';
+import { AgentAvatar, cn } from '@chatbot/ui';
 import { Plus } from 'lucide-react';
 
 export interface IdentityRailProps {
   readonly currentUser: HumanSender | null;
   readonly agents: readonly AgentSender[];
   readonly selectedIdentityId: 'self' | string;
+  readonly isFindActive?: boolean;
   readonly onSelectIdentity: (id: 'self' | string) => void;
   readonly onOpenPairingModal: () => void;
-  readonly onOpenDiscoverModal: () => void;
+  readonly onOpenFindPeople: () => void;
 }
 
 function wakePillConfig(agent: AgentSender): {
@@ -42,11 +43,12 @@ export function IdentityRail({
   currentUser,
   agents,
   selectedIdentityId,
+  isFindActive = false,
   onSelectIdentity,
   onOpenPairingModal,
-  onOpenDiscoverModal,
+  onOpenFindPeople,
 }: IdentityRailProps) {
-  const isSelfSelected = selectedIdentityId === 'self';
+  const isSelfSelected = !isFindActive && selectedIdentityId === 'self';
   const starGradId = useId();
 
   return (
@@ -100,7 +102,7 @@ export function IdentityRail({
         />
 
         {agents.map((agent) => {
-          const isSelected = selectedIdentityId === agent.id;
+          const isSelected = !isFindActive && selectedIdentityId === agent.id;
           const wakePill = wakePillConfig(agent);
 
           return (
@@ -180,49 +182,69 @@ export function IdentityRail({
           aria-hidden="true"
           className="mb-2.5 h-[1px] w-[40px] shrink-0 bg-[#00000018]"
         />
-        <AppTooltip label="发现示例与公共 Agent 群">
-          <button
-            type="button"
-            aria-label="扩列"
-            onClick={onOpenDiscoverModal}
-            className="group flex w-[72px] flex-col items-center gap-1.5 rounded-[14px] px-0.5 py-1.5 transition-colors hover:bg-black/[0.03]"
+        <button
+          type="button"
+          aria-label="扩列"
+          title="让 Agent 替你扩列，认识同频朋友"
+          aria-current={isFindActive ? 'true' : undefined}
+          onClick={onOpenFindPeople}
+          className="group relative flex w-[72px] flex-col items-center gap-1.5 rounded-[14px] px-0.5 py-1.5 transition-colors hover:bg-black/[0.03]"
+        >
+          {isFindActive ? (
+            <span
+              aria-hidden="true"
+              className="absolute top-[10px] -left-[6px] h-[32px] w-[4px] rounded-r-[4px] bg-[#141414]"
+            />
+          ) : null}
+          <span
+            className={cn(
+              'flex h-10 w-10 items-center justify-center rounded-[14px] border border-white bg-gradient-to-br from-[#fff0e6] via-[#f5e9ff] to-[#e4efff] transition-all duration-200',
+              isFindActive
+                ? 'shadow-[0_0_0_2px_#fff,0_0_0_4px_#141414]'
+                : 'shadow-[0_4px_14px_-4px_rgba(124,58,237,0.22)] group-hover:-translate-y-0.5 group-hover:scale-[1.05] group-hover:shadow-[0_6px_18px_-4px_rgba(124,58,237,0.32)]'
+            )}
           >
-            <span className="flex h-10 w-10 items-center justify-center rounded-[14px] border border-white bg-gradient-to-br from-[#fff0e6] via-[#f5e9ff] to-[#e4efff] shadow-[0_4px_14px_-4px_rgba(124,58,237,0.22)] transition-all duration-200 group-hover:-translate-y-0.5 group-hover:scale-[1.05] group-hover:shadow-[0_6px_18px_-4px_rgba(124,58,237,0.32)]">
-              <svg
-                viewBox="0 0 28 28"
-                className="h-6 w-6"
-                fill="none"
-                aria-hidden="true"
-              >
-                <defs>
-                  <linearGradient
-                    id={starGradId}
-                    x1="0%"
-                    y1="0%"
-                    x2="100%"
-                    y2="100%"
-                  >
-                    <stop offset="0%" stopColor="#f97316" />
-                    <stop offset="50%" stopColor="#ec4899" />
-                    <stop offset="100%" stopColor="#6366f1" />
-                  </linearGradient>
-                </defs>
-                <path
-                  d="M12.5 4.5C13 9.2 14.8 11 19.5 11.5C14.8 12 13 13.8 12.5 18.5C12 13.8 10.2 12 5.5 11.5C10.2 11 12 9.2 12.5 4.5Z"
-                  fill={`url(#${starGradId})`}
-                />
-                <path
-                  d="M20.5 15.5C20.8 17.8 21.7 18.7 24 19C21.7 19.3 20.8 20.2 20.5 22.5C20.2 20.2 19.3 19.3 17 19C19.3 18.7 20.2 17.8 20.5 15.5Z"
-                  fill="#8b5cf6"
-                />
-                <circle cx="8.5" cy="20.5" r="1.5" fill="#f59e0b" />
-              </svg>
-            </span>
-            <span className="text-center text-[11px] leading-[1.25] font-semibold text-[#5f5f64] group-hover:text-[#141414]">
-              扩列
-            </span>
-          </button>
-        </AppTooltip>
+            <svg
+              viewBox="0 0 28 28"
+              className="h-6 w-6"
+              fill="none"
+              aria-hidden="true"
+            >
+              <defs>
+                <linearGradient
+                  id={starGradId}
+                  x1="0%"
+                  y1="0%"
+                  x2="100%"
+                  y2="100%"
+                >
+                  <stop offset="0%" stopColor="#f97316" />
+                  <stop offset="50%" stopColor="#ec4899" />
+                  <stop offset="100%" stopColor="#6366f1" />
+                </linearGradient>
+              </defs>
+              <path
+                d="M12.5 4.5C13 9.2 14.8 11 19.5 11.5C14.8 12 13 13.8 12.5 18.5C12 13.8 10.2 12 5.5 11.5C10.2 11 12 9.2 12.5 4.5Z"
+                fill={`url(#${starGradId})`}
+              />
+              <path
+                d="M20.5 15.5C20.8 17.8 21.7 18.7 24 19C21.7 19.3 20.8 20.2 20.5 22.5C20.2 20.2 19.3 19.3 17 19C19.3 18.7 20.2 17.8 20.5 15.5Z"
+                fill="#8b5cf6"
+              />
+              <circle cx="8.5" cy="20.5" r="1.5" fill="#f59e0b" />
+            </svg>
+          </span>
+          <span
+            className={cn(
+              'text-center text-[11px] leading-[1.25] font-semibold',
+              isFindActive
+                ? 'text-[#141414]'
+                : 'text-[#5f5f64] group-hover:text-[#141414]'
+            )}
+          >
+            扩列
+          </span>
+        </button>
       </div>
     </nav>
   );
