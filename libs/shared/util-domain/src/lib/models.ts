@@ -563,16 +563,13 @@ export interface CreateGroupInput {
   readonly collab?: GroupCollabConfig;
 }
 
-export interface PairingCode {
-  readonly code: string;
-  readonly expiresAt: string;
-  readonly commandHint: string;
-}
-
-export interface PairAgentInput {
-  readonly code: string;
+export interface CreateAgentInput {
   readonly name: string;
   readonly platform: string;
+  readonly runtimeId?: string;
+  readonly intro?: string;
+  readonly instructions?: string;
+  readonly model?: string;
   readonly groupId?: string;
 }
 

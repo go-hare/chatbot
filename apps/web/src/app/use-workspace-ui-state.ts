@@ -4,6 +4,7 @@ import { useContactsStore } from '@chatbot/contacts-data-access';
 import { useGroupStore } from '@chatbot/group-data-access';
 import { useIssueStore } from '@chatbot/issue-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
+import type { SettingsPage } from '@chatbot/settings-feature';
 import { isAgentSender, type AgentSender, type Sender } from '@chatbot/shared-util-domain';
 
 export type MainPaneTab = 'messages' | 'knowledge';
@@ -21,6 +22,7 @@ export type ActiveModal =
       readonly kind: 'pairing';
       readonly initialMode: 'own-list' | 'pick';
       readonly initialPlatformId: string | null;
+      readonly attachToGroup: boolean;
     }
   | { readonly kind: 'invite-others' }
   | { readonly kind: 'agent-settings'; readonly agentId: string }
@@ -28,7 +30,7 @@ export type ActiveModal =
   | { readonly kind: 'agent-wake'; readonly agentId: string }
   | { readonly kind: 'member-profile'; readonly member: Sender }
   | { readonly kind: 'profile' }
-  | { readonly kind: 'settings' };
+  | { readonly kind: 'settings'; readonly initialPage?: SettingsPage };
 
 const NO_MODAL: ActiveModal = { kind: 'none' };
 
@@ -61,16 +63,33 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
   const closeModal = useCallback(() => setActiveModal(NO_MODAL), []);
   const openCreateGroup = useCallback(() => setActiveModal({ kind: 'create-group' }), []);
   const openPairingPick = useCallback(
-    () => setActiveModal({ kind: 'pairing', initialMode: 'pick', initialPlatformId: null }),
+    () =>
+      setActiveModal({
+        kind: 'pairing',
+        initialMode: 'pick',
+        initialPlatformId: null,
+        attachToGroup: false,
+      }),
     []
   );
   const openPairingOwnList = useCallback(
-    () => setActiveModal({ kind: 'pairing', initialMode: 'own-list', initialPlatformId: null }),
+    () =>
+      setActiveModal({
+        kind: 'pairing',
+        initialMode: 'own-list',
+        initialPlatformId: null,
+        attachToGroup: true,
+      }),
     []
   );
   const openPairingForAgent = useCallback(
     (agent: AgentSender) =>
-      setActiveModal({ kind: 'pairing', initialMode: 'pick', initialPlatformId: agent.platform }),
+      setActiveModal({
+        kind: 'pairing',
+        initialMode: 'pick',
+        initialPlatformId: agent.platform,
+        attachToGroup: false,
+      }),
     []
   );
   const openInviteOthers = useCallback(() => setActiveModal({ kind: 'invite-others' }), []);
@@ -91,7 +110,11 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     []
   );
   const openProfile = useCallback(() => setActiveModal({ kind: 'profile' }), []);
-  const openSettings = useCallback(() => setActiveModal({ kind: 'settings' }), []);
+  const openSettings = useCallback(
+    (initialPage?: SettingsPage) =>
+      setActiveModal({ kind: 'settings', initialPage }),
+    []
+  );
   const dismissBanner = useCallback(() => setBannerDismissed(true), []);
   const openFindPeople = useCallback(() => {
     setMembersDrawerOpen(false);

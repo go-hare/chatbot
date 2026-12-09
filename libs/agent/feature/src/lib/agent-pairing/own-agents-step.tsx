@@ -78,7 +78,7 @@ export function OwnAgentsStep({
             <span className="flex h-8 w-8 items-center justify-center rounded-full bg-surface-muted text-ink">
               <Plus className="h-4 w-4" />
             </span>
-            <span>接入一个新 agent</span>
+            <span>创建一个新 agent</span>
           </span>
           <ChevronRight className="h-4 w-4 text-ink-subtle" />
         </button>

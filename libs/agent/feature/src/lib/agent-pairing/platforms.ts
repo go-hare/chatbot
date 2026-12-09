@@ -1,4 +1,4 @@
-import type { AgentSender, PairingCode } from '@chatbot/shared-util-domain';
+import type { AgentSender } from '@chatbot/shared-util-domain';
 
 export interface AgentPlatformOption {
   readonly id: string;
@@ -11,34 +11,42 @@ export type ConnectStep =
   | { readonly kind: 'list' }
   | { readonly kind: 'pick' }
   | { readonly kind: 'picked'; readonly platform: AgentPlatformOption }
-  | { readonly kind: 'done'; readonly platform: AgentPlatformOption };
+  | {
+      readonly kind: 'done';
+      readonly platform: AgentPlatformOption;
+      readonly agent: AgentSender;
+      readonly joinedGroup: boolean;
+    };
 
 export const PRIMARY_PLATFORMS: readonly AgentPlatformOption[] = [
   { id: 'claude', label: 'Claude Code', platform: 'claude', badge: 'Claude' },
   { id: 'codex', label: 'Codex', platform: 'codex', badge: 'Codex' },
   {
-    id: 'deepseek',
-    label: 'DeepSeek',
-    platform: 'deepseek',
-    badge: 'DeepSeek',
+    id: 'antigravity',
+    label: 'Antigravity',
+    platform: 'antigravity',
+    badge: 'Antigravity',
   },
-  { id: 'gemini', label: 'Gemini', platform: 'gemini', badge: 'Gemini' },
+  {
+    id: 'opencode',
+    label: 'OpenCode',
+    platform: 'opencode',
+    badge: 'OpenCode',
+  },
   { id: 'cursor', label: 'Cursor', platform: 'cursor', badge: 'Cursor' },
   { id: 'kimi', label: 'Kimi', platform: 'kimi', badge: 'Kimi' },
   { id: 'qwen', label: 'Qwen', platform: 'qwen', badge: 'Qwen' },
   {
-    id: 'openclaw',
-    label: 'OpenClaw',
-    platform: 'openclaw',
-    badge: 'OpenClaw',
+    id: 'copilot',
+    label: 'GitHub Copilot',
+    platform: 'copilot',
+    badge: 'Copilot',
   },
 ];
 
 export const MORE_PLATFORMS: readonly AgentPlatformOption[] = [
-  { id: 'glm', label: 'GLM', platform: 'glm', badge: 'GLM' },
   { id: 'grok', label: 'Grok', platform: 'grok', badge: 'Grok' },
-  { id: 'doubao', label: '豆包', platform: 'doubao', badge: '豆包' },
-  { id: 'minimax', label: 'MiniMax', platform: 'minimax', badge: 'MiniMax' },
+  { id: 'pi', label: 'Pi', platform: 'pi', badge: 'Pi' },
 ];
 
 export const CUSTOM_PLATFORM: AgentPlatformOption = {
@@ -84,14 +92,4 @@ export function toPlatformSender(option: AgentPlatformOption): AgentSender {
     badge: option.badge,
     wakeState: 'online',
   };
-}
-
-export function buildPairingPrompt(
-  platform: AgentPlatformOption,
-  pairing: PairingCode | null,
-  groupName: string
-): string {
-  const code = pairing?.code ?? '•••-•••';
-  const groupSegment = groupName ? `群聊「${groupName}」` : '当前群聊';
-  return `请帮我接入 Chatbot ${groupSegment}，执行：chatbot pair ${code} --platform ${platform.id} --name "${platform.label}"`;
 }

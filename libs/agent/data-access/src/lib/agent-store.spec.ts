@@ -58,8 +58,24 @@ describe('useAgentStore', () => {
 
     expect(emitted.filter((event) => event.type === 'agent.updated')).toHaveLength(3);
 
-    const code = await useAgentStore.getState().createPairingCode('grp-arch');
-    expect(code.code).toMatch(/^\d{3}-\d{3}$/);
+    const created = await useAgentStore.getState().createAgent({
+      name: 'Claude 前端评审',
+      platform: 'claude',
+      runtimeId: 'rt-claude-1',
+      intro: '专注性能审查',
+      groupId: 'grp-arch',
+    });
+    expect(created.name).toBe('Claude 前端评审');
+    expect(created.wakeState).toBe('online');
+    expect(
+      useAgentStore
+        .getState()
+        .availableAgents.some((agent) => agent.id === created.id)
+    ).toBe(true);
+    expect(emitted.filter((event) => event.type === 'agent.updated')).toHaveLength(4);
+
+    const runtimes = await useAgentStore.getState().loadAvailableRuntimes();
+    expect(Array.isArray(runtimes)).toBe(true);
   });
 
   it('mounts and unmounts personal agents to team workspaces without deleting them', async () => {

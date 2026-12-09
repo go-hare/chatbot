@@ -72,7 +72,7 @@ describe('MockChatTransport', () => {
     expect(recalled?.text).toBe('');
   });
 
-  it('creates new groups and pairing codes cleanly', async () => {
+  it('creates new groups and personal agents (online with runtime or offline, optionally joining a group)', async () => {
     const transport = new MockChatTransport();
     const created = await transport.createGroup({
       name: '前端规范小组',
@@ -85,9 +85,37 @@ describe('MockChatTransport', () => {
     expect(created.category).toBe('研发架构');
     expect(created.members.filter((m) => m.kind === 'agent')).toHaveLength(2);
 
-    const pairing = await transport.createPairingCode(created.id);
-    expect(pairing.code).toMatch(/^\d{3}-\d{3}$/);
-    expect(pairing.commandHint).toContain(created.id);
+    const onlineAgent = await transport.createAgent({
+      name: 'Claude 前端评审',
+      platform: 'claude',
+      runtimeId: 'rt-claude-local',
+      intro: '专注前端性能与组件边界',
+      instructions: '优先指出回归风险',
+      model: 'claude-sonnet-4-6',
+      groupId: created.id,
+    });
+    expect(onlineAgent.wakeState).toBe('online');
+    expect(onlineAgent.runtimeId).toBe('rt-claude-local');
+    expect(onlineAgent.badge).toBe('Claude');
+    expect(onlineAgent.intro).toBe('专注前端性能与组件边界');
+    expect(onlineAgent.instructions).toBe('优先指出回归风险');
+    expect(onlineAgent.model).toBe('claude-sonnet-4-6');
+
+    const refreshedGroup = await transport.getGroup(created.id);
+    expect(refreshedGroup.members.some((m) => m.id === onlineAgent.id)).toBe(
+      true
+    );
+
+    const offlineAgent = await transport.createAgent({
+      name: 'Codex 离线助手',
+      platform: 'codex',
+    });
+    expect(offlineAgent.wakeState).toBe('offline');
+    expect(offlineAgent.runtimeId).toBeUndefined();
+
+    const available = await transport.listAvailableAgents('all');
+    expect(available.some((a) => a.id === onlineAgent.id)).toBe(true);
+    expect(available.some((a) => a.id === offlineAgent.id)).toBe(true);
   });
 
   it('adds members idempotently and updates agent wake modes across groups', async () => {

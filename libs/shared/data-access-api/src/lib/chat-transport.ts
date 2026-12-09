@@ -8,6 +8,7 @@ import type {
   ChatGroup,
   ChatMessage,
   ContactsBundle,
+  CreateAgentInput,
   CreatedPersonalAccessToken,
   CreateGroupInput,
   CreateIssueInput,
@@ -20,8 +21,6 @@ import type {
   IssueStatusEntry,
   JoinWorkspaceResponse,
   KnowledgeFile,
-  PairAgentInput,
-  PairingCode,
   PersonalAccessToken,
   RealtimeEvent,
   RegisterUserInput,
@@ -145,8 +144,7 @@ export interface ChatTransport {
     env: Record<string, string>
   ): Promise<Record<string, string>>;
   updateAgentWakeMode(agentId: string, mode: WakeMode): Promise<AgentSender>;
-  createPairingCode(groupId: string): Promise<PairingCode>;
-  pairAgent(input: PairAgentInput): Promise<AgentSender>;
+  createAgent(input: CreateAgentInput): Promise<AgentSender>;
   listWorkspaceSkills(): Promise<SkillEntry[]>;
   listAgentSkills(agentId: string): Promise<AgentSkillsBundle>;
   syncAgentSkills(agentId: string): Promise<AgentSkillsBundle>;

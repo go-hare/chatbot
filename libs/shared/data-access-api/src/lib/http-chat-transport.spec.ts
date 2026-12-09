@@ -684,4 +684,74 @@ describe('HttpChatTransport', () => {
     expect(calls[0]?.url).toBe('http://127.0.0.1:7900/api/v1/daemon/status');
     expect(calls[0]?.credentials).toBe('include');
   });
+
+  it('creates an agent via POST /api/v1/agents with optional runtime binding and group attachment', async () => {
+    const calls: CapturedCall[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({
+        url,
+        method,
+        headers,
+        credentials: init?.credentials,
+        body,
+      });
+
+      if (url.endsWith('/api/v1/agents') && method === 'POST') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            kind: 'agent',
+            id: 'agent-custom-1',
+            name: 'Claude 前端评审',
+            platform: 'claude',
+            badge: 'Claude',
+            wakeState: 'online',
+            runtimeId: 'rt-claude-1',
+            intro: '专注前端性能优化与代码审查',
+            instructions: '仅输出可执行建议',
+            model: 'claude-sonnet-4-6',
+          },
+        });
+      }
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-alpha',
+      fetchImpl: fetchMock,
+    });
+
+    const created = await transport.createAgent({
+      name: 'Claude 前端评审',
+      platform: 'claude',
+      runtimeId: 'rt-claude-1',
+      intro: '专注前端性能优化与代码审查',
+      instructions: '仅输出可执行建议',
+      model: 'claude-sonnet-4-6',
+      groupId: 'grp-arch',
+    });
+
+    expect(created.id).toBe('agent-custom-1');
+    expect(created.wakeState).toBe('online');
+    expect(created.runtimeId).toBe('rt-claude-1');
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe('POST');
+    expect(calls[0]?.url).toBe('http://127.0.0.1:7900/api/v1/agents');
+    expect(calls[0]?.body).toEqual({
+      name: 'Claude 前端评审',
+      platform: 'claude',
+      runtimeId: 'rt-claude-1',
+      intro: '专注前端性能优化与代码审查',
+      instructions: '仅输出可执行建议',
+      model: 'claude-sonnet-4-6',
+      groupId: 'grp-arch',
+    });
+  });
 });

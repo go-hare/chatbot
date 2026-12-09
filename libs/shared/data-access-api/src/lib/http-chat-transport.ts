@@ -8,6 +8,7 @@ import type {
   ChatGroup,
   ChatMessage,
   ContactsBundle,
+  CreateAgentInput,
   CreatedPersonalAccessToken,
   CreateGroupInput,
   CreateIssueInput,
@@ -23,8 +24,6 @@ import type {
   MessagePartDeltaType,
   MessageReaction,
   MessageStatus,
-  PairAgentInput,
-  PairingCode,
   PersonalAccessToken,
   RealtimeEvent,
   RegisterUserInput,
@@ -919,19 +918,30 @@ export class HttpChatTransport implements ChatTransport {
     );
   }
 
-  createPairingCode(groupId: string): Promise<PairingCode> {
-    return this.request<PairingCode>('POST', '/api/v1/agents/pairing-codes', {
-      groupId,
-    });
-  }
-
-  pairAgent(input: PairAgentInput): Promise<AgentSender> {
-    return this.request<AgentSender>('POST', '/api/v1/agents/pair', {
-      code: input.code,
+  createAgent(input: CreateAgentInput): Promise<AgentSender> {
+    const payload: Record<string, string> = {
       name: input.name,
       platform: input.platform,
-      groupId: input.groupId ?? '',
-    });
+    };
+    if (input.runtimeId) {
+      payload.runtimeId = input.runtimeId;
+    }
+    if (input.intro !== undefined && input.intro.trim().length > 0) {
+      payload.intro = input.intro.trim();
+    }
+    if (
+      input.instructions !== undefined &&
+      input.instructions.trim().length > 0
+    ) {
+      payload.instructions = input.instructions.trim();
+    }
+    if (input.model !== undefined && input.model.trim().length > 0) {
+      payload.model = input.model.trim();
+    }
+    if (input.groupId) {
+      payload.groupId = input.groupId;
+    }
+    return this.request<AgentSender>('POST', '/api/v1/agents', payload);
   }
 
   listWorkspaceSkills(): Promise<SkillEntry[]> {

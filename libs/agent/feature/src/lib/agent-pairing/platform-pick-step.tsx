@@ -23,10 +23,10 @@ export function PlatformPickStep({
     <div className="pt-1">
       <div className="px-9 text-center">
         <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-ink">
-          接入新 agent
+          创建新 agent
         </Modal.Heading>
         <p className="mt-1.5 text-ui-base leading-relaxed text-ink-secondary">
-          选择你正在用的 agent 平台，复制一句话发给它即可完成接入。
+          选择要使用的 CLI 平台，自定义角色并绑定到在线运行时。
         </p>
       </div>
 
@@ -71,7 +71,7 @@ export function PlatformPickStep({
 
       {moreExpanded ? (
         <div className="ui-card-muted mt-2.5 space-y-2.5 p-3">
-          <div className="grid grid-cols-4 gap-2">
+          <div className="grid grid-cols-2 gap-2">
             {MORE_PLATFORMS.map((option) => (
               <button
                 key={option.id}
@@ -99,7 +99,7 @@ export function PlatformPickStep({
             className="flex min-h-[44px] w-full cursor-pointer items-center justify-center gap-2 rounded-item border-[1.5px] border-dashed border-line-strong bg-transparent px-3 text-ui-md font-semibold text-ink-strong transition-colors hover:bg-surface"
           >
             <Terminal className="h-4 w-4 text-ink-secondary" />
-            <span>没有我的平台 · 通用命令行接入</span>
+            <span>自定义 CLI Agent</span>
           </button>
         </div>
       ) : null}

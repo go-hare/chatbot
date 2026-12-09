@@ -36,6 +36,7 @@ export type SettingsPage =
 export interface SettingsModalProps {
   readonly isOpen: boolean;
   readonly onOpenChange: (isOpen: boolean) => void;
+  readonly initialPage?: SettingsPage;
   readonly settings?: UserSettings;
   readonly onUpdateSettings?: (partial: Partial<UserSettings>) => void;
   readonly currentUser?: HumanSender | null;
@@ -84,6 +85,7 @@ const ROW_BASE_CLASS =
 export function SettingsModal({
   isOpen,
   onOpenChange,
+  initialPage = 'main',
   settings: settingsProp,
   onUpdateSettings: onUpdateSettingsProp,
   currentUser: currentUserProp,
@@ -104,7 +106,7 @@ export function SettingsModal({
     authAccountProp !== undefined ? authAccountProp : storeAuthAccount;
   const onUpdateSettings = onUpdateSettingsProp ?? storeUpdateSettings;
 
-  const [page, setPage] = useState<SettingsPage>('main');
+  const [page, setPage] = useState<SettingsPage>(initialPage);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const capabilities = getDesktopBridge().getCapabilities();
   const onlineRuntimeCount = daemonRuntimes.filter(
@@ -112,12 +114,12 @@ export function SettingsModal({
   ).length;
 
   useEffect(() => {
-    setPage('main');
+    setPage(isOpen ? initialPage : 'main');
     setIsLoggingOut(false);
     if (isOpen) {
       void loadDaemonRuntimes();
     }
-  }, [isOpen, loadDaemonRuntimes]);
+  }, [isOpen, initialPage, loadDaemonRuntimes]);
 
   const handleLogoutClick = async () => {
     setIsLoggingOut(true);

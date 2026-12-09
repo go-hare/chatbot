@@ -362,4 +362,23 @@ describe('SettingsModal', () => {
       screen.getByRole('heading', { name: '访问令牌（Daemon PAT）' })
     ).toBeTruthy();
   });
+
+  it('opens directly on the requested initialPage when provided', async () => {
+    render(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        initialPage="runtimes"
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+      />
+    );
+
+    expect(screen.getByRole('heading', { name: '运行时' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '返回偏好设置' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '返回偏好设置' }));
+    expect(screen.getByRole('heading', { name: '偏好设置' })).toBeTruthy();
+  });
 });

@@ -1,7 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
-import { getDesktopBridge } from '@chatbot/shared-util-desktop';
-import type { AgentSender, PairingCode } from '@chatbot/shared-util-domain';
+import type {
+  AgentSender,
+  CreateAgentInput,
+  DaemonRuntimeStatus,
+} from '@chatbot/shared-util-domain';
 import { Modal } from '@chatbot/shared-ui';
 import { ArrowLeft } from 'lucide-react';
 import { OwnAgentsStep } from './own-agents-step';
@@ -11,7 +14,6 @@ import {
   PlatformPickedStep,
 } from './platform-picked-step';
 import {
-  buildPairingPrompt,
   findPlatformOption,
   type AgentPlatformOption,
   type ConnectStep,
@@ -21,7 +23,6 @@ export {
   CUSTOM_PLATFORM,
   MORE_PLATFORMS,
   PRIMARY_PLATFORMS,
-  buildPairingPrompt,
   type AgentPlatformOption,
   type ConnectStep,
 } from './platforms';
@@ -35,8 +36,15 @@ export interface AgentPairingModalProps {
   readonly initialPlatformId?: string | null;
   readonly ownAgentsNotInGroup?: readonly AgentSender[];
   readonly onAddOwnAgent?: (agent: AgentSender) => Promise<void>;
-  readonly onGenerateCode?: (groupId: string) => Promise<PairingCode>;
-  readonly onMockConnected?: (platform: AgentPlatformOption) => void;
+  readonly onOpenRuntimes?: () => void;
+  readonly onAgentCreated?: (agent: AgentSender) => void | Promise<void>;
+}
+
+function resolveErrorMessage(error: unknown, fallback: string): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message;
+  }
+  return fallback;
 }
 
 export function AgentPairingModal({
@@ -48,11 +56,11 @@ export function AgentPairingModal({
   initialPlatformId = null,
   ownAgentsNotInGroup = [],
   onAddOwnAgent,
-  onGenerateCode,
-  onMockConnected,
+  onOpenRuntimes,
+  onAgentCreated,
 }: AgentPairingModalProps) {
-  const storeCreatePairingCode = useAgentStore((s) => s.createPairingCode);
-  const generateCode = onGenerateCode ?? storeCreatePairingCode;
+  const createAgent = useAgentStore((s) => s.createAgent);
+  const loadAvailableRuntimes = useAgentStore((s) => s.loadAvailableRuntimes);
 
   const [step, setStep] = useState<ConnectStep>(() => {
     const initialPlatform = findPlatformOption(initialPlatformId);
@@ -71,37 +79,26 @@ export function AgentPairingModal({
   );
   const [joiningId, setJoiningId] = useState<string | null>(null);
   const [moreExpanded, setMoreExpanded] = useState(false);
-  const [promptExpanded, setPromptExpanded] = useState(false);
-  const [helpOpen, setHelpOpen] = useState(false);
-  const [pairing, setPairing] = useState<PairingCode | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [copied, setCopied] = useState(false);
-  const copyTimerRef = useRef<number | null>(null);
+  const [runtimes, setRuntimes] = useState<readonly DaemonRuntimeStatus[]>([]);
+  const [runtimesLoading, setRuntimesLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
   const ownAgentsRef = useRef(ownAgentsNotInGroup);
   ownAgentsRef.current = ownAgentsNotInGroup;
 
   const canReturnToList = initialMode === 'own-list' && listSnapshot.length > 0;
 
-  const clearCopyState = useCallback(() => {
-    if (copyTimerRef.current !== null) {
-      window.clearTimeout(copyTimerRef.current);
-      copyTimerRef.current = null;
-    }
-    setCopied(false);
-  }, []);
-
-  const loadCode = useCallback(async () => {
-    if (!groupId) {
-      return;
-    }
-    setLoading(true);
+  const fetchRuntimes = useCallback(async () => {
+    setRuntimesLoading(true);
     try {
-      const next = await generateCode(groupId);
-      setPairing(next);
+      const next = await loadAvailableRuntimes();
+      setRuntimes(next);
+    } catch {
+      setRuntimes([]);
     } finally {
-      setLoading(false);
+      setRuntimesLoading(false);
     }
-  }, [generateCode, groupId]);
+  }, [loadAvailableRuntimes]);
 
   useEffect(() => {
     const snapshot =
@@ -118,47 +115,36 @@ export function AgentPairingModal({
           : { kind: 'pick' }
     );
     setMoreExpanded(false);
-    setPromptExpanded(false);
-    setHelpOpen(false);
-    clearCopyState();
+    setSubmitting(false);
+    setSubmitError(null);
 
-    if (!isOpen || !groupId) {
+    if (!isOpen) {
       return;
     }
 
     let cancelled = false;
-    setLoading(true);
-    void generateCode(groupId)
+    setRuntimesLoading(true);
+    void loadAvailableRuntimes()
       .then((next) => {
         if (!cancelled) {
-          setPairing(next);
+          setRuntimes(next);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRuntimes([]);
         }
       })
       .finally(() => {
         if (!cancelled) {
-          setLoading(false);
+          setRuntimesLoading(false);
         }
       });
 
     return () => {
       cancelled = true;
     };
-  }, [
-    isOpen,
-    groupId,
-    initialMode,
-    initialPlatformId,
-    generateCode,
-    clearCopyState,
-  ]);
-
-  useEffect(() => {
-    return () => {
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
-      }
-    };
-  }, []);
+  }, [isOpen, initialMode, initialPlatformId, loadAvailableRuntimes]);
 
   const handleJoinOwnAgent = async (agent: AgentSender) => {
     if (!onAddOwnAgent || joiningId || joinedIds.has(agent.id)) {
@@ -178,65 +164,50 @@ export function AgentPairingModal({
   };
 
   const handleSelectPlatform = (platform: AgentPlatformOption) => {
-    clearCopyState();
-    setPromptExpanded(false);
-    setHelpOpen(false);
+    setSubmitError(null);
     setStep({ kind: 'picked', platform });
-    if (!pairing && groupId && !loading) {
-      void loadCode();
-    }
   };
 
   const handleBackToPick = () => {
-    clearCopyState();
-    setPromptExpanded(false);
-    setHelpOpen(false);
+    setSubmitError(null);
     setStep({ kind: 'pick' });
   };
 
   const handleBackToList = () => {
-    clearCopyState();
     setMoreExpanded(false);
-    setPromptExpanded(false);
-    setHelpOpen(false);
+    setSubmitError(null);
     setStep({ kind: 'list' });
   };
 
   const handleConnectAnother = () => {
     handleBackToPick();
     setMoreExpanded(false);
-    if (groupId) {
-      void loadCode();
-    }
+    void fetchRuntimes();
   };
 
-  const handleCopyPrompt = async (platform: AgentPlatformOption) => {
-    if (!pairing) {
-      return;
-    }
-    const promptText = buildPairingPrompt(platform, pairing, groupName);
-    const ok = await getDesktopBridge().copyText(promptText);
-    if (ok) {
-      clearCopyState();
-      setCopied(true);
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 2000);
+  const handleCreateSubmit = async (
+    platform: AgentPlatformOption,
+    input: CreateAgentInput
+  ) => {
+    setSubmitting(true);
+    setSubmitError(null);
+    try {
+      const created = await createAgent(input);
+      await onAgentCreated?.(created);
+      setStep({
+        kind: 'done',
+        platform,
+        agent: created,
+        joinedGroup: Boolean(input.groupId),
+      });
+    } catch (error: unknown) {
+      setSubmitError(
+        resolveErrorMessage(error, '创建 Agent 失败，请稍后重试。')
+      );
+    } finally {
+      setSubmitting(false);
     }
   };
-
-  const handleMockComplete = (platform: AgentPlatformOption) => {
-    clearCopyState();
-    setHelpOpen(false);
-    onMockConnected?.(platform);
-    setStep({ kind: 'done', platform });
-  };
-
-  const promptText =
-    step.kind === 'picked'
-      ? buildPairingPrompt(step.platform, pairing, groupName)
-      : '';
 
   return (
     <Modal.Backdrop
@@ -245,7 +216,12 @@ export function AgentPairingModal({
       variant="blur"
       className="ui-modal-backdrop transition-opacity duration-200"
     >
-      <Modal.Container placement="center" scroll="inside" size="lg" className="p-4">
+      <Modal.Container
+        placement="center"
+        scroll="inside"
+        size="lg"
+        className="p-4"
+      >
         <Modal.Dialog className="ui-modal-dialog relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(480px,calc(100vw-32px))] max-w-none flex-col overflow-hidden p-0 text-ink">
           {step.kind === 'picked' ? (
             <button
@@ -294,25 +270,23 @@ export function AgentPairingModal({
             {step.kind === 'picked' ? (
               <PlatformPickedStep
                 platform={step.platform}
+                groupId={groupId}
                 groupName={groupName}
-                pairing={pairing}
-                loading={loading}
-                copied={copied}
-                helpOpen={helpOpen}
-                promptExpanded={promptExpanded}
-                promptText={promptText}
-                onCopyPrompt={handleCopyPrompt}
-                onToggleHelp={() => setHelpOpen((prev) => !prev)}
-                onTogglePrompt={() => setPromptExpanded((prev) => !prev)}
-                onMockComplete={handleMockComplete}
+                runtimes={runtimes}
+                runtimesLoading={runtimesLoading}
+                submitting={submitting}
+                submitError={submitError}
+                onSubmit={(input) => handleCreateSubmit(step.platform, input)}
+                onOpenRuntimes={onOpenRuntimes}
                 onBackToPick={handleBackToPick}
               />
             ) : null}
 
             {step.kind === 'done' ? (
               <PlatformDoneStep
-                platform={step.platform}
+                agent={step.agent}
                 groupName={groupName}
+                joinedGroup={step.joinedGroup}
                 onClose={() => onOpenChange(false)}
                 onConnectAnother={handleConnectAnother}
               />

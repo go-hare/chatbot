@@ -15,6 +15,7 @@ import {
   type ChatGroup,
   type ChatMessage,
   type ContactsBundle,
+  type CreateAgentInput,
   type CreatedPersonalAccessToken,
   type CreateGroupInput,
   type CreateIssueInput,
@@ -29,8 +30,6 @@ import {
   type IssueStatusEntry,
   type JoinWorkspaceResponse,
   type KnowledgeFile,
-  type PairAgentInput,
-  type PairingCode,
   type PersonalAccessToken,
   type RealtimeEvent,
   type RegisterUserInput,
@@ -1492,34 +1491,57 @@ export class MockChatTransport implements ChatTransport {
     return { ...updatedAgent };
   }
 
-  async createPairingCode(groupId: string): Promise<PairingCode> {
-    const numeric = String(100000 + ((this.idCounter++ * 7919) % 900000));
-    const expiresAt = new Date(Date.now() + 10 * 60 * 1000).toISOString();
-    return {
-      code: `${numeric.slice(0, 3)}-${numeric.slice(3)}`,
-      expiresAt,
-      commandHint: `chatbot-agent join --group ${groupId} --code ${numeric.slice(0, 3)}-${numeric.slice(3)}`,
-    };
-  }
+  async createAgent(input: CreateAgentInput): Promise<AgentSender> {
+    const trimmedName = input.name.trim();
+    const trimmedPlatform = input.platform.trim();
+    if (!trimmedName) {
+      throw new Error('Agent 名称不能为空');
+    }
+    if (!trimmedPlatform) {
+      throw new Error('请选择 Agent 平台');
+    }
 
-  async pairAgent(input: PairAgentInput): Promise<AgentSender> {
-    const id = `agent-paired-${++this.idCounter}`;
+    const runtimeId = input.runtimeId?.trim() || undefined;
+    const intro = input.intro?.trim() || undefined;
+    const instructions = input.instructions?.trim() || undefined;
+    const model = input.model?.trim() || undefined;
+    const platformBadges: Readonly<Record<string, string>> = {
+      claude: 'Claude',
+      codex: 'Codex',
+      antigravity: 'Antigravity',
+      opencode: 'OpenCode',
+      cursor: 'Cursor',
+      kimi: 'Kimi',
+      qwen: 'Qwen',
+      copilot: 'Copilot',
+      grok: 'Grok',
+      pi: 'Pi',
+    };
+    const badge =
+      platformBadges[trimmedPlatform.toLowerCase()] ?? trimmedPlatform;
+
+    const id = `agent-created-${++this.idCounter}`;
     const agent: AgentSender = {
       kind: 'agent',
       id,
       workspaceId: this.workspaceId,
       ownerId: this.currentUser.id,
       ownerName: this.currentUser.name,
-      name: input.name.trim(),
-      platform: input.platform,
-      badge: input.platform,
-      wakeState: 'online',
+      name: trimmedName,
+      platform: trimmedPlatform,
+      badge,
+      wakeState: runtimeId ? 'online' : 'offline',
       wakeMode: { kind: 'oncall' },
+      ...(runtimeId ? { runtimeId } : {}),
+      ...(intro ? { intro } : {}),
+      ...(instructions ? { instructions } : {}),
+      ...(model ? { model } : {}),
       permissionMode: 'public_to',
       toolDetailsVisibility: 'everyone',
       acceptFriendRequests: true,
       skills: [],
       runtimeSkills: [],
+      mountedWorkspaceIds: [],
     };
     this.availableAgents = [...this.availableAgents, agent];
     if (input.groupId) {

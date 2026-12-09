@@ -8,7 +8,8 @@ import type {
   AgentProfilePatch,
   AgentSender,
   AgentSkillsBundle,
-  PairingCode,
+  CreateAgentInput,
+  DaemonRuntimeStatus,
   SkillRoot,
   WakeMode,
 } from '@chatbot/shared-util-domain';
@@ -78,7 +79,8 @@ export interface AgentStoreState {
     skillKey: string,
     root: SkillRoot
   ) => Promise<AgentSkillsBundle>;
-  readonly createPairingCode: (groupId: string) => Promise<PairingCode>;
+  readonly createAgent: (input: CreateAgentInput) => Promise<AgentSender>;
+  readonly loadAvailableRuntimes: () => Promise<DaemonRuntimeStatus[]>;
   readonly resetAgentStore: () => void;
 }
 
@@ -269,8 +271,14 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
     return bundle;
   },
 
-  async createPairingCode(groupId: string) {
-    return getChatTransport().createPairingCode(groupId);
+  async createAgent(input: CreateAgentInput) {
+    const created = await getChatTransport().createAgent(input);
+    get().upsertAgent(created);
+    return created;
+  },
+
+  async loadAvailableRuntimes() {
+    return getChatTransport().listDaemonStatus();
   },
 
   resetAgentStore() {

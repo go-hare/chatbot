@@ -159,6 +159,10 @@ export function App() {
     ui.closeAddMembersAnchor();
   };
 
+  const handleAgentCreated = async () => {
+    await refreshGlobalInbox();
+  };
+
   const onboardingBanner =
     !ui.bannerDismissed && view.activeGroup && view.selectedRailAgent === null ? (
       <OnboardingBanner availableAgents={view.availableAgents} onOpenPairing={ui.openPairingPick} onDismiss={ui.dismissBanner} />
@@ -204,7 +208,7 @@ export function App() {
           onOpenWorkspace={handleOpenWorkspace}
           onOpenFindPeople={ui.openFindPeople}
           onOpenProfile={ui.openProfile}
-          onOpenSettings={ui.openSettings}
+          onOpenSettings={() => ui.openSettings()}
         />
 
         {ui.activeView === 'find' ? (
@@ -345,6 +349,7 @@ export function App() {
           activeGroup={view.activeGroup}
           railAgents={view.railAgents}
           activeAgents={view.activeAgents}
+          onAgentCreated={handleAgentCreated}
           onLogout={handleLogout}
         />
       </div>

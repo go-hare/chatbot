@@ -838,4 +838,79 @@ describe('App', () => {
     expect(useSettingsStore.getState().authStatus).toBe('unauthenticated');
     resetWorkspaceStores();
   });
+
+  it('creates a new personal agent from the Create Agent modal and jumps to Settings Runtimes when offline', async () => {
+    resetWorkspaceStores();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Open Create Agent modal via "+ 添加成员" -> "添加我自己的 agent" -> "创建一个新 agent"
+    fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: '添加我自己的 agent' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /创建一个新 agent/ }));
+
+    expect(
+      screen.getByRole('heading', { name: '创建新 agent' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    expect(
+      screen.getByRole('heading', { name: '创建 Claude Code Agent' })
+    ).toBeInTheDocument();
+
+    // Without online runtimes, clicking the shortcut jumps directly into Settings -> Runtimes
+    const openRuntimesBtn = await screen.findByRole('button', {
+      name: '去偏好设置 → 运行时 接入',
+    });
+    fireEvent.click(openRuntimesBtn);
+    expect(screen.getByRole('heading', { name: '运行时' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Reopen via "+ 添加成员" -> "添加我自己的 agent" -> "创建一个新 agent", create an agent and attach to group
+    fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: '添加我自己的 agent' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /创建一个新 agent/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Codex' }));
+
+    fireEvent.change(screen.getByLabelText(/Agent 名称/), {
+      target: { value: 'Codex 回归测试员' },
+    });
+    fireEvent.change(screen.getByLabelText(/角色简介/), {
+      target: { value: '自动化验证核心路径' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建并加入群聊' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: 'Codex 回归测试员 已创建！' })
+      ).toBeInTheDocument();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '开始对话' }));
+
+    // The newly created agent immediately appears in IdentityRail and active group member list
+    await waitFor(() => {
+      expect(
+        screen.getAllByRole('button', { name: '查看 Codex 参与的群' })
+      ).toHaveLength(2);
+      const memberCountPill = screen.getByRole('button', {
+        name: '查看群成员与 Agent 状态',
+      });
+      expect(memberCountPill.querySelector('[title="5 个 agent"]')).toBeTruthy();
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '群信息' }));
+    expect(screen.getByText('Codex 回归测试员')).toBeInTheDocument();
+
+    resetWorkspaceStores();
+  });
 });

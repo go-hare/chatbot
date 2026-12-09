@@ -25,6 +25,7 @@ export interface WorkspaceModalsProps {
   readonly activeGroup: ChatGroup | null;
   readonly railAgents: readonly AgentSender[];
   readonly activeAgents: readonly AgentSender[];
+  readonly onAgentCreated?: (agent: AgentSender) => Promise<void> | void;
   readonly onLogout?: () => Promise<void> | void;
 }
 
@@ -33,6 +34,7 @@ export function WorkspaceModals({
   activeGroup,
   railAgents,
   activeAgents,
+  onAgentCreated,
   onLogout,
 }: WorkspaceModalsProps) {
   const currentUser = useSettingsStore((s) => s.currentUser);
@@ -172,12 +174,28 @@ export function WorkspaceModals({
       <AgentPairingModal
         isOpen={activeModal.kind === 'pairing'}
         onOpenChange={closeWhen('pairing')}
-        groupId={activeGroup?.id ?? null}
-        groupName={activeGroup?.name ?? ''}
+        groupId={
+          activeModal.kind === 'pairing' &&
+          activeModal.attachToGroup &&
+          activeGroup &&
+          !activeGroup.isDirect
+            ? activeGroup.id
+            : null
+        }
+        groupName={
+          activeModal.kind === 'pairing' &&
+          activeModal.attachToGroup &&
+          activeGroup &&
+          !activeGroup.isDirect
+            ? activeGroup.name
+            : ''
+        }
         initialMode={activeModal.kind === 'pairing' ? activeModal.initialMode : 'pick'}
         initialPlatformId={activeModal.kind === 'pairing' ? activeModal.initialPlatformId : null}
         ownAgentsNotInGroup={ownAgentsNotInGroup}
         onAddOwnAgent={handleAddMember}
+        onOpenRuntimes={() => ui.openSettings('runtimes')}
+        onAgentCreated={onAgentCreated}
       />
 
       <InviteOthersModal
@@ -232,6 +250,7 @@ export function WorkspaceModals({
       <SettingsModal
         isOpen={activeModal.kind === 'settings'}
         onOpenChange={closeWhen('settings')}
+        initialPage={activeModal.kind === 'settings' ? activeModal.initialPage : 'main'}
         onLogout={onLogout}
       />
     </>
