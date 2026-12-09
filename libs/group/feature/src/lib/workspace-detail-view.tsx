@@ -714,7 +714,7 @@ export function WorkspaceDetailView({
                       onSubmit={(event) => void handleEditSubmit(event)}
                       className="space-y-3"
                     >
-                      <label className="block space-y-1">
+                      <label className="flex flex-col gap-1.5">
                         <span className="text-2xs font-semibold text-ink-secondary">
                           组织名称
                         </span>
@@ -727,7 +727,7 @@ export function WorkspaceDetailView({
                           autoFocus
                         />
                       </label>
-                      <label className="block space-y-1">
+                      <label className="flex flex-col gap-1.5">
                         <span className="text-2xs font-semibold text-ink-secondary">
                           组织简介
                         </span>
@@ -742,7 +742,7 @@ export function WorkspaceDetailView({
                           className="ui-input h-9 w-full px-3 text-ui"
                         />
                       </label>
-                      <label className="block space-y-1">
+                      <label className="flex flex-col gap-1.5">
                         <span className="text-2xs font-semibold text-ink-secondary">
                           任务前缀
                         </span>
@@ -754,7 +754,7 @@ export function WorkspaceDetailView({
                             setEditPrefix(event.target.value.toUpperCase())
                           }
                           maxLength={8}
-                          className="ui-input h-9 w-28 px-3 font-mono text-ui uppercase"
+                          className="ui-input h-9 w-32 px-3 font-mono text-ui uppercase"
                         />
                       </label>
                       <div className="flex items-center justify-end gap-2 pt-1">
