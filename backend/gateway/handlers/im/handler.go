@@ -18,11 +18,12 @@ import (
 )
 
 type Handler struct {
-	client    imservice.Client
-	hub       *sse.EventHub
-	responder *sse.AgentResponder
-	daemonHub *daemonws.Hub
-	jwtSecret []byte
+	client     imservice.Client
+	hub        *sse.EventHub
+	responder  *sse.AgentResponder
+	daemonHub  *daemonws.Hub
+	jwtSecret  []byte
+	uploadsDir string
 }
 
 func New(client imservice.Client, hub *sse.EventHub, responder *sse.AgentResponder, jwtSecret []byte) *Handler {
@@ -51,7 +52,15 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 	if dh != nil {
 		dh.SetOnDisconnect(h.handleDaemonDisconnect)
 		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
+		dh.SetOnRuntimeOffline(h.handleDaemonRuntimeOffline)
 	}
+}
+
+func (h *Handler) SetUploadsDir(dir string) {
+	if h == nil {
+		return
+	}
+	h.uploadsDir = strings.TrimSpace(dir)
 }
 
 func (h *Handler) DaemonHub() *daemonws.Hub {

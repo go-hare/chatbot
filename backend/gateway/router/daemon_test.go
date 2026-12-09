@@ -36,6 +36,9 @@ func (c *localIMClient) UpdateAgentRuntimeSkills(ctx context.Context, req *im.Up
 func (c *localIMClient) ListAgents(ctx context.Context, req *im.ListAgentsRequest, _ ...callopt.Option) (*im.ListAgentsResponse, error) {
 	return c.srv.ListAgents(ctx, req)
 }
+func (c *localIMClient) UpdateAgentWakeMode(ctx context.Context, req *im.UpdateAgentWakeModeRequest, _ ...callopt.Option) (*im.AgentSender, error) {
+	return c.srv.UpdateAgentWakeMode(ctx, req)
+}
 func (c *localIMClient) GetAgentEnv(ctx context.Context, req *im.GetAgentEnvRequest, _ ...callopt.Option) (*im.AgentEnvResponse, error) {
 	return c.srv.GetAgentEnv(ctx, req)
 }
@@ -527,5 +530,200 @@ func TestDaemonControlPlaneEndToEndLiveStreamingAndCancel(t *testing.T) {
 		case <-dropDeadline:
 			t.Fatal("timed out waiting for error message.completed after daemon WS disconnect")
 		}
+	}
+}
+
+func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
+	addr, sseHub, daemonHub := startGatewayForDaemonTest(t)
+	base := "http://" + addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	type apiEnv struct {
+		Code   int             `json:"code"`
+		Reason string          `json:"reason"`
+		Msg    string          `json:"msg"`
+		Data   json.RawMessage `json:"data"`
+	}
+	doReq := func(method, path, body, token, wsID string) (int, apiEnv) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequest(method, base+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if wsID != "" {
+			req.Header.Set("X-Workspace-ID", wsID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out apiEnv
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("%s %s non-json response (%d): %s", method, path, resp.StatusCode, raw)
+		}
+		return resp.StatusCode, out
+	}
+
+	// Unauthenticated status call returns 401.
+	code, _ := doReq(http.MethodGet, "/api/v1/daemon/status", "", "", "")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated daemon status = %d, want 401", code)
+	}
+
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login self failed: %d", code)
+	}
+	var selfLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envSelf.Data, &selfLogin)
+
+	code, envZhou := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"zhouyun","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login zhou failed: %d", code)
+	}
+	var zhouLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envZhou.Data, &zhouLogin)
+
+	type statusResp struct {
+		Runtimes []daemonws.OnlineRuntimeInfo `json:"runtimes"`
+	}
+
+	// 1. Before WS connect -> empty runtimes list.
+	code, statusEnv := doReq(http.MethodGet, "/api/v1/daemon/status", "", selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon status before connect = %d %+v", code, statusEnv)
+	}
+	var before statusResp
+	if err := json.Unmarshal(statusEnv.Data, &before); err != nil || len(before.Runtimes) != 0 {
+		t.Fatalf("expected empty runtimes before connect, got %s", statusEnv.Data)
+	}
+
+	// Register daemon agents (codex + claude), then switch agent-claude persisted wake mode to paused (yielded).
+	regBody := `{
+		"daemonId":"status-mbp",
+		"agents":[
+			{"platform":"codex","name":"Codex Local"},
+			{"platform":"claude","name":"Claude Local"}
+		]
+	}`
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", regBody, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon register failed: %d", code)
+	}
+	code, _ = doReq(http.MethodPatch, "/api/v1/agents/agent-claude/wake-mode", `{"kind":"paused"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("set agent-claude wake mode failed: %d", code)
+	}
+
+	// 2. Connect WS -> status returns sorted online runtimes and ListAgents overlays wakeState="online".
+	wsConn, wsStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=status-mbp&runtimeIds=status-mbp:codex,status-mbp:claude&token="+selfLogin.Token, "")
+	if wsStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("daemon ws upgrade failed: %d", wsStatus)
+	}
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(daemonHub.ListOnlineRuntimesForUser("user-self")) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	code, statusEnv = doReq(http.MethodGet, "/api/v1/daemon/status", "", selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon status while connected = %d %+v", code, statusEnv)
+	}
+	var connected statusResp
+	if err := json.Unmarshal(statusEnv.Data, &connected); err != nil || len(connected.Runtimes) != 2 {
+		t.Fatalf("expected 2 online runtimes, got %s", statusEnv.Data)
+	}
+	if connected.Runtimes[0].Platform != "claude" || connected.Runtimes[0].AgentID != "agent-claude" || connected.Runtimes[0].RuntimeID != "status-mbp:claude" || connected.Runtimes[0].DaemonID != "status-mbp" || !connected.Runtimes[0].Online {
+		t.Fatalf("unexpected first connected runtime: %+v", connected.Runtimes[0])
+	}
+	if connected.Runtimes[1].Platform != "codex" || connected.Runtimes[1].RuntimeID != "status-mbp:codex" || !connected.Runtimes[1].Online {
+		t.Fatalf("unexpected second connected runtime: %+v", connected.Runtimes[1])
+	}
+
+	// Another user must not see user-self's runtimes.
+	code, zhouStatusEnv := doReq(http.MethodGet, "/api/v1/daemon/status", "", zhouLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("zhou daemon status = %d", code)
+	}
+	var zhouStatus statusResp
+	if err := json.Unmarshal(zhouStatusEnv.Data, &zhouStatus); err != nil || len(zhouStatus.Runtimes) != 0 {
+		t.Fatalf("expected 0 runtimes for zhou, got %s", zhouStatusEnv.Data)
+	}
+
+	// ListAgents overlays live online presence even though agent-claude persisted wakeState is "yielded".
+	code, agentsEnv := doReq(http.MethodGet, "/api/v1/agents", "", selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("list agents failed: %d", code)
+	}
+	var agents []struct {
+		ID        string `json:"id"`
+		WakeState string `json:"wakeState"`
+	}
+	if err := json.Unmarshal(agentsEnv.Data, &agents); err != nil {
+		t.Fatalf("unmarshal agents failed: %v", err)
+	}
+	foundClaudeOnline := false
+	for _, a := range agents {
+		if a.ID == "agent-claude" && a.WakeState == "online" {
+			foundClaudeOnline = true
+		}
+	}
+	if !foundClaudeOnline {
+		t.Fatalf("expected agent-claude wakeState=online overlay while WS connected, got %s", agentsEnv.Data)
+	}
+
+	// 3. Disconnect WS -> agent.updated broadcast fires and /api/v1/daemon/status returns empty runtimes.
+	sseCh, unsubscribe := sseHub.Subscribe("ws-default")
+	defer unsubscribe()
+
+	_ = wsConn.Close()
+
+	gotAgentUpdated := false
+	offlineDeadline := time.After(3 * time.Second)
+	for !gotAgentUpdated {
+		select {
+		case ev := <-sseCh:
+			if ev.Type != "agent.updated" {
+				continue
+			}
+			var payload struct {
+				Agent struct {
+					ID string `json:"id"`
+				} `json:"agent"`
+			}
+			_ = json.Unmarshal(ev.Data, &payload)
+			if payload.Agent.ID == "agent-claude" {
+				gotAgentUpdated = true
+			}
+		case <-offlineDeadline:
+			t.Fatal("timed out waiting for agent.updated SSE after daemon WS disconnect")
+		}
+	}
+
+	code, afterEnv := doReq(http.MethodGet, "/api/v1/daemon/status", "", selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon status after disconnect = %d", code)
+	}
+	var after statusResp
+	if err := json.Unmarshal(afterEnv.Data, &after); err != nil || len(after.Runtimes) != 0 {
+		t.Fatalf("expected empty runtimes after disconnect, got %s", afterEnv.Data)
 	}
 }

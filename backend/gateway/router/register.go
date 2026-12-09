@@ -204,7 +204,12 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.POST("/groups/:id/knowledge", handler.AddKnowledgeFile)
 	api.DELETE("/groups/:id/knowledge/:fileId", handler.DeleteKnowledgeFile)
 
+	// File & Image Uploads (cookie + Bearer authenticated)
+	api.POST("/uploads", handler.UploadFile)
+	api.GET("/uploads/:id/:filename", handler.GetUpload)
+
 	// Local Agent Daemon control plane
+	api.GET("/daemon/status", handler.GetDaemonStatus)
 	api.POST("/daemon/register", handler.RegisterDaemon)
 	api.POST("/daemon/tasks/claim", handler.ClaimDaemonTask)
 	api.POST("/daemon/tasks/:id/start", handler.StartDaemonTask)

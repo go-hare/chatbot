@@ -143,6 +143,16 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+func (h *Handler) GetDaemonStatus(_ context.Context, c *app.RequestContext) {
+	runtimes := make([]daemonws.OnlineRuntimeInfo, 0)
+	if h.daemonHub != nil {
+		runtimes = h.daemonHub.ListOnlineRuntimesForUser(actorID(c))
+	}
+	response.Success(c, map[string]any{
+		"runtimes": runtimes,
+	})
+}
+
 func (h *Handler) DaemonWebSocket(_ context.Context, c *app.RequestContext) {
 	if h.daemonHub == nil {
 		response.Reply(c, nil, errno.New(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Daemon Hub 未就绪"))
@@ -512,6 +522,37 @@ func (h *Handler) handleDaemonPendingCancel(cancelled *daemonws.ActiveTask) {
 	}
 	if _, err := h.finalizeDaemonTaskFailure(context.Background(), cancelled, true, ""); err != nil {
 		slog.Warn("取消待执行 Daemon 任务失败", "task_id", cancelled.Task.TaskID, "error", err)
+	}
+}
+
+func (h *Handler) handleDaemonRuntimeOffline(ownerID, agentID, runtimeID string) {
+	if h == nil || h.hub == nil || h.client == nil || strings.TrimSpace(agentID) == "" {
+		return
+	}
+	if h.daemonHub != nil {
+		if _, online := h.daemonHub.OnlineRuntimeForAgent(agentID); online {
+			return
+		}
+	}
+	rpcCtx := context.Background()
+	if ownerID = strings.TrimSpace(ownerID); ownerID != "" {
+		rpcCtx = metainfo.WithPersistentValue(rpcCtx, "user_id", ownerID)
+	}
+	ctx, cancel := context.WithTimeout(rpcCtx, 3*time.Second)
+	defer cancel()
+
+	resp, err := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: "all"})
+	if err != nil {
+		slog.Debug("Daemon 离线后查询 Agent 失败", "agent_id", agentID, "runtime_id", runtimeID, "error", err)
+		return
+	}
+	for _, a := range resp.GetAgents() {
+		if a == nil || a.Id != agentID {
+			continue
+		}
+		ag := dto.FromAgent(a)
+		h.publishAgentUpdated(ag)
+		return
 	}
 }
 

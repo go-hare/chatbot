@@ -5,3 +5,4 @@ bin/
 !.env.example
 /resources.local/
 /decisions.tsv
+.data/

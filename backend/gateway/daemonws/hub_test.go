@@ -330,3 +330,95 @@ func TestHubCancelAndDisconnectFailSafe(t *testing.T) {
 		t.Fatal("orphaned task should be removed from running map")
 	}
 }
+
+func TestHubListOnlineRuntimesForUserAndOfflineCallback(t *testing.T) {
+	hub := daemonws.NewHub()
+	type offlineEvent struct {
+		ownerID   string
+		agentID   string
+		runtimeID string
+	}
+	var (
+		mu      sync.Mutex
+		offline []offlineEvent
+	)
+	offlineCh := make(chan offlineEvent, 8)
+	hub.SetOnRuntimeOffline(func(ownerID, agentID, runtimeID string) {
+		ev := offlineEvent{ownerID: ownerID, agentID: agentID, runtimeID: runtimeID}
+		mu.Lock()
+		offline = append(offline, ev)
+		mu.Unlock()
+		offlineCh <- ev
+	})
+
+	addr := startTestWSServer(t, hub)
+	hub.BindAgentRuntime("agent-opencode", "user-self", "d1:opencode", "opencode")
+	hub.BindAgentRuntime("agent-claude", "user-self", "d1:claude", "claude")
+	hub.BindAgentRuntime("agent-other", "user-other", "d2:codex", "codex")
+
+	if got := hub.ListOnlineRuntimesForUser("user-self"); len(got) != 0 {
+		t.Fatalf("expected 0 online runtimes before connect, got %+v", got)
+	}
+
+	conn1 := dialTestWS(t, "http://"+addr+"/ws?userId=user-self&daemonId=d1&runtimeIds=d1:opencode,d1:claude")
+	connOther := dialTestWS(t, "http://"+addr+"/ws?userId=user-other&daemonId=d2&runtimeIds=d2:codex")
+	_ = connOther
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(hub.ListOnlineRuntimesForUser("user-self")) == 2 && len(hub.ListOnlineRuntimesForUser("user-other")) == 1 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	got := hub.ListOnlineRuntimesForUser("user-self")
+	if len(got) != 2 {
+		t.Fatalf("expected 2 online runtimes for user-self, got %+v", got)
+	}
+	// Must be sorted by Platform then RuntimeID (claude before opencode).
+	if got[0].Platform != "claude" || got[0].RuntimeID != "d1:claude" || got[0].AgentID != "agent-claude" || got[0].DaemonID != "d1" || !got[0].Online {
+		t.Fatalf("unexpected first runtime: %+v", got[0])
+	}
+	if got[1].Platform != "opencode" || got[1].RuntimeID != "d1:opencode" || got[1].AgentID != "agent-opencode" || got[1].DaemonID != "d1" || !got[1].Online {
+		t.Fatalf("unexpected second runtime: %+v", got[1])
+	}
+
+	// Open a second connection for d1:claude so closing conn1 only takes d1:opencode offline.
+	conn2 := dialTestWS(t, "http://"+addr+"/ws?userId=user-self&daemonId=d1&runtimeIds=d1:claude")
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if hub.RuntimeConnectionCount("d1:claude") == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	_ = conn1.Close()
+	select {
+	case ev := <-offlineCh:
+		if ev.ownerID != "user-self" || ev.agentID != "agent-opencode" || ev.runtimeID != "d1:opencode" {
+			t.Fatalf("unexpected offline event after closing conn1: %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for d1:opencode offline event")
+	}
+
+	if rem := hub.ListOnlineRuntimesForUser("user-self"); len(rem) != 1 || rem[0].RuntimeID != "d1:claude" {
+		t.Fatalf("expected only d1:claude to remain online, got %+v", rem)
+	}
+
+	_ = conn2.Close()
+	select {
+	case ev := <-offlineCh:
+		if ev.ownerID != "user-self" || ev.agentID != "agent-claude" || ev.runtimeID != "d1:claude" {
+			t.Fatalf("unexpected offline event after closing conn2: %+v", ev)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for d1:claude offline event")
+	}
+
+	if rem := hub.ListOnlineRuntimesForUser("user-self"); len(rem) != 0 {
+		t.Fatalf("expected 0 online runtimes after closing all conns, got %+v", rem)
+	}
+}

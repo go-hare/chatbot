@@ -1,6 +1,7 @@
 package daemonws
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"log/slog"
@@ -14,6 +15,15 @@ import (
 	"chatbot/backend/kitex_gen/im"
 	"github.com/hertz-contrib/websocket"
 )
+
+// OnlineRuntimeInfo describes one runtime that currently has at least one live daemon WS connection.
+type OnlineRuntimeInfo struct {
+	RuntimeID string `json:"runtimeId"`
+	AgentID   string `json:"agentId"`
+	Platform  string `json:"platform"`
+	DaemonID  string `json:"daemonId"`
+	Online    bool   `json:"online"`
+}
 
 const (
 	writeWait               = 10 * time.Second
@@ -106,9 +116,10 @@ type Hub struct {
 	running map[string]*ActiveTask   // taskID -> ActiveTask
 	byGroup map[string]string        // groupID -> active taskID
 
-	cbMu            sync.RWMutex
-	onDisconnect    func(orphaned []*ActiveTask)
-	onPendingCancel func(cancelled *ActiveTask)
+	cbMu             sync.RWMutex
+	onDisconnect     func(orphaned []*ActiveTask)
+	onPendingCancel  func(cancelled *ActiveTask)
+	onRuntimeOffline func(ownerID, agentID, runtimeID string)
 }
 
 func NewHub() *Hub {
@@ -140,6 +151,16 @@ func (h *Hub) SetOnPendingCancel(fn func(cancelled *ActiveTask)) {
 	}
 	h.cbMu.Lock()
 	h.onPendingCancel = fn
+	h.cbMu.Unlock()
+}
+
+// SetOnRuntimeOffline registers a callback invoked when a runtime loses its last live WS connection.
+func (h *Hub) SetOnRuntimeOffline(fn func(ownerID, agentID, runtimeID string)) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.onRuntimeOffline = fn
 	h.cbMu.Unlock()
 }
 
@@ -198,6 +219,75 @@ func (h *Hub) RuntimeConnectionCount(runtimeID string) int {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return len(h.byRuntime[runtimeID])
+}
+
+// ListOnlineRuntimesForUser returns all currently WS-connected runtimes owned by userID,
+// sorted by Platform then RuntimeID.
+func (h *Hub) ListOnlineRuntimesForUser(userID string) []OnlineRuntimeInfo {
+	out := make([]OnlineRuntimeInfo, 0)
+	if h == nil {
+		return out
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return out
+	}
+
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	type agentMeta struct {
+		agentID  string
+		platform string
+	}
+	byRuntimeMeta := make(map[string]agentMeta, len(h.agentRuntime))
+	for agentID, b := range h.agentRuntime {
+		if b.RuntimeID == "" {
+			continue
+		}
+		if b.OwnerID != "" && b.OwnerID != userID {
+			continue
+		}
+		prev, exists := byRuntimeMeta[b.RuntimeID]
+		if !exists || agentID < prev.agentID {
+			byRuntimeMeta[b.RuntimeID] = agentMeta{agentID: agentID, platform: b.Platform}
+		}
+	}
+
+	for rt, conns := range h.byRuntime {
+		if len(conns) == 0 {
+			continue
+		}
+		if h.runtimeOwner[rt] != userID {
+			continue
+		}
+		daemonID := ""
+		for c := range conns {
+			if c.daemonID != "" && (daemonID == "" || c.daemonID < daemonID) {
+				daemonID = c.daemonID
+			}
+		}
+		meta := byRuntimeMeta[rt]
+		platform := meta.platform
+		if platform == "" && daemonID != "" && strings.HasPrefix(rt, daemonID+":") {
+			platform = strings.TrimPrefix(rt, daemonID+":")
+		}
+		out = append(out, OnlineRuntimeInfo{
+			RuntimeID: rt,
+			AgentID:   meta.agentID,
+			Platform:  platform,
+			DaemonID:  daemonID,
+			Online:    true,
+		})
+	}
+
+	slices.SortFunc(out, func(a, b OnlineRuntimeInfo) int {
+		if c := cmp.Compare(a.Platform, b.Platform); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.RuntimeID, b.RuntimeID)
+	})
+	return out
 }
 
 // RegisterConn attaches an upgraded Hertz WebSocket connection, runs writePump + readPump,
@@ -267,7 +357,15 @@ func (h *Hub) RegisterConn(userID, daemonID string, runtimeIDs []string, conn *w
 }
 
 func (h *Hub) unregister(c *Conn) {
-	var orphaned []*ActiveTask
+	type offlineNotice struct {
+		ownerID   string
+		agentID   string
+		runtimeID string
+	}
+	var (
+		orphaned       []*ActiveTask
+		offlineNotices []offlineNotice
+	)
 
 	h.mu.Lock()
 	if _, exists := h.conns[c]; !exists {
@@ -291,6 +389,32 @@ func (h *Hub) unregister(c *Conn) {
 		offlineSet := make(map[string]struct{}, len(offlineRuntimes))
 		for _, rt := range offlineRuntimes {
 			offlineSet[rt] = struct{}{}
+			ownerID := h.runtimeOwner[rt]
+			if ownerID == "" {
+				ownerID = c.userID
+			}
+			matchedAgents := make([]string, 0, 1)
+			for agID, b := range h.agentRuntime {
+				if b.RuntimeID == rt {
+					matchedAgents = append(matchedAgents, agID)
+				}
+			}
+			slices.Sort(matchedAgents)
+			if len(matchedAgents) == 0 {
+				offlineNotices = append(offlineNotices, offlineNotice{
+					ownerID:   ownerID,
+					agentID:   "",
+					runtimeID: rt,
+				})
+			} else {
+				for _, agID := range matchedAgents {
+					offlineNotices = append(offlineNotices, offlineNotice{
+						ownerID:   ownerID,
+						agentID:   agID,
+						runtimeID: rt,
+					})
+				}
+			}
 			if q := h.pending[rt]; len(q) > 0 {
 				for _, t := range q {
 					if h.byGroup[t.Task.GroupID] == t.Task.TaskID {
@@ -321,6 +445,16 @@ func (h *Hub) unregister(c *Conn) {
 		h.cbMu.RUnlock()
 		if cb != nil {
 			cb(orphaned)
+		}
+	}
+	if len(offlineNotices) > 0 {
+		h.cbMu.RLock()
+		cb := h.onRuntimeOffline
+		h.cbMu.RUnlock()
+		if cb != nil {
+			for _, n := range offlineNotices {
+				cb(n.ownerID, n.agentID, n.runtimeID)
+			}
 		}
 	}
 }

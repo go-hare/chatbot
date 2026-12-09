@@ -308,7 +308,13 @@ func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
 	}
 	out := make([]dto.AgentSender, len(resp.GetAgents()))
 	for i, a := range resp.GetAgents() {
-		out[i] = dto.FromAgent(a)
+		ag := dto.FromAgent(a)
+		if h.daemonHub != nil {
+			if _, online := h.daemonHub.OnlineRuntimeForAgent(ag.ID); online {
+				ag.WakeState = "online"
+			}
+		}
+		out[i] = ag
 	}
 	response.Success(c, out)
 }
