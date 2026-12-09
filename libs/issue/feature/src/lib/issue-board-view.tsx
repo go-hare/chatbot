@@ -200,7 +200,7 @@ export function IssueBoardView({
   return (
     <section
       aria-label="团队任务看板"
-      className="flex h-full min-h-0 flex-1 flex-col bg-surface"
+      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
     >
       <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
