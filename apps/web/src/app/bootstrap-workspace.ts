@@ -108,8 +108,8 @@ async function hydrateWorkspaceFromTransport(
     transport.getCurrentUser(),
     transport.getUserSettings(),
     transport.listWorkspaceMembers(resolvedWorkspaceId),
-    transport.listAvailableAgents(),
-    transport.listGroups(),
+    transport.listAvailableAgents('all'),
+    transport.listGroups('all'),
     transport.listContacts(),
   ]);
 
@@ -207,20 +207,34 @@ export async function switchWorkspace(workspaceId: string): Promise<void> {
     return;
   }
 
-  unsubscribeTransport?.();
-  unsubscribeTransport = null;
-
   const transport = getChatTransport();
   transport.setWorkspaceId(trimmed);
 
-  resetAgentStore();
-  resetContactsStore();
-  resetKnowledgeStore();
-  resetGroupStore();
-  resetMessageStore();
-  resetIssueStore();
+  const [workspaces, workspaceMembers] = await Promise.all([
+    transport.listWorkspaces(),
+    transport.listWorkspaceMembers(trimmed),
+  ]);
 
-  await hydrateWorkspaceFromTransport(transport);
+  useSettingsStore
+    .getState()
+    .hydrateWorkspaces(workspaces, trimmed, workspaceMembers);
+
+  await useIssueStore.getState().hydrate(trimmed);
+}
+
+export async function refreshGlobalInbox(): Promise<void> {
+  const transport = getChatTransport();
+  const [availableAgents, groups] = await Promise.all([
+    transport.listAvailableAgents('all'),
+    transport.listGroups('all'),
+  ]);
+  useAgentStore.getState().hydrateAgents(availableAgents);
+  const currentActiveGroupId = useGroupStore.getState().activeGroupId;
+  const nextActiveGroupId =
+    currentActiveGroupId && groups.some((g) => g.id === currentActiveGroupId)
+      ? currentActiveGroupId
+      : (groups[0]?.id ?? null);
+  useGroupStore.getState().hydrateGroups(groups, nextActiveGroupId);
 }
 
 async function isBackendHealthy(): Promise<boolean> {

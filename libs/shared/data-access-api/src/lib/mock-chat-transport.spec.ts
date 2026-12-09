@@ -117,4 +117,35 @@ describe('MockChatTransport', () => {
       ?.members.find((m) => m.id === 'agent-claude');
     expect(archClaude?.kind === 'agent' && archClaude.wakeState).toBe('offline');
   });
+
+  it('filters groups/agents by scope and mounts/unmounts personal agents to team workspaces', async () => {
+    const transport = new MockChatTransport();
+
+    const allGroups = await transport.listGroups('all');
+    const designGroups = await transport.listGroups('ws-design');
+    expect(allGroups.length).toBeGreaterThan(designGroups.length);
+    expect(designGroups.every((g) => g.workspaceId === 'ws-design')).toBe(true);
+
+    const allAgents = await transport.listAvailableAgents('all');
+    const designAgentsBefore = await transport.listAvailableAgents('ws-design');
+    expect(allAgents.some((a) => a.id === 'agent-kimi')).toBe(true);
+    expect(designAgentsBefore.some((a) => a.id === 'agent-kimi')).toBe(false);
+
+    const mounted = await transport.mountAgentToWorkspace('ws-design', 'agent-kimi');
+    expect(mounted.mountedWorkspaceIds).toContain('ws-design');
+
+    const designAgentsAfter = await transport.listAvailableAgents('ws-design');
+    expect(designAgentsAfter.some((a) => a.id === 'agent-kimi')).toBe(true);
+
+    const unmounted = await transport.unmountAgentFromWorkspace('ws-design', 'agent-kimi');
+    expect(unmounted.mountedWorkspaceIds).not.toContain('ws-design');
+    // Unmounting never deletes the personal agent
+    expect(
+      (await transport.listAvailableAgents('all')).some((a) => a.id === 'agent-kimi')
+    ).toBe(true);
+
+    await expect(
+      transport.mountAgentToWorkspace('ws-personal', 'agent-kimi')
+    ).rejects.toThrow('个人空间不支持挂载组织 Agent');
+  });
 });

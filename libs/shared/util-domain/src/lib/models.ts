@@ -1,3 +1,5 @@
+export type WorkspaceKind = 'personal' | 'team';
+
 export interface Workspace {
   readonly id: string;
   readonly name: string;
@@ -6,6 +8,7 @@ export interface Workspace {
   readonly issuePrefix: string;
   readonly avatarUrl?: string;
   readonly createdAt: string;
+  readonly kind?: WorkspaceKind;
 }
 
 export interface WorkspaceMember {
@@ -254,6 +257,7 @@ export interface AgentSender {
   readonly ownerName?: string;
   readonly skills?: readonly SkillEntry[];
   readonly runtimeSkills?: readonly SkillEntry[];
+  readonly mountedWorkspaceIds?: readonly string[];
 }
 
 export type Sender = HumanSender | AgentSender;

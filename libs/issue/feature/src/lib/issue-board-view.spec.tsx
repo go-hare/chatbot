@@ -5,6 +5,7 @@ import {
   AVAILABLE_AGENTS,
   MockChatTransport,
   createInitialWorkspaceMembers,
+  createInitialWorkspaces,
   resetDomainEventBus,
   setChatTransport,
 } from '@chatbot/shared-data-access-api';
@@ -161,5 +162,58 @@ describe('IssueBoardView', () => {
     );
     expect(screen.getByTestId('issue-card-TASK-1')).toBeInTheDocument();
     expect(screen.getByTestId('issue-card-TASK-2')).toBeInTheDocument();
+  });
+
+  it('renders 1-click space switcher pills and filters CreateIssueModal agents by active workspace', async () => {
+    const onSwitchWorkspace = vi.fn();
+    const workspaces = createInitialWorkspaces();
+
+    const { rerender } = render(
+      <IssueBoardView
+        workspaces={workspaces}
+        activeWorkspaceId="ws-design"
+        currentUserId="human-self"
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        onSwitchWorkspace={onSwitchWorkspace}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    const switcher = screen.getByRole('group', { name: '切换看板空间' });
+    expect(within(switcher).getByRole('button', { name: /个人空间.*MY/ })).toBeInTheDocument();
+    expect(within(switcher).getByRole('button', { name: /核心研发空间.*TASK/ })).toBeInTheDocument();
+    expect(within(switcher).getByRole('button', { name: /产品体验实验室.*UX/ })).toHaveAttribute(
+      'aria-pressed',
+      'true'
+    );
+
+    // Clicking 个人空间 switches space in 1 click
+    fireEvent.click(within(switcher).getByRole('button', { name: /个人空间.*MY/ }));
+    expect(onSwitchWorkspace).toHaveBeenCalledWith('ws-personal');
+
+    // In team workspace ws-design, only agents mounted in ws-design (Claude, Gemini) appear in CreateIssueModal
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByRole('button', { name: /Claude 架构师/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Gemini 设计师/ })).toBeInTheDocument();
+    expect(within(dialog).queryByRole('button', { name: /Kimi 助手/ })).toBeNull();
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+
+    // In personal workspace ws-personal, all own personal agents (including unmounted Kimi) appear
+    rerender(
+      <IssueBoardView
+        workspaces={workspaces}
+        activeWorkspaceId="ws-personal"
+        currentUserId="human-self"
+        members={members.slice(0, 1)}
+        availableAgents={AVAILABLE_AGENTS}
+        onSwitchWorkspace={onSwitchWorkspace}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+    const personalDialog = await screen.findByRole('dialog');
+    expect(within(personalDialog).getByRole('button', { name: /Kimi 助手/ })).toBeInTheDocument();
   });
 });

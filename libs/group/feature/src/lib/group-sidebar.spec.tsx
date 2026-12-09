@@ -211,4 +211,46 @@ describe('GroupSidebar', () => {
     expect(screen.getByText('示例')).toBeTruthy();
     expect(screen.queryByRole('button', { name: '切换组织' })).toBeNull();
   });
+
+  it('renders subtle workspace pill only for team groups matching workspaceNamesById', () => {
+    const teamGroup: ChatGroup = {
+      id: 'grp-lab-1',
+      workspaceId: 'ws-lab',
+      name: '评测集攻关',
+      topic: '多 Agent 评测',
+      unreadCount: 0,
+      lastSeq: 1,
+      readSeq: 1,
+      members: [selfUser, humanYun, claudeAgent],
+      updatedAt: '2026-12-09T10:10:00.000Z',
+    };
+    const personalDm: ChatGroup = {
+      id: 'grp-personal-dm',
+      workspaceId: 'ws-personal',
+      name: 'Claude',
+      topic: '个人工作台',
+      unreadCount: 0,
+      lastSeq: 1,
+      readSeq: 1,
+      members: [selfUser, claudeAgent],
+      isDirect: true,
+      updatedAt: '2026-12-09T10:05:00.000Z',
+    };
+
+    render(
+      <GroupSidebar
+        currentUser={selfUser}
+        groups={[teamGroup, personalDm]}
+        activeGroupId="grp-lab-1"
+        workspaceNamesById={{ 'ws-lab': 'AI 研发实验室' }}
+        onSelectGroup={vi.fn()}
+        onOpenCreateGroup={vi.fn()}
+        onOpenProfile={vi.fn()}
+      />
+    );
+
+    const pills = screen.getAllByTestId('group-workspace-pill');
+    expect(pills).toHaveLength(1);
+    expect(pills[0]).toHaveTextContent('AI 研发实验室');
+  });
 });

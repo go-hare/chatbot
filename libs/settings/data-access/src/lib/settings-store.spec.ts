@@ -58,7 +58,9 @@ describe('useSettingsStore', () => {
       .getState()
       .hydrateWorkspaces(initialWorkspaces, DEFAULT_WORKSPACE_ID, initialMembers);
 
-    expect(useSettingsStore.getState().workspaces).toHaveLength(2);
+    expect(useSettingsStore.getState().workspaces).toHaveLength(
+      initialWorkspaces.length
+    );
     expect(useSettingsStore.getState().activeWorkspaceId).toBe(
       DEFAULT_WORKSPACE_ID
     );

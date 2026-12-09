@@ -304,4 +304,100 @@ describe('WorkspaceDetailView', () => {
       ).toBeInTheDocument();
     });
   });
+
+  it('filters personal space from switcher, defaults to first team org, shows only mounted org agents, and mounts/unmounts own personal agents', async () => {
+    const onSwitchWorkspace = vi.fn();
+    const onMountAgent = vi.fn().mockResolvedValue(undefined);
+    const onUnmountAgent = vi.fn().mockResolvedValue(undefined);
+
+    const workspacesWithPersonal: Workspace[] = [
+      {
+        id: 'ws-personal',
+        name: '个人空间',
+        slug: 'personal',
+        description: '个人空间',
+        issuePrefix: 'MY',
+        kind: 'personal',
+        createdAt: '2026-12-01T08:00:00.000Z',
+      },
+      { ...sampleWorkspaces[0], kind: 'team' },
+      { ...sampleWorkspaces[1], kind: 'team' },
+    ];
+
+    const mountedClaude: AgentSender = {
+      ...ownClaude,
+      mountedWorkspaceIds: ['ws-default'],
+    };
+    const unmountedKimi: AgentSender = {
+      kind: 'agent',
+      id: 'agent-kimi',
+      ownerId: 'human-self',
+      ownerName: '林深',
+      name: 'Kimi 助手',
+      platform: 'kimi',
+      badge: 'Kimi',
+      wakeState: 'online',
+      mountedWorkspaceIds: [],
+    };
+    const mountedPeerGlm: AgentSender = {
+      ...peerGlm,
+      mountedWorkspaceIds: ['ws-default'],
+    };
+
+    render(
+      <WorkspaceDetailView
+        currentUser={currentUser}
+        workspaces={workspacesWithPersonal}
+        activeWorkspaceId="ws-personal"
+        members={sampleMembers}
+        agents={[mountedClaude, unmountedKimi, mountedPeerGlm]}
+        onSwitchWorkspace={onSwitchWorkspace}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={vi.fn()}
+        onMountAgent={onMountAgent}
+        onUnmountAgent={onUnmountAgent}
+      />
+    );
+
+    // Defaults from ws-personal to first team workspace
+    await waitFor(() => {
+      expect(onSwitchWorkspace).toHaveBeenCalledWith('ws-default');
+    });
+    expect(screen.getByRole('button', { name: '切换组织' })).toHaveTextContent(
+      '核心研发空间'
+    );
+
+    // Switcher omits personal workspace
+    fireEvent.click(screen.getByRole('button', { name: '切换组织' }));
+    const switcherDialog = screen.getByRole('dialog', { name: '组织切换器' });
+    expect(within(switcherDialog).queryByText('个人空间')).toBeNull();
+    expect(within(switcherDialog).getByText('核心研发空间')).toBeInTheDocument();
+    expect(within(switcherDialog).getByText('产品体验实验室')).toBeInTheDocument();
+
+    // Directory shows only agents mounted in ws-default (not unmounted Kimi)
+    expect(screen.getByTestId('org-agent-row-agent-claude')).toBeInTheDocument();
+    expect(screen.getByTestId('org-agent-row-agent-suhang-glm')).toBeInTheDocument();
+    expect(screen.queryByTestId('org-agent-row-agent-kimi')).toBeNull();
+
+    // Own mounted agent row has subtle 移出组织 action; peer agent row does not
+    const ownRow = screen.getByTestId('org-agent-row-agent-claude');
+    const peerRow = screen.getByTestId('org-agent-row-agent-suhang-glm');
+    expect(within(peerRow).queryByRole('button', { name: '移出组织' })).toBeNull();
+    fireEvent.click(within(ownRow).getByRole('button', { name: '移出组织' }));
+    await waitFor(() => {
+      expect(onUnmountAgent).toHaveBeenCalledWith('ws-default', 'agent-claude');
+    });
+
+    // Open + 挂载我的 Agent popover to mount Kimi
+    fireEvent.click(screen.getByRole('button', { name: /挂载我的 Agent/ }));
+    const mountDialog = screen.getByRole('dialog', { name: '挂载我的 Agent' });
+    const kimiRow = within(mountDialog).getByTestId('mount-agent-row-agent-kimi');
+    expect(within(mountDialog).queryByTestId('mount-agent-row-agent-suhang-glm')).toBeNull();
+    fireEvent.click(within(kimiRow).getByRole('button', { name: '挂载到本组织' }));
+    await waitFor(() => {
+      expect(onMountAgent).toHaveBeenCalledWith('ws-default', 'agent-kimi');
+    });
+  });
 });

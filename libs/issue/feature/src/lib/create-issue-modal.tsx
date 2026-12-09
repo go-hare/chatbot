@@ -39,6 +39,7 @@ export interface CreateIssueModalProps {
   readonly statuses: readonly IssueStatusEntry[];
   readonly members: readonly WorkspaceMember[];
   readonly availableAgents: readonly AgentSender[];
+  readonly isPersonalSpace?: boolean;
   readonly defaultStatusKey?: string;
   readonly defaultAssigneeIds?: readonly string[];
   readonly onCreateIssue: (input: CreateIssueInput) => Promise<void>;
@@ -50,6 +51,7 @@ export function CreateIssueModal({
   statuses,
   members,
   availableAgents,
+  isPersonalSpace = false,
   defaultStatusKey,
   defaultAssigneeIds = [],
   onCreateIssue,
@@ -179,7 +181,7 @@ export function CreateIssueModal({
           <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-0 text-inherit">
             <div className="border-b border-line-subtle bg-surface-tint px-6 pt-6 pb-4">
               <Modal.Heading className="text-[19px] font-bold tracking-[-0.015em] text-ink">
-                新建团队任务
+                {isPersonalSpace ? '新建个人任务' : '新建团队任务'}
               </Modal.Heading>
               <p className="mt-1 text-ui text-ink-secondary">
                 每项任务都会自动绑定专属单聊或群聊，人机协同进度实时同步
@@ -364,7 +366,7 @@ export function CreateIssueModal({
                 {availableAgents.length > 0 ? (
                   <div className="space-y-1.5">
                     <div className="text-2xs font-medium text-ink-muted">
-                      组织 Agent
+                      {isPersonalSpace ? '我的 Agent' : '组织 Agent'}
                     </div>
                     <div className="grid max-h-[168px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
                       {availableAgents.map((agent) => {

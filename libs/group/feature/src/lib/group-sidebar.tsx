@@ -22,6 +22,7 @@ export interface GroupSidebarProps {
   readonly selectedAgent?: AgentSender | null;
   readonly groups: readonly ChatGroup[];
   readonly activeGroupId: string | null;
+  readonly workspaceNamesById?: Readonly<Record<string, string>>;
   readonly contactsSlot?: ReactNode;
   readonly pendingContactsCount?: number;
   readonly onSelectGroup: (groupId: string) => void;
@@ -49,6 +50,7 @@ export function GroupSidebar({
   selectedAgent = null,
   groups,
   activeGroupId,
+  workspaceNamesById,
   contactsSlot,
   pendingContactsCount = 0,
   onSelectGroup,
@@ -135,6 +137,10 @@ export function GroupSidebar({
       thinkingCount > 0
         ? `${thinkingCount} 位 Agent 正在思考…`
         : (group.lastMessagePreview ?? group.topic);
+    const workspaceLabel =
+      !isDirectChat && group.workspaceId
+        ? workspaceNamesById?.[group.workspaceId]
+        : undefined;
     const hasUnreadMention =
       group.unreadCount > 0 &&
       (selectedAgent
@@ -207,7 +213,20 @@ export function GroupSidebar({
           </div>
 
           <div className="mt-0.5 flex items-center justify-between gap-2">
-            <p className="truncate text-ui-xs text-ink-muted">{subtitleText}</p>
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              {workspaceLabel ? (
+                <span
+                  data-testid="group-workspace-pill"
+                  title={workspaceLabel}
+                  className="inline-flex max-w-[84px] shrink-0 items-center truncate rounded-chip bg-surface-muted px-1.5 py-[1px] text-[10px] font-medium text-ink-subtle"
+                >
+                  {workspaceLabel}
+                </span>
+              ) : null}
+              <p className="truncate text-ui-xs text-ink-muted">
+                {subtitleText}
+              </p>
+            </div>
             <div className="flex shrink-0 items-center gap-1">
               {hasUnreadMention ? (
                 <span

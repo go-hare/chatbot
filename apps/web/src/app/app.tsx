@@ -21,7 +21,11 @@ import type {
   UpdateWorkspaceInput,
 } from '@chatbot/shared-util-domain';
 import { AnimatePresence, motion } from 'framer-motion';
-import { bootstrapAppTransport, switchWorkspace } from './bootstrap-workspace';
+import {
+  bootstrapAppTransport,
+  refreshGlobalInbox,
+  switchWorkspace,
+} from './bootstrap-workspace';
 import { ChatHeader } from './chat-header';
 import { OnboardingBanner } from './onboarding-banner';
 import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state';
@@ -67,7 +71,16 @@ export function App() {
 
   const handleSwitchWorkspace = async (workspaceId: string) => {
     await switchWorkspace(workspaceId);
-    ui.switchToSelf();
+  };
+
+  const handleOpenWorkspace = () => {
+    if (view.activeWorkspace?.kind === 'personal') {
+      const firstTeam = view.workspaces.find((ws) => ws.kind !== 'personal');
+      if (firstTeam) {
+        void switchWorkspace(firstTeam.id);
+      }
+    }
+    ui.openWorkspace();
   };
 
   const handleCreateWorkspace = async (name: string, issuePrefix?: string) => {
@@ -75,7 +88,6 @@ export function App() {
       .getState()
       .createWorkspace(name, undefined, issuePrefix);
     await switchWorkspace(created.id);
-    ui.switchToSelf();
   };
 
   const handleUpdateWorkspace = async (
@@ -91,8 +103,18 @@ export function App() {
   const handleJoinWorkspace = async (code: string) => {
     const joined = await useSettingsStore.getState().joinWorkspace(code);
     await switchWorkspace(joined.workspace.id);
-    ui.switchToSelf();
+    await refreshGlobalInbox();
     return joined;
+  };
+
+  const handleMountAgent = async (workspaceId: string, agentId: string) => {
+    await useAgentStore.getState().mountAgentToWorkspace(workspaceId, agentId);
+  };
+
+  const handleUnmountAgent = async (workspaceId: string, agentId: string) => {
+    await useAgentStore
+      .getState()
+      .unmountAgentFromWorkspace(workspaceId, agentId);
   };
 
   const handleSelectWorkspaceAgent = (agent: AgentSender) => {
@@ -147,7 +169,7 @@ export function App() {
           onSelectIdentity={handleSelectIdentity}
           onOpenPairingModal={ui.openPairingPick}
           onOpenIssues={ui.openIssues}
-          onOpenWorkspace={ui.openWorkspace}
+          onOpenWorkspace={handleOpenWorkspace}
           onOpenFindPeople={ui.openFindPeople}
           onOpenProfile={ui.openProfile}
           onOpenSettings={ui.openSettings}
@@ -158,9 +180,13 @@ export function App() {
         ) : ui.activeView === 'issues' ? (
           <IssueBoardView
             workspaceName={view.activeWorkspace?.name}
+            workspaces={view.workspaces}
+            activeWorkspaceId={view.activeWorkspaceId}
+            currentUserId={view.currentUser?.id}
             members={view.workspaceMembers}
             availableAgents={view.availableAgents}
             filterAgentId={view.selectedRailAgent?.id ?? null}
+            onSwitchWorkspace={handleSwitchWorkspace}
             onOpenIssueChat={handleOpenIssueChat}
           />
         ) : ui.activeView === 'workspace' ? (
@@ -169,12 +195,14 @@ export function App() {
             workspaces={view.workspaces}
             activeWorkspaceId={view.activeWorkspaceId}
             members={view.workspaceMembers}
-            agents={view.railAgents}
+            agents={view.availableAgents}
             onSwitchWorkspace={handleSwitchWorkspace}
             onCreateWorkspace={handleCreateWorkspace}
             onUpdateWorkspace={handleUpdateWorkspace}
             onCreateInvite={handleCreateWorkspaceInvite}
             onJoinWorkspace={handleJoinWorkspace}
+            onMountAgent={handleMountAgent}
+            onUnmountAgent={handleUnmountAgent}
             onSelectAgent={handleSelectWorkspaceAgent}
             onSelectMember={handleSelectWorkspaceMember}
           />
@@ -185,6 +213,7 @@ export function App() {
               selectedAgent={view.selectedRailAgent}
               groups={view.groups}
               activeGroupId={view.activeGroupId}
+              workspaceNamesById={view.teamWorkspaceNamesById}
               pendingContactsCount={view.pendingContactsCount}
               contactsSlot={
                 <ContactsPanel

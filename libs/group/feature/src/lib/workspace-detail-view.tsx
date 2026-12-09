@@ -16,6 +16,7 @@ import {
   cn,
 } from '@chatbot/shared-ui';
 import {
+  Bot,
   Building2,
   Check,
   ChevronDown,
@@ -49,6 +50,14 @@ export interface WorkspaceDetailViewProps {
   ) => void | Promise<void>;
   readonly onCreateInvite: (workspaceId?: string) => Promise<WorkspaceInvite>;
   readonly onJoinWorkspace: (code: string) => Promise<JoinWorkspaceResponse>;
+  readonly onMountAgent?: (
+    workspaceId: string,
+    agentId: string
+  ) => void | Promise<void>;
+  readonly onUnmountAgent?: (
+    workspaceId: string,
+    agentId: string
+  ) => void | Promise<void>;
   readonly onSelectAgent?: (agent: AgentSender) => void;
   readonly onSelectMember?: (member: HumanSender) => void;
 }
@@ -123,7 +132,7 @@ function isOwnedByCurrentUser(
   if (agent.ownerName) {
     return agent.ownerName === currentUser.name;
   }
-  return false;
+  return true;
 }
 
 function toHumanSender(
@@ -155,6 +164,8 @@ export function WorkspaceDetailView({
   onUpdateWorkspace,
   onCreateInvite,
   onJoinWorkspace,
+  onMountAgent,
+  onUnmountAgent,
   onSelectAgent,
   onSelectMember,
 }: WorkspaceDetailViewProps) {
@@ -180,6 +191,12 @@ export function WorkspaceDetailView({
   const [editBusy, setEditBusy] = useState(false);
   const editRef = useRef<HTMLDivElement | null>(null);
 
+  // Mount my agents popover state
+  const [mountPopoverOpen, setMountPopoverOpen] = useState(false);
+  const [mountingAgentId, setMountingAgentId] = useState<string | null>(null);
+  const [mountError, setMountError] = useState<string | null>(null);
+  const mountRef = useRef<HTMLDivElement | null>(null);
+
   // Invites & join state
   const [invites, setInvites] = useState<readonly WorkspaceInvite[]>([]);
   const [latestInvite, setLatestInvite] = useState<WorkspaceInvite | null>(null);
@@ -192,13 +209,25 @@ export function WorkspaceDetailView({
     readonly text: string;
   } | null>(null);
 
+  const teamWorkspaces = useMemo(
+    () => workspaces.filter((ws) => ws.kind !== 'personal'),
+    [workspaces]
+  );
+
   const activeWorkspace = useMemo(
     () =>
-      workspaces.find((ws) => ws.id === activeWorkspaceId) ??
-      workspaces[0] ??
+      teamWorkspaces.find((ws) => ws.id === activeWorkspaceId) ??
+      teamWorkspaces[0] ??
       null,
-    [workspaces, activeWorkspaceId]
+    [teamWorkspaces, activeWorkspaceId]
   );
+
+  useEffect(() => {
+    const selectedWs = workspaces.find((ws) => ws.id === activeWorkspaceId);
+    if (selectedWs?.kind === 'personal' && teamWorkspaces[0]) {
+      void onSwitchWorkspace(teamWorkspaces[0].id);
+    }
+  }, [workspaces, activeWorkspaceId, teamWorkspaces, onSwitchWorkspace]);
 
   const workspaceInvites = useMemo(
     () =>
@@ -215,7 +244,7 @@ export function WorkspaceDetailView({
       : null;
 
   useEffect(() => {
-    if (!switcherOpen && !editOpen) {
+    if (!switcherOpen && !editOpen && !mountPopoverOpen) {
       return;
     }
 
@@ -224,6 +253,7 @@ export function WorkspaceDetailView({
         event.preventDefault();
         setSwitcherOpen(false);
         setEditOpen(false);
+        setMountPopoverOpen(false);
       }
     };
 
@@ -238,6 +268,9 @@ export function WorkspaceDetailView({
       if (editOpen && !editRef.current?.contains(target)) {
         setEditOpen(false);
       }
+      if (mountPopoverOpen && !mountRef.current?.contains(target)) {
+        setMountPopoverOpen(false);
+      }
     };
 
     window.addEventListener('keydown', handleKeyDown);
@@ -246,9 +279,31 @@ export function WorkspaceDetailView({
       window.removeEventListener('keydown', handleKeyDown);
       document.removeEventListener('pointerdown', handlePointerDown, true);
     };
-  }, [switcherOpen, editOpen]);
+  }, [switcherOpen, editOpen, mountPopoverOpen]);
 
   const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const mountedAgents = useMemo(() => {
+    if (!activeWorkspace) {
+      return [];
+    }
+    return agents.filter((agent) => {
+      if (agent.mountedWorkspaceIds !== undefined) {
+        return agent.mountedWorkspaceIds.includes(activeWorkspace.id);
+      }
+      return !agent.workspaceId || agent.workspaceId === activeWorkspace.id;
+    });
+  }, [agents, activeWorkspace]);
+
+  const mountedAgentIdSet = useMemo(
+    () => new Set(mountedAgents.map((agent) => agent.id)),
+    [mountedAgents]
+  );
+
+  const ownPersonalAgents = useMemo(
+    () => agents.filter((agent) => isOwnedByCurrentUser(agent, currentUser)),
+    [agents, currentUser]
+  );
 
   const filteredMembers = useMemo(() => {
     if (!normalizedQuery) {
@@ -265,9 +320,9 @@ export function WorkspaceDetailView({
 
   const filteredAgents = useMemo(() => {
     if (!normalizedQuery) {
-      return agents;
+      return mountedAgents;
     }
-    return agents.filter((agent) => {
+    return mountedAgents.filter((agent) => {
       const platformLabel = resolveAgentPlatformLabel(agent).toLowerCase();
       return (
         agent.name.toLowerCase().includes(normalizedQuery) ||
@@ -277,7 +332,7 @@ export function WorkspaceDetailView({
         (agent.ownerName?.toLowerCase().includes(normalizedQuery) ?? false)
       );
     });
-  }, [agents, normalizedQuery]);
+  }, [mountedAgents, normalizedQuery]);
 
   const filteredInvites = useMemo(() => {
     if (!normalizedQuery) {
@@ -425,15 +480,40 @@ export function WorkspaceDetailView({
     }
   };
 
+  const handleToggleMount = async (agentId: string, currentlyMounted: boolean) => {
+    if (!activeWorkspace || mountingAgentId) {
+      return;
+    }
+    const handler = currentlyMounted ? onUnmountAgent : onMountAgent;
+    if (!handler) {
+      return;
+    }
+    setMountingAgentId(agentId);
+    setMountError(null);
+    try {
+      await handler(activeWorkspace.id, agentId);
+    } catch (err) {
+      setMountError(
+        err instanceof Error
+          ? err.message
+          : currentlyMounted
+            ? '移出组织失败，请稍后重试'
+            : '挂载 Agent 失败，请稍后重试'
+      );
+    } finally {
+      setMountingAgentId(null);
+    }
+  };
+
   const tabs: ReadonlyArray<{
     readonly id: DetailTab;
     readonly label: string;
     readonly count: number;
     readonly highlight?: boolean;
   }> = [
-    { id: 'all', label: '全部', count: members.length + agents.length },
+    { id: 'all', label: '全部', count: members.length + mountedAgents.length },
     { id: 'members', label: '成员', count: members.length },
-    { id: 'agents', label: 'Agent', count: agents.length },
+    { id: 'agents', label: 'Agent', count: mountedAgents.length },
     {
       id: 'invites',
       label: '分享链接',
@@ -507,7 +587,7 @@ export function WorkspaceDetailView({
                       切换组织
                     </div>
                     <div className="space-y-0.5">
-                      {workspaces.map((ws) => {
+                      {teamWorkspaces.map((ws) => {
                         const isCurrent = ws.id === activeWorkspace.id;
                         return (
                           <button
@@ -787,15 +867,141 @@ export function WorkspaceDetailView({
           ) : null}
         </div>
 
-        <button
-          type="button"
-          disabled={creatingInvite}
-          onClick={() => void handleGenerateInvite()}
-          className="ui-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <UserPlus className="h-4 w-4" />
-          <span>{creatingInvite ? '生成中…' : '邀请成员'}</span>
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          {activeWorkspace && (onMountAgent || onUnmountAgent) ? (
+            <div ref={mountRef} className="relative">
+              <button
+                type="button"
+                aria-haspopup="dialog"
+                aria-expanded={mountPopoverOpen}
+                onClick={() => {
+                  setSwitcherOpen(false);
+                  setEditOpen(false);
+                  setMountError(null);
+                  setMountPopoverOpen((prev) => !prev);
+                }}
+                className={cn(
+                  'ui-btn-secondary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-semibold',
+                  mountPopoverOpen && 'border-line-strong bg-surface-muted'
+                )}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                <span>挂载我的 Agent</span>
+              </button>
+
+              {mountPopoverOpen ? (
+                <div
+                  role="dialog"
+                  aria-label="挂载我的 Agent"
+                  className="absolute top-[calc(100%+8px)] right-0 z-40 w-[340px] max-h-[420px] overflow-y-auto rounded-card border border-line bg-surface p-3 shadow-popover"
+                >
+                  <div className="flex items-start justify-between gap-2 pb-2.5 border-b border-line">
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 text-ui-md font-bold text-ink">
+                        <Bot className="h-4 w-4 text-brand-violet" />
+                        <span>我的个人 Agent</span>
+                      </div>
+                      <p className="mt-0.5 text-2xs leading-relaxed text-ink-muted">
+                        选择挂载到「{activeWorkspace.name}」的 Agent；移出仅解除组织关联，不会删除个人 Agent。
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      aria-label="关闭挂载面板"
+                      onClick={() => setMountPopoverOpen(false)}
+                      className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted hover:bg-surface-muted hover:text-ink"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+
+                  {mountError ? (
+                    <p
+                      role="alert"
+                      className="mt-2 rounded-item bg-danger-bg px-2.5 py-1.5 text-2xs font-medium text-danger"
+                    >
+                      {mountError}
+                    </p>
+                  ) : null}
+
+                  {ownPersonalAgents.length === 0 ? (
+                    <div className="px-3 py-6 text-center text-ui-xs text-ink-muted">
+                      暂无个人 Agent，可在左侧边栏配对创建
+                    </div>
+                  ) : (
+                    <div className="mt-2 divide-y divide-line">
+                      {ownPersonalAgents.map((agent) => {
+                        const isMounted = mountedAgentIdSet.has(agent.id);
+                        const isBusy = mountingAgentId === agent.id;
+                        const platformLabel = resolveAgentPlatformLabel(agent);
+                        return (
+                          <div
+                            key={agent.id}
+                            data-testid={`mount-agent-row-${agent.id}`}
+                            className="flex items-center justify-between gap-2.5 py-2.5"
+                          >
+                            <div className="flex min-w-0 items-center gap-2.5">
+                              <AgentAvatar
+                                sender={agent}
+                                size="sm"
+                                showStatusDot={false}
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-ui font-semibold text-ink">
+                                  {agent.name}
+                                </div>
+                                <div className="mt-0.5 flex items-center gap-1.5">
+                                  <span className="text-2xs text-ink-muted">
+                                    {platformLabel}
+                                  </span>
+                                  {isMounted ? (
+                                    <span className="rounded-full bg-status-online-bg px-1.5 py-[1px] text-[10px] font-semibold text-status-online-ink">
+                                      已挂载
+                                    </span>
+                                  ) : null}
+                                </div>
+                              </div>
+                            </div>
+
+                            <button
+                              type="button"
+                              disabled={isBusy}
+                              onClick={() =>
+                                void handleToggleMount(agent.id, isMounted)
+                              }
+                              className={cn(
+                                'shrink-0 cursor-pointer rounded-full px-3 py-1 text-2xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                                isMounted
+                                  ? 'border border-line bg-surface-muted text-ink-secondary hover:border-danger/30 hover:bg-danger-bg hover:text-danger'
+                                  : 'bg-brand-violet-soft text-brand-violet hover:bg-brand-violet hover:text-white'
+                              )}
+                            >
+                              {isBusy
+                                ? '处理中…'
+                                : isMounted
+                                  ? '移出组织'
+                                  : '挂载到本组织'}
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  )}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
+          <button
+            type="button"
+            disabled={creatingInvite}
+            onClick={() => void handleGenerateInvite()}
+            className="ui-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <UserPlus className="h-4 w-4" />
+            <span>{creatingInvite ? '生成中…' : '邀请成员'}</span>
+          </button>
+        </div>
       </header>
 
       {/* Newly Generated Invite Banner */}
@@ -1142,6 +1348,7 @@ export function WorkspaceDetailView({
             {showAgents
               ? filteredAgents.map((agent) => {
                   const isOwn = isOwnedByCurrentUser(agent, currentUser);
+                  const isBusy = mountingAgentId === agent.id;
                   const platformLabel = resolveAgentPlatformLabel(agent);
                   const ownerLabel = isOwn
                     ? '你的 agent'
@@ -1150,13 +1357,16 @@ export function WorkspaceDetailView({
                       : null;
 
                   return (
-                    <button
+                    <div
                       key={agent.id}
-                      type="button"
-                      onClick={() => onSelectAgent?.(agent)}
-                      className="group flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-tint"
+                      data-testid={`org-agent-row-${agent.id}`}
+                      className="group flex w-full items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-surface-tint"
                     >
-                      <div className="flex min-w-0 items-center gap-3">
+                      <button
+                        type="button"
+                        onClick={() => onSelectAgent?.(agent)}
+                        className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                      >
                         <AgentAvatar
                           sender={agent}
                           size="md"
@@ -1187,16 +1397,29 @@ export function WorkspaceDetailView({
                             </p>
                           ) : null}
                         </div>
-                      </div>
+                      </button>
 
                       <div className="flex shrink-0 items-center gap-2">
                         <WakeStateBadge
                           state={agent.wakeState}
                           wakeMode={agent.wakeMode}
                         />
+                        {isOwn && onUnmountAgent && activeWorkspace ? (
+                          <button
+                            type="button"
+                            disabled={isBusy}
+                            title={`将 ${agent.name} 移出当前组织（不会删除个人 Agent）`}
+                            onClick={() =>
+                              void handleToggleMount(agent.id, true)
+                            }
+                            className="cursor-pointer rounded-full border border-line bg-surface px-2.5 py-1 text-2xs font-medium text-ink-muted transition-colors hover:border-danger/30 hover:bg-danger-bg hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            {isBusy ? '处理中…' : '移出组织'}
+                          </button>
+                        ) : null}
                         <ChevronRight className="h-4 w-4 text-ink-subtle transition-transform group-hover:translate-x-0.5 group-hover:text-ink" />
                       </div>
-                    </button>
+                    </div>
                   );
                 })
               : null}

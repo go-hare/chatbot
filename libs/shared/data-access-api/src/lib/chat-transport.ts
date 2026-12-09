@@ -63,7 +63,7 @@ export interface ChatTransport {
   updateUserSettings(patch: UserSettingsPatch): Promise<UserSettings>;
 
   // Groups
-  listGroups(): Promise<ChatGroup[]>;
+  listGroups(scope?: string): Promise<ChatGroup[]>;
   getGroup(groupId: string): Promise<ChatGroup>;
   createGroup(input: CreateGroupInput): Promise<ChatGroup>;
   updateGroup(groupId: string, patch: GroupSettingsPatch): Promise<ChatGroup>;
@@ -106,7 +106,15 @@ export interface ChatTransport {
   deleteIssue(issueId: string): Promise<void>;
 
   // Agents, Config, Env & Three-Root Skills
-  listAvailableAgents(): Promise<AgentSender[]>;
+  listAvailableAgents(scope?: string): Promise<AgentSender[]>;
+  mountAgentToWorkspace(
+    workspaceId: string,
+    agentId: string
+  ): Promise<AgentSender>;
+  unmountAgentFromWorkspace(
+    workspaceId: string,
+    agentId: string
+  ): Promise<AgentSender>;
   updateAgent(agentId: string, patch: AgentProfilePatch): Promise<AgentSender>;
   updateAgentConfig(
     agentId: string,

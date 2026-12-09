@@ -142,10 +142,75 @@ describe('HttpChatTransport', () => {
       (c) => !c.url.endsWith('/api/v1/auth/dev-session')
     );
     expect(apiCalls).toHaveLength(3);
+    expect(apiCalls.map((c) => c.url)).toContain(
+      'http://127.0.0.1:8888/api/v1/groups?scope=all'
+    );
     for (const call of apiCalls) {
       expect(call.headers['Authorization']).toBe('Bearer jwt-test-token');
       expect(call.headers['X-Workspace-ID']).toBe('ws-alpha');
     }
+  });
+
+  it('supports scoped listGroups/listAvailableAgents and workspace agent mount/unmount endpoints', async () => {
+    const calls: CapturedCall[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url, method, headers });
+
+      if (url.endsWith('/api/v1/auth/dev-session')) {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            token: 'jwt-mount',
+            user: { kind: 'human', id: 'user-self', name: '林深', isSelf: true },
+            workspaces: [],
+          },
+        });
+      }
+      if (url.includes('/workspaces/ws-lab/agents/agent-claude')) {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            kind: 'agent',
+            id: 'agent-claude',
+            name: 'Claude 架构师',
+            platform: 'claude',
+            badge: 'Claude',
+            wakeState: 'online',
+            mountedWorkspaceIds: method === 'POST' ? ['ws-default', 'ws-lab'] : ['ws-default'],
+          },
+        });
+      }
+      return createJsonResponse({ code: 200, data: [] });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:8888',
+      workspaceId: 'ws-default',
+      fetchImpl: fetchMock,
+    });
+
+    await transport.listGroups('all');
+    await transport.listGroups('ws-lab');
+    await transport.listAvailableAgents();
+    await transport.listAvailableAgents('ws-lab');
+    const mounted = await transport.mountAgentToWorkspace('ws-lab', 'agent-claude');
+    const unmounted = await transport.unmountAgentFromWorkspace('ws-lab', 'agent-claude');
+
+    expect(mounted.mountedWorkspaceIds).toEqual(['ws-default', 'ws-lab']);
+    expect(unmounted.mountedWorkspaceIds).toEqual(['ws-default']);
+
+    const apiCalls = calls.filter((c) => !c.url.endsWith('/api/v1/auth/dev-session'));
+    expect(apiCalls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET http://127.0.0.1:8888/api/v1/groups?scope=all',
+      'GET http://127.0.0.1:8888/api/v1/groups?workspaceId=ws-lab',
+      'GET http://127.0.0.1:8888/api/v1/agents?scope=all',
+      'GET http://127.0.0.1:8888/api/v1/agents?workspaceId=ws-lab',
+      'POST http://127.0.0.1:8888/api/v1/workspaces/ws-lab/agents/agent-claude',
+      'DELETE http://127.0.0.1:8888/api/v1/workspaces/ws-lab/agents/agent-claude',
+    ]);
   });
 
   it('throws HttpTransportError when response envelope code is non-200', async () => {
@@ -176,7 +241,7 @@ describe('HttpChatTransport', () => {
     );
   });
 
-  it('subscribes via EventSource, parses SSE events including backend textDelta, reconnects on workspace switch, and closes cleanly', async () => {
+  it('subscribes globally via EventSource with workspaceId=all, keeps stream open on workspace switch, and closes cleanly', async () => {
     const createdSources: FakeEventSource[] = [];
     const fetchMock = vi.fn<typeof fetch>(async () =>
       createJsonResponse({
@@ -209,7 +274,7 @@ describe('HttpChatTransport', () => {
       expect(createdSources).toHaveLength(1);
     });
     expect(createdSources[0]?.url).toBe(
-      'http://localhost:8888/api/v1/events/stream?token=jwt-sse%2B1&workspaceId=ws-default'
+      'http://localhost:8888/api/v1/events/stream?token=jwt-sse%2B1&workspaceId=all'
     );
 
     createdSources[0]?.emit({
@@ -269,17 +334,14 @@ describe('HttpChatTransport', () => {
       },
     ]);
 
-    // Switching workspace closes old stream and opens a new stream for ws-design
+    // Switching workspace updates X-Workspace-ID without disconnecting global SSE stream
     transport.setWorkspaceId('ws-design');
-    await vi.waitFor(() => {
-      expect(createdSources).toHaveLength(2);
-    });
-
-    expect(createdSources[0]?.closed).toBe(true);
-    expect(createdSources[1]?.url).toContain('workspaceId=ws-design');
+    expect(transport.getWorkspaceId()).toBe('ws-design');
+    expect(createdSources).toHaveLength(1);
+    expect(createdSources[0]?.closed).toBe(false);
 
     unsubscribe();
-    expect(createdSources[1]?.closed).toBe(true);
+    expect(createdSources[0]?.closed).toBe(true);
   });
 
   it('safely ignores malformed or unknown SSE event payloads', () => {

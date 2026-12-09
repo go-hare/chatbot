@@ -9,17 +9,20 @@ import type {
   Sender,
   TeamIssue,
   UpdateIssueStatusInput,
+  Workspace,
   WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, cn } from '@chatbot/shared-ui';
 import {
   ArrowLeft,
   ArrowRight,
+  Building2,
   Filter,
   MessageSquare,
   Pencil,
   Plus,
   Trash2,
+  User,
   Users,
 } from 'lucide-react';
 import { CreateIssueModal } from './create-issue-modal';
@@ -50,17 +53,25 @@ const PRIORITY_BADGE_MAP: Record<
 
 export interface IssueBoardViewProps {
   readonly workspaceName?: string;
+  readonly workspaces?: readonly Workspace[];
+  readonly activeWorkspaceId?: string;
+  readonly currentUserId?: string;
   readonly members: readonly WorkspaceMember[];
   readonly availableAgents: readonly AgentSender[];
   readonly filterAgentId?: string | null;
+  readonly onSwitchWorkspace?: (workspaceId: string) => void | Promise<void>;
   readonly onOpenIssueChat: (groupId: string) => void;
 }
 
 export function IssueBoardView({
   workspaceName = '核心研发空间',
+  workspaces,
+  activeWorkspaceId,
+  currentUserId,
   members,
   availableAgents,
   filterAgentId = null,
+  onSwitchWorkspace,
   onOpenIssueChat,
 }: IssueBoardViewProps) {
   const statuses = useIssueStore((s) => s.statuses);
@@ -92,6 +103,51 @@ export function IssueBoardView({
         .sort((a, b) => a.position - b.position),
     [statuses]
   );
+
+  const orderedWorkspaces = useMemo(() => {
+    if (!workspaces || workspaces.length === 0) {
+      return [] as readonly Workspace[];
+    }
+    return [...workspaces].sort((a, b) => {
+      const aPersonal = a.kind === 'personal' ? 0 : 1;
+      const bPersonal = b.kind === 'personal' ? 0 : 1;
+      return aPersonal - bPersonal;
+    });
+  }, [workspaces]);
+
+  const activeWorkspace = useMemo(
+    () =>
+      orderedWorkspaces.find((ws) => ws.id === activeWorkspaceId) ??
+      orderedWorkspaces[0] ??
+      null,
+    [orderedWorkspaces, activeWorkspaceId]
+  );
+
+  const boardAvailableAgents = useMemo(() => {
+    if (!activeWorkspaceId) {
+      return availableAgents;
+    }
+    if (activeWorkspace?.kind === 'personal') {
+      return availableAgents.filter(
+        (agent) =>
+          !currentUserId ||
+          !agent.ownerId ||
+          agent.ownerId === currentUserId ||
+          Boolean(agent.mountedWorkspaceIds?.includes(activeWorkspaceId))
+      );
+    }
+    return availableAgents.filter((agent) => {
+      if (agent.mountedWorkspaceIds !== undefined) {
+        return agent.mountedWorkspaceIds.includes(activeWorkspaceId);
+      }
+      return !agent.workspaceId || agent.workspaceId === activeWorkspaceId;
+    });
+  }, [
+    availableAgents,
+    activeWorkspaceId,
+    activeWorkspace?.kind,
+    currentUserId,
+  ]);
 
   const senderDirectory = useMemo(() => {
     const map = new Map<string, Sender>();
@@ -207,9 +263,57 @@ export function IssueBoardView({
           <h1 className="text-[18px] font-bold tracking-[-0.015em] text-ink">
             任务看板
           </h1>
-          <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-ui-xs font-medium text-ink-secondary">
-            {workspaceName}
-          </span>
+          {orderedWorkspaces.length > 0 && onSwitchWorkspace ? (
+            <div
+              role="group"
+              aria-label="切换看板空间"
+              className="inline-flex flex-wrap items-center gap-1 rounded-full border border-line bg-surface-muted p-0.5"
+            >
+              {orderedWorkspaces.map((ws) => {
+                const isSelected = ws.id === activeWorkspace?.id;
+                const isPersonal = ws.kind === 'personal';
+                return (
+                  <button
+                    key={ws.id}
+                    type="button"
+                    aria-pressed={isSelected}
+                    onClick={() => {
+                      if (!isSelected) {
+                        void onSwitchWorkspace(ws.id);
+                      }
+                    }}
+                    className={cn(
+                      'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-ui-xs font-semibold transition-all',
+                      isSelected
+                        ? 'bg-surface text-ink shadow-card'
+                        : 'text-ink-muted hover:text-ink'
+                    )}
+                  >
+                    {isPersonal ? (
+                      <User className="h-3 w-3 shrink-0 text-brand-human" />
+                    ) : (
+                      <Building2 className="h-3 w-3 shrink-0 text-brand-violet" />
+                    )}
+                    <span className="max-w-[140px] truncate">{ws.name}</span>
+                    <span
+                      className={cn(
+                        'rounded-full px-1.5 py-[1px] font-mono text-[10px] font-medium',
+                        isSelected
+                          ? 'bg-surface-muted text-ink-secondary'
+                          : 'bg-surface/70 text-ink-subtle'
+                      )}
+                    >
+                      {ws.issuePrefix}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
+          ) : (
+            <span className="rounded-full bg-surface-muted px-2.5 py-0.5 text-ui-xs font-medium text-ink-secondary">
+              {workspaceName}
+            </span>
+          )}
           <span className="text-ui-xs text-ink-muted">
             {activeStatuses.length} 个状态 · {visibleIssues.length} 项任务
           </span>
@@ -456,10 +560,15 @@ export function IssueBoardView({
         onOpenChange={setCreateIssueOpen}
         statuses={statuses}
         members={members}
-        availableAgents={availableAgents}
+        availableAgents={boardAvailableAgents}
+        isPersonalSpace={activeWorkspace?.kind === 'personal'}
         defaultStatusKey={createDefaultStatusKey}
         defaultAssigneeIds={
-          filterAgentId && isAgentFilterActive ? [filterAgentId] : []
+          filterAgentId &&
+          isAgentFilterActive &&
+          boardAvailableAgents.some((agent) => agent.id === filterAgentId)
+            ? [filterAgentId]
+            : []
         }
         onCreateIssue={handleCreateIssueSubmit}
       />

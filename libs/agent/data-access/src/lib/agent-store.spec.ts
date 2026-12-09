@@ -61,4 +61,35 @@ describe('useAgentStore', () => {
     const code = await useAgentStore.getState().createPairingCode('grp-arch');
     expect(code.code).toMatch(/^\d{3}-\d{3}$/);
   });
+
+  it('mounts and unmounts personal agents to team workspaces without deleting them', async () => {
+    setChatTransport(new MockChatTransport());
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    useAgentStore.getState().hydrateAgents(AVAILABLE_AGENTS);
+
+    const mounted = await useAgentStore
+      .getState()
+      .mountAgentToWorkspace('ws-design', 'agent-kimi');
+    expect(mounted.mountedWorkspaceIds).toContain('ws-design');
+    expect(
+      useAgentStore
+        .getState()
+        .availableAgents.find((a) => a.id === 'agent-kimi')
+        ?.mountedWorkspaceIds
+    ).toContain('ws-design');
+
+    const unmounted = await useAgentStore
+      .getState()
+      .unmountAgentFromWorkspace('ws-design', 'agent-kimi');
+    expect(unmounted.mountedWorkspaceIds).not.toContain('ws-design');
+    expect(
+      useAgentStore
+        .getState()
+        .availableAgents.some((a) => a.id === 'agent-kimi')
+    ).toBe(true);
+
+    expect(emitted.filter((e) => e.type === 'agent.updated')).toHaveLength(2);
+  });
 });

@@ -26,6 +26,7 @@ function errorMessage(error: unknown): string {
 }
 
 export interface IssueStoreState {
+  readonly activeWorkspaceId: string | null;
   readonly statuses: readonly IssueStatusEntry[];
   readonly issues: readonly TeamIssue[];
   readonly loading: boolean;
@@ -58,6 +59,7 @@ export interface IssueStoreState {
 }
 
 const INITIAL_STATE = {
+  activeWorkspaceId: null as string | null,
   statuses: [] as readonly IssueStatusEntry[],
   issues: [] as readonly TeamIssue[],
   loading: false,
@@ -73,13 +75,15 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
     if (workspaceId) {
       transport.setWorkspaceId(workspaceId);
     }
-    set({ loading: true, error: null });
+    const resolvedWorkspaceId = workspaceId ?? transport.getWorkspaceId();
+    set({ activeWorkspaceId: resolvedWorkspaceId, loading: true, error: null });
     try {
       const [statuses, issues] = await Promise.all([
         transport.listIssueStatuses(),
         transport.listIssues(),
       ]);
       set({
+        activeWorkspaceId: resolvedWorkspaceId,
         statuses: sortStatuses(statuses),
         issues,
         loading: false,
@@ -244,6 +248,13 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
     switch (event.type) {
       case 'issue.created': {
         set((state) => {
+          if (
+            state.activeWorkspaceId &&
+            event.issue.workspaceId &&
+            event.issue.workspaceId !== state.activeWorkspaceId
+          ) {
+            return state;
+          }
           const exists = state.issues.some(
             (item) => item.id === event.issue.id
           );
@@ -260,6 +271,13 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
 
       case 'issue.updated': {
         set((state) => {
+          if (
+            state.activeWorkspaceId &&
+            event.issue.workspaceId &&
+            event.issue.workspaceId !== state.activeWorkspaceId
+          ) {
+            return state;
+          }
           const exists = state.issues.some(
             (item) => item.id === event.issue.id
           );
@@ -275,7 +293,17 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
       }
 
       case 'issue.statuses.updated': {
-        set({ statuses: sortStatuses(event.statuses) });
+        set((state) => {
+          const eventWorkspaceId = event.statuses[0]?.workspaceId;
+          if (
+            state.activeWorkspaceId &&
+            eventWorkspaceId &&
+            eventWorkspaceId !== state.activeWorkspaceId
+          ) {
+            return state;
+          }
+          return { statuses: sortStatuses(event.statuses) };
+        });
         break;
       }
 

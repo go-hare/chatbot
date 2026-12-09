@@ -42,17 +42,18 @@ export function WorkspaceModals({
     (agentId: string | null) =>
       agentId
         ? (railAgents.find((a) => a.id === agentId) ??
+          availableAgents.find((a) => a.id === agentId) ??
           activeAgents.find((a) => a.id === agentId) ??
           null)
         : null,
-    [railAgents, activeAgents]
+    [railAgents, availableAgents, activeAgents]
   );
 
   const ownAgentsNotInGroup = useMemo(() => {
     if (!activeGroup) return [];
     const memberIds = new Set(activeGroup.members.map((m) => m.id));
-    return availableAgents.filter((agent) => !memberIds.has(agent.id));
-  }, [activeGroup, availableAgents]);
+    return railAgents.filter((agent) => !memberIds.has(agent.id));
+  }, [activeGroup, railAgents]);
 
   const inviteCandidates = useMemo<readonly Sender[]>(() => {
     if (!activeGroup) return [];
@@ -192,7 +193,7 @@ export function WorkspaceModals({
         agent={agentSettingsAgent}
         groupCount={agentSettingsGroupCount}
         currentUserId={currentUser?.id}
-        ownAgents={availableAgents}
+        ownAgents={railAgents}
         onOpenWakeModal={(agent) => ui.openAgentWake(agent.id)}
         onOpenProfileCard={(agent) => ui.openAgentCard(agent.id)}
         onReconnectAgent={ui.openPairingForAgent}

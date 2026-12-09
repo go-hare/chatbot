@@ -49,6 +49,7 @@ import type { ChatTransport, RealtimeEventListener } from './chat-transport';
 import {
   AVAILABLE_AGENTS,
   DEFAULT_WORKSPACE_ID,
+  PERSONAL_WORKSPACE_ID,
   SEED_HUMAN_CONTACTS,
   SELF_USER,
   createInitialFriendRequests,
@@ -214,6 +215,17 @@ export class MockChatTransport implements ChatTransport {
         id: `${m.id}-design`,
         workspaceId: 'ws-design',
       })),
+      [PERSONAL_WORKSPACE_ID]: [
+        {
+          id: 'wm-self-personal',
+          workspaceId: PERSONAL_WORKSPACE_ID,
+          userId: SELF_USER.id,
+          name: SELF_USER.name,
+          avatar: SELF_USER.avatar,
+          role: 'owner',
+          createdAt: '2026-12-01T08:00:00.000Z',
+        },
+      ],
     };
     this.currentUser = { ...SELF_USER };
     this.userSettings = { ...DEFAULT_USER_SETTINGS };
@@ -224,6 +236,9 @@ export class MockChatTransport implements ChatTransport {
       runtimeSkills: agent.runtimeSkills
         ? agent.runtimeSkills.map((s) => ({ ...s }))
         : [],
+      mountedWorkspaceIds: agent.mountedWorkspaceIds
+        ? [...agent.mountedWorkspaceIds]
+        : [],
     }));
     this.agentEnvById = {};
     this.workspaceSkills = createInitialWorkspaceSkills();
@@ -231,14 +246,17 @@ export class MockChatTransport implements ChatTransport {
     this.statusesByWorkspace = {
       [DEFAULT_WORKSPACE_ID]: createInitialIssueStatuses(DEFAULT_WORKSPACE_ID),
       'ws-design': createInitialIssueStatuses('ws-design'),
+      [PERSONAL_WORKSPACE_ID]: createInitialIssueStatuses(PERSONAL_WORKSPACE_ID),
     };
     this.issuesByWorkspace = {
       [DEFAULT_WORKSPACE_ID]: createInitialIssues(DEFAULT_WORKSPACE_ID),
       'ws-design': [],
+      [PERSONAL_WORKSPACE_ID]: [],
     };
     this.issueCountersByWorkspace = {
       [DEFAULT_WORKSPACE_ID]: 3,
       'ws-design': 0,
+      [PERSONAL_WORKSPACE_ID]: 0,
     };
     this.friendRequests = createInitialFriendRequests();
     this.groupInvitations = createInitialGroupInvitations();
@@ -291,6 +309,7 @@ export class MockChatTransport implements ChatTransport {
       slug: slugify(input.name, id),
       description: input.description?.trim() ?? '',
       issuePrefix: (input.issuePrefix?.trim() || 'TASK').toUpperCase(),
+      kind: 'team',
       createdAt: now,
     };
     this.workspaces = [...this.workspaces, workspace];
@@ -416,8 +435,15 @@ export class MockChatTransport implements ChatTransport {
   // Groups
   // ============================================================================
 
-  async listGroups(): Promise<ChatGroup[]> {
-    return this.groups.map((group) => ({
+  async listGroups(scope = 'all'): Promise<ChatGroup[]> {
+    const normalized = scope.trim();
+    const list =
+      !normalized || normalized === 'all'
+        ? this.groups
+        : this.groups.filter(
+            (group) => (group.workspaceId ?? DEFAULT_WORKSPACE_ID) === normalized
+          );
+    return list.map((group) => ({
       ...group,
       members: [...group.members],
     }));
@@ -1095,8 +1121,80 @@ export class MockChatTransport implements ChatTransport {
   // Agents, Config, Env & Three-Root Skills
   // ============================================================================
 
-  async listAvailableAgents(): Promise<AgentSender[]> {
-    return this.availableAgents.map((agent) => ({ ...agent }));
+  async listAvailableAgents(scope = 'all'): Promise<AgentSender[]> {
+    const normalized = scope.trim();
+    const list =
+      !normalized || normalized === 'all'
+        ? this.availableAgents
+        : this.workspaces.find((ws) => ws.id === normalized)?.kind === 'personal'
+          ? this.availableAgents.filter(
+              (agent) =>
+                !agent.ownerId ||
+                agent.ownerId === this.currentUser.id ||
+                Boolean(agent.mountedWorkspaceIds?.includes(normalized))
+            )
+          : this.availableAgents.filter((agent) =>
+              Boolean(agent.mountedWorkspaceIds?.includes(normalized))
+            );
+    return list.map((agent) => ({
+      ...agent,
+      mountedWorkspaceIds: agent.mountedWorkspaceIds
+        ? [...agent.mountedWorkspaceIds]
+        : [],
+    }));
+  }
+
+  async mountAgentToWorkspace(
+    workspaceId: string,
+    agentId: string
+  ): Promise<AgentSender> {
+    const ws = this.workspaces.find((item) => item.id === workspaceId);
+    if (!ws) {
+      throw new Error(`Unknown workspace: ${workspaceId}`);
+    }
+    if (ws.kind === 'personal') {
+      throw new Error('个人空间不支持挂载组织 Agent');
+    }
+    const target = this.availableAgents.find((a) => a.id === agentId);
+    if (!target) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+    const currentMounted = target.mountedWorkspaceIds ?? [];
+    const nextMounted = currentMounted.includes(workspaceId)
+      ? [...currentMounted]
+      : [...currentMounted, workspaceId];
+    const updated: AgentSender = {
+      ...target,
+      mountedWorkspaceIds: nextMounted,
+    };
+    this.replaceAgent(updated);
+    this.emit({ type: 'agent.updated', agent: updated });
+    return {
+      ...updated,
+      mountedWorkspaceIds: [...nextMounted],
+    };
+  }
+
+  async unmountAgentFromWorkspace(
+    workspaceId: string,
+    agentId: string
+  ): Promise<AgentSender> {
+    const target = this.availableAgents.find((a) => a.id === agentId);
+    if (!target) {
+      throw new Error(`Unknown agent: ${agentId}`);
+    }
+    const currentMounted = target.mountedWorkspaceIds ?? [];
+    const nextMounted = currentMounted.filter((id) => id !== workspaceId);
+    const updated: AgentSender = {
+      ...target,
+      mountedWorkspaceIds: nextMounted,
+    };
+    this.replaceAgent(updated);
+    this.emit({ type: 'agent.updated', agent: updated });
+    return {
+      ...updated,
+      mountedWorkspaceIds: [...nextMounted],
+    };
   }
 
   async updateAgent(

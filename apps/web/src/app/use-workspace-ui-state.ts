@@ -206,17 +206,28 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
           ? issues.find((issue) => issue.id === activeGroup.issueId)
           : issues.find((issue) => issue.groupId === activeGroup.id)) ?? null)
       : null;
-    const ownAgentIds = availableAgents.map((agent) => agent.id);
+    const ownAgents = availableAgents.filter(
+      (agent) =>
+        !currentUser || !agent.ownerId || agent.ownerId === currentUser.id
+    );
+    const ownAgentIds = ownAgents.map((agent) => agent.id);
     const thinkingIds = new Set<string>();
     for (const group of groups) {
       for (const member of group.members) {
         if (member.kind === 'agent' && member.wakeState === 'thinking') thinkingIds.add(member.id);
       }
     }
-    const railAgents = availableAgents.map((agent) => ({
+    const railAgents = ownAgents.map((agent) => ({
       ...agent,
       wakeState: thinkingIds.has(agent.id) ? 'thinking' : agent.wakeState,
     }));
+    const teamWorkspaces = workspaces.filter((ws) => ws.kind !== 'personal');
+    const teamWorkspaceNamesById: Record<string, string> = {};
+    if (teamWorkspaces.length > 1) {
+      for (const ws of teamWorkspaces) {
+        teamWorkspaceNamesById[ws.id] = ws.name;
+      }
+    }
     const selectedRailAgent =
       selectedIdentityId === 'self'
         ? null
@@ -247,6 +258,7 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
       boundIssue,
       ownAgentIds,
       railAgents,
+      teamWorkspaceNamesById,
       selectedRailAgent,
       activeAgents,
       activeHumans,

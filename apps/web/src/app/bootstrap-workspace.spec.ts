@@ -3,10 +3,18 @@ import { useAgentStore } from '@chatbot/agent-data-access';
 import { useMessageStore } from '@chatbot/chat-data-access';
 import { useContactsStore } from '@chatbot/contacts-data-access';
 import { useGroupStore } from '@chatbot/group-data-access';
+import { useIssueStore } from '@chatbot/issue-data-access';
 import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
-import { MockChatTransport } from '@chatbot/shared-data-access-api';
-import { bootstrapWorkspace, resetWorkspaceStores } from './bootstrap-workspace';
+import {
+  MockChatTransport,
+  PERSONAL_WORKSPACE_ID,
+} from '@chatbot/shared-data-access-api';
+import {
+  bootstrapWorkspace,
+  resetWorkspaceStores,
+  switchWorkspace,
+} from './bootstrap-workspace';
 
 describe('bootstrapWorkspace cross-domain event bus integration', () => {
   afterEach(() => {
@@ -100,5 +108,35 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
     expect(
       activeId ? useMessageStore.getState().messagesByGroup[activeId]?.length : 0
     ).toBeGreaterThanOrEqual(1);
+  });
+
+  it('switchWorkspace switches Kanban and Organization context without wiping global inbox groups, agents, or contacts', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+
+    const groupsBefore = useGroupStore.getState().groups;
+    const activeGroupBefore = useGroupStore.getState().activeGroupId;
+    const agentsBefore = useAgentStore.getState().availableAgents;
+    const friendReqsBefore = useContactsStore.getState().friendRequests;
+
+    expect(groupsBefore.length).toBeGreaterThan(0);
+    expect(agentsBefore.length).toBeGreaterThan(0);
+    expect(useIssueStore.getState().issues.length).toBeGreaterThan(0);
+
+    await switchWorkspace(PERSONAL_WORKSPACE_ID);
+
+    expect(useSettingsStore.getState().activeWorkspaceId).toBe(
+      PERSONAL_WORKSPACE_ID
+    );
+    expect(useSettingsStore.getState().workspaceMembers).toHaveLength(1);
+    expect(useIssueStore.getState().activeWorkspaceId).toBe(
+      PERSONAL_WORKSPACE_ID
+    );
+    expect(useIssueStore.getState().issues).toHaveLength(0);
+
+    // Global inbox, agents, and contacts remain intact
+    expect(useGroupStore.getState().groups).toBe(groupsBefore);
+    expect(useGroupStore.getState().activeGroupId).toBe(activeGroupBefore);
+    expect(useAgentStore.getState().availableAgents).toBe(agentsBefore);
+    expect(useContactsStore.getState().friendRequests).toBe(friendReqsBefore);
   });
 });

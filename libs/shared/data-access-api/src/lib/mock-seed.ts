@@ -14,6 +14,7 @@ import type {
   WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 
+export const PERSONAL_WORKSPACE_ID = 'ws-personal';
 export const DEFAULT_WORKSPACE_ID = 'ws-default';
 
 export function createInitialWorkspaces(): Workspace[] {
@@ -24,6 +25,7 @@ export function createInitialWorkspaces(): Workspace[] {
       slug: 'core-eng',
       description: '多 Agent 协作研发、架构评审与任务流转主工作空间',
       issuePrefix: 'TASK',
+      kind: 'team',
       createdAt: '2026-12-01T09:00:00.000Z',
     },
     {
@@ -32,7 +34,17 @@ export function createInitialWorkspaces(): Workspace[] {
       slug: 'design-lab',
       description: '交互原型、设计规范与用户体验走查工作空间',
       issuePrefix: 'UX',
+      kind: 'team',
       createdAt: '2026-12-04T09:00:00.000Z',
+    },
+    {
+      id: PERSONAL_WORKSPACE_ID,
+      name: '个人空间',
+      slug: 'personal',
+      description: '个人随记、自用 Agent 协作与私密任务看板',
+      issuePrefix: 'MY',
+      kind: 'personal',
+      createdAt: '2026-12-01T08:00:00.000Z',
     },
   ];
 }
@@ -323,6 +335,7 @@ export const AGENT_CLAUDE: AgentSender = {
   ownerName: '林深',
   skills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'workspace' || s.root === 'plugin'),
   runtimeSkills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'provider' || s.root === 'universal'),
+  mountedWorkspaceIds: [DEFAULT_WORKSPACE_ID, 'ws-design'],
 };
 
 export const AGENT_CODEX: AgentSender = {
@@ -347,6 +360,7 @@ export const AGENT_CODEX: AgentSender = {
   ownerName: '林深',
   skills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'workspace'),
   runtimeSkills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'universal'),
+  mountedWorkspaceIds: [DEFAULT_WORKSPACE_ID],
 };
 
 export const AGENT_DEEPSEEK: AgentSender = {
@@ -370,6 +384,7 @@ export const AGENT_DEEPSEEK: AgentSender = {
   ownerName: '林深',
   skills: DEFAULT_AGENT_SKILLS.slice(0, 2),
   runtimeSkills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'universal'),
+  mountedWorkspaceIds: [DEFAULT_WORKSPACE_ID],
 };
 
 export const AGENT_GEMINI: AgentSender = {
@@ -393,6 +408,7 @@ export const AGENT_GEMINI: AgentSender = {
   ownerName: '林深',
   skills: DEFAULT_AGENT_SKILLS.filter((s) => s.key === 'pachat-token-lint'),
   runtimeSkills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'universal'),
+  mountedWorkspaceIds: [DEFAULT_WORKSPACE_ID, 'ws-design'],
 };
 
 export const AGENT_KIMI: AgentSender = {
@@ -416,6 +432,7 @@ export const AGENT_KIMI: AgentSender = {
   ownerName: '林深',
   skills: [],
   runtimeSkills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'universal'),
+  mountedWorkspaceIds: [],
 };
 
 export const AVAILABLE_AGENTS: readonly AgentSender[] = [
@@ -442,6 +459,7 @@ export const PEER_AGENT_SUHANG_GLM: AgentSender = {
   acceptFriendRequests: true,
   cardCode: 'ag-sh-glm',
   ownerName: '苏杭',
+  mountedWorkspaceIds: [DEFAULT_WORKSPACE_ID],
 };
 
 export const PEER_AGENT_CHENNIAN_QWEN: AgentSender = {
@@ -460,6 +478,7 @@ export const PEER_AGENT_CHENNIAN_QWEN: AgentSender = {
   acceptFriendRequests: true,
   cardCode: 'ag-cn-qwen',
   ownerName: '陈念',
+  mountedWorkspaceIds: [DEFAULT_WORKSPACE_ID, 'ws-design'],
 };
 
 export function createInitialFriendRequests(): FriendRequest[] {
@@ -506,6 +525,7 @@ export function createInitialGroups(): ChatGroup[] {
   return [
     {
       id: 'grp-arch',
+      workspaceId: DEFAULT_WORKSPACE_ID,
       name: '产品设计与架构评审',
       topic: '多 Agent 群聊边界、流式事件协议与 Pachat 极简设计规范',
       category: '研发架构',
@@ -530,6 +550,7 @@ export function createInitialGroups(): ChatGroup[] {
     },
     {
       id: 'grp-workbench',
+      workspaceId: PERSONAL_WORKSPACE_ID,
       name: 'Claude',
       topic: '个人随记、代码片段与 1 对 1 协作工作台',
       category: '个人工作台',
@@ -547,6 +568,7 @@ export function createInitialGroups(): ChatGroup[] {
     },
     {
       id: 'grp-collab',
+      workspaceId: DEFAULT_WORKSPACE_ID,
       name: '多 Agent 联调广场',
       topic: '验证 @mention 定向路由、思考过程折叠与消息撤回一致性',
       category: '工作协作',
@@ -565,6 +587,7 @@ export function createInitialGroups(): ChatGroup[] {
     },
     {
       id: 'grp-ops',
+      workspaceId: 'ws-design',
       name: '增长与内容运营',
       topic: '多 Agent 分工完成热点选题、配图审查与发布排期',
       category: '设计创意',

@@ -52,6 +52,14 @@ export interface AgentStoreState {
     agentId: string,
     patch: AgentConfigPatch
   ) => Promise<AgentSender>;
+  readonly mountAgentToWorkspace: (
+    workspaceId: string,
+    agentId: string
+  ) => Promise<AgentSender>;
+  readonly unmountAgentFromWorkspace: (
+    workspaceId: string,
+    agentId: string
+  ) => Promise<AgentSender>;
   readonly getAgentEnv: (agentId: string) => Promise<Record<string, string>>;
   readonly putAgentEnv: (
     agentId: string,
@@ -164,6 +172,24 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
 
   async updateAgentConfig(agentId: string, patch: AgentConfigPatch) {
     const updated = await getChatTransport().updateAgentConfig(agentId, patch);
+    get().upsertAgent(updated);
+    return updated;
+  },
+
+  async mountAgentToWorkspace(workspaceId: string, agentId: string) {
+    const updated = await getChatTransport().mountAgentToWorkspace(
+      workspaceId,
+      agentId
+    );
+    get().upsertAgent(updated);
+    return updated;
+  },
+
+  async unmountAgentFromWorkspace(workspaceId: string, agentId: string) {
+    const updated = await getChatTransport().unmountAgentFromWorkspace(
+      workspaceId,
+      agentId
+    );
     get().upsertAgent(updated);
     return updated;
   },

@@ -365,9 +365,6 @@ export class HttpChatTransport implements ChatTransport {
       return;
     }
     this.workspaceId = trimmed;
-    if (this.listeners.size > 0) {
-      this.reconnectEventSource();
-    }
   }
 
   async ensureSession(userId?: string): Promise<DevSessionPayload> {
@@ -475,12 +472,16 @@ export class HttpChatTransport implements ChatTransport {
     return this.request<Workspace[]>('GET', '/api/v1/workspaces');
   }
 
-  createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
-    return this.request<Workspace>('POST', '/api/v1/workspaces', {
+  async createWorkspace(input: CreateWorkspaceInput): Promise<Workspace> {
+    const created = await this.request<Workspace>('POST', '/api/v1/workspaces', {
       name: input.name,
       description: input.description ?? '',
       issuePrefix: input.issuePrefix ?? '',
     });
+    if (this.listeners.size > 0) {
+      this.reconnectEventSource();
+    }
+    return created;
   }
 
   updateWorkspace(
@@ -510,10 +511,18 @@ export class HttpChatTransport implements ChatTransport {
     );
   }
 
-  joinWorkspace(code: string): Promise<JoinWorkspaceResponse> {
-    return this.request<JoinWorkspaceResponse>('POST', '/api/v1/workspaces/join', {
-      code,
-    });
+  async joinWorkspace(code: string): Promise<JoinWorkspaceResponse> {
+    const joined = await this.request<JoinWorkspaceResponse>(
+      'POST',
+      '/api/v1/workspaces/join',
+      {
+        code,
+      }
+    );
+    if (this.listeners.size > 0) {
+      this.reconnectEventSource();
+    }
+    return joined;
   }
 
   // ============================================================================
@@ -540,8 +549,13 @@ export class HttpChatTransport implements ChatTransport {
   // Groups
   // ============================================================================
 
-  listGroups(): Promise<ChatGroup[]> {
-    return this.request<ChatGroup[]>('GET', '/api/v1/groups');
+  listGroups(scope = 'all'): Promise<ChatGroup[]> {
+    const normalized = scope.trim();
+    const query =
+      !normalized || normalized === 'all'
+        ? '?scope=all'
+        : `?workspaceId=${encodeURIComponent(normalized)}`;
+    return this.request<ChatGroup[]>('GET', `/api/v1/groups${query}`);
   }
 
   getGroup(groupId: string): Promise<ChatGroup> {
@@ -756,8 +770,33 @@ export class HttpChatTransport implements ChatTransport {
   // Agents, Config, Env & Three-Root Skills
   // ============================================================================
 
-  listAvailableAgents(): Promise<AgentSender[]> {
-    return this.request<AgentSender[]>('GET', '/api/v1/agents');
+  listAvailableAgents(scope = 'all'): Promise<AgentSender[]> {
+    const normalized = scope.trim();
+    const query =
+      !normalized || normalized === 'all'
+        ? '?scope=all'
+        : `?workspaceId=${encodeURIComponent(normalized)}`;
+    return this.request<AgentSender[]>('GET', `/api/v1/agents${query}`);
+  }
+
+  mountAgentToWorkspace(
+    workspaceId: string,
+    agentId: string
+  ): Promise<AgentSender> {
+    return this.request<AgentSender>(
+      'POST',
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}`
+    );
+  }
+
+  unmountAgentFromWorkspace(
+    workspaceId: string,
+    agentId: string
+  ): Promise<AgentSender> {
+    return this.request<AgentSender>(
+      'DELETE',
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/agents/${encodeURIComponent(agentId)}`
+    );
   }
 
   updateAgent(agentId: string, patch: AgentProfilePatch): Promise<AgentSender> {
@@ -958,14 +997,13 @@ export class HttpChatTransport implements ChatTransport {
   private reconnectEventSource(): void {
     this.closeEventSource();
     const epoch = this.streamEpoch;
-    const targetWorkspaceId = this.workspaceId;
 
     void this.ensureToken()
       .then((token) => {
         if (epoch !== this.streamEpoch || this.listeners.size === 0) {
           return;
         }
-        const url = `${this.baseUrl}/api/v1/events/stream?token=${encodeURIComponent(token)}&workspaceId=${encodeURIComponent(targetWorkspaceId)}`;
+        const url = `${this.baseUrl}/api/v1/events/stream?token=${encodeURIComponent(token)}&workspaceId=all`;
         const source = this.createEventSource(url);
         if (!source) {
           return;
