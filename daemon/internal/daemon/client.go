@@ -4,14 +4,22 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path"
 	"strings"
 	"time"
 
 	"chatbot/daemon/pkg/protocol"
+)
+
+const (
+	attachmentUploadsPrefix = "/api/v1/uploads/"
+	maxAttachmentSizeBytes  = 20 << 20 // 20 MiB
 )
 
 // APIError captures a non-2xx HTTP response or gateway envelope error.
@@ -118,6 +126,152 @@ func (c *Client) FailTask(ctx context.Context, taskID string, req protocol.TaskF
 func (c *Client) SyncAgentSkills(ctx context.Context, agentID string, skills []protocol.SkillEntry) error {
 	path := fmt.Sprintf("/api/v1/daemon/agents/%s/skills", url.PathEscape(agentID))
 	return c.doJSON(ctx, http.MethodPost, path, protocol.SyncAgentSkillsRequest{Skills: skills}, nil)
+}
+
+// DownloadAttachment safely downloads an uploaded attachment from the gateway
+// into destPath (mode 0600), enforcing same-origin /api/v1/uploads/ SSRF bounds
+// and a 20 MiB response cap. Partial files are removed on any error.
+func (c *Client) DownloadAttachment(ctx context.Context, rawURL, destPath string) error {
+	targetURL, err := resolveAttachmentDownloadURL(c.baseURL, rawURL)
+	if err != nil {
+		return err
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, targetURL, nil)
+	if err != nil {
+		return fmt.Errorf("build attachment request: %w", err)
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+
+	downloadClient := *c.http
+	downloadClient.CheckRedirect = func(r *http.Request, via []*http.Request) error {
+		if len(via) >= 3 {
+			return errors.New("too many redirects downloading attachment")
+		}
+		if _, err := resolveAttachmentDownloadURL(c.baseURL, r.URL.String()); err != nil {
+			return fmt.Errorf("blocked attachment redirect: %w", err)
+		}
+		if c.token != "" {
+			r.Header.Set("Authorization", "Bearer "+c.token)
+		}
+		return nil
+	}
+
+	resp, err := downloadClient.Do(req)
+	if err != nil {
+		return fmt.Errorf("download attachment %s: %w", rawURL, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		msgBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return &APIError{
+			Status: resp.StatusCode,
+			Msg:    strings.TrimSpace(string(msgBytes)),
+		}
+	}
+
+	f, err := os.OpenFile(destPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if err != nil {
+		return fmt.Errorf("create attachment file %s: %w", destPath, err)
+	}
+
+	success := false
+	defer func() {
+		if !success {
+			_ = f.Close()
+			_ = os.Remove(destPath)
+		}
+	}()
+
+	written, err := io.Copy(f, io.LimitReader(resp.Body, maxAttachmentSizeBytes+1))
+	if err != nil {
+		return fmt.Errorf("write attachment %s: %w", rawURL, err)
+	}
+	if written > maxAttachmentSizeBytes {
+		return fmt.Errorf("attachment %s exceeds maximum size of %d bytes", rawURL, maxAttachmentSizeBytes)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close attachment file %s: %w", destPath, err)
+	}
+	success = true
+	return nil
+}
+
+func resolveAttachmentDownloadURL(baseURL, rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", errors.New("attachment URL is empty")
+	}
+	if strings.ContainsAny(trimmed, "\\\r\n\x00") {
+		return "", fmt.Errorf("attachment URL contains invalid characters: %q", rawURL)
+	}
+	lowerRaw := strings.ToLower(trimmed)
+	if strings.Contains(lowerRaw, "%2f") || strings.Contains(lowerRaw, "%5c") {
+		return "", fmt.Errorf("attachment URL contains encoded path separator: %q", rawURL)
+	}
+	if strings.HasPrefix(trimmed, "//") {
+		return "", fmt.Errorf("scheme-relative attachment URL rejected: %q", rawURL)
+	}
+
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("parse attachment URL %q: %w", rawURL, err)
+	}
+	if parsed.User != nil {
+		return "", fmt.Errorf("attachment URL with userinfo rejected: %q", rawURL)
+	}
+
+	baseParsed, err := url.Parse(strings.TrimSpace(baseURL))
+	if err != nil || baseParsed.Scheme == "" || baseParsed.Host == "" {
+		return "", fmt.Errorf("invalid client base URL %q", baseURL)
+	}
+	basePath := strings.TrimRight(baseParsed.Path, "/")
+	escapedBasePath := strings.TrimRight(baseParsed.EscapedPath(), "/")
+
+	var relPath string
+	var relEscapedPath string
+	if parsed.Scheme != "" || parsed.Host != "" {
+		if !strings.EqualFold(parsed.Scheme, baseParsed.Scheme) || !strings.EqualFold(parsed.Host, baseParsed.Host) {
+			return "", fmt.Errorf("external attachment URL rejected: %q", rawURL)
+		}
+		if basePath != "" {
+			if !strings.HasPrefix(parsed.Path, basePath+"/") {
+				return "", fmt.Errorf("attachment URL outside base path rejected: %q", rawURL)
+			}
+			relPath = strings.TrimPrefix(parsed.Path, basePath)
+			relEscapedPath = strings.TrimPrefix(parsed.EscapedPath(), escapedBasePath)
+		} else {
+			relPath = parsed.Path
+			relEscapedPath = parsed.EscapedPath()
+		}
+	} else {
+		relPath = parsed.Path
+		relEscapedPath = parsed.EscapedPath()
+	}
+
+	if !strings.HasPrefix(relPath, attachmentUploadsPrefix) || len(relPath) <= len(attachmentUploadsPrefix) {
+		return "", fmt.Errorf("attachment URL path must start with %s: %q", attachmentUploadsPrefix, rawURL)
+	}
+	if strings.Contains(relPath, "..") || strings.Contains(relEscapedPath, "..") {
+		return "", fmt.Errorf("attachment URL path traversal rejected: %q", rawURL)
+	}
+	for _, seg := range strings.Split(relPath, "/") {
+		if seg == "." || seg == ".." {
+			return "", fmt.Errorf("attachment URL path traversal rejected: %q", rawURL)
+		}
+	}
+	if cleaned := path.Clean(relPath); cleaned != relPath || !strings.HasPrefix(cleaned, attachmentUploadsPrefix) {
+		return "", fmt.Errorf("non-canonical attachment URL path rejected: %q", rawURL)
+	}
+
+	target := strings.TrimRight(baseURL, "/") + relEscapedPath
+	if parsed.RawQuery != "" {
+		target += "?" + parsed.RawQuery
+	}
+	return target, nil
 }
 
 func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respOut any) error {

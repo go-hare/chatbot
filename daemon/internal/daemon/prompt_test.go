@@ -51,3 +51,57 @@ func TestBuildChatPromptOwnerVsNonOwner(t *testing.T) {
 		t.Errorf("non-owner prompt must include safety reminder:\n%s", guestPrompt)
 	}
 }
+
+func TestBuildChatPromptWithAttachments(t *testing.T) {
+	t.Parallel()
+
+	task := protocol.DaemonTask{
+		GroupName:   "Design",
+		SenderName:  "Alice",
+		Prompt:      "Please summarize the attached files.",
+		IsOwnerTurn: true,
+	}
+
+	plain := BuildChatPromptWithAttachments(task, nil)
+	if strings.Contains(plain, "## 附件文件") {
+		t.Fatalf("prompt without attachments must not include attachment section:\n%s", plain)
+	}
+
+	atts := []LocalAttachment{
+		{
+			Name:      "report.png",
+			MimeType:  "image/png",
+			Size:      12345,
+			LocalPath: "/tmp/pachat-task-attachments-123/01-report.png",
+			Width:     800,
+			Height:    600,
+		},
+		{
+			Name:      "notes.txt",
+			MimeType:  "text/plain",
+			Size:      420,
+			LocalPath: "/tmp/pachat-task-attachments-123/02-notes.txt",
+		},
+	}
+
+	got := BuildChatPromptWithAttachments(task, atts)
+
+	wantSnippets := []string{
+		"## 附件文件（已下载到本地，可直接读取分析）",
+		"- `report.png` (image/png, 12345 bytes, 800x600): `/tmp/pachat-task-attachments-123/01-report.png`",
+		"- `notes.txt` (text/plain, 420 bytes): `/tmp/pachat-task-attachments-123/02-notes.txt`",
+		"请使用本地文件读取工具直接读取上述路径中的附件内容后再回答用户问题。",
+		"Current Message from Alice:\nPlease summarize the attached files.",
+	}
+	for _, want := range wantSnippets {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt missing %q:\n%s", want, got)
+		}
+	}
+
+	attIdx := strings.Index(got, "## 附件文件（已下载到本地，可直接读取分析）")
+	msgIdx := strings.Index(got, "Current Message from Alice:")
+	if attIdx < 0 || msgIdx < 0 || attIdx >= msgIdx {
+		t.Errorf("expected attachment section before user message (attIdx=%d, msgIdx=%d):\n%s", attIdx, msgIdx, got)
+	}
+}

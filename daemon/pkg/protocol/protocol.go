@@ -127,6 +127,17 @@ type TaskAgentConfig struct {
 	CustomEnv     map[string]string `json:"customEnv,omitempty"`
 }
 
+// TaskAttachment describes an uploaded chat attachment associated with a DaemonTask.
+type TaskAttachment struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType"`
+	Size     int64  `json:"size"`
+	URL      string `json:"url"`
+	Width    int32  `json:"width,omitempty"`
+	Height   int32  `json:"height,omitempty"`
+}
+
 // DaemonTask is a single execution unit claimed by the daemon.
 type DaemonTask struct {
 	TaskID      string           `json:"taskId"`
@@ -143,6 +154,7 @@ type DaemonTask struct {
 	IsOwnerTurn bool             `json:"isOwnerTurn"`
 	SenderName  string           `json:"senderName,omitempty"`
 	History     []HistoryMessage `json:"history,omitempty"`
+	Attachments []TaskAttachment `json:"attachments,omitempty"`
 	AgentConfig TaskAgentConfig  `json:"agentConfig"`
 }
 

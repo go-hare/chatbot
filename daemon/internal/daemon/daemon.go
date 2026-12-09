@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode"
 
 	"chatbot/daemon/pkg/agent"
 	"chatbot/daemon/pkg/awakeclock"
@@ -18,6 +20,17 @@ import (
 	"chatbot/daemon/pkg/redact"
 	"chatbot/daemon/pkg/taskfailure"
 )
+
+// LocalAttachment represents a task attachment downloaded into a per-task
+// temporary directory so local CLIs can read it directly.
+type LocalAttachment struct {
+	Name      string
+	MimeType  string
+	Size      int64
+	LocalPath string
+	Width     int32
+	Height    int32
+}
 
 type runtimeBinding struct {
 	runtimeID string
@@ -491,7 +504,21 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		opts.McpConfig = json.RawMessage(rawMCP)
 	}
 
-	prompt := BuildChatPrompt(task)
+	var (
+		attDir           string
+		localAttachments []LocalAttachment
+	)
+	if len(task.Attachments) > 0 {
+		if dir, mkErr := os.MkdirTemp("", "pachat-task-attachments-*"); mkErr != nil {
+			taskLog.Warn("failed creating attachment temp dir", "error", mkErr)
+		} else {
+			attDir = dir
+			defer os.RemoveAll(attDir)
+			localAttachments = d.stageTaskAttachments(taskCtx, attDir, task.Attachments, taskLog)
+		}
+	}
+
+	prompt := BuildChatPromptWithAttachments(task, localAttachments)
 	observer := &taskOutputObserver{}
 	observer.begin()
 
@@ -554,6 +581,10 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	case <-drainDone:
 	case <-time.After(10 * time.Second):
 		taskLog.Warn("message drain timed out before terminal report")
+	}
+
+	if attDir != "" {
+		_ = os.RemoveAll(attDir)
 	}
 
 	elapsed := time.Since(startedAt)
@@ -871,6 +902,122 @@ func (d *Daemon) runIdleWatchdog(
 			return
 		}
 	}
+}
+
+func (d *Daemon) stageTaskAttachments(ctx context.Context, attDir string, attachments []protocol.TaskAttachment, taskLog *slog.Logger) []LocalAttachment {
+	staged := make([]LocalAttachment, 0, len(attachments))
+	for i, att := range attachments {
+		safeName := sanitizeAttachmentFilename(att.Name)
+		dest := filepath.Join(attDir, fmt.Sprintf("%02d-%s", i+1, safeName))
+
+		downloadCtx, downloadCancel := context.WithTimeout(ctx, 30*time.Second)
+		err := d.client.DownloadAttachment(downloadCtx, att.URL, dest)
+		downloadCancel()
+		if err != nil {
+			taskLog.Warn("failed downloading task attachment",
+				"attachment_id", att.ID,
+				"name", att.Name,
+				"url", att.URL,
+				"error", err,
+			)
+			continue
+		}
+
+		size := att.Size
+		if size <= 0 {
+			if info, statErr := os.Stat(dest); statErr == nil {
+				size = info.Size()
+			}
+		}
+		displayName := sanitizeAttachmentDisplayName(att.Name, safeName)
+		staged = append(staged, LocalAttachment{
+			Name:      displayName,
+			MimeType:  strings.TrimSpace(att.MimeType),
+			Size:      size,
+			LocalPath: dest,
+			Width:     att.Width,
+			Height:    att.Height,
+		})
+	}
+	return staged
+}
+
+func sanitizeAttachmentDisplayName(rawName, fallback string) string {
+	trimmed := strings.TrimSpace(rawName)
+	if trimmed == "" {
+		return fallback
+	}
+	base := filepath.Base(strings.ReplaceAll(trimmed, "\\", "/"))
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return fallback
+	}
+	cleaned := strings.NewReplacer("\r", " ", "\n", " ", "`", "'").Replace(base)
+	cleaned = strings.TrimSpace(cleaned)
+	if cleaned == "" {
+		return fallback
+	}
+	return cleaned
+}
+
+func sanitizeAttachmentFilename(name string) string {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return "attachment.bin"
+	}
+	normalized := strings.ReplaceAll(trimmed, "\\", "/")
+	base := filepath.Base(normalized)
+	if base == "" || base == "." || base == ".." || base == "/" {
+		return "attachment.bin"
+	}
+
+	var b strings.Builder
+	b.Grow(len(base))
+	for _, r := range base {
+		if unicode.IsLetter(r) || unicode.IsDigit(r) || r == '.' || r == '-' || r == '_' {
+			b.WriteRune(r)
+		} else {
+			b.WriteByte('_')
+		}
+	}
+
+	cleaned := b.String()
+	for strings.Contains(cleaned, "..") {
+		cleaned = strings.ReplaceAll(cleaned, "..", ".")
+	}
+	cleaned = strings.Trim(cleaned, "._")
+	if cleaned == "" {
+		return "attachment.bin"
+	}
+
+	const maxBytes = 120
+	if len(cleaned) > maxBytes {
+		ext := filepath.Ext(cleaned)
+		if len(ext) > 0 && len(ext) <= 20 && len(ext) < maxBytes {
+			stem := truncateUTF8Bytes(strings.TrimSuffix(cleaned, ext), maxBytes-len(ext))
+			cleaned = strings.TrimRight(stem, "._") + ext
+		} else {
+			cleaned = truncateUTF8Bytes(cleaned, maxBytes)
+		}
+		cleaned = strings.Trim(cleaned, "._")
+		if cleaned == "" {
+			return "attachment.bin"
+		}
+	}
+	return cleaned
+}
+
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if len(s) <= maxBytes {
+		return s
+	}
+	var end int
+	for i := range s {
+		if i > maxBytes {
+			break
+		}
+		end = i
+	}
+	return s[:end]
 }
 
 func (d *Daemon) waitInFlight(timeout time.Duration) {

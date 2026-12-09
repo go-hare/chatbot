@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strings"
 	"sync"
 	"testing"
@@ -42,6 +46,8 @@ type mockGateway struct {
 	eventsByTask     map[string][]protocol.TaskEvent
 	completedByTask  map[string]protocol.TaskCompleteRequest
 	failedByTask     map[string]protocol.TaskFailRequest
+	uploads          map[string][]byte
+	uploadRedirects  map[string]string
 	completeSignalCh chan string
 	failSignalCh     chan string
 	wsClaimCount     int
@@ -59,6 +65,8 @@ func newMockGateway(t *testing.T) *mockGateway {
 		eventsByTask:     make(map[string][]protocol.TaskEvent),
 		completedByTask:  make(map[string]protocol.TaskCompleteRequest),
 		failedByTask:     make(map[string]protocol.TaskFailRequest),
+		uploads:          make(map[string][]byte),
+		uploadRedirects:  make(map[string]string),
 		completeSignalCh: make(chan string, 16),
 		failSignalCh:     make(chan string, 16),
 	}
@@ -70,6 +78,7 @@ func newMockGateway(t *testing.T) *mockGateway {
 	mux.HandleFunc("/api/v1/daemon/tasks/claim", m.handleHTTPClaim)
 	mux.HandleFunc("/api/v1/daemon/tasks/", m.handleTaskAction)
 	mux.HandleFunc("/api/v1/daemon/agents/", m.handleAgentSkills)
+	mux.HandleFunc("/api/v1/uploads/", m.handleUpload)
 
 	m.server = httptest.NewServer(mux)
 	t.Cleanup(m.server.Close)
@@ -134,6 +143,30 @@ func (m *mockGateway) handleAgentSkills(w http.ResponseWriter, r *http.Request) 
 	m.syncedSkills[agentID] = req.Skills
 	m.mu.Unlock()
 	writeEnvelope(w, map[string]any{"ok": true})
+}
+
+func (m *mockGateway) handleUpload(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer pat_test_token" {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte("unauthorized"))
+		return
+	}
+	m.mu.Lock()
+	redirectTarget, hasRedirect := m.uploadRedirects[r.URL.Path]
+	data, ok := m.uploads[r.URL.Path]
+	m.mu.Unlock()
+	if hasRedirect {
+		http.Redirect(w, r, redirectTarget, http.StatusFound)
+		return
+	}
+	if !ok {
+		w.WriteHeader(http.StatusNotFound)
+		_, _ = w.Write([]byte("not found"))
+		return
+	}
+	w.Header().Set("Content-Type", "application/octet-stream")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(data)
 }
 
 func (m *mockGateway) popTaskForRuntime(runtimeID string) *protocol.DaemonTask {
@@ -600,5 +633,257 @@ func TestDaemonWSClaimStreamBatchingSessionAndCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("timed out waiting for daemon shutdown")
+	}
+}
+
+func TestClientDownloadAttachmentSecurityAndLimits(t *testing.T) {
+	gw := newMockGateway(t)
+
+	externalHit := make(chan struct{}, 1)
+	externalSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		select {
+		case externalHit <- struct{}{}:
+		default:
+		}
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("should-never-be-fetched"))
+	}))
+	t.Cleanup(externalSrv.Close)
+
+	const secretBody = "top-secret attachment content\nline 2"
+	gw.mu.Lock()
+	gw.uploads["/api/v1/uploads/upl-1/secret.txt"] = []byte(secretBody)
+	gw.uploads["/api/v1/uploads/upl-big/too-large.bin"] = bytes.Repeat([]byte("x"), maxAttachmentSizeBytes+128)
+	gw.uploadRedirects["/api/v1/uploads/upl-redir/evil.txt"] = externalSrv.URL + "/api/v1/uploads/upl-1/secret.txt"
+	gw.mu.Unlock()
+
+	client := NewClient(gw.server.URL, "pat_test_token")
+	tmpDir := t.TempDir()
+
+	// 1. SSRF and path traversal vectors must be rejected before any request leaves the client.
+	rejectedURLs := []string{
+		"",
+		externalSrv.URL + "/api/v1/uploads/upl-1/secret.txt",
+		"https://evil.example.com/api/v1/uploads/upl-1/secret.txt",
+		"http://169.254.169.254/latest/meta-data/",
+		"//evil.example.com/api/v1/uploads/upl-1/secret.txt",
+		"/api/v1/auth/me",
+		"/api/v1/uploads/",
+		"/api/v1/uploads/../auth/me",
+		"/api/v1/uploads/upl-1/../../etc/passwd",
+		"/api/v1/uploads/%2e%2e/auth/me",
+		"/api/v1/uploads/upl-1/foo%2f..%2fbar",
+		"/api/v1/uploads/upl-1/..\\secret.txt",
+		"/api/v1/uploads/upl-redir/evil.txt",
+	}
+	for i, badURL := range rejectedURLs {
+		dest := filepath.Join(tmpDir, "rejected-"+string(rune('a'+i))+".bin")
+		if err := client.DownloadAttachment(context.Background(), badURL, dest); err == nil {
+			t.Errorf("expected DownloadAttachment(%q) to fail, but succeeded", badURL)
+		}
+		if _, err := os.Stat(dest); !os.IsNotExist(err) {
+			t.Errorf("rejected URL %q left file on disk at %s", badURL, dest)
+		}
+	}
+	select {
+	case <-externalHit:
+		t.Fatal("SSRF guard breached: external server received a request")
+	default:
+	}
+
+	// 2. Unauthorized client must fail cleanly and not leave a file.
+	badAuthClient := NewClient(gw.server.URL, "pat_wrong")
+	unauthDest := filepath.Join(tmpDir, "unauth.txt")
+	if err := badAuthClient.DownloadAttachment(context.Background(), "/api/v1/uploads/upl-1/secret.txt", unauthDest); err == nil {
+		t.Fatal("expected 401 error with invalid token")
+	}
+	if _, err := os.Stat(unauthDest); !os.IsNotExist(err) {
+		t.Fatalf("failed auth download left file at %s", unauthDest)
+	}
+
+	// 3. Valid relative /api/v1/uploads/... path succeeds with Bearer token and 0600 mode.
+	okDest := filepath.Join(tmpDir, "secret-rel.txt")
+	if err := client.DownloadAttachment(context.Background(), "/api/v1/uploads/upl-1/secret.txt", okDest); err != nil {
+		t.Fatalf("DownloadAttachment relative path failed: %v", err)
+	}
+	gotBytes, err := os.ReadFile(okDest)
+	if err != nil {
+		t.Fatalf("read downloaded attachment: %v", err)
+	}
+	if string(gotBytes) != secretBody {
+		t.Fatalf("downloaded body = %q, want %q", string(gotBytes), secretBody)
+	}
+	info, err := os.Stat(okDest)
+	if err != nil {
+		t.Fatalf("stat downloaded attachment: %v", err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("downloaded file mode = %o, want 0600", perm)
+	}
+
+	// 4. Same-origin absolute URL matching baseURL + /api/v1/uploads/... also succeeds.
+	sameOriginDest := filepath.Join(tmpDir, "secret-abs.txt")
+	if err := client.DownloadAttachment(context.Background(), gw.server.URL+"/api/v1/uploads/upl-1/secret.txt", sameOriginDest); err != nil {
+		t.Fatalf("DownloadAttachment same-origin URL failed: %v", err)
+	}
+	gotAbsBytes, err := os.ReadFile(sameOriginDest)
+	if err != nil {
+		t.Fatalf("read same-origin attachment: %v", err)
+	}
+	if string(gotAbsBytes) != secretBody {
+		t.Fatalf("same-origin body = %q, want %q", string(gotAbsBytes), secretBody)
+	}
+
+	// 5. Oversized payload (> 20 MiB) is rejected and partial file is cleaned up.
+	bigDest := filepath.Join(tmpDir, "too-large.bin")
+	if err := client.DownloadAttachment(context.Background(), "/api/v1/uploads/upl-big/too-large.bin", bigDest); err == nil {
+		t.Fatal("expected error for attachment exceeding 20 MiB")
+	}
+	if _, err := os.Stat(bigDest); !os.IsNotExist(err) {
+		t.Fatalf("oversized download left partial file at %s", bigDest)
+	}
+}
+
+func TestDaemonExecuteTaskStagesAndCleansAttachments(t *testing.T) {
+	gw := newMockGateway(t)
+
+	const fileContent = "CONFIDENTIAL_DIAGNOSTIC_TOKEN=42-OK\n"
+	gw.mu.Lock()
+	gw.uploads["/api/v1/uploads/upl-1/secret.txt"] = []byte(fileContent)
+	gw.mu.Unlock()
+
+	cfg := Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-att-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	d, err := New(cfg, logger)
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+
+	var (
+		mu             sync.Mutex
+		capturedPrompt string
+		capturedPath   string
+		capturedBody   string
+		pathErr        error
+	)
+	pathRe := regexp.MustCompile("`([^`]+01-secret\\.txt)`")
+
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				match := pathRe.FindStringSubmatch(prompt)
+				mu.Lock()
+				capturedPrompt = prompt
+				if len(match) == 2 {
+					capturedPath = match[1]
+					b, readErr := os.ReadFile(capturedPath)
+					if readErr != nil {
+						pathErr = readErr
+					} else {
+						capturedBody = string(b)
+					}
+				}
+				mu.Unlock()
+
+				msgCh := make(chan agent.Message, 2)
+				resCh := make(chan agent.Result, 1)
+				go func() {
+					defer close(msgCh)
+					defer close(resCh)
+					msgCh <- agent.Message{Type: agent.MessageText, Content: "Analyzed secret.txt"}
+					resCh <- agent.Result{
+						Status: "completed",
+						Output: "Analyzed secret.txt",
+					}
+				}()
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	task := protocol.DaemonTask{
+		TaskID:      "task-att-1",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupName:   "Security",
+		SenderName:  "Alice",
+		Prompt:      "Inspect the attached diagnostic file.",
+		IsOwnerTurn: true,
+		Attachments: []protocol.TaskAttachment{
+			{
+				ID:       "att-1",
+				Name:     "../../secret.txt",
+				MimeType: "text/plain",
+				Size:     int64(len(fileContent)),
+				URL:      "/api/v1/uploads/upl-1/secret.txt",
+			},
+			{
+				// Individual download failure must warn & continue rather than crash the task.
+				ID:       "att-2",
+				Name:     "missing.txt",
+				MimeType: "text/plain",
+				Size:     10,
+				URL:      "/api/v1/uploads/upl-missing/missing.txt",
+			},
+		},
+	}
+
+	d.executeTask(context.Background(), task)
+
+	// Verify task completed normally.
+	gw.mu.Lock()
+	comp, completed := gw.completedByTask["task-att-1"]
+	gw.mu.Unlock()
+	if !completed {
+		t.Fatal("expected task-att-1 to complete even when one attachment failed to download")
+	}
+	if comp.Output != "Analyzed secret.txt" {
+		t.Fatalf("completion output = %q, want %q", comp.Output, "Analyzed secret.txt")
+	}
+
+	// Verify backend saw the staged file on disk with exact contents and prompt instructions.
+	mu.Lock()
+	prompt := capturedPrompt
+	stagedPath := capturedPath
+	body := capturedBody
+	readErr := pathErr
+	mu.Unlock()
+
+	if stagedPath == "" {
+		t.Fatalf("expected prompt to contain staged 01-secret.txt path, got:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "## 附件文件（已下载到本地，可直接读取分析）") {
+		t.Fatalf("prompt missing attachment header:\n%s", prompt)
+	}
+	if !strings.Contains(prompt, "请使用本地文件读取工具直接读取上述路径中的附件内容后再回答用户问题。") {
+		t.Fatalf("prompt missing CLI local-read instruction:\n%s", prompt)
+	}
+	if strings.Contains(prompt, "missing.txt") {
+		t.Fatalf("failed attachment should not appear in prompt:\n%s", prompt)
+	}
+	if readErr != nil {
+		t.Fatalf("fake backend could not read staged attachment at %s: %v", stagedPath, readErr)
+	}
+	if body != fileContent {
+		t.Fatalf("staged attachment contents = %q, want %q", body, fileContent)
+	}
+
+	// Verify temp directory and file were cleaned up after executeTask finished.
+	if _, err := os.Stat(stagedPath); !os.IsNotExist(err) {
+		t.Fatalf("staged file still exists after executeTask completed: %s (err=%v)", stagedPath, err)
+	}
+	attDir := filepath.Dir(stagedPath)
+	if _, err := os.Stat(attDir); !os.IsNotExist(err) {
+		t.Fatalf("temp attachment directory was not cleaned up: %s (err=%v)", attDir, err)
 	}
 }

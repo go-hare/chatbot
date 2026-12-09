@@ -26,6 +26,24 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 		History: []HistoryMessage{
 			{SenderName: "Bob", SenderKind: "human", Text: "Hey team"},
 		},
+		Attachments: []TaskAttachment{
+			{
+				ID:       "att-1",
+				Name:     "report.png",
+				MimeType: "image/png",
+				Size:     12345,
+				URL:      "/api/v1/uploads/upl-1/report.png",
+				Width:    800,
+				Height:   600,
+			},
+			{
+				ID:       "att-2",
+				Name:     "notes.txt",
+				MimeType: "text/plain",
+				Size:     420,
+				URL:      "/api/v1/uploads/upl-2/notes.txt",
+			},
+		},
 		AgentConfig: TaskAgentConfig{
 			Instructions:  "Be concise",
 			Model:         "claude-sonnet-4-6",
@@ -49,11 +67,29 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 	for _, key := range []string{
 		"taskId", "runtimeId", "agentId", "platform", "workspaceId",
 		"groupId", "groupName", "groupTopic", "messageId", "prompt",
-		"sessionKey", "isOwnerTurn", "senderName", "history", "agentConfig",
+		"sessionKey", "isOwnerTurn", "senderName", "history", "attachments", "agentConfig",
 	} {
 		if _, ok := wire[key]; !ok {
 			t.Errorf("missing expected wire key %q in %s", key, string(raw))
 		}
+	}
+
+	rawAtts, ok := wire["attachments"].([]any)
+	if !ok || len(rawAtts) != 2 {
+		t.Fatalf("expected 2 wire attachments, got %#v", wire["attachments"])
+	}
+	firstAtt, _ := rawAtts[0].(map[string]any)
+	for _, key := range []string{"id", "name", "mimeType", "size", "url", "width", "height"} {
+		if _, ok := firstAtt[key]; !ok {
+			t.Errorf("first attachment missing wire key %q in %s", key, string(raw))
+		}
+	}
+	secondAtt, _ := rawAtts[1].(map[string]any)
+	if _, hasWidth := secondAtt["width"]; hasWidth {
+		t.Errorf("non-image attachment should omit zero width: %#v", secondAtt)
+	}
+	if _, hasHeight := secondAtt["height"]; hasHeight {
+		t.Errorf("non-image attachment should omit zero height: %#v", secondAtt)
 	}
 
 	var decoded DaemonTask
@@ -62,6 +98,20 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 	}
 	if !reflect.DeepEqual(decoded, orig) {
 		t.Fatalf("round-trip mismatch:\ngot:  %+v\nwant: %+v", decoded, orig)
+	}
+
+	// Verify attachments field is omitted when empty.
+	noAttTask := DaemonTask{TaskID: "task-2"}
+	noAttRaw, err := json.Marshal(noAttTask)
+	if err != nil {
+		t.Fatalf("marshal empty-attachment DaemonTask: %v", err)
+	}
+	var noAttWire map[string]any
+	if err := json.Unmarshal(noAttRaw, &noAttWire); err != nil {
+		t.Fatalf("unmarshal empty-attachment wire: %v", err)
+	}
+	if _, exists := noAttWire["attachments"]; exists {
+		t.Errorf("expected attachments to be omitted when empty, got %s", string(noAttRaw))
 	}
 }
 
