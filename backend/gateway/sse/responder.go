@@ -2,7 +2,6 @@ package sse
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -17,24 +16,20 @@ import (
 	"github.com/google/uuid"
 )
 
-// AgentResponder orchestrates asynchronous, cancellable agent replies over SSE.
+// AgentResponder dispatches real local-daemon agent turns and broadcasts SSE lifecycle events.
 type AgentResponder struct {
 	client    imservice.Client
 	hub       *EventHub
 	daemonHub *daemonws.Hub
-	stepDelay time.Duration
 
 	mu     sync.Mutex
-	active map[string]context.CancelFunc // groupID -> cancel
 	closed bool
 }
 
 func NewAgentResponder(client imservice.Client, hub *EventHub) *AgentResponder {
 	return &AgentResponder{
-		client:    client,
-		hub:       hub,
-		stepDelay: 45 * time.Millisecond,
-		active:    make(map[string]context.CancelFunc),
+		client: client,
+		hub:    hub,
 	}
 }
 
@@ -53,125 +48,174 @@ func (r *AgentResponder) getDaemonHub() *daemonws.Hub {
 	return r.daemonHub
 }
 
-// Cancel cancels any in-flight agent streaming generation for the group.
+// Cancel cancels any in-flight daemon streaming task for the group.
 func (r *AgentResponder) Cancel(groupID string) bool {
-	daemonCancelled := false
+	if r == nil {
+		return false
+	}
 	if dh := r.getDaemonHub(); dh != nil {
-		_, daemonCancelled = dh.CancelGroupTask(groupID)
+		_, cancelled := dh.CancelGroupTask(groupID)
+		return cancelled
 	}
-	r.mu.Lock()
-	cancel, ok := r.active[groupID]
-	if ok {
-		delete(r.active, groupID)
-	}
-	r.mu.Unlock()
-	if ok && cancel != nil {
-		cancel()
-		return true
-	}
-	return daemonCancelled
+	return false
 }
 
-// Shutdown cancels all active streaming goroutines on server exit.
+// Shutdown stops accepting new asynchronous dispatches on server exit.
 func (r *AgentResponder) Shutdown() {
+	if r == nil {
+		return
+	}
 	r.mu.Lock()
 	r.closed = true
-	cancels := make([]context.CancelFunc, 0, len(r.active))
-	for id, cancel := range r.active {
-		cancels = append(cancels, cancel)
-		delete(r.active, id)
-	}
 	r.mu.Unlock()
-	for _, cancel := range cancels {
-		cancel()
-	}
 }
 
-func selectTargetAgent(group dto.ChatGroup, prompt string) *dto.Sender {
+func (r *AgentResponder) isClosed() bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.closed
+}
+
+func groupAgents(group dto.ChatGroup) []dto.Sender {
 	var agents []dto.Sender
 	for _, m := range group.Members {
-		if m.Kind == "agent" && (m.WakeState == "online" || m.WakeState == "fallback" || m.WakeState == "") {
+		if m.Kind == "agent" {
 			agents = append(agents, m)
 		}
 	}
-	if len(agents) == 0 {
-		return nil
-	}
+	return agents
+}
+
+func findMentionedAgent(agents []dto.Sender, prompt string) *dto.Sender {
 	lower := strings.ToLower(prompt)
 	for i := range agents {
-		nameLower := strings.ToLower(agents[i].Name)
-		badgeLower := strings.ToLower(agents[i].Badge)
-		platformLower := strings.ToLower(agents[i].Platform)
-		if strings.Contains(lower, "@"+nameLower) ||
+		nameLower := strings.ToLower(strings.TrimSpace(agents[i].Name))
+		badgeLower := strings.ToLower(strings.TrimSpace(agents[i].Badge))
+		platformLower := strings.ToLower(strings.TrimSpace(agents[i].Platform))
+		if (nameLower != "" && strings.Contains(lower, "@"+nameLower)) ||
 			(badgeLower != "" && strings.Contains(lower, "@"+badgeLower)) ||
 			(platformLower != "" && strings.Contains(lower, "@"+platformLower)) {
 			return &agents[i]
 		}
 	}
+	return nil
+}
+
+func selectOnlineAgent(group dto.ChatGroup, prompt string, dh *daemonws.Hub) (*dto.Sender, string) {
+	if dh == nil {
+		return nil, ""
+	}
+	var onlineAgents []dto.Sender
+	runtimes := make(map[string]string)
+	for _, m := range group.Members {
+		if m.Kind != "agent" {
+			continue
+		}
+		if rt, online := dh.OnlineRuntimeForAgent(m.ID); online {
+			onlineAgents = append(onlineAgents, m)
+			runtimes[m.ID] = rt
+		}
+	}
+	if len(onlineAgents) == 0 {
+		return nil, ""
+	}
+	if prompt != "" {
+		if mentioned := findMentionedAgent(onlineAgents, prompt); mentioned != nil {
+			return mentioned, runtimes[mentioned.ID]
+		}
+	}
 	if group.Collab != nil && group.Collab.LeadAgentID != "" {
-		for i := range agents {
-			if agents[i].ID == group.Collab.LeadAgentID {
-				return &agents[i]
+		for i := range onlineAgents {
+			if onlineAgents[i].ID == group.Collab.LeadAgentID {
+				return &onlineAgents[i], runtimes[onlineAgents[i].ID]
 			}
 		}
 	}
-	return &agents[0]
+	return &onlineAgents[0], runtimes[onlineAgents[0].ID]
 }
 
-// TriggerForMessage starts an asynchronous streaming response if the group has an eligible agent.
+func offlineReplyText(agentName string) string {
+	return fmt.Sprintf("「%s」当前未连接本地 Daemon（离线），无法执行回复。请先在终端运行 `pachat-daemon start` 接入本机 CLI 后重试。", agentName)
+}
+
+func toTaskAttachments(atts []dto.MessageAttachment) []daemonws.TaskAttachment {
+	if len(atts) == 0 {
+		return nil
+	}
+	out := make([]daemonws.TaskAttachment, len(atts))
+	for i, a := range atts {
+		out[i] = daemonws.TaskAttachment{
+			ID:       a.ID,
+			Name:     a.Name,
+			MimeType: a.MimeType,
+			Size:     a.Size,
+			URL:      a.URL,
+			Width:    a.Width,
+			Height:   a.Height,
+		}
+	}
+	return out
+}
+
+// TriggerForMessage dispatches a real daemon task for an online agent, or posts an honest
+// offline notice when an explicit @mention or 1-on-1 DM targets an offline agent.
 func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID string, group dto.ChatGroup, userMsg dto.ChatMessage) {
 	if r == nil || r.client == nil || r.hub == nil {
 		return
 	}
-	agent := selectTargetAgent(group, userMsg.Text)
+	agents := groupAgents(group)
+	if len(agents) == 0 {
+		return
+	}
+
+	explicitTarget := findMentionedAgent(agents, userMsg.Text)
+	if explicitTarget == nil && group.IsDirect {
+		explicitTarget = &agents[0]
+	}
+
+	dh := r.getDaemonHub()
+	if explicitTarget != nil {
+		if dh != nil {
+			if runtimeID, online := dh.OnlineRuntimeForAgent(explicitTarget.ID); online {
+				r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *explicitTarget, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq)
+				return
+			}
+		}
+		r.sendOfflineNotice(workspaceID, actorID, requestID, group, *explicitTarget, &userMsg.Seq)
+		return
+	}
+
+	agent, runtimeID := selectOnlineAgent(group, "", dh)
 	if agent == nil {
 		return
 	}
-	r.startStream(workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, &userMsg.Seq)
+	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq)
 }
 
-// TriggerForIssue starts an asynchronous streaming response for a newly created issue bound to agent(s).
+// TriggerForIssue dispatches a real daemon task only when at least one agent in the issue group is online.
 func (r *AgentResponder) TriggerForIssue(workspaceID, actorID, requestID string, group dto.ChatGroup, issue dto.TeamIssue, openingMsg dto.ChatMessage) {
 	if r == nil || r.client == nil || r.hub == nil {
 		return
 	}
-	agent := selectTargetAgent(group, issue.Title+" "+issue.Description)
+	dh := r.getDaemonHub()
+	agent, runtimeID := selectOnlineAgent(group, issue.Title+" "+issue.Description, dh)
 	if agent == nil {
 		return
 	}
 	prompt := fmt.Sprintf("任务 %s：%s。%s", issue.Identifier, issue.Title, issue.Description)
-	r.startStream(workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, &openingMsg.Seq)
+	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, openingMsg.Attachments, &openingMsg.Seq)
 }
 
-func (r *AgentResponder) startStream(workspaceID, actorID, requestID string, group dto.ChatGroup, agent dto.Sender, senderName, prompt string, replyToSeq *int64) {
-	dh := r.getDaemonHub()
-	if dh != nil {
-		if runtimeID, online := dh.OnlineRuntimeForAgent(agent.ID); online {
-			r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, agent, senderName, prompt, replyToSeq)
-			return
-		}
-	}
-
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
+func (r *AgentResponder) sendOfflineNotice(
+	workspaceID, actorID, requestID string,
+	group dto.ChatGroup,
+	agent dto.Sender,
+	replyToSeq *int64,
+) {
+	if r.isClosed() {
 		return
 	}
-	if prev, ok := r.active[group.ID]; ok {
-		prev()
-	}
-	streamCtx, cancel := context.WithCancel(context.Background())
-	r.active[group.ID] = cancel
-	r.mu.Unlock()
-
 	go func() {
-		defer func() {
-			cancel()
-			r.mu.Lock()
-			delete(r.active, group.ID)
-			r.mu.Unlock()
-		}()
-
 		rpcBase := context.Background()
 		if actorID != "" {
 			rpcBase = metainfo.WithPersistentValue(rpcBase, "user_id", actorID)
@@ -180,21 +224,6 @@ func (r *AgentResponder) startStream(workspaceID, actorID, requestID string, gro
 			rpcBase = metainfo.WithPersistentValue(rpcBase, "request_id", requestID)
 		}
 
-		// 1. Broadcast agent.thinking = true
-		r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
-			"type":     "agent.thinking",
-			"groupId":  group.ID,
-			"agentId":  agent.ID,
-			"thinking": true,
-		})
-		defer r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
-			"type":     "agent.thinking",
-			"groupId":  group.ID,
-			"agentId":  agent.ID,
-			"thinking": false,
-		})
-
-		// 2. Create streaming message shell via IMService RPC
 		createCtx, createCancel := context.WithTimeout(rpcBase, 3*time.Second)
 		shell, err := r.client.CreateStreamingMessage(createCtx, &im.CreateStreamingMessageRequest{
 			WorkspaceId: workspaceID,
@@ -204,175 +233,38 @@ func (r *AgentResponder) startStream(workspaceID, actorID, requestID string, gro
 		})
 		createCancel()
 		if err != nil {
-			slog.Warn("创建流式消息占位失败", "group_id", group.ID, "agent_id", agent.ID, "error", err)
+			slog.Warn("创建离线提示消息占位失败", "group_id", group.ID, "agent_id", agent.ID, "error", err)
 			return
 		}
-		shellDTO := dto.FromMessage(shell)
 		r.hub.Publish(workspaceID, "message.created", map[string]any{
-			"type":    "message.created",
-			"groupId": group.ID,
-			"message": shellDTO,
-		})
-
-		// Build contextual response chunks
-		reasoningChunks := []string{
-			fmt.Sprintf("正在梳理「%s」的上下文与成员分工，核对关联任务状态与知识库约束。", group.Name),
-			fmt.Sprintf("基于消息要点（%s）调用工作空间上下文工具，确认边界与下一步可执行建议。", truncateRunes(prompt, 36)),
-		}
-		toolCallID := "tc-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
-		toolArgsBytes, _ := json.Marshal(map[string]any{
+			"type":        "message.created",
 			"workspaceId": workspaceID,
 			"groupId":     group.ID,
-			"query":       truncateRunes(prompt, 48),
+			"message":     dto.FromMessage(shell),
 		})
-		toolArgs := string(toolArgsBytes)
-		toolResultBytes, _ := json.Marshal(map[string]any{
-			"status":      "ok",
-			"groupName":   group.Name,
-			"memberCount": len(group.Members),
-			"issueId":     group.IssueIdentifier,
-		})
-		toolResult := string(toolResultBytes)
-		textChunks := []string{
-			fmt.Sprintf("收到！我已结合 **%s** 的最新上下文完成分析：\n\n", group.Name),
-			fmt.Sprintf("1. **核心结论**：针对「%s」，当前模块边界与状态流转清晰可控。\n", truncateRunes(prompt, 42)),
-			"2. **下一步建议**：建议按单职责单元推进验证，并在群聊中同步关键变更记录。",
-		}
 
-		var reasoningBuf strings.Builder
-		var textBuf strings.Builder
-		var parts []*im.ContentPart
-		cancelled := false
-
-		sleepOrCancel := func(d time.Duration) bool {
-			timer := time.NewTimer(d)
-			defer timer.Stop()
-			select {
-			case <-streamCtx.Done():
-				return true
-			case <-timer.C:
-				return false
-			}
-		}
-
-		// 3. Stream reasoning chunks
-		for _, chunk := range reasoningChunks {
-			if sleepOrCancel(r.stepDelay) {
-				cancelled = true
-				break
-			}
-			reasoningBuf.WriteString(chunk)
-			r.hub.Publish(workspaceID, "message.part.delta", map[string]any{
-				"type":      "message.part.delta",
-				"groupId":   group.ID,
-				"messageId": shell.Id,
-				"partType":  "reasoning",
-				"textDelta": chunk,
-			})
-		}
-		if reasoningBuf.Len() > 0 {
-			parts = append(parts, &im.ContentPart{Type: "reasoning", Text: reasoningBuf.String()})
-		}
-
-		// 4. Stream tool-call-start and tool-call-result
-		if !cancelled {
-			if sleepOrCancel(r.stepDelay) {
-				cancelled = true
-			} else {
-				r.hub.Publish(workspaceID, "message.part.delta", map[string]any{
-					"type":       "message.part.delta",
-					"groupId":    group.ID,
-					"messageId":  shell.Id,
-					"partType":   "tool-call-start",
-					"toolCallId": toolCallID,
-					"toolName":   "inspect_workspace_context",
-					"argsText":   toolArgs,
-				})
-				if sleepOrCancel(r.stepDelay * 2) {
-					cancelled = true
-					parts = append(parts, &im.ContentPart{
-						Type:       "tool-call",
-						ToolCallId: toolCallID,
-						ToolName:   "inspect_workspace_context",
-						ArgsText:   toolArgs,
-						Result_:    `{"status":"cancelled"}`,
-						IsError:    true,
-					})
-				} else {
-					r.hub.Publish(workspaceID, "message.part.delta", map[string]any{
-						"type":       "message.part.delta",
-						"groupId":    group.ID,
-						"messageId":  shell.Id,
-						"partType":   "tool-call-result",
-						"toolCallId": toolCallID,
-						"toolName":   "inspect_workspace_context",
-						"result":     toolResult,
-						"isError":    false,
-					})
-					parts = append(parts, &im.ContentPart{
-						Type:       "tool-call",
-						ToolCallId: toolCallID,
-						ToolName:   "inspect_workspace_context",
-						ArgsText:   toolArgs,
-						Result_:    toolResult,
-						IsError:    false,
-					})
-				}
-			}
-		}
-
-		// 5. Stream text chunks
-		if !cancelled {
-			for _, chunk := range textChunks {
-				if sleepOrCancel(r.stepDelay) {
-					cancelled = true
-					break
-				}
-				textBuf.WriteString(chunk)
-				r.hub.Publish(workspaceID, "message.part.delta", map[string]any{
-					"type":      "message.part.delta",
-					"groupId":   group.ID,
-					"messageId": shell.Id,
-					"partType":  "text",
-					"textDelta": chunk,
-				})
-			}
-		}
-		if textBuf.Len() > 0 {
-			parts = append(parts, &im.ContentPart{Type: "text", Text: textBuf.String()})
-		}
-
-		// 6. Finalize streaming message via RPC and broadcast message.completed
-		finalStatus := "sent"
-		if cancelled {
-			finalStatus = "cancelled"
-		}
-		summary := ""
-		if !cancelled {
-			summary = fmt.Sprintf("%s 已完成上下文核查并给出结构化建议。", agent.Name)
-		}
+		errText := offlineReplyText(agent.Name)
 		finCtx, finCancel := context.WithTimeout(rpcBase, 3*time.Second)
 		finalMsg, err := r.client.FinalizeStreamingMessage(finCtx, &im.FinalizeStreamingMessageRequest{
 			WorkspaceId: workspaceID,
 			GroupId:     group.ID,
 			MessageId:   shell.Id,
-			Text:        textBuf.String(),
-			Reasoning:   reasoningBuf.String(),
-			Summary:     summary,
-			Parts:       parts,
-			Status:      finalStatus,
+			Text:        errText,
+			Parts:       []*im.ContentPart{{Type: "text", Text: errText}},
+			Status:      "error",
 		})
 		finCancel()
 		if err != nil {
-			slog.Warn("完成流式消息落库失败", "group_id", group.ID, "message_id", shell.Id, "error", err)
+			slog.Warn("写入离线提示消息失败", "group_id", group.ID, "message_id", shell.Id, "error", err)
 			return
 		}
 		r.hub.Publish(workspaceID, "message.completed", map[string]any{
-			"type":      "message.completed",
-			"groupId":   group.ID,
-			"messageId": shell.Id,
-			"status":    finalStatus,
-			"message":   dto.FromMessage(finalMsg),
+			"type":        "message.completed",
+			"workspaceId": workspaceID,
+			"groupId":     group.ID,
+			"messageId":   shell.Id,
+			"status":      "error",
+			"message":     dto.FromMessage(finalMsg),
 		})
 	}()
 }
@@ -383,19 +275,15 @@ func (r *AgentResponder) startDaemonStream(
 	group dto.ChatGroup,
 	agent dto.Sender,
 	senderName, prompt string,
+	attachments []dto.MessageAttachment,
 	replyToSeq *int64,
 ) {
-	r.mu.Lock()
-	if r.closed {
-		r.mu.Unlock()
+	if r.isClosed() {
 		return
 	}
-	if prev, ok := r.active[group.ID]; ok {
-		prev()
-		delete(r.active, group.ID)
-	}
-	r.mu.Unlock()
 	dh.CancelGroupTask(group.ID)
+
+	taskAttachments := toTaskAttachments(attachments)
 
 	go func() {
 		rpcBase := context.Background()
@@ -435,9 +323,10 @@ func (r *AgentResponder) startDaemonStream(
 		}
 		shellDTO := dto.FromMessage(shell)
 		r.hub.Publish(workspaceID, "message.created", map[string]any{
-			"type":    "message.created",
-			"groupId": group.ID,
-			"message": shellDTO,
+			"type":        "message.created",
+			"workspaceId": workspaceID,
+			"groupId":     group.ID,
+			"message":     shellDTO,
 		})
 
 		// 3. Fetch recent group messages (last 10 non-empty messages) for history
@@ -528,7 +417,7 @@ func (r *AgentResponder) startDaemonStream(
 
 		// Re-check runtime liveness right before enqueueing so we fail cleanly if WS just dropped.
 		if currentRuntimeID, stillOnline := dh.OnlineRuntimeForAgent(agent.ID); !stillOnline {
-			errText := "本地 Daemon 已离线，无法执行任务"
+			errText := offlineReplyText(agent.Name)
 			finCtx, finCancel := context.WithTimeout(rpcBase, 3*time.Second)
 			finalMsg, fErr := r.client.FinalizeStreamingMessage(finCtx, &im.FinalizeStreamingMessageRequest{
 				WorkspaceId: workspaceID,
@@ -541,11 +430,12 @@ func (r *AgentResponder) startDaemonStream(
 			finCancel()
 			if fErr == nil {
 				r.hub.Publish(workspaceID, "message.completed", map[string]any{
-					"type":      "message.completed",
-					"groupId":   group.ID,
-					"messageId": shell.Id,
-					"status":    "error",
-					"message":   dto.FromMessage(finalMsg),
+					"type":        "message.completed",
+					"workspaceId": workspaceID,
+					"groupId":     group.ID,
+					"messageId":   shell.Id,
+					"status":      "error",
+					"message":     dto.FromMessage(finalMsg),
 				})
 			}
 			r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
@@ -572,6 +462,7 @@ func (r *AgentResponder) startDaemonStream(
 				GroupTopic:  group.Topic,
 				MessageID:   shell.Id,
 				Prompt:      prompt,
+				Attachments: taskAttachments,
 				SessionKey:  sessionKey,
 				IsOwnerTurn: isOwnerTurn,
 				SenderName:  senderName,
@@ -586,13 +477,4 @@ func (r *AgentResponder) startDaemonStream(
 		}
 		dh.EnqueueTask(active)
 	}()
-}
-
-func truncateRunes(s string, max int) string {
-	clean := strings.TrimSpace(strings.ReplaceAll(s, "\n", " "))
-	runes := []rune(clean)
-	if len(runes) <= max {
-		return clean
-	}
-	return string(runes[:max]) + "…"
 }

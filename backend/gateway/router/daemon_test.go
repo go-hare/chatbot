@@ -45,6 +45,9 @@ func (c *localIMClient) GetAgentEnv(ctx context.Context, req *im.GetAgentEnvRequ
 func (c *localIMClient) PutAgentEnv(ctx context.Context, req *im.PutAgentEnvRequest, _ ...callopt.Option) (*im.AgentEnvResponse, error) {
 	return c.srv.PutAgentEnv(ctx, req)
 }
+func (c *localIMClient) ListGroups(ctx context.Context, req *im.ListGroupsRequest, _ ...callopt.Option) (*im.ListGroupsResponse, error) {
+	return c.srv.ListGroups(ctx, req)
+}
 func (c *localIMClient) GetGroup(ctx context.Context, req *im.GetGroupRequest, _ ...callopt.Option) (*im.ChatGroup, error) {
 	return c.srv.GetGroup(ctx, req)
 }
@@ -602,7 +605,7 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 		Runtimes []daemonws.OnlineRuntimeInfo `json:"runtimes"`
 	}
 
-	// 1. Before WS connect -> empty runtimes list.
+	// 1. Before WS connect -> empty runtimes list and GET /api/v1/agents?scope=all reports wakeState="offline" for all agents.
 	code, statusEnv := doReq(http.MethodGet, "/api/v1/daemon/status", "", selfLogin.Token, "")
 	if code != http.StatusOK {
 		t.Fatalf("daemon status before connect = %d %+v", code, statusEnv)
@@ -611,6 +614,59 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 	if err := json.Unmarshal(statusEnv.Data, &before); err != nil || len(before.Runtimes) != 0 {
 		t.Fatalf("expected empty runtimes before connect, got %s", statusEnv.Data)
 	}
+
+	assertAgentWakeState := func(scopePath, targetID, want string) {
+		t.Helper()
+		c, env := doReq(http.MethodGet, scopePath, "", selfLogin.Token, "ws-default")
+		if c != http.StatusOK {
+			t.Fatalf("GET %s failed: %d", scopePath, c)
+		}
+		var list []struct {
+			ID        string `json:"id"`
+			WakeState string `json:"wakeState"`
+		}
+		if err := json.Unmarshal(env.Data, &list); err != nil {
+			t.Fatalf("unmarshal %s failed: %v", scopePath, err)
+		}
+		for _, a := range list {
+			if a.ID == targetID {
+				if a.WakeState != want {
+					t.Fatalf("GET %s agent %s wakeState = %q, want %q", scopePath, targetID, a.WakeState, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("GET %s missing agent %s: %s", scopePath, targetID, env.Data)
+	}
+	assertGroupMemberWakeState := func(groupID, memberID, want string) {
+		t.Helper()
+		c, env := doReq(http.MethodGet, "/api/v1/groups/"+groupID, "", selfLogin.Token, "ws-default")
+		if c != http.StatusOK {
+			t.Fatalf("GET group %s failed: %d", groupID, c)
+		}
+		var g struct {
+			Members []struct {
+				ID        string `json:"id"`
+				WakeState string `json:"wakeState"`
+			} `json:"members"`
+		}
+		if err := json.Unmarshal(env.Data, &g); err != nil {
+			t.Fatalf("unmarshal group %s failed: %v", groupID, err)
+		}
+		for _, m := range g.Members {
+			if m.ID == memberID {
+				if m.WakeState != want {
+					t.Fatalf("group %s member %s wakeState = %q, want %q", groupID, memberID, m.WakeState, want)
+				}
+				return
+			}
+		}
+		t.Fatalf("group %s missing member %s: %s", groupID, memberID, env.Data)
+	}
+
+	assertAgentWakeState("/api/v1/agents?scope=all", "agent-claude", "offline")
+	assertAgentWakeState("/api/v1/agents?scope=all", "agent-codex", "offline")
+	assertGroupMemberWakeState("grp-arch", "agent-claude", "offline")
 
 	// Register daemon agents (codex + claude), then switch agent-claude persisted wake mode to paused (yielded).
 	regBody := `{
@@ -624,12 +680,15 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("daemon register failed: %d", code)
 	}
+	// Still offline right after register (WS not connected yet).
+	assertAgentWakeState("/api/v1/agents?scope=all", "agent-claude", "offline")
+
 	code, _ = doReq(http.MethodPatch, "/api/v1/agents/agent-claude/wake-mode", `{"kind":"paused"}`, selfLogin.Token, "ws-default")
 	if code != http.StatusOK {
 		t.Fatalf("set agent-claude wake mode failed: %d", code)
 	}
 
-	// 2. Connect WS -> status returns sorted online runtimes and ListAgents overlays wakeState="online".
+	// 2. Connect WS -> status returns sorted online runtimes and ListAgents/GetGroup overlay wakeState="online".
 	wsConn, wsStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=status-mbp&runtimeIds=status-mbp:codex,status-mbp:claude&token="+selfLogin.Token, "")
 	if wsStatus != http.StatusSwitchingProtocols {
 		t.Fatalf("daemon ws upgrade failed: %d", wsStatus)
@@ -668,29 +727,14 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 		t.Fatalf("expected 0 runtimes for zhou, got %s", zhouStatusEnv.Data)
 	}
 
-	// ListAgents overlays live online presence even though agent-claude persisted wakeState is "yielded".
-	code, agentsEnv := doReq(http.MethodGet, "/api/v1/agents", "", selfLogin.Token, "ws-default")
-	if code != http.StatusOK {
-		t.Fatalf("list agents failed: %d", code)
-	}
-	var agents []struct {
-		ID        string `json:"id"`
-		WakeState string `json:"wakeState"`
-	}
-	if err := json.Unmarshal(agentsEnv.Data, &agents); err != nil {
-		t.Fatalf("unmarshal agents failed: %v", err)
-	}
-	foundClaudeOnline := false
-	for _, a := range agents {
-		if a.ID == "agent-claude" && a.WakeState == "online" {
-			foundClaudeOnline = true
-		}
-	}
-	if !foundClaudeOnline {
-		t.Fatalf("expected agent-claude wakeState=online overlay while WS connected, got %s", agentsEnv.Data)
-	}
+	// ListAgents (?scope=all and workspace-scoped) & GetGroup overlay live online presence truthfully.
+	assertAgentWakeState("/api/v1/agents?scope=all", "agent-claude", "online")
+	assertAgentWakeState("/api/v1/agents", "agent-claude", "online")
+	assertAgentWakeState("/api/v1/agents?scope=all", "agent-gemini", "offline")
+	assertGroupMemberWakeState("grp-arch", "agent-claude", "online")
+	assertGroupMemberWakeState("grp-arch", "agent-gemini", "offline")
 
-	// 3. Disconnect WS -> agent.updated broadcast fires and /api/v1/daemon/status returns empty runtimes.
+	// 3. Disconnect WS -> agent.updated broadcast fires with wakeState="offline", and REST returns "offline".
 	sseCh, unsubscribe := sseHub.Subscribe("ws-default")
 	defer unsubscribe()
 
@@ -706,17 +750,21 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 			}
 			var payload struct {
 				Agent struct {
-					ID string `json:"id"`
+					ID        string `json:"id"`
+					WakeState string `json:"wakeState"`
 				} `json:"agent"`
 			}
 			_ = json.Unmarshal(ev.Data, &payload)
-			if payload.Agent.ID == "agent-claude" {
+			if payload.Agent.ID == "agent-claude" && payload.Agent.WakeState == "offline" {
 				gotAgentUpdated = true
 			}
 		case <-offlineDeadline:
-			t.Fatal("timed out waiting for agent.updated SSE after daemon WS disconnect")
+			t.Fatal("timed out waiting for agent.updated (wakeState=offline) SSE after daemon WS disconnect")
 		}
 	}
+
+	assertAgentWakeState("/api/v1/agents?scope=all", "agent-claude", "offline")
+	assertGroupMemberWakeState("grp-arch", "agent-claude", "offline")
 
 	code, afterEnv := doReq(http.MethodGet, "/api/v1/daemon/status", "", selfLogin.Token, "")
 	if code != http.StatusOK {
@@ -725,5 +773,223 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 	var after statusResp
 	if err := json.Unmarshal(afterEnv.Data, &after); err != nil || len(after.Runtimes) != 0 {
 		t.Fatalf("expected empty runtimes after disconnect, got %s", afterEnv.Data)
+	}
+}
+
+func TestOfflineTruthfulBehaviorAndTaskAttachmentsForwarding(t *testing.T) {
+	addr, sseHub, daemonHub := startGatewayForDaemonTest(t)
+	base := "http://" + addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	type apiEnv struct {
+		Code   int             `json:"code"`
+		Reason string          `json:"reason"`
+		Msg    string          `json:"msg"`
+		Data   json.RawMessage `json:"data"`
+	}
+	doReq := func(method, path, body, token, wsID string) (int, apiEnv) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequest(method, base+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if wsID != "" {
+			req.Header.Set("X-Workspace-ID", wsID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out apiEnv
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("%s %s non-json response (%d): %s", method, path, resp.StatusCode, raw)
+		}
+		return resp.StatusCode, out
+	}
+
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login failed: %d %+v", code, envSelf)
+	}
+	var selfLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envSelf.Data, &selfLogin)
+
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-default", "ws-personal"})
+	defer unsubscribe()
+
+	// 1. Unmentioned message in multi-member group (grp-arch) when NO daemon is connected -> NO fake agent message.
+	code, beforeListEnv := doReq(http.MethodGet, "/api/v1/groups/grp-arch/messages", "", selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("list grp-arch messages failed: %d", code)
+	}
+	var beforeMsgs []json.RawMessage
+	_ = json.Unmarshal(beforeListEnv.Data, &beforeMsgs)
+
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"大家今天有空一起同步下进度吗？","opKey":"human-chat-no-bot"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send unmentioned group message failed: %d", code)
+	}
+
+	// Ensure no agent message is created within a brief window.
+	quietDeadline := time.After(250 * time.Millisecond)
+	for {
+		select {
+		case ev := <-sseCh:
+			if ev.Type == "message.completed" || ev.Type == "agent.thinking" {
+				t.Fatalf("unexpected fake agent event for unmentioned offline group chat: %s %s", ev.Type, ev.Data)
+			}
+			if ev.Type == "message.created" {
+				var payload struct {
+					GroupID string `json:"groupId"`
+					Message struct {
+						Sender struct {
+							Kind string `json:"kind"`
+						} `json:"sender"`
+					} `json:"message"`
+				}
+				_ = json.Unmarshal(ev.Data, &payload)
+				if payload.GroupID == "grp-arch" && payload.Message.Sender.Kind == "agent" {
+					t.Fatalf("unexpected agent message created for unmentioned offline group chat: %s", ev.Data)
+				}
+			}
+		case <-quietDeadline:
+			goto doneQuietCheck
+		}
+	}
+doneQuietCheck:
+	code, afterListEnv := doReq(http.MethodGet, "/api/v1/groups/grp-arch/messages", "", selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("list grp-arch messages after failed: %d", code)
+	}
+	var afterMsgs []json.RawMessage
+	_ = json.Unmarshal(afterListEnv.Data, &afterMsgs)
+	if len(afterMsgs) != len(beforeMsgs)+1 {
+		t.Fatalf("expected exactly +1 human message (no fake bot reply), got before=%d after=%d", len(beforeMsgs), len(afterMsgs))
+	}
+
+	// 2. Explicitly @mentioning an offline agent in grp-arch -> honest status="error" notice mentioning pachat-daemon.
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 帮我看下这个报错","opKey":"mention-offline-1"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send @Claude offline message failed: %d", code)
+	}
+	waitOfflineError := func(groupID string) {
+		t.Helper()
+		deadline := time.After(3 * time.Second)
+		for {
+			select {
+			case ev := <-sseCh:
+				if ev.Type != "message.completed" {
+					continue
+				}
+				var payload struct {
+					GroupID string `json:"groupId"`
+					Status  string `json:"status"`
+					Message struct {
+						Status string `json:"status"`
+						Text   string `json:"text"`
+					} `json:"message"`
+				}
+				_ = json.Unmarshal(ev.Data, &payload)
+				if payload.GroupID != groupID {
+					continue
+				}
+				if payload.Status != "error" || payload.Message.Status != "error" {
+					t.Fatalf("expected status=error for offline agent in %s, got %s", groupID, ev.Data)
+				}
+				if !strings.Contains(payload.Message.Text, "当前未连接本地 Daemon（离线）") || !strings.Contains(payload.Message.Text, "pachat-daemon start") {
+					t.Fatalf("expected honest offline notice mentioning pachat-daemon in %s, got %q", groupID, payload.Message.Text)
+				}
+				return
+			case <-deadline:
+				t.Fatalf("timed out waiting for honest offline error completion in %s", groupID)
+			}
+		}
+	}
+	waitOfflineError("grp-arch")
+
+	// 3. Direct DM (grp-dm-claude, IsDirect=true) with offline agent (without @mention) -> honest offline error notice.
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-dm-claude/messages", `{"text":"私聊测试，不加 @ 符号","opKey":"dm-offline-1"}`, selfLogin.Token, "ws-personal")
+	if code != http.StatusOK {
+		t.Fatalf("send DM offline message failed: %d", code)
+	}
+	waitOfflineError("grp-dm-claude")
+
+	// 4. Connect daemon WS and send a message with attachments -> DaemonTask.Attachments delivered intact over WS RPC tasks.claim.
+	regBody := `{"daemonId":"att-mbp","agents":[{"platform":"claude","name":"Claude Local"}]}`
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", regBody, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon register failed: %d", code)
+	}
+	wsConn, wsStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=att-mbp&runtimeIds=att-mbp:claude&token="+selfLogin.Token, "")
+	if wsStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("daemon ws upgrade failed: %d", wsStatus)
+	}
+	waitOnline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(waitOnline) {
+		if _, online := daemonHub.OnlineRuntimeForAgent("agent-claude"); online {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	attPayload := `{
+		"text":"@Claude 请看这张架构图和日志",
+		"opKey":"msg-with-attachments-1",
+		"attachments":[
+			{"id":"att-img-1","name":"arch.png","mimeType":"image/png","size":4096,"url":"/api/v1/uploads/u1/arch.png","width":1280,"height":720},
+			{"id":"att-log-2","name":"error.log","mimeType":"text/plain","size":512,"url":"/api/v1/uploads/u2/error.log"}
+		]
+	}`
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", attPayload, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send message with attachments failed: %d", code)
+	}
+
+	availFrame := readDaemonWS(t, wsConn)
+	if availFrame.Type != daemonws.EventDaemonTaskAvailable {
+		t.Fatalf("expected task_available, got %s", availFrame.Type)
+	}
+
+	writeDaemonWS(t, wsConn, daemonws.EventDaemonRPCRequest, daemonws.RPCRequestPayload{
+		RequestID: "claim-att-1",
+		Method:    "tasks.claim",
+		Body:      json.RawMessage(`{"runtimeId":"att-mbp:claude"}`),
+	})
+	rpcFrame := readDaemonWS(t, wsConn)
+	if rpcFrame.Type != daemonws.EventDaemonRPCResponse {
+		t.Fatalf("expected rpc_response, got %s", rpcFrame.Type)
+	}
+	var claimRPC struct {
+		Status int `json:"status"`
+		Body   struct {
+			Task *daemonws.DaemonTask `json:"task"`
+		} `json:"body"`
+	}
+	if err := json.Unmarshal(rpcFrame.Payload, &claimRPC); err != nil || claimRPC.Status != 200 || claimRPC.Body.Task == nil {
+		t.Fatalf("unexpected claim response: %s", rpcFrame.Payload)
+	}
+	atts := claimRPC.Body.Task.Attachments
+	if len(atts) != 2 {
+		t.Fatalf("expected 2 attachments in DaemonTask, got %+v", atts)
+	}
+	if atts[0].ID != "att-img-1" || atts[0].Name != "arch.png" || atts[0].MimeType != "image/png" ||
+		atts[0].Size != 4096 || atts[0].URL != "/api/v1/uploads/u1/arch.png" || atts[0].Width != 1280 || atts[0].Height != 720 {
+		t.Fatalf("first attachment mismatch: %+v", atts[0])
+	}
+	if atts[1].ID != "att-log-2" || atts[1].Name != "error.log" || atts[1].MimeType != "text/plain" ||
+		atts[1].Size != 512 || atts[1].URL != "/api/v1/uploads/u2/error.log" {
+		t.Fatalf("second attachment mismatch: %+v", atts[1])
 	}
 }

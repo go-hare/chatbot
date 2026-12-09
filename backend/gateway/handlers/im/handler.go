@@ -52,7 +52,40 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 	if dh != nil {
 		dh.SetOnDisconnect(h.handleDaemonDisconnect)
 		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
+		dh.SetOnRuntimeOnline(h.handleDaemonRuntimeOnline)
 		dh.SetOnRuntimeOffline(h.handleDaemonRuntimeOffline)
+	}
+}
+
+func (h *Handler) liveWakeState(agentID string) string {
+	if h != nil && h.daemonHub != nil {
+		if _, online := h.daemonHub.OnlineRuntimeForAgent(agentID); online {
+			return "online"
+		}
+	}
+	return "offline"
+}
+
+func (h *Handler) applyLivePresenceToAgent(ag *dto.AgentSender) {
+	if h == nil || h.daemonHub == nil || ag == nil {
+		return
+	}
+	ag.WakeState = h.liveWakeState(ag.ID)
+}
+
+func (h *Handler) applyLivePresenceToSender(s *dto.Sender) {
+	if h == nil || h.daemonHub == nil || s == nil || s.Kind != "agent" {
+		return
+	}
+	s.WakeState = h.liveWakeState(s.ID)
+}
+
+func (h *Handler) applyLivePresenceToGroup(g *dto.ChatGroup) {
+	if h == nil || h.daemonHub == nil || g == nil {
+		return
+	}
+	for i := range g.Members {
+		h.applyLivePresenceToSender(&g.Members[i])
 	}
 }
 

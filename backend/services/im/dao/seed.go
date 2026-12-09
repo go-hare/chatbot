@@ -849,7 +849,7 @@ func buildSeedDataset() seedDataset {
 			Text:      "SSE 事件已对齐 `reasoning` / `tool-call` / `text` 三段结构，客户端可实时渲染折叠思考过程与工具调用卡片。",
 			Parts: []model.ContentPart{
 				{Type: "reasoning", Text: "核对 @assistant-ui/react ThreadMessagePart 结构与后端 SSE delta 映射。"},
-				{Type: "tool-call", ToolCallID: "tc-seed-1", ToolName: "inspect_workspace_context", ArgsText: `{"groupId":"grp-multi-demo"}`, Result: `{"status":"ok","activeAgents":3}`},
+				{Type: "tool-call", ToolCallID: "tc-seed-1", ToolName: "Read", ArgsText: `{"path":"backend/gateway/sse/hub.go"}`, Result: `{"status":"ok","activeAgents":3}`},
 				{Type: "text", Text: "SSE 事件已对齐 `reasoning` / `tool-call` / `text` 三段结构，客户端可实时渲染折叠思考过程与工具调用卡片。"},
 			},
 			ReadByIDs: []string{agentGemini.ID},

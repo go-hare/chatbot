@@ -21,8 +21,13 @@ import (
 	"syscall"
 	"time"
 
+	"chatbot/backend/gateway/daemonws"
+	hertzclient "github.com/cloudwego/hertz/pkg/app/client"
+	"github.com/cloudwego/hertz/pkg/network/standard"
+	"github.com/cloudwego/hertz/pkg/protocol"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
+	"github.com/hertz-contrib/websocket"
 )
 
 type process struct {
@@ -306,6 +311,111 @@ func openSSE(ctx context.Context, url string) (<-chan sseEvent, func(), error) {
 		return nil, nil, fmt.Errorf("等待 SSE connected 握手超时")
 	}
 	return ch, cancel, nil
+}
+
+func (p probe) startSmokeDaemon(token string) (claimedCodex <-chan string, closeFn func(), err error) {
+	regBody := `{"daemonId":"smoke-daemon","hostname":"smoke-host","version":"0.1.0","agents":[{"platform":"claude","name":"Claude Local"},{"platform":"codex","name":"Codex Local"}]}`
+	if _, _, err := p.request("POST", "/api/v1/daemon/register", regBody, token, "", 200, 200); err != nil {
+		return nil, nil, fmt.Errorf("注册 smoke daemon 失败: %w", err)
+	}
+
+	wsURL := fmt.Sprintf("%s/api/v1/daemon/ws?daemonId=smoke-daemon&runtimeIds=smoke-daemon:claude,smoke-daemon:codex&token=%s", p.base, token)
+	cli, err := hertzclient.NewClient(hertzclient.WithDialer(standard.NewDialer()))
+	if err != nil {
+		return nil, nil, fmt.Errorf("初始化 WS 客户端失败: %w", err)
+	}
+	req, resp := protocol.AcquireRequest(), protocol.AcquireResponse()
+	req.SetRequestURI(wsURL)
+	req.SetMethod(http.MethodGet)
+	u := &websocket.ClientUpgrader{}
+	u.PrepareRequest(req)
+	if err := cli.Do(p.ctx, req, resp); err != nil {
+		return nil, nil, fmt.Errorf("连接 smoke daemon WS 失败: %w", err)
+	}
+	if resp.StatusCode() != http.StatusSwitchingProtocols {
+		return nil, nil, fmt.Errorf("smoke daemon WS 握手返回 HTTP %d", resp.StatusCode())
+	}
+	conn, err := u.UpgradeResponse(req, resp)
+	if err != nil {
+		return nil, nil, fmt.Errorf("smoke daemon WS 升级失败: %w", err)
+	}
+
+	// Wait until /api/v1/daemon/status reports both runtimes online.
+	readyDeadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(readyDeadline) {
+		statusBody, _, sErr := p.request("GET", "/api/v1/daemon/status", "", token, "", 200, 200)
+		if sErr == nil {
+			var statusResp struct {
+				Runtimes []daemonws.OnlineRuntimeInfo `json:"runtimes"`
+			}
+			if json.Unmarshal(statusBody.Data, &statusResp) == nil && len(statusResp.Runtimes) == 2 {
+				break
+			}
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+
+	codexCh := make(chan string, 4)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			_, raw, readErr := conn.ReadMessage()
+			if readErr != nil {
+				return
+			}
+			var msg daemonws.WSMessage
+			if json.Unmarshal(raw, &msg) != nil {
+				continue
+			}
+			switch msg.Type {
+			case daemonws.EventDaemonTaskAvailable:
+				var avail daemonws.TaskAvailablePayload
+				if json.Unmarshal(msg.Payload, &avail) != nil || avail.RuntimeID == "" {
+					continue
+				}
+				claimReq, _ := json.Marshal(map[string]string{"runtimeId": avail.RuntimeID})
+				claimEnv, _, cErr := p.request("POST", "/api/v1/daemon/tasks/claim", string(claimReq), token, "", 200, 200)
+				if cErr != nil {
+					continue
+				}
+				var claimResp struct {
+					Task *daemonws.DaemonTask `json:"task"`
+				}
+				if json.Unmarshal(claimEnv.Data, &claimResp) != nil || claimResp.Task == nil {
+					continue
+				}
+				task := claimResp.Task
+				_, _, _ = p.request("POST", "/api/v1/daemon/tasks/"+task.TaskID+"/start", `{"sessionId":"smoke-sess-1"}`, token, "", 200, 200)
+				if task.Platform == "codex" {
+					select {
+					case codexCh <- task.TaskID:
+					default:
+					}
+					continue
+				}
+				eventsBody := `{"events":[
+					{"seq":1,"type":"thinking","content":"Smoke daemon analyzing real task..."},
+					{"seq":2,"type":"tool_use","callId":"tc-smoke-1","tool":"Bash","input":{"cmd":"echo ok"}},
+					{"seq":3,"type":"tool_result","callId":"tc-smoke-1","tool":"Bash","output":"ok","isError":false},
+					{"seq":4,"type":"text","content":"Smoke daemon real streaming reply."}
+				]}`
+				_, _, _ = p.request("POST", "/api/v1/daemon/tasks/"+task.TaskID+"/events", eventsBody, token, "", 200, 200)
+				_, _, _ = p.request("POST", "/api/v1/daemon/tasks/"+task.TaskID+"/complete", `{"output":"Smoke daemon real streaming reply.","sessionId":"smoke-sess-1"}`, token, "", 200, 200)
+			case daemonws.EventDaemonTaskCancel:
+				var cancelPayload daemonws.TaskCancelPayload
+				if json.Unmarshal(msg.Payload, &cancelPayload) != nil || cancelPayload.TaskID == "" {
+					continue
+				}
+				_, _, _ = p.request("POST", "/api/v1/daemon/tasks/"+cancelPayload.TaskID+"/fail", `{"error":"cancelled","cancelled":true}`, token, "", 200, 200)
+			}
+		}
+	}()
+
+	return codexCh, func() {
+		_ = conn.Close()
+		<-done
+	}, nil
 }
 
 func (p probe) check() (string, error) {
@@ -653,6 +763,14 @@ func (p probe) check() (string, error) {
 		}
 	}
 
+	// Start a real temporary smoke daemon over /api/v1/daemon/register + /api/v1/daemon/ws
+	// so streaming checks exercise the real daemon pipeline instead of simulated replies.
+	claimedCodex, closeSmokeDaemon, err := p.startSmokeDaemon(selfSession.Token)
+	if err != nil {
+		return "", err
+	}
+	defer closeSmokeDaemon()
+
 	// Send idempotent message twice with same opKey in ws-default (grp-arch) on the SAME global SSE stream
 	msgPayload := `{"text":"@Claude 架构师 请审查本次流式协议","opKey":"smoke-op-001"}`
 	body1, _, err := p.request("POST", "/api/v1/groups/grp-arch/messages", msgPayload, selfSession.Token, "ws-default", 200, 200)
@@ -715,11 +833,15 @@ func (p probe) check() (string, error) {
 		return "", fmt.Errorf("opKey 幂等校验失败: first=%+v second=%+v", sent1, sent2)
 	}
 
-	// Trigger another stream and immediately cancel it
+	// Trigger a live Codex daemon task and cancel it via /cancel
 	if _, _, err := p.request("POST", "/api/v1/groups/grp-arch/messages", `{"text":"@Codex 帮我生成完整报告","opKey":"smoke-op-cancel"}`, selfSession.Token, "ws-default", 200, 200); err != nil {
 		return "", err
 	}
-	time.Sleep(60 * time.Millisecond)
+	select {
+	case <-claimedCodex:
+	case <-time.After(3 * time.Second):
+		return "", fmt.Errorf("等待 smoke daemon 领取 Codex 任务超时")
+	}
 	if _, _, err := p.request("POST", "/api/v1/groups/grp-arch/cancel", "", selfSession.Token, "ws-default", 200, 200); err != nil {
 		return "", err
 	}

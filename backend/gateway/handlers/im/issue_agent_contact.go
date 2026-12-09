@@ -205,6 +205,7 @@ func (h *Handler) CreateIssue(ctx context.Context, c *app.RequestContext) {
 		Group:          dto.FromGroup(resp.Group),
 		OpeningMessage: dto.FromMessage(resp.OpeningMessage),
 	}
+	h.applyLivePresenceToGroup(&out.Group)
 	h.hub.Publish(wsID, "issue.created", map[string]any{
 		"type":  "issue.created",
 		"issue": out.Issue,
@@ -287,6 +288,7 @@ func (h *Handler) DeleteIssue(ctx context.Context, c *app.RequestContext) {
 // ============================================================================
 
 func (h *Handler) publishAgentUpdated(ag dto.AgentSender, extraWS ...string) {
+	h.applyLivePresenceToAgent(&ag)
 	targets := make([]string, 0, len(ag.MountedWorkspaceIDs)+len(extraWS)+1)
 	targets = append(targets, ag.MountedWorkspaceIDs...)
 	for _, ws := range extraWS {
@@ -309,11 +311,7 @@ func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
 	out := make([]dto.AgentSender, len(resp.GetAgents()))
 	for i, a := range resp.GetAgents() {
 		ag := dto.FromAgent(a)
-		if h.daemonHub != nil {
-			if _, online := h.daemonHub.OnlineRuntimeForAgent(ag.ID); online {
-				ag.WakeState = "online"
-			}
-		}
+		h.applyLivePresenceToAgent(&ag)
 		out[i] = ag
 	}
 	response.Success(c, out)
@@ -331,6 +329,7 @@ func (h *Handler) MountAgentToWorkspace(ctx context.Context, c *app.RequestConte
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
@@ -347,6 +346,7 @@ func (h *Handler) UnmountAgentFromWorkspace(ctx context.Context, c *app.RequestC
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
@@ -378,6 +378,7 @@ func (h *Handler) UpdateAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
@@ -440,6 +441,7 @@ func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
@@ -505,6 +507,7 @@ func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
@@ -560,6 +563,7 @@ func (h *Handler) PairAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
 }
@@ -673,27 +677,43 @@ func (h *Handler) ListContacts(ctx context.Context, c *app.RequestContext) {
 	}
 	reqs := make([]dto.FriendRequest, len(resp.GetFriendRequests()))
 	for i, r := range resp.GetFriendRequests() {
+		from := dto.FromSender(r.FromSender)
+		to := dto.FromSender(r.ToSender)
+		h.applyLivePresenceToSender(&from)
+		h.applyLivePresenceToSender(&to)
 		reqs[i] = dto.FriendRequest{
 			ID:        r.Id,
-			From:      dto.FromSender(r.FromSender),
-			To:        dto.FromSender(r.ToSender),
+			From:      from,
+			To:        to,
 			Note:      r.Note,
 			CreatedAt: r.CreatedAt,
 		}
 	}
 	invs := make([]dto.GroupInvitation, len(resp.GetGroupInvitations()))
 	for i, inv := range resp.GetGroupInvitations() {
+		inviters := dto.FromSenders(inv.Inviters)
+		for j := range inviters {
+			h.applyLivePresenceToSender(&inviters[j])
+		}
+		members := dto.FromSenders(inv.GroupMembers)
+		for j := range members {
+			h.applyLivePresenceToSender(&members[j])
+		}
 		invs[i] = dto.GroupInvitation{
 			ID:           inv.Id,
-			Inviters:     dto.FromSenders(inv.Inviters),
+			Inviters:     inviters,
 			GroupName:    inv.GroupName,
 			GroupTopic:   inv.GroupTopic,
-			GroupMembers: dto.FromSenders(inv.GroupMembers),
+			GroupMembers: members,
 			CreatedAt:    inv.CreatedAt,
 		}
 	}
+	friends := dto.FromSenders(resp.GetFriends())
+	for i := range friends {
+		h.applyLivePresenceToSender(&friends[i])
+	}
 	response.Success(c, dto.ContactsBundle{
-		Friends:          dto.FromSenders(resp.GetFriends()),
+		Friends:          friends,
 		FriendRequests:   reqs,
 		GroupInvitations: invs,
 	})
@@ -739,6 +759,7 @@ func (h *Handler) RespondGroupInvitation(ctx context.Context, c *app.RequestCont
 	var group *dto.ChatGroup
 	if resp.Group != nil {
 		g := dto.FromGroup(resp.Group)
+		h.applyLivePresenceToGroup(&g)
 		group = &g
 		h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	}

@@ -25,7 +25,9 @@ func (h *Handler) ListGroups(ctx context.Context, c *app.RequestContext) {
 	}
 	out := make([]dto.ChatGroup, len(resp.GetGroups()))
 	for i, g := range resp.GetGroups() {
-		out[i] = dto.FromGroup(g)
+		item := dto.FromGroup(g)
+		h.applyLivePresenceToGroup(&item)
+		out[i] = item
 	}
 	response.Success(c, out)
 }
@@ -39,7 +41,9 @@ func (h *Handler) GetGroup(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	response.Success(c, dto.FromGroup(resp))
+	g := dto.FromGroup(resp)
+	h.applyLivePresenceToGroup(&g)
+	response.Success(c, g)
 }
 
 type createGroupBody struct {
@@ -74,6 +78,7 @@ func (h *Handler) CreateGroup(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	g := dto.FromGroup(resp)
+	h.applyLivePresenceToGroup(&g)
 	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
 	response.Success(c, g)
 }
@@ -114,6 +119,7 @@ func (h *Handler) UpdateGroup(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	g := dto.FromGroup(resp)
+	h.applyLivePresenceToGroup(&g)
 	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	response.Success(c, g)
 }
@@ -138,6 +144,7 @@ func (h *Handler) AddGroupMember(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	g := dto.FromGroup(resp)
+	h.applyLivePresenceToGroup(&g)
 	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	response.Success(c, g)
 }
@@ -153,6 +160,7 @@ func (h *Handler) RemoveGroupMember(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	g := dto.FromGroup(resp)
+	h.applyLivePresenceToGroup(&g)
 	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
 	response.Success(c, g)
 }
@@ -188,6 +196,7 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	g := dto.FromGroup(resp)
+	h.applyLivePresenceToGroup(&g)
 	h.hub.Publish(g.WorkspaceID, "group.read", map[string]any{
 		"type":        "group.read",
 		"workspaceId": g.WorkspaceID,
@@ -261,6 +270,7 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 	var groupDTO *dto.ChatGroup
 	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
 		g := dto.FromGroup(groupResp)
+		h.applyLivePresenceToGroup(&g)
 		groupDTO = &g
 		pubWS = g.WorkspaceID
 	}
@@ -270,7 +280,7 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		"groupId":     groupID,
 		"message":     msgDTO,
 	})
-	// Trigger async cancellable agent streaming responder if group has online/fallback agent(s).
+	// Trigger async daemon agent responder if eligible.
 	if groupDTO != nil {
 		h.responder.TriggerForMessage(pubWS, actorID(c), applog.RequestID(ctx), *groupDTO, msgDTO)
 	}

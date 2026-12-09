@@ -65,6 +65,16 @@ type TaskAgentConfig struct {
 	MCPConfigJSON string            `json:"mcpConfigJson,omitempty"`
 }
 
+type TaskAttachment struct {
+	ID       string `json:"id"`
+	Name     string `json:"name"`
+	MimeType string `json:"mimeType"`
+	Size     int64  `json:"size"`
+	URL      string `json:"url"`
+	Width    int32  `json:"width,omitempty"`
+	Height   int32  `json:"height,omitempty"`
+}
+
 type DaemonTask struct {
 	TaskID      string           `json:"taskId"`
 	RuntimeID   string           `json:"runtimeId"`
@@ -76,6 +86,7 @@ type DaemonTask struct {
 	GroupTopic  string           `json:"groupTopic,omitempty"`
 	MessageID   string           `json:"messageId"`
 	Prompt      string           `json:"prompt"`
+	Attachments []TaskAttachment `json:"attachments,omitempty"`
 	SessionKey  string           `json:"sessionKey"`
 	IsOwnerTurn bool             `json:"isOwnerTurn"`
 	SenderName  string           `json:"senderName"`

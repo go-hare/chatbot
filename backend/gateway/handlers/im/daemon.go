@@ -110,7 +110,7 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 			name = strings.ToUpper(platform[:1]) + platform[1:]
 		}
 		runtimeID := daemonID + ":" + platform
-		wakeState := "online"
+		wakeState := "offline"
 		req := &im.RegisterDaemonAgentRequest{
 			Platform:  platform,
 			Name:      name,
@@ -129,6 +129,7 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 		if h.daemonHub != nil {
 			h.daemonHub.BindAgentRuntime(ag.ID, uid, runtimeID, ag.Platform)
 		}
+		h.applyLivePresenceToAgent(&ag)
 		h.publishAgentUpdated(ag)
 		runtimes = append(runtimes, registeredDaemonRuntime{
 			RuntimeID: runtimeID,
@@ -490,6 +491,7 @@ func (h *Handler) UpdateDaemonAgentSkills(ctx context.Context, c *app.RequestCon
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag)
 	response.Success(c, ag)
 }
@@ -525,6 +527,18 @@ func (h *Handler) handleDaemonPendingCancel(cancelled *daemonws.ActiveTask) {
 	}
 }
 
+func (h *Handler) handleDaemonRuntimeOnline(ownerID, agentID, runtimeID string) {
+	if h == nil || h.hub == nil || h.client == nil || strings.TrimSpace(agentID) == "" {
+		return
+	}
+	if h.daemonHub != nil {
+		if _, online := h.daemonHub.OnlineRuntimeForAgent(agentID); !online {
+			return
+		}
+	}
+	h.broadcastDaemonAgentPresence(ownerID, agentID, runtimeID)
+}
+
 func (h *Handler) handleDaemonRuntimeOffline(ownerID, agentID, runtimeID string) {
 	if h == nil || h.hub == nil || h.client == nil || strings.TrimSpace(agentID) == "" {
 		return
@@ -534,6 +548,10 @@ func (h *Handler) handleDaemonRuntimeOffline(ownerID, agentID, runtimeID string)
 			return
 		}
 	}
+	h.broadcastDaemonAgentPresence(ownerID, agentID, runtimeID)
+}
+
+func (h *Handler) broadcastDaemonAgentPresence(ownerID, agentID, runtimeID string) {
 	rpcCtx := context.Background()
 	if ownerID = strings.TrimSpace(ownerID); ownerID != "" {
 		rpcCtx = metainfo.WithPersistentValue(rpcCtx, "user_id", ownerID)
@@ -543,7 +561,7 @@ func (h *Handler) handleDaemonRuntimeOffline(ownerID, agentID, runtimeID string)
 
 	resp, err := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: "all"})
 	if err != nil {
-		slog.Debug("Daemon 离线后查询 Agent 失败", "agent_id", agentID, "runtime_id", runtimeID, "error", err)
+		slog.Debug("Daemon 状态变化后查询 Agent 失败", "agent_id", agentID, "runtime_id", runtimeID, "error", err)
 		return
 	}
 	for _, a := range resp.GetAgents() {
@@ -551,6 +569,7 @@ func (h *Handler) handleDaemonRuntimeOffline(ownerID, agentID, runtimeID string)
 			continue
 		}
 		ag := dto.FromAgent(a)
+		h.applyLivePresenceToAgent(&ag)
 		h.publishAgentUpdated(ag)
 		return
 	}

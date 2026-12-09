@@ -119,6 +119,7 @@ type Hub struct {
 	cbMu             sync.RWMutex
 	onDisconnect     func(orphaned []*ActiveTask)
 	onPendingCancel  func(cancelled *ActiveTask)
+	onRuntimeOnline  func(ownerID, agentID, runtimeID string)
 	onRuntimeOffline func(ownerID, agentID, runtimeID string)
 }
 
@@ -151,6 +152,16 @@ func (h *Hub) SetOnPendingCancel(fn func(cancelled *ActiveTask)) {
 	}
 	h.cbMu.Lock()
 	h.onPendingCancel = fn
+	h.cbMu.Unlock()
+}
+
+// SetOnRuntimeOnline registers a callback invoked when a runtime gains its first live WS connection.
+func (h *Hub) SetOnRuntimeOnline(fn func(ownerID, agentID, runtimeID string)) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.onRuntimeOnline = fn
 	h.cbMu.Unlock()
 }
 
@@ -334,16 +345,57 @@ func (h *Hub) RegisterConn(userID, daemonID string, runtimeIDs []string, conn *w
 		send:       make(chan []byte, sendBufferSize),
 		rpcSem:     make(chan struct{}, maxInFlightRPCPerClient),
 	}
+	type runtimeNotice struct {
+		ownerID   string
+		agentID   string
+		runtimeID string
+	}
+	var onlineNotices []runtimeNotice
+
 	h.conns[c] = struct{}{}
 	for _, rt := range allowed {
 		set := h.byRuntime[rt]
+		wasOffline := len(set) == 0
 		if set == nil {
 			set = make(map[*Conn]struct{})
 			h.byRuntime[rt] = set
 		}
 		set[c] = struct{}{}
+		if wasOffline {
+			ownerID := h.runtimeOwner[rt]
+			if ownerID == "" {
+				ownerID = userID
+			}
+			matchedAgents := make([]string, 0, 1)
+			for agID, b := range h.agentRuntime {
+				if b.RuntimeID == rt {
+					matchedAgents = append(matchedAgents, agID)
+				}
+			}
+			slices.Sort(matchedAgents)
+			for _, agID := range matchedAgents {
+				onlineNotices = append(onlineNotices, runtimeNotice{
+					ownerID:   ownerID,
+					agentID:   agID,
+					runtimeID: rt,
+				})
+			}
+		}
 	}
 	h.mu.Unlock()
+
+	if len(onlineNotices) > 0 {
+		h.cbMu.RLock()
+		cb := h.onRuntimeOnline
+		h.cbMu.RUnlock()
+		if cb != nil {
+			go func() {
+				for _, n := range onlineNotices {
+					cb(n.ownerID, n.agentID, n.runtimeID)
+				}
+			}()
+		}
+	}
 
 	slog.Info("daemon websocket connected", "daemon_id", daemonID, "user_id", userID, "runtimes", len(allowed))
 
@@ -823,6 +875,7 @@ func marshalWSMessage(msgType string, payload any) ([]byte, error) {
 
 func cloneDaemonTask(t DaemonTask) DaemonTask {
 	t.History = slices.Clone(t.History)
+	t.Attachments = slices.Clone(t.Attachments)
 	t.AgentConfig.CustomArgs = slices.Clone(t.AgentConfig.CustomArgs)
 	t.AgentConfig.CustomEnv = maps.Clone(t.AgentConfig.CustomEnv)
 	return t
