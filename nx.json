@@ -87,5 +87,8 @@
       }
     }
   },
-  "analytics": false
+  "analytics": false,
+  "sync": {
+    "applyChanges": true
+  }
 }

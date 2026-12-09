@@ -1,0 +1,225 @@
+import type {
+  AgentSender,
+  AgentWakeState,
+  ChatGroup,
+  ChatMessage,
+  RealtimeEvent,
+  Sender,
+} from './models';
+
+export function isAgentSender(sender: Sender): sender is AgentSender {
+  return sender.kind === 'agent';
+}
+
+export function isSelfSender(sender: Sender): boolean {
+  return sender.kind === 'human' && sender.isSelf === true;
+}
+
+export function canRecallMessage(message: ChatMessage): boolean {
+  return (
+    isSelfSender(message.sender) &&
+    message.status !== 'recalled' &&
+    message.status !== 'streaming'
+  );
+}
+
+export function transitionAgentWakeState(
+  current: AgentWakeState,
+  thinking: boolean
+): AgentWakeState {
+  if (current === 'offline') {
+    return 'offline';
+  }
+  if (thinking) {
+    return 'thinking';
+  }
+  return current === 'thinking' ? 'online' : current;
+}
+
+export function extractMentionedAgentIds(
+  text: string,
+  members: readonly Sender[]
+): string[] {
+  const agents = members.filter(isAgentSender);
+  if (agents.length === 0) {
+    return [];
+  }
+
+  const normalizedText = text.toLowerCase();
+  const mentioned: string[] = [];
+
+  for (const agent of agents) {
+    const aliases = [
+      `@${agent.name.toLowerCase()}`,
+      `@${agent.id.toLowerCase()}`,
+      `@${agent.badge.toLowerCase()}`,
+      `@${agent.name.split(/\s+/)[0]?.toLowerCase() ?? ''}`,
+    ].filter((alias) => alias.length > 1);
+
+    if (aliases.some((alias) => normalizedText.includes(alias))) {
+      mentioned.push(agent.id);
+    }
+  }
+
+  return mentioned;
+}
+
+export function applyRealtimeEventToMessages(
+  messages: readonly ChatMessage[],
+  event: RealtimeEvent
+): readonly ChatMessage[] {
+  switch (event.type) {
+    case 'message.created': {
+      const existingIndex = messages.findIndex(
+        (m) => m.id === event.message.id || m.opKey === event.message.opKey
+      );
+      if (existingIndex >= 0) {
+        const next = messages.slice();
+        next[existingIndex] = event.message;
+        return next;
+      }
+      return [...messages, event.message].sort((a, b) => a.seq - b.seq);
+    }
+
+    case 'message.delta': {
+      let changed = false;
+      const next = messages.map((message) => {
+        if (message.id !== event.messageId) {
+          return message;
+        }
+        changed = true;
+        return {
+          ...message,
+          text: event.textDelta ? message.text + event.textDelta : message.text,
+          reasoning: event.reasoningDelta
+            ? (message.reasoning ?? '') + event.reasoningDelta
+            : message.reasoning,
+          status: 'streaming' as const,
+        };
+      });
+      return changed ? next : messages;
+    }
+
+    case 'message.completed': {
+      let changed = false;
+      const next = messages.map((message) => {
+        if (message.id !== event.messageId) {
+          return message;
+        }
+        changed = true;
+        return {
+          ...message,
+          status:
+            message.status === 'recalled'
+              ? ('recalled' as const)
+              : ('sent' as const),
+        };
+      });
+      return changed ? next : messages;
+    }
+
+    case 'message.recalled': {
+      let changed = false;
+      const next = messages.map((message) => {
+        if (message.seq !== event.seq) {
+          return message;
+        }
+        changed = true;
+        return {
+          ...message,
+          text: '',
+          reasoning: undefined,
+          attachments: [],
+          status: 'recalled' as const,
+        };
+      });
+      return changed ? next : messages;
+    }
+
+    case 'agent.thinking':
+    case 'group.read':
+      return messages;
+  }
+}
+
+export function applyRealtimeEventToGroups(
+  groups: readonly ChatGroup[],
+  event: RealtimeEvent,
+  activeGroupId: string | null
+): readonly ChatGroup[] {
+  switch (event.type) {
+    case 'message.created': {
+      const { message } = event;
+      return groups.map((group) => {
+        if (group.id !== message.groupId) {
+          return group;
+        }
+        const nextLastSeq = Math.max(group.lastSeq, message.seq);
+        const isActiveOrSelf =
+          group.id === activeGroupId || isSelfSender(message.sender);
+        const nextReadSeq = isActiveOrSelf
+          ? Math.max(group.readSeq, nextLastSeq)
+          : group.readSeq;
+        return {
+          ...group,
+          lastSeq: nextLastSeq,
+          readSeq: nextReadSeq,
+          unreadCount: Math.max(0, nextLastSeq - nextReadSeq),
+          updatedAt: message.createdAt,
+        };
+      });
+    }
+
+    case 'agent.thinking': {
+      return groups.map((group) => {
+        if (group.id !== event.groupId) {
+          return group;
+        }
+        return {
+          ...group,
+          members: group.members.map((member) => {
+            if (member.kind !== 'agent' || member.id !== event.agentId) {
+              return member;
+            }
+            return {
+              ...member,
+              wakeState: transitionAgentWakeState(
+                member.wakeState,
+                event.thinking
+              ),
+            };
+          }),
+        };
+      });
+    }
+
+    case 'group.read': {
+      return groups.map((group) => {
+        if (group.id !== event.groupId) {
+          return group;
+        }
+        const nextReadSeq = Math.max(group.readSeq, event.readSeq);
+        return {
+          ...group,
+          readSeq: nextReadSeq,
+          unreadCount: Math.max(0, group.lastSeq - nextReadSeq),
+        };
+      });
+    }
+
+    case 'message.delta':
+    case 'message.completed':
+    case 'message.recalled':
+      return groups;
+  }
+}
+
+export function formatByteSize(bytes: number): string {
+  if (bytes < 1024) {
+    return `${bytes} B`;
+  }
+  if (bytes < 1024 * 1024) {
+    return `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}

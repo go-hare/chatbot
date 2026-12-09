@@ -1,0 +1,139 @@
+export type AgentWakeState =
+  | 'online'
+  | 'thinking'
+  | 'fallback'
+  | 'yielded'
+  | 'offline';
+
+export interface HumanSender {
+  readonly kind: 'human';
+  readonly id: string;
+  readonly name: string;
+  readonly avatar?: string;
+  readonly isSelf?: boolean;
+}
+
+export interface AgentSender {
+  readonly kind: 'agent';
+  readonly id: string;
+  readonly name: string;
+  readonly avatar?: string;
+  readonly platform: string;
+  readonly badge: string;
+  readonly wakeState: AgentWakeState;
+}
+
+export type Sender = HumanSender | AgentSender;
+
+export type MessageStatus =
+  | 'sending'
+  | 'streaming'
+  | 'sent'
+  | 'error'
+  | 'recalled';
+
+export interface MessageAttachment {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly size: number;
+  readonly url: string;
+}
+
+export interface ChatMessage {
+  readonly id: string;
+  readonly groupId: string;
+  readonly seq: number;
+  readonly opKey: string;
+  readonly sender: Sender;
+  readonly text: string;
+  readonly reasoning?: string;
+  readonly attachments: readonly MessageAttachment[];
+  readonly replyToSeq?: number;
+  readonly createdAt: string;
+  readonly status: MessageStatus;
+}
+
+export interface ChatGroup {
+  readonly id: string;
+  readonly name: string;
+  readonly topic: string;
+  readonly unreadCount: number;
+  readonly lastSeq: number;
+  readonly readSeq: number;
+  readonly members: readonly Sender[];
+  readonly pinned?: boolean;
+  readonly updatedAt: string;
+}
+
+export type RealtimeEvent =
+  | { readonly type: 'message.created'; readonly message: ChatMessage }
+  | {
+      readonly type: 'message.delta';
+      readonly groupId: string;
+      readonly messageId: string;
+      readonly textDelta?: string;
+      readonly reasoningDelta?: string;
+    }
+  | {
+      readonly type: 'message.completed';
+      readonly groupId: string;
+      readonly messageId: string;
+    }
+  | {
+      readonly type: 'message.recalled';
+      readonly groupId: string;
+      readonly seq: number;
+    }
+  | {
+      readonly type: 'agent.thinking';
+      readonly groupId: string;
+      readonly agentId: string;
+      readonly thinking: boolean;
+    }
+  | {
+      readonly type: 'group.read';
+      readonly groupId: string;
+      readonly readSeq: number;
+    };
+
+export interface SendMessageInput {
+  readonly groupId: string;
+  readonly text: string;
+  readonly attachments?: readonly MessageAttachment[];
+  readonly replyToSeq?: number;
+  readonly opKey?: string;
+}
+
+export interface CreateGroupInput {
+  readonly name: string;
+  readonly topic: string;
+  readonly agentIds: readonly string[];
+}
+
+export interface PairingCode {
+  readonly code: string;
+  readonly expiresAt: string;
+  readonly commandHint: string;
+}
+
+export type DensityPreference = 'comfortable' | 'compact';
+export type ThemePreference = 'light' | 'system';
+
+export interface UserSettings {
+  readonly notificationsEnabled: boolean;
+  readonly soundEnabled: boolean;
+  readonly voiceDictationEnabled: boolean;
+  readonly density: DensityPreference;
+  readonly theme: ThemePreference;
+  readonly localAgentFallbackConsent: boolean;
+}
+
+export const DEFAULT_USER_SETTINGS: UserSettings = {
+  notificationsEnabled: true,
+  soundEnabled: false,
+  voiceDictationEnabled: true,
+  density: 'comfortable',
+  theme: 'light',
+  localAgentFallbackConsent: false,
+};

@@ -1,0 +1,191 @@
+import { describe, expect, it } from 'vitest';
+import type { ChatGroup, ChatMessage, Sender } from './models';
+import {
+  applyRealtimeEventToGroups,
+  applyRealtimeEventToMessages,
+  canRecallMessage,
+  extractMentionedAgentIds,
+  formatByteSize,
+  transitionAgentWakeState,
+} from './state-machines';
+
+const selfUser: Sender = {
+  kind: 'human',
+  id: 'u-self',
+  name: '林深',
+  isSelf: true,
+};
+
+const claudeAgent: Sender = {
+  kind: 'agent',
+  id: 'agent-claude',
+  name: 'Claude 架构师',
+  platform: 'Anthropic',
+  badge: 'Claude',
+  wakeState: 'online',
+};
+
+const cursorAgent: Sender = {
+  kind: 'agent',
+  id: 'agent-cursor',
+  name: 'Cursor 工程师',
+  platform: 'Cursor',
+  badge: 'Cursor',
+  wakeState: 'online',
+};
+
+const sampleGroup: ChatGroup = {
+  id: 'grp-1',
+  name: '产品评审',
+  topic: '讨论架构',
+  unreadCount: 0,
+  lastSeq: 1,
+  readSeq: 1,
+  members: [selfUser, claudeAgent, cursorAgent],
+  updatedAt: '2026-12-09T09:00:00.000Z',
+};
+
+describe('domain state machines', () => {
+  it('extracts mentioned agent IDs by display name, first token, or badge', () => {
+    expect(
+      extractMentionedAgentIds('请 @Claude 看一下边界，顺便 @Cursor 评估构建', [
+        selfUser,
+        claudeAgent,
+        cursorAgent,
+      ])
+    ).toEqual(['agent-claude', 'agent-cursor']);
+
+    expect(
+      extractMentionedAgentIds('没有任何人被提及', [selfUser, claudeAgent])
+    ).toEqual([]);
+  });
+
+  it('applies streaming message deltas, completion, and recall idempotently', () => {
+    const initial: ChatMessage = {
+      id: 'msg-1',
+      groupId: 'grp-1',
+      seq: 2,
+      opKey: 'op-2',
+      sender: claudeAgent,
+      text: '',
+      attachments: [],
+      createdAt: '2026-12-09T09:05:00.000Z',
+      status: 'streaming',
+    };
+
+    const created = applyRealtimeEventToMessages([], {
+      type: 'message.created',
+      message: initial,
+    });
+    expect(created).toHaveLength(1);
+
+    // Duplicate opKey replaces instead of duplicating
+    const deduplicated = applyRealtimeEventToMessages(created, {
+      type: 'message.created',
+      message: { ...initial, text: '首段' },
+    });
+    expect(deduplicated).toHaveLength(1);
+    expect(deduplicated[0]?.text).toBe('首段');
+
+    const withDelta = applyRealtimeEventToMessages(deduplicated, {
+      type: 'message.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-1',
+      reasoningDelta: '分析边界中...',
+      textDelta: '结论如下',
+    });
+    expect(withDelta[0]?.reasoning).toBe('分析边界中...');
+    expect(withDelta[0]?.text).toBe('首段结论如下');
+    expect(withDelta[0]?.status).toBe('streaming');
+
+    const completed = applyRealtimeEventToMessages(withDelta, {
+      type: 'message.completed',
+      groupId: 'grp-1',
+      messageId: 'msg-1',
+    });
+    expect(completed[0]?.status).toBe('sent');
+
+    const recalled = applyRealtimeEventToMessages(completed, {
+      type: 'message.recalled',
+      groupId: 'grp-1',
+      seq: 2,
+    });
+    expect(recalled[0]?.status).toBe('recalled');
+    expect(recalled[0]?.text).toBe('');
+    expect(recalled[0]?.attachments).toEqual([]);
+  });
+
+  it('tracks group unread counts and agent wake state transitions', () => {
+    const incomingMsg: ChatMessage = {
+      id: 'msg-2',
+      groupId: 'grp-1',
+      seq: 2,
+      opKey: 'op-2',
+      sender: claudeAgent,
+      text: '收到',
+      attachments: [],
+      createdAt: '2026-12-09T09:10:00.000Z',
+      status: 'sent',
+    };
+
+    const afterBackgroundMsg = applyRealtimeEventToGroups(
+      [sampleGroup],
+      { type: 'message.created', message: incomingMsg },
+      'grp-other'
+    );
+    expect(afterBackgroundMsg[0]?.unreadCount).toBe(1);
+    expect(afterBackgroundMsg[0]?.lastSeq).toBe(2);
+
+    const afterRead = applyRealtimeEventToGroups(
+      afterBackgroundMsg,
+      { type: 'group.read', groupId: 'grp-1', readSeq: 2 },
+      'grp-1'
+    );
+    expect(afterRead[0]?.unreadCount).toBe(0);
+
+    const afterThinking = applyRealtimeEventToGroups(
+      afterRead,
+      {
+        type: 'agent.thinking',
+        groupId: 'grp-1',
+        agentId: 'agent-claude',
+        thinking: true,
+      },
+      'grp-1'
+    );
+    const updatedClaude = afterThinking[0]?.members.find(
+      (m) => m.id === 'agent-claude'
+    );
+    expect(updatedClaude?.kind === 'agent' && updatedClaude.wakeState).toBe(
+      'thinking'
+    );
+  });
+
+  it('enforces recall permission and wake state invariants', () => {
+    const selfMsg: ChatMessage = {
+      id: 'm-self',
+      groupId: 'grp-1',
+      seq: 3,
+      opKey: 'op-3',
+      sender: selfUser,
+      text: 'hello',
+      attachments: [],
+      createdAt: '2026-12-09T09:10:00.000Z',
+      status: 'sent',
+    };
+    const agentMsg: ChatMessage = {
+      ...selfMsg,
+      id: 'm-agent',
+      sender: claudeAgent,
+    };
+
+    expect(canRecallMessage(selfMsg)).toBe(true);
+    expect(canRecallMessage({ ...selfMsg, status: 'recalled' })).toBe(false);
+    expect(canRecallMessage(agentMsg)).toBe(false);
+    expect(transitionAgentWakeState('offline', true)).toBe('offline');
+    expect(transitionAgentWakeState('online', true)).toBe('thinking');
+    expect(transitionAgentWakeState('thinking', false)).toBe('online');
+    expect(formatByteSize(512)).toBe('512 B');
+    expect(formatByteSize(2048)).toBe('2.0 KB');
+  });
+});

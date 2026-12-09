@@ -1,0 +1,262 @@
+import type {
+  AgentSender,
+  ChatGroup,
+  ChatMessage,
+  HumanSender,
+} from '@chatbot/shared-domain';
+
+export const SELF_USER: HumanSender = {
+  kind: 'human',
+  id: 'human-self',
+  name: '林深',
+  isSelf: true,
+};
+
+export const TEAMMATE_YUN: HumanSender = {
+  kind: 'human',
+  id: 'human-yun',
+  name: '周云',
+};
+
+export const AGENT_CLAUDE: AgentSender = {
+  kind: 'agent',
+  id: 'agent-claude',
+  name: 'Claude 架构师',
+  platform: 'Anthropic',
+  badge: 'Claude',
+  wakeState: 'online',
+};
+
+export const AGENT_CURSOR: AgentSender = {
+  kind: 'agent',
+  id: 'agent-cursor',
+  name: 'Cursor 工程师',
+  platform: 'Cursor',
+  badge: 'Cursor',
+  wakeState: 'online',
+};
+
+export const AGENT_OPENCLAW: AgentSender = {
+  kind: 'agent',
+  id: 'agent-openclaw',
+  name: 'OpenClaw 调研员',
+  platform: 'OpenClaw',
+  badge: 'OpenClaw',
+  wakeState: 'fallback',
+};
+
+export const AGENT_GEMINI: AgentSender = {
+  kind: 'agent',
+  id: 'agent-gemini',
+  name: 'Gemini 审校',
+  platform: 'Google',
+  badge: 'Gemini',
+  wakeState: 'online',
+};
+
+export const AGENT_CODEX: AgentSender = {
+  kind: 'agent',
+  id: 'agent-codex',
+  name: 'Codex 助手',
+  platform: 'OpenAI',
+  badge: 'Codex',
+  wakeState: 'yielded',
+};
+
+export const AVAILABLE_AGENTS: readonly AgentSender[] = [
+  AGENT_CLAUDE,
+  AGENT_CURSOR,
+  AGENT_OPENCLAW,
+  AGENT_GEMINI,
+  AGENT_CODEX,
+];
+
+export function createInitialGroups(): ChatGroup[] {
+  return [
+    {
+      id: 'grp-arch',
+      name: '产品设计与架构评审',
+      topic: '多 Agent 群聊边界、流式事件协议与 Pachat 极简设计规范',
+      unreadCount: 0,
+      lastSeq: 4,
+      readSeq: 4,
+      members: [
+        SELF_USER,
+        TEAMMATE_YUN,
+        AGENT_CLAUDE,
+        AGENT_CURSOR,
+        AGENT_OPENCLAW,
+      ],
+      pinned: true,
+      updatedAt: '2026-12-09T09:42:00.000Z',
+    },
+    {
+      id: 'grp-collab',
+      name: '多 Agent 联调广场',
+      topic: '验证 @mention 定向路由、思考过程折叠与消息撤回一致性',
+      unreadCount: 2,
+      lastSeq: 3,
+      readSeq: 1,
+      members: [SELF_USER, AGENT_CLAUDE, AGENT_GEMINI, AGENT_CODEX],
+      pinned: false,
+      updatedAt: '2026-12-09T09:20:00.000Z',
+    },
+    {
+      id: 'grp-workbench',
+      name: '个人随记与工作台',
+      topic: '日常方案草稿、代码片段与附件预览归档',
+      unreadCount: 0,
+      lastSeq: 2,
+      readSeq: 2,
+      members: [SELF_USER, AGENT_CLAUDE],
+      pinned: false,
+      updatedAt: '2026-12-09T08:50:00.000Z',
+    },
+  ];
+}
+
+export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
+  return {
+    'grp-arch': [
+      {
+        id: 'msg-arch-1',
+        groupId: 'grp-arch',
+        seq: 1,
+        opKey: 'seed-arch-1',
+        sender: TEAMMATE_YUN,
+        text: '我们把前端拆成纯领域层、Transport 契约、HeroUI 设计原语与 assistant-ui 对话层，@Claude 架构师 你觉得边界怎么锁死最稳？',
+        attachments: [],
+        createdAt: '2026-12-09T09:30:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-arch-2',
+        groupId: 'grp-arch',
+        seq: 2,
+        opKey: 'seed-arch-2',
+        sender: AGENT_CLAUDE,
+        reasoning:
+          '检查模块依赖方向：type:domain 必须零 React/DOM 依赖；type:ui 只依赖 type:ui 与 type:domain，绝不能反向引入 feature 或 data 层。用 Nx 的 @nx/enforce-module-boundaries 在 lint 阶段强制约束最可靠。',
+        text: [
+          '建议用 **Nx Tag + ESLint 模块边界** 做静态强约束，而不是口头约定：',
+          '',
+          '| 层级 Tag | 允许依赖 | 职责边界 |',
+          '| --- | --- | --- |',
+          '| `type:domain` | `type:domain` | 纯 TypeScript 领域模型与状态机 |',
+          '| `type:contract` | `type:domain`, `type:contract` | 桌面端 Bridge 契约与浏览器降级 |',
+          '| `type:ui` | `type:ui`, `type:domain` | HeroUI 原语与 assistant-ui 展示组件 |',
+          '| `type:feature` | `ui / domain / contract / data / feature` | Zustand 编排与运行时桥接 |',
+          '',
+          '这样以后替换成真实 WebSocket / SSE 后端时，只需要在 `shared-api-client` 新增一个 `ChatTransport` 实现即可。',
+        ].join('\n'),
+        attachments: [],
+        replyToSeq: 1,
+        createdAt: '2026-12-09T09:32:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-arch-3',
+        groupId: 'grp-arch',
+        seq: 3,
+        opKey: 'seed-arch-3',
+        sender: SELF_USER,
+        text: '很清晰！@Cursor 工程师 顺便把视觉令牌按 Apple 极简风格统一，浅灰表面 `#f5f5f7` + 细腻边框 `#00000012`，支持附件卡片和思考过程折叠。',
+        attachments: [
+          {
+            id: 'att-design-spec',
+            name: 'pachat-tokens-v1.json',
+            mimeType: 'application/json',
+            size: 4280,
+            url: 'data:application/json;charset=utf-8,%7B%22surface%22%3A%22%23f5f5f7%22%2C%22ink%22%3A%22%23000000db%22%7D',
+          },
+        ],
+        createdAt: '2026-12-09T09:38:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-arch-4',
+        groupId: 'grp-arch',
+        seq: 4,
+        opKey: 'seed-arch-4',
+        sender: AGENT_CURSOR,
+        reasoning:
+          '核对 HeroUI v3 与 Tailwind CSS v4 的样式入口：@heroui/react/styles 直接引入 @heroui/styles，在 apps/web/src/styles.css 定义 Pachat 表面、毛玻璃与 CJK 字重令牌。',
+        text: [
+          '已整理好主题入口与组件层级：',
+          '',
+          '```css',
+          '@import "tailwindcss";',
+          '@import "@heroui/react/styles";',
+          '```',
+          '',
+          '- 弹窗与浮层统一采用 `24px–28px` 圆角、`backdrop-filter: blur(16px)` 与 `cubic-bezier(.22, 1, .36, 1)` 缓动曲线。',
+          '- 在输入框直接输入 `@` 可以唤起成员提及浮层，指定某位 Agent 回复。',
+        ].join('\n'),
+        attachments: [],
+        replyToSeq: 3,
+        createdAt: '2026-12-09T09:42:00.000Z',
+        status: 'sent',
+      },
+    ],
+    'grp-collab': [
+      {
+        id: 'msg-collab-1',
+        groupId: 'grp-collab',
+        seq: 1,
+        opKey: 'seed-collab-1',
+        sender: SELF_USER,
+        text: '各位好，今天测试多 Agent 同时在线时的消息路由与状态同步。',
+        attachments: [],
+        createdAt: '2026-12-09T09:12:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-collab-2',
+        groupId: 'grp-collab',
+        seq: 2,
+        opKey: 'seed-collab-2',
+        sender: AGENT_GEMINI,
+        reasoning: '确认审校角色就绪，准备响应群聊中的代码与文案核验请求。',
+        text: 'Gemini 审校已在线。你可以用 `@Gemini` 指定我审阅表格、边界条件或中文排版细节。',
+        attachments: [],
+        createdAt: '2026-12-09T09:16:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-collab-3',
+        groupId: 'grp-collab',
+        seq: 3,
+        opKey: 'seed-collab-3',
+        sender: AGENT_CLAUDE,
+        text: '如果你在一条消息里同时 `@Claude` 和 `@Gemini`，群聊会依次流式输出两位 Agent 的独立视角。',
+        attachments: [],
+        createdAt: '2026-12-09T09:20:00.000Z',
+        status: 'sent',
+      },
+    ],
+    'grp-workbench': [
+      {
+        id: 'msg-wb-1',
+        groupId: 'grp-workbench',
+        seq: 1,
+        opKey: 'seed-wb-1',
+        sender: SELF_USER,
+        text: '把待办清单放这里，方便随时用语音或附件补充。',
+        attachments: [],
+        createdAt: '2026-12-09T08:45:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-wb-2',
+        groupId: 'grp-workbench',
+        seq: 2,
+        opKey: 'seed-wb-2',
+        sender: AGENT_CLAUDE,
+        text: '好的，你可以直接拖入或选择附件文件，我会在回复中结合附件名称与上下文帮你整理结构化笔记。',
+        attachments: [],
+        createdAt: '2026-12-09T08:50:00.000Z',
+        status: 'sent',
+      },
+    ],
+  };
+}
