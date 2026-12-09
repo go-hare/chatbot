@@ -487,11 +487,11 @@ export function App() {
           <div className="flex shrink-0 items-center gap-1.5">
             <AgentAvatar
               sender={bannerClaudeAgent}
-              size="sm"
+              size="md"
               showStatusDot={false}
               className="rounded-full ring-[2.5px] ring-white"
             />
-            <span className="inline-flex h-[34px] w-[34px] items-center justify-center rounded-full border-[1.6px] border-dashed border-[#b7afc9] bg-white/85 text-[#6b6280]">
+            <span className="inline-flex h-9 w-9 items-center justify-center rounded-full border-[1.6px] border-dashed border-[#b7afc9] bg-white/85 text-[#6b6280]">
               <Plus className="h-4 w-4" />
             </span>
           </div>
