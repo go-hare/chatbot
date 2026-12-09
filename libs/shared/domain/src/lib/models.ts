@@ -86,16 +86,21 @@ export interface KnowledgeFile {
 export const KNOWLEDGE_GROUP_QUOTA_BYTES = 50 * 1024 * 1024;
 export const KNOWLEDGE_MAX_FILE_BYTES = 10 * 1024 * 1024;
 
+export type ChatMessageKind = 'message' | 'system';
+
 export interface ChatMessage {
   readonly id: string;
   readonly groupId: string;
   readonly seq: number;
   readonly opKey: string;
+  readonly kind?: ChatMessageKind;
   readonly sender: Sender;
   readonly text: string;
+  readonly summary?: string;
   readonly reasoning?: string;
   readonly attachments: readonly MessageAttachment[];
   readonly replyToSeq?: number;
+  readonly readByIds?: readonly string[];
   readonly createdAt: string;
   readonly status: MessageStatus;
 }

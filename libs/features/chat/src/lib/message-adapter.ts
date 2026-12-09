@@ -65,16 +65,21 @@ export function convertChatMessageToThreadMessageLike(
   allMessages: readonly ChatMessage[],
   options?: ConvertMessageOptions
 ): ThreadMessageLike {
-  const role: ThreadMessageLike['role'] = isSelfSender(message.sender)
-    ? 'user'
-    : 'assistant';
+  const isSystem = message.kind === 'system';
+  const role: ThreadMessageLike['role'] =
+    !isSystem && isSelfSender(message.sender) ? 'user' : 'assistant';
 
   const parts: Array<
     | { readonly type: 'reasoning'; readonly text: string }
     | { readonly type: 'text'; readonly text: string }
   > = [];
 
-  if (role === 'assistant' && message.reasoning && message.status !== 'recalled') {
+  if (
+    !isSystem &&
+    role === 'assistant' &&
+    message.reasoning &&
+    message.status !== 'recalled'
+  ) {
     parts.push({ type: 'reasoning', text: message.reasoning });
   }
 
@@ -83,14 +88,17 @@ export function convertChatMessageToThreadMessageLike(
     text: message.status === 'recalled' ? '' : message.text,
   });
 
-  const replyTo = buildReplyQuote(message, allMessages);
+  const replyTo = isSystem ? undefined : buildReplyQuote(message, allMessages);
   const unreadBoundarySeq = options?.unreadBoundarySeq;
   const unreadCount = options?.unreadCount ?? 0;
 
   let firstUnreadSeq: number | undefined;
   if (unreadBoundarySeq !== undefined && unreadCount > 0) {
     firstUnreadSeq = allMessages.find(
-      (item) => item.seq > unreadBoundarySeq && item.status !== 'recalled'
+      (item) =>
+        item.seq > unreadBoundarySeq &&
+        item.status !== 'recalled' &&
+        item.kind !== 'system'
     )?.seq;
   }
 
@@ -99,23 +107,28 @@ export function convertChatMessageToThreadMessageLike(
     ? message.sender.id === viewingAgent.id
     : isSelfSender(message.sender);
 
-  const flags: ChatMessageMetadataFlags = {
-    mentionsSelf:
-      !isViewerSender &&
-      message.status !== 'recalled' &&
-      (viewingAgent
-        ? doesMessageMentionAgent(message.text, viewingAgent)
-        : doesMessageMentionHuman(message.text, options?.currentUser ?? null)),
-    isNewMessage:
-      unreadBoundarySeq !== undefined &&
-      unreadCount > 0 &&
-      !isViewerSender &&
-      message.seq > unreadBoundarySeq,
-    unreadDividerCount:
-      firstUnreadSeq !== undefined && message.seq === firstUnreadSeq
-        ? unreadCount
-        : undefined,
-  };
+  const flags: ChatMessageMetadataFlags = isSystem
+    ? {}
+    : {
+        mentionsSelf:
+          !isViewerSender &&
+          message.status !== 'recalled' &&
+          (viewingAgent
+            ? doesMessageMentionAgent(message.text, viewingAgent)
+            : doesMessageMentionHuman(
+                message.text,
+                options?.currentUser ?? null
+              )),
+        isNewMessage:
+          unreadBoundarySeq !== undefined &&
+          unreadCount > 0 &&
+          !isViewerSender &&
+          message.seq > unreadBoundarySeq,
+        unreadDividerCount:
+          firstUnreadSeq !== undefined && message.seq === firstUnreadSeq
+            ? unreadCount
+            : undefined,
+      };
 
   return {
     id: message.id,

@@ -145,6 +145,8 @@ function ChatWorkspaceInner({
     <ChatThread
       groupName={groupName}
       groupTopic={groupTopic}
+      groupCollab={activeGroup?.collab}
+      autoExpandLongMessages={settings.expandLongMessages ?? true}
       currentUser={currentUser}
       viewingAgent={viewingAgent}
       onSwitchToSelf={onSwitchToSelf}

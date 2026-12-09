@@ -189,4 +189,46 @@ describe('convertChatMessageToThreadMessageLike', () => {
     expect(agentOwnMeta?.mentionsSelf).toBeUndefined();
     expect(agentOwnMeta?.isNewMessage).toBeUndefined();
   });
+
+  it('excludes system event rows from mention highlights and unread divider placement', () => {
+    const sysEvent: ChatMessage = {
+      id: 'sys-2',
+      groupId: 'grp-1',
+      seq: 1.5,
+      opKey: 'sys-2',
+      kind: 'system',
+      sender: selfMessage.sender,
+      text: '@林深 把这个群的协作方式设为：我来点名',
+      attachments: [],
+      createdAt: '2026-12-09T09:00:30.000Z',
+      status: 'sent',
+    };
+    const all = [selfMessage, sysEvent, teammateMessage];
+
+    const sysLike = convertChatMessageToThreadMessageLike(sysEvent, all, {
+      currentUser:
+        selfMessage.sender.kind === 'human' ? selfMessage.sender : null,
+      unreadBoundarySeq: 1,
+      unreadCount: 1,
+    });
+    const sysMeta = parseMessageCustomMetadata(sysLike.metadata?.custom);
+    expect(sysMeta?.mentionsSelf).toBeUndefined();
+    expect(sysMeta?.isNewMessage).toBeUndefined();
+    expect(sysMeta?.unreadDividerCount).toBeUndefined();
+
+    const realUnreadLike = convertChatMessageToThreadMessageLike(
+      teammateMessage,
+      all,
+      {
+        currentUser:
+          selfMessage.sender.kind === 'human' ? selfMessage.sender : null,
+        unreadBoundarySeq: 1,
+        unreadCount: 1,
+      }
+    );
+    const realUnreadMeta = parseMessageCustomMetadata(
+      realUnreadLike.metadata?.custom
+    );
+    expect(realUnreadMeta?.unreadDividerCount).toBe(1);
+  });
 });

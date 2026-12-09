@@ -7,8 +7,10 @@ import {
   doesMessageMentionAgent,
   extractMentionedAgentIds,
   formatByteSize,
+  formatMessagePreview,
   formatWakeModeLabel,
   resolveAgentWakeMode,
+  resolveCollabRoleLabel,
   transitionAgentWakeState,
   wakeStateForMode,
 } from './state-machines';
@@ -216,5 +218,52 @@ describe('domain state machines', () => {
     });
     expect(formatByteSize(512)).toBe('512 B');
     expect(formatByteSize(2048)).toBe('2.0 KB');
+  });
+
+  it('resolves collab role labels and treats system rows as non-recallable raw previews', () => {
+    expect(
+      resolveCollabRoleLabel('agent-claude', {
+        mode: 'lead',
+        leadAgentId: 'agent-claude',
+      })
+    ).toBe('管家');
+    expect(
+      resolveCollabRoleLabel('agent-cursor', {
+        mode: 'lead',
+        leadAgentId: 'agent-claude',
+      })
+    ).toBeNull();
+    expect(
+      resolveCollabRoleLabel('agent-claude', {
+        mode: 'pair',
+        doerAgentId: 'agent-claude',
+        checkerAgentId: 'agent-cursor',
+      })
+    ).toBe('做');
+    expect(
+      resolveCollabRoleLabel('agent-cursor', {
+        mode: 'pair',
+        doerAgentId: 'agent-claude',
+        checkerAgentId: 'agent-cursor',
+      })
+    ).toBe('审');
+    expect(
+      resolveCollabRoleLabel('agent-claude', { mode: 'only' })
+    ).toBeNull();
+
+    const sysMsg: ChatMessage = {
+      id: 'sys-1',
+      groupId: 'grp-1',
+      seq: 0,
+      opKey: 'sys-1',
+      kind: 'system',
+      sender: selfUser,
+      text: '林深 创建了群聊',
+      attachments: [],
+      createdAt: '2026-12-09T09:00:00.000Z',
+      status: 'sent',
+    };
+    expect(canRecallMessage(sysMsg)).toBe(false);
+    expect(formatMessagePreview(sysMsg)).toBe('林深 创建了群聊');
   });
 });

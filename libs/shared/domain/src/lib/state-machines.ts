@@ -3,6 +3,7 @@ import type {
   AgentWakeState,
   ChatGroup,
   ChatMessage,
+  GroupCollabConfig,
   HumanSender,
   RealtimeEvent,
   Sender,
@@ -51,6 +52,9 @@ export function doesMessageMentionAgent(
 }
 
 export function formatMessagePreview(message: ChatMessage): string {
+  if (message.kind === 'system') {
+    return message.text;
+  }
   if (message.status === 'recalled') {
     return `${message.sender.name} 撤回了一条消息`;
   }
@@ -69,10 +73,34 @@ export function formatMessagePreview(message: ChatMessage): string {
 
 export function canRecallMessage(message: ChatMessage): boolean {
   return (
+    message.kind !== 'system' &&
     isSelfSender(message.sender) &&
     message.status !== 'recalled' &&
     message.status !== 'streaming'
   );
+}
+
+export type CollabRoleLabel = '管家' | '做' | '审';
+
+export function resolveCollabRoleLabel(
+  senderId: string,
+  collab?: GroupCollabConfig
+): CollabRoleLabel | null {
+  if (!collab) {
+    return null;
+  }
+  if (collab.mode === 'lead' && collab.leadAgentId === senderId) {
+    return '管家';
+  }
+  if (collab.mode === 'pair') {
+    if (collab.doerAgentId === senderId) {
+      return '做';
+    }
+    if (collab.checkerAgentId === senderId) {
+      return '审';
+    }
+  }
+  return null;
 }
 
 export function wakeStateForMode(mode: WakeMode): AgentWakeState {

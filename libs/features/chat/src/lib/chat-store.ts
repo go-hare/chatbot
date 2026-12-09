@@ -124,6 +124,122 @@ export interface ChatStoreState {
 let unsubscribeTransport: (() => void) | null = null;
 let attachmentCounter = 1;
 let knowledgeFileCounter = 1;
+let systemMessageCounter = 1;
+
+function isCollabEqual(
+  a?: GroupCollabConfig,
+  b?: GroupCollabConfig
+): boolean {
+  const modeA = a?.mode ?? 'none';
+  const modeB = b?.mode ?? 'none';
+  return (
+    modeA === modeB &&
+    (a?.leadAgentId ?? '') === (b?.leadAgentId ?? '') &&
+    (a?.doerAgentId ?? '') === (b?.doerAgentId ?? '') &&
+    (a?.checkerAgentId ?? '') === (b?.checkerAgentId ?? '') &&
+    (a?.rules ?? '') === (b?.rules ?? '')
+  );
+}
+
+function resolveMemberDisplayName(
+  memberId: string | undefined,
+  members: readonly Sender[],
+  availableAgents: readonly AgentSender[]
+): string | null {
+  if (!memberId) {
+    return null;
+  }
+  const inGroup = members.find((member) => member.id === memberId);
+  if (inGroup) {
+    return inGroup.name;
+  }
+  const available = availableAgents.find((agent) => agent.id === memberId);
+  return available?.name ?? null;
+}
+
+function formatCollabSystemMessage(
+  actorName: string,
+  collab: GroupCollabConfig,
+  members: readonly Sender[],
+  availableAgents: readonly AgentSender[]
+): string {
+  switch (collab.mode) {
+    case 'lead': {
+      const leadName = resolveMemberDisplayName(
+        collab.leadAgentId,
+        members,
+        availableAgents
+      );
+      return leadName
+        ? `${actorName} 把这个群的协作方式设为：管家派活，${leadName}`
+        : `${actorName} 把这个群的协作方式设为：管家派活`;
+    }
+    case 'pair': {
+      const doerName = resolveMemberDisplayName(
+        collab.doerAgentId,
+        members,
+        availableAgents
+      );
+      const checkerName = resolveMemberDisplayName(
+        collab.checkerAgentId,
+        members,
+        availableAgents
+      );
+      if (doerName && checkerName) {
+        return `${actorName} 把这个群的协作方式设为：一个做、一个审，${doerName} 做、${checkerName} 审`;
+      }
+      if (doerName) {
+        return `${actorName} 把这个群的协作方式设为：一个做、一个审，${doerName} 做`;
+      }
+      if (checkerName) {
+        return `${actorName} 把这个群的协作方式设为：一个做、一个审，${checkerName} 审`;
+      }
+      return `${actorName} 把这个群的协作方式设为：一个做、一个审`;
+    }
+    case 'only':
+      return `${actorName} 把这个群的协作方式设为：我来点名`;
+    case 'own':
+      return `${actorName} 把这个群的协作方式设为：自己写`;
+    case 'none':
+      return `${actorName} 把这个群的协作方式设为：先不设`;
+  }
+}
+
+function appendSystemMessage(
+  messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>,
+  groupId: string,
+  text: string,
+  actor: Sender | null
+): Readonly<Record<string, readonly ChatMessage[]>> {
+  const existing = messagesByGroup[groupId];
+  if (!existing || !actor) {
+    return messagesByGroup;
+  }
+
+  const maxSeq = existing.reduce(
+    (max, item) => (item.seq > max ? item.seq : max),
+    0
+  );
+  const nextSeq = Number((maxSeq + 0.001).toFixed(4));
+  const id = `sys-${groupId}-${++systemMessageCounter}-${Date.now()}`;
+  const systemMessage: ChatMessage = {
+    id,
+    groupId,
+    seq: nextSeq,
+    opKey: id,
+    kind: 'system',
+    sender: actor,
+    text,
+    attachments: [],
+    createdAt: new Date().toISOString(),
+    status: 'sent',
+  };
+
+  return {
+    ...messagesByGroup,
+    [groupId]: [...existing, systemMessage],
+  };
+}
 
 function revokeBlobUrl(url?: string): void {
   if (
@@ -502,37 +618,68 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   async addMemberToGroup(groupId: string, member: Sender) {
     await get().transport.addMemberToGroup(groupId, member);
 
-    set((state) => ({
-      groups: state.groups.map((group) => {
+    set((state) => {
+      let didAdd = false;
+      const nextGroups = state.groups.map((group) => {
         if (group.id !== groupId) {
           return group;
         }
         const alreadyInGroup = group.members.some(
           (existing) => existing.id === member.id
         );
-        return alreadyInGroup
-          ? group
-          : {
-              ...group,
-              members: [...group.members, member],
-            };
-      }),
-      availableAgents:
-        member.kind === 'agent' &&
-        !state.availableAgents.some((existing) => existing.id === member.id)
-          ? [...state.availableAgents, member]
-          : state.availableAgents,
-    }));
+        if (alreadyInGroup) {
+          return group;
+        }
+        didAdd = true;
+        return {
+          ...group,
+          members: [...group.members, member],
+        };
+      });
+
+      const nextMessagesByGroup = didAdd
+        ? appendSystemMessage(
+            state.messagesByGroup,
+            groupId,
+            `${member.name} 加入了群聊`,
+            member
+          )
+        : state.messagesByGroup;
+
+      return {
+        groups: nextGroups,
+        messagesByGroup: nextMessagesByGroup,
+        availableAgents:
+          member.kind === 'agent' &&
+          !state.availableAgents.some((existing) => existing.id === member.id)
+            ? [...state.availableAgents, member]
+            : state.availableAgents,
+      };
+    });
   },
 
   updateGroupSettings(groupId: string, patch: GroupSettingsPatch) {
-    set((state) => ({
-      groups: state.groups.map((group) => {
+    set((state) => {
+      let collabSystemText: string | null = null;
+      const actor = state.currentUser;
+
+      const nextGroups = state.groups.map((group) => {
         if (group.id !== groupId) {
           return group;
         }
         const trimmedName =
           patch.name !== undefined ? patch.name.trim() : undefined;
+        if (
+          patch.collab !== undefined &&
+          !isCollabEqual(group.collab, patch.collab)
+        ) {
+          collabSystemText = formatCollabSystemMessage(
+            actor?.name ?? '你',
+            patch.collab,
+            group.members,
+            state.availableAgents
+          );
+        }
         return {
           ...group,
           name:
@@ -557,8 +704,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
               : group.joinEmails,
           collab: patch.collab !== undefined ? patch.collab : group.collab,
         };
-      }),
-    }));
+      });
+
+      const nextMessagesByGroup = collabSystemText
+        ? appendSystemMessage(
+            state.messagesByGroup,
+            groupId,
+            collabSystemText,
+            actor
+          )
+        : state.messagesByGroup;
+
+      return {
+        groups: nextGroups,
+        messagesByGroup: nextMessagesByGroup,
+      };
+    });
   },
 
   removeMemberFromGroup(groupId: string, memberId: string) {
@@ -868,6 +1029,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
       const nextExisting = [...(state.knowledgeFilesByGroup[groupId] ?? [])];
       const prepended: KnowledgeFile[] = [];
+      const uploadedNames: string[] = [];
       let changed = false;
 
       for (const file of incoming) {
@@ -923,6 +1085,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         } else {
           prepended.push(entry);
         }
+        uploadedNames.push(file.name);
         changed = true;
       }
 
@@ -930,11 +1093,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         return state;
       }
 
+      const uploadText =
+        uploadedNames.length === 1
+          ? `${state.currentUser.name} 上传了资料 ${uploadedNames[0]}`
+          : `${state.currentUser.name} 上传了 ${uploadedNames.length} 个资料文件`;
+
       return {
         knowledgeFilesByGroup: {
           ...state.knowledgeFilesByGroup,
           [groupId]: [...prepended, ...nextExisting],
         },
+        messagesByGroup: appendSystemMessage(
+          state.messagesByGroup,
+          groupId,
+          uploadText,
+          state.currentUser
+        ),
       };
     });
   },

@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { createContext, useContext, useState, type MouseEvent } from 'react';
 import {
   ActionBarPrimitive,
   MessagePrimitive,
@@ -7,8 +7,11 @@ import {
 import {
   canRecallMessage,
   isAgentSender,
+  isSelfSender,
+  resolveCollabRoleLabel,
   type AgentSender,
   type ChatMessage,
+  type GroupCollabConfig,
   type Sender,
 } from '@chatbot/shared-domain';
 import {
@@ -19,7 +22,6 @@ import {
 } from '@chatbot/ui';
 import {
   Check,
-  CheckCircle2,
   Copy,
   CornerUpLeft,
   RotateCcw,
@@ -28,13 +30,23 @@ import {
 import { AttachmentCards } from './attachment-cards';
 import { MarkdownText } from './markdown-text';
 import { parseMessageCustomMetadata } from './message-metadata';
+import { MessageReadReceipt } from './message-read-receipt';
 import { ReasoningBlock } from './reasoning-block';
 
 export interface ChatMessageActionsProps {
   readonly viewingAgent?: AgentSender | null;
+  readonly members?: readonly Sender[];
+  readonly groupCollab?: GroupCollabConfig;
+  readonly autoExpandLongMessages?: boolean;
   readonly onReply?: (message: ChatMessage) => void;
   readonly onRecall?: (message: ChatMessage) => void;
   readonly onSelectSender?: (sender: Sender) => void;
+}
+
+interface ReactionEntry {
+  readonly emoji: string;
+  readonly count: number;
+  readonly mine: boolean;
 }
 
 const QUICK_REACTIONS = ['👍', '❤️', '🎉', '👀'] as const;
@@ -51,30 +63,91 @@ function formatMessageTime(iso: string): string {
   });
 }
 
+function deriveMessageSummary(message: ChatMessage): string {
+  const explicit = message.summary?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const plain = message.text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[#*_`>|]/g, '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  const candidate = (plain ?? message.text).replace(/\s+/g, ' ').trim();
+  if (candidate.length <= 72) {
+    return candidate;
+  }
+  return `${candidate.slice(0, 72)}…`;
+}
+
+function resolveReadReceipts(
+  message: ChatMessage,
+  members: readonly Sender[]
+): {
+  readonly readMembers: readonly Sender[];
+  readonly unreadMembers: readonly Sender[];
+} {
+  const otherMembers = members.filter((member) => member.id !== message.sender.id);
+  if (otherMembers.length === 0) {
+    return { readMembers: [], unreadMembers: [] };
+  }
+
+  if (message.readByIds !== undefined) {
+    const readSet = new Set(message.readByIds);
+    return {
+      readMembers: otherMembers.filter((member) => readSet.has(member.id)),
+      unreadMembers: otherMembers.filter((member) => !readSet.has(member.id)),
+    };
+  }
+
+  const readMembers: Sender[] = [];
+  const unreadMembers: Sender[] = [];
+  const senderIsSelf = isSelfSender(message.sender);
+  for (const member of otherMembers) {
+    const assumedRead =
+      (member.kind === 'agent' && member.wakeState !== 'offline') ||
+      (!senderIsSelf && isSelfSender(member));
+    if (assumedRead) {
+      readMembers.push(member);
+    } else {
+      unreadMembers.push(member);
+    }
+  }
+  return { readMembers, unreadMembers };
+}
+
 function BubbleMarkdown() {
   return <MarkdownText />;
 }
 
-export function createChatMessageItem({
+const ChatMessageContext = createContext<ChatMessageActionsProps | null>(null);
+
+export const ChatMessageContextProvider = ChatMessageContext.Provider;
+
+function ChatMessageItemBody({
   viewingAgent = null,
+  members = [],
+  groupCollab,
+  autoExpandLongMessages = true,
   onReply,
   onRecall,
   onSelectSender,
 }: ChatMessageActionsProps) {
-  return function ChatMessageItem() {
-    const messageState = useAuiState((s) => s.message);
-    const parsed = parseMessageCustomMetadata(
-      messageState.metadata?.custom as Record<string, unknown> | undefined
-    );
+  const messageState = useAuiState((s) => s.message);
+  const parsed = parseMessageCustomMetadata(
+    messageState.metadata?.custom as Record<string, unknown> | undefined
+  );
 
-    const [copied, setCopied] = useState(false);
-    const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
-    const [reactions, setReactions] = useState<readonly string[]>([]);
-    const [contextMenu, setContextMenu] = useState<{
-      open: boolean;
-      x: number;
-      y: number;
-    }>({ open: false, x: 0, y: 0 });
+  const [copied, setCopied] = useState(false);
+  const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+  const [reactions, setReactions] = useState<readonly ReactionEntry[]>([]);
+  const [tldrOpen, setTldrOpen] = useState(false);
+  const [contextMenu, setContextMenu] = useState<{
+    open: boolean;
+    x: number;
+    y: number;
+  }>({ open: false, x: 0, y: 0 });
 
     const chatMessage = parsed?.chatMessage;
     const replyTo = parsed?.replyTo;
@@ -82,11 +155,23 @@ export function createChatMessageItem({
     const isNewMessage = Boolean(parsed?.isNewMessage);
     const unreadDividerCount = parsed?.unreadDividerCount ?? 0;
 
+    if (chatMessage?.kind === 'system') {
+      return (
+        <MessagePrimitive.Root className="mx-auto my-2 flex w-full max-w-[820px] flex-wrap items-baseline justify-center gap-x-2 gap-y-0.5 px-6 text-center text-[13px] text-[#5f5f64]">
+          <span>{chatMessage.text}</span>
+          <time className="text-[12.5px] text-[#8e8e93] tabular-nums">
+            {formatMessageTime(chatMessage.createdAt)}
+          </time>
+        </MessagePrimitive.Root>
+      );
+    }
+
     const isViewingAgentPerspective = viewingAgent != null;
     const isRightAligned = chatMessage
       ? isViewingAgentPerspective
         ? chatMessage.sender.id === viewingAgent.id
-        : chatMessage.sender.kind === 'human' && Boolean(chatMessage.sender.isSelf)
+        : chatMessage.sender.kind === 'human' &&
+          Boolean(chatMessage.sender.isSelf)
       : messageState.role === 'user';
     const isHumanSender = chatMessage
       ? chatMessage.sender.kind === 'human'
@@ -96,14 +181,32 @@ export function createChatMessageItem({
     const canRecall =
       !isViewingAgentPerspective &&
       (chatMessage ? canRecallMessage(chatMessage) : false);
-    const isSelfOutgoing =
-      !isViewingAgentPerspective &&
-      (chatMessage
-        ? chatMessage.sender.kind === 'human' &&
-          Boolean(chatMessage.sender.isSelf)
-        : messageState.role === 'user');
-    const showDeliveredCheckmark =
-      isSelfOutgoing && chatMessage?.status === 'sent';
+    const collabRoleLabel =
+      isAgent && chatMessage
+        ? resolveCollabRoleLabel(chatMessage.sender.id, groupCollab)
+        : null;
+
+    const isCollapsibleLongMessage = Boolean(
+      chatMessage &&
+        chatMessage.sender.kind === 'agent' &&
+        chatMessage.status !== 'streaming' &&
+        (Boolean(chatMessage.summary) || chatMessage.text.length >= 160) &&
+        !autoExpandLongMessages
+    );
+    const summaryText =
+      isCollapsibleLongMessage && chatMessage
+        ? deriveMessageSummary(chatMessage)
+        : '';
+
+    const showReadReceipt = Boolean(
+      chatMessage && chatMessage.status === 'sent' && members.length > 1
+    );
+    const { readMembers, unreadMembers } =
+      showReadReceipt && chatMessage
+        ? resolveReadReceipts(chatMessage, members)
+        : { readMembers: [], unreadMembers: [] };
+    const hasReadReceiptPeers =
+      readMembers.length + unreadMembers.length > 0;
 
     const bubbleCornerClass = isRightAligned
       ? 'rounded-[16px] rounded-tr-[6px]'
@@ -114,15 +217,34 @@ export function createChatMessageItem({
         ? 'bg-[#f6f2ec]'
         : 'bg-[#f5f5f7]';
 
+    const unreadDividerLabel = viewingAgent
+      ? `${unreadDividerCount} 条新消息 · ${viewingAgent.name} 还没读`
+      : `${unreadDividerCount} 条新消息`;
+
     const toggleReaction = (emoji: string) => {
       if (isViewingAgentPerspective) {
         return;
       }
-      setReactions((prev) =>
-        prev.includes(emoji)
-          ? prev.filter((item) => item !== emoji)
-          : [...prev, emoji]
-      );
+      setReactions((prev) => {
+        const existing = prev.find((item) => item.emoji === emoji);
+        if (!existing) {
+          return [...prev, { emoji, count: 1, mine: true }];
+        }
+        if (existing.mine) {
+          return existing.count <= 1
+            ? prev.filter((item) => item.emoji !== emoji)
+            : prev.map((item) =>
+                item.emoji === emoji
+                  ? { ...item, count: item.count - 1, mine: false }
+                  : item
+              );
+        }
+        return prev.map((item) =>
+          item.emoji === emoji
+            ? { ...item, count: item.count + 1, mine: true }
+            : item
+        );
+      });
       setReactionPickerOpen(false);
     };
 
@@ -199,14 +321,12 @@ export function createChatMessageItem({
         {unreadDividerCount > 0 ? (
           <div
             role="separator"
-            aria-label={`${unreadDividerCount} 条新消息`}
-            className="my-4 flex items-center gap-3"
+            aria-label={unreadDividerLabel}
+            className="my-4 flex items-center gap-3 text-[12.5px] font-bold text-[#2457d6]"
           >
-            <div className="h-px flex-1 bg-[#dbeafe]" />
-            <span className="shrink-0 text-[12px] font-medium text-[#3b82f6]">
-              {unreadDividerCount} 条新消息
-            </span>
-            <div className="h-px flex-1 bg-[#dbeafe]" />
+            <div className="h-px flex-1 bg-[#2457d647]" />
+            <span className="shrink-0">{unreadDividerLabel}</span>
+            <div className="h-px flex-1 bg-[#2457d647]" />
           </div>
         ) : null}
 
@@ -250,11 +370,23 @@ export function createChatMessageItem({
             )}
           >
             {isRightAligned && chatMessage ? (
-              <div className="mb-1 flex items-center justify-end gap-2">
+              <div className="relative mb-1 flex items-center justify-end gap-2">
                 <ActionBarPrimitive.Root
                   hideWhenRunning
                   className="inline-flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 focus-within:opacity-100"
                 >
+                  {!isViewingAgentPerspective ? (
+                    <button
+                      type="button"
+                      aria-label="回应消息"
+                      onClick={() => setReactionPickerOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
+                    >
+                      <SmilePlus className="h-3 w-3" />
+                      <span>回应</span>
+                    </button>
+                  ) : null}
+
                   <ActionBarPrimitive.Copy
                     onClick={() => {
                       setCopied(true);
@@ -295,9 +427,29 @@ export function createChatMessageItem({
                   ) : null}
                 </ActionBarPrimitive.Root>
 
+                {!isViewingAgentPerspective && reactionPickerOpen ? (
+                  <div className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-black/[0.08] bg-white px-2 py-1 shadow-md">
+                    {QUICK_REACTIONS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => toggleReaction(emoji)}
+                        className="flex h-6 w-6 items-center justify-center rounded-full text-[13px] transition-transform hover:scale-110 hover:bg-black/[0.05]"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+
                 <span className="text-[12.5px] font-medium text-[#141414]">
                   {chatMessage.sender.name}
                 </span>
+                {collabRoleLabel ? (
+                  <span className="inline-flex shrink-0 items-center rounded-full bg-[#ededf0] px-[7px] py-[1px] text-[11px] font-semibold text-[#5f5f64]">
+                    {collabRoleLabel}
+                  </span>
+                ) : null}
                 {!isViewingAgentPerspective ? (
                   <span className="inline-flex items-center rounded-full bg-[#141414] px-[7px] py-[1px] text-[11.5px] font-semibold text-white">
                     你
@@ -332,6 +484,11 @@ export function createChatMessageItem({
                   ) : isAgent ? (
                     <span className="inline-flex shrink-0 items-center rounded-full bg-[#ebe9fe] px-2 py-[1px] text-[11px] font-medium text-[#5b4ce6]">
                       你的 agent
+                    </span>
+                  ) : null}
+                  {collabRoleLabel ? (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-[#ededf0] px-[7px] py-[1px] text-[11px] font-semibold text-[#5f5f64]">
+                      {collabRoleLabel}
                     </span>
                   ) : null}
                   <span className="shrink-0 text-[11.5px] text-[#0000004d] tabular-nums">
@@ -414,22 +571,24 @@ export function createChatMessageItem({
 
             <div
               className={cn(
-                'flex max-w-full items-end gap-1.5',
+                'flex max-w-full items-end gap-[5px]',
                 isRightAligned
                   ? 'flex-row justify-end'
                   : 'flex-row justify-start'
               )}
             >
-              {showDeliveredCheckmark ? (
-                <CheckCircle2
-                  aria-label="已送达"
-                  className="mb-1 h-3.5 w-3.5 shrink-0 text-emerald-500/80"
+              {isRightAligned && hasReadReceiptPeers ? (
+                <MessageReadReceipt
+                  readMembers={readMembers}
+                  unreadMembers={unreadMembers}
+                  align="right"
                 />
               ) : null}
 
               <div
                 className={cn(
                   'relative min-w-0 px-[14px] py-[9px] text-[15px] leading-[1.45] text-[#141414]',
+                  isCollapsibleLongMessage && 'pb-[10px]',
                   bubbleCornerClass,
                   bubbleSurfaceClass
                 )}
@@ -448,12 +607,74 @@ export function createChatMessageItem({
                   </div>
                 ) : null}
 
-                <MessagePrimitive.Parts
-                  components={{
-                    Text: BubbleMarkdown,
-                    Reasoning: ReasoningBlock,
-                  }}
-                />
+                {isCollapsibleLongMessage ? (
+                  <div>
+                    <p className="text-[15px] leading-[1.45] text-[#141414]">
+                      <span className="mr-[7px] inline-flex h-5 items-center rounded-[6px] bg-[linear-gradient(120deg,#ffd9c4,#e6dcff,#cfe2ff)] px-[7px] align-[1px] text-[11.5px] font-semibold leading-none text-[#141414]">
+                        总结
+                      </span>
+                      <span>{summaryText}</span>
+                    </p>
+
+                    {tldrOpen ? (
+                      <div
+                        className={cn(
+                          'mt-2.5 rounded-[11px] border border-[#0000000d] px-3 py-2',
+                          isRightAligned ? 'bg-[#fffdf9]' : 'bg-white'
+                        )}
+                      >
+                        <MessagePrimitive.Parts
+                          components={{
+                            Text: BubbleMarkdown,
+                            Reasoning: ReasoningBlock,
+                          }}
+                        />
+                        <button
+                          type="button"
+                          aria-expanded={true}
+                          onClick={() => setTldrOpen(false)}
+                          className="mt-2 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
+                        >
+                          收起
+                        </button>
+                      </div>
+                    ) : (
+                      <div
+                        onClick={() => setTldrOpen(true)}
+                        className={cn(
+                          'mt-2.5 cursor-pointer rounded-[11px] border border-[#0000000d] px-3 py-2',
+                          isRightAligned ? 'bg-[#fffdf9]' : 'bg-white'
+                        )}
+                      >
+                        <div className="max-h-[62px] overflow-hidden text-[14.5px] text-[#2a2a30] [mask-image:linear-gradient(#0000009e,#0000)]">
+                          <MessagePrimitive.Parts
+                            components={{
+                              Text: BubbleMarkdown,
+                            }}
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          aria-expanded={false}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            setTldrOpen(true);
+                          }}
+                          className="mt-1 inline-flex cursor-pointer items-center gap-1 text-[13.5px] font-semibold text-[#141414] hover:underline"
+                        >
+                          展开详情
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ) : (
+                  <MessagePrimitive.Parts
+                    components={{
+                      Text: BubbleMarkdown,
+                      Reasoning: ReasoningBlock,
+                    }}
+                  />
+                )}
 
                 {chatMessage && chatMessage.attachments.length > 0 ? (
                   <AttachmentCards
@@ -462,25 +683,43 @@ export function createChatMessageItem({
                     className="mt-2.5"
                   />
                 ) : null}
-              </div>
-            </div>
 
-            {reactions.length > 0 ? (
-              <div className="mt-1.5 flex flex-wrap items-center gap-1">
-                {reactions.map((emoji) => (
-                  <button
-                    key={emoji}
-                    type="button"
-                    disabled={isViewingAgentPerspective}
-                    onClick={() => toggleReaction(emoji)}
-                    className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-[#f5f5f7] px-2 py-0.5 text-[11.5px] text-[#141414] transition-colors hover:bg-black/[0.06] disabled:cursor-default disabled:hover:bg-[#f5f5f7]"
+                {reactions.length > 0 ? (
+                  <div
+                    className={cn(
+                      'mt-2 flex flex-wrap gap-1.5',
+                      isRightAligned && 'justify-end'
+                    )}
                   >
-                    <span>{emoji}</span>
-                    <span className="text-[10.5px] text-[#00000066]">1</span>
-                  </button>
-                ))}
+                    {reactions.map((item) => (
+                      <button
+                        key={item.emoji}
+                        type="button"
+                        disabled={isViewingAgentPerspective}
+                        onClick={() => toggleReaction(item.emoji)}
+                        className={cn(
+                          'inline-flex h-7 cursor-pointer items-center gap-1 rounded-full px-2.5 text-[13px] font-medium transition-colors disabled:cursor-default',
+                          item.mine
+                            ? 'bg-[#e4e0fb] text-[#4a39b8] hover:bg-[#d9d3f8] disabled:hover:bg-[#e4e0fb]'
+                            : 'bg-[#0000000e] text-[#000000b8] hover:bg-[#00000017] disabled:hover:bg-[#0000000e]'
+                        )}
+                      >
+                        <span>{item.emoji}</span>
+                        <span>{item.count}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
               </div>
-            ) : null}
+
+              {!isRightAligned && hasReadReceiptPeers ? (
+                <MessageReadReceipt
+                  readMembers={readMembers}
+                  unreadMembers={unreadMembers}
+                  align="left"
+                />
+              ) : null}
+            </div>
           </div>
 
           {isRightAligned && chatMessage ? (
@@ -518,5 +757,16 @@ export function createChatMessageItem({
         />
       </MessagePrimitive.Root>
     );
+}
+
+export function ChatMessageItem() {
+  const ctx = useContext(ChatMessageContext);
+  return <ChatMessageItemBody {...ctx} />;
+}
+
+export function createChatMessageItem(props: ChatMessageActionsProps) {
+  return function BoundChatMessageItem() {
+    const ctx = useContext(ChatMessageContext);
+    return <ChatMessageItemBody {...props} {...ctx} />;
   };
 }

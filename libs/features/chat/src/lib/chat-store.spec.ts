@@ -241,4 +241,95 @@ describe('useChatStore agent profile & direct chat actions', () => {
       useChatStore.getState().groups.some((g) => g.id === targetToDissolve)
     ).toBe(false);
   });
+
+  it('appends system event rows when collab mode changes, knowledge files upload, or a new member joins', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+
+    const initialMessages = useChatStore.getState().messagesByGroup['grp-arch'] ?? [];
+    expect(initialMessages[0]?.kind).toBe('system');
+    expect(initialMessages[0]?.text).toContain('林深 创建了群聊');
+
+    // Collab change: lead
+    useChatStore.getState().updateGroupSettings('grp-arch', {
+      collab: { mode: 'lead', leadAgentId: 'agent-claude' },
+    });
+    let msgs = useChatStore.getState().messagesByGroup['grp-arch'] ?? [];
+    expect(msgs.at(-1)?.kind).toBe('system');
+    expect(msgs.at(-1)?.text).toBe(
+      '林深 把这个群的协作方式设为：管家派活，Claude 架构师'
+    );
+
+    // Repeating same collab does NOT duplicate system message
+    const countAfterLead = msgs.length;
+    useChatStore.getState().updateGroupSettings('grp-arch', {
+      collab: { mode: 'lead', leadAgentId: 'agent-claude' },
+    });
+    expect(useChatStore.getState().messagesByGroup['grp-arch']).toHaveLength(
+      countAfterLead
+    );
+
+    // Collab change: pair
+    useChatStore.getState().updateGroupSettings('grp-arch', {
+      collab: {
+        mode: 'pair',
+        doerAgentId: 'agent-claude',
+        checkerAgentId: 'agent-codex',
+      },
+    });
+    msgs = useChatStore.getState().messagesByGroup['grp-arch'] ?? [];
+    expect(msgs.at(-1)?.text).toBe(
+      '林深 把这个群的协作方式设为：一个做、一个审，Claude 架构师 做、Codex 工程师 审'
+    );
+
+    // Collab change: only / own / none
+    useChatStore.getState().updateGroupSettings('grp-arch', {
+      collab: { mode: 'only' },
+    });
+    expect(
+      useChatStore.getState().messagesByGroup['grp-arch']?.at(-1)?.text
+    ).toBe('林深 把这个群的协作方式设为：我来点名');
+
+    useChatStore.getState().updateGroupSettings('grp-arch', {
+      collab: { mode: 'own' },
+    });
+    expect(
+      useChatStore.getState().messagesByGroup['grp-arch']?.at(-1)?.text
+    ).toBe('林深 把这个群的协作方式设为：自己写');
+
+    useChatStore.getState().updateGroupSettings('grp-arch', {
+      collab: { mode: 'none' },
+    });
+    expect(
+      useChatStore.getState().messagesByGroup['grp-arch']?.at(-1)?.text
+    ).toBe('林深 把这个群的协作方式设为：先不设');
+
+    // Uploading 1 knowledge file appends single-file system message
+    const fileA = new File(['hello'], 'arch-spec.md', {
+      type: 'text/markdown',
+    });
+    useChatStore.getState().uploadKnowledgeFiles('grp-arch', [fileA]);
+    expect(
+      useChatStore.getState().messagesByGroup['grp-arch']?.at(-1)?.text
+    ).toBe('林深 上传了资料 arch-spec.md');
+
+    // Uploading 2 knowledge files appends multi-file system message
+    const fileB = new File(['b'], 'notes-1.md', { type: 'text/markdown' });
+    const fileC = new File(['c'], 'notes-2.md', { type: 'text/markdown' });
+    useChatStore.getState().uploadKnowledgeFiles('grp-arch', [fileB, fileC]);
+    expect(
+      useChatStore.getState().messagesByGroup['grp-arch']?.at(-1)?.text
+    ).toBe('林深 上传了 2 个资料文件');
+
+    // Adding a new member appends join system message
+    const kimi = useChatStore
+      .getState()
+      .availableAgents.find((agent) => agent.id === 'agent-kimi');
+    expect(kimi).toBeTruthy();
+    if (kimi) {
+      await useChatStore.getState().addMemberToGroup('grp-arch', kimi);
+      expect(
+        useChatStore.getState().messagesByGroup['grp-arch']?.at(-1)?.text
+      ).toBe('Kimi 助手 加入了群聊');
+    }
+  });
 });

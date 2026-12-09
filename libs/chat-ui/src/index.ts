@@ -1,4 +1,5 @@
 export * from './lib/message-metadata';
+export * from './lib/message-read-receipt';
 export * from './lib/markdown-text';
 export * from './lib/reasoning-block';
 export * from './lib/attachment-cards';

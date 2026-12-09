@@ -3,19 +3,30 @@ import { ThreadPrimitive } from '@assistant-ui/react';
 import type {
   AgentSender,
   ChatMessage,
+  GroupCollabConfig,
   HumanSender,
   MessageAttachment,
   Sender,
 } from '@chatbot/shared-domain';
-import { AgentPoseSprite, cn } from '@chatbot/ui';
+import { AgentAvatar, cn } from '@chatbot/ui';
 import { ArrowDown, Sparkles } from 'lucide-react';
 import { ChatComposer } from './chat-composer';
-import { createChatMessageItem } from './chat-message-item';
+import {
+  ChatMessageContextProvider,
+  ChatMessageItem,
+} from './chat-message-item';
 import { MentionDirectoryProvider } from './markdown-text';
+
+const THREAD_MESSAGE_COMPONENTS = {
+  UserMessage: ChatMessageItem,
+  AssistantMessage: ChatMessageItem,
+};
 
 export interface ChatThreadProps {
   readonly groupName: string;
   readonly groupTopic?: string;
+  readonly groupCollab?: GroupCollabConfig;
+  readonly autoExpandLongMessages?: boolean;
   readonly currentUser?: HumanSender | null;
   readonly viewingAgent?: AgentSender | null;
   readonly onSwitchToSelf?: () => void;
@@ -43,6 +54,8 @@ export interface ChatThreadProps {
 export function ChatThread({
   groupName,
   groupTopic,
+  groupCollab,
+  autoExpandLongMessages = true,
   currentUser,
   viewingAgent = null,
   onSwitchToSelf,
@@ -66,20 +79,31 @@ export function ChatThread({
   onToggleVoice,
   density = 'comfortable',
 }: ChatThreadProps) {
-  const MessageComponent = useMemo(
-    () =>
-      createChatMessageItem({
-        viewingAgent,
-        onReply: onReplyMessage,
-        onRecall: onRecallMessage,
-        onSelectSender,
-      }),
-    [viewingAgent, onReplyMessage, onRecallMessage, onSelectSender]
+  const messageContextValue = useMemo(
+    () => ({
+      viewingAgent,
+      members,
+      groupCollab,
+      autoExpandLongMessages,
+      onReply: onReplyMessage,
+      onRecall: onRecallMessage,
+      onSelectSender,
+    }),
+    [
+      viewingAgent,
+      members,
+      groupCollab,
+      autoExpandLongMessages,
+      onReplyMessage,
+      onRecallMessage,
+      onSelectSender,
+    ]
   );
 
   return (
     <MentionDirectoryProvider members={members}>
-      <ThreadPrimitive.Root className="relative flex h-full min-h-0 flex-1 flex-col bg-white">
+      <ChatMessageContextProvider value={messageContextValue}>
+        <ThreadPrimitive.Root className="relative flex h-full min-h-0 flex-1 flex-col bg-white">
         {topBannerSlot ? (
           <div className="shrink-0 bg-white px-6 pt-3 pb-1">
             <div className="mx-auto w-full max-w-[772px]">{topBannerSlot}</div>
@@ -108,12 +132,66 @@ export function ChatThread({
             </div>
           </ThreadPrimitive.Empty>
 
-          <ThreadPrimitive.Messages
-            components={{
-              UserMessage: MessageComponent,
-              AssistantMessage: MessageComponent,
-            }}
-          />
+          <ThreadPrimitive.Messages components={THREAD_MESSAGE_COMPONENTS} />
+
+          {thinkingAgents.length > 0 ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="mx-auto flex w-full max-w-[820px] items-center gap-2 px-6 py-2 text-[13px] font-medium text-[#5f5f64]"
+            >
+              <div className="flex shrink-0 items-center -space-x-1.5">
+                {thinkingAgents.slice(0, 3).map((agent) => (
+                  <span
+                    key={agent.id}
+                    className="inline-flex rounded-full ring-2 ring-white"
+                  >
+                    <AgentAvatar
+                      sender={agent}
+                      size="xs"
+                      showStatusDot={false}
+                    />
+                  </span>
+                ))}
+              </div>
+              <div className="min-w-0 leading-[18px] break-words">
+                {thinkingAgents.length === 1 ? (
+                  <>
+                    <b className="font-semibold text-[#141414]">
+                      {thinkingAgents[0].name}
+                    </b>{' '}
+                    正在思考
+                  </>
+                ) : thinkingAgents.length === 2 ? (
+                  <>
+                    <b className="font-semibold text-[#141414]">
+                      {thinkingAgents[0].name}
+                    </b>{' '}
+                    和{' '}
+                    <b className="font-semibold text-[#141414]">
+                      {thinkingAgents[1].name}
+                    </b>{' '}
+                    正在思考
+                  </>
+                ) : (
+                  <>
+                    <b className="font-semibold text-[#141414]">
+                      {thinkingAgents[0].name}
+                    </b>{' '}
+                    和另外 {thinkingAgents.length - 1} 个 agent 正在思考
+                  </>
+                )}
+                <span
+                  className="ml-1 inline-flex items-center gap-0.5 align-middle"
+                  aria-hidden="true"
+                >
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-[#5f5f64] [animation-delay:-0.24s]" />
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-[#5f5f64] [animation-delay:-0.12s]" />
+                  <span className="h-1 w-1 animate-pulse rounded-full bg-[#5f5f64]" />
+                </span>
+              </div>
+            </div>
+          ) : null}
 
           <div className="h-6 shrink-0" />
         </ThreadPrimitive.Viewport>
@@ -129,35 +207,6 @@ export function ChatThread({
                 <ArrowDown className="h-4 w-4" />
               </button>
             </ThreadPrimitive.ScrollToBottom>
-
-            {thinkingAgents.length > 0 ? (
-              <div className="pointer-events-auto flex items-center gap-2.5 rounded-2xl border border-black/[0.08] bg-white/95 py-1.5 pr-3.5 pl-2 text-[12px] text-[#5f5f64] shadow-sm backdrop-blur-md">
-                <div className="flex shrink-0 items-center -space-x-2">
-                  {thinkingAgents.map((agent) => (
-                    <AgentPoseSprite
-                      key={agent.id}
-                      agent={agent}
-                      forcePose="thinking"
-                      className="h-11 w-11"
-                    />
-                  ))}
-                </div>
-                <div className="flex items-center gap-1.5">
-                  <span
-                    className="inline-flex items-center gap-0.5"
-                    aria-hidden="true"
-                  >
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:-0.24s]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500 [animation-delay:-0.12s]" />
-                    <span className="h-1.5 w-1.5 animate-bounce rounded-full bg-emerald-500" />
-                  </span>
-                  <span className="font-medium text-[#141414]">
-                    {thinkingAgents.map((agent) => agent.name).join('、')}
-                  </span>
-                  <span>正在思考…</span>
-                </div>
-              </div>
-            ) : null}
           </div>
 
           {viewingAgent ? (
@@ -202,6 +251,7 @@ export function ChatThread({
           )}
         </div>
       </ThreadPrimitive.Root>
+      </ChatMessageContextProvider>
     </MentionDirectoryProvider>
   );
 }

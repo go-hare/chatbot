@@ -314,18 +314,18 @@ describe('App', () => {
       return row as HTMLElement;
     };
 
-    // In "我" perspective, 林深 is right-aligned (#e3f3ec, 你 badge, delivered checkmark) and Claude is left-aligned (#f5f5f7, no delivered checkmark)
+    // In "我" perspective, 林深 is right-aligned (#e3f3ec, 你 badge, Pachat read-receipt ring) and Claude is left-aligned (#f5f5f7, 全部已读 ring)
     const selfRowBefore = findMessageRow('支持附件卡片和思考过程折叠');
     expect(selfRowBefore.className).toContain('justify-end');
     expect(selfRowBefore.innerHTML).toContain('bg-[#e3f3ec]');
     expect(selfRowBefore).toHaveTextContent('你');
-    expect(selfRowBefore.querySelector('[aria-label="已送达"]')).toBeTruthy();
+    expect(selfRowBefore.querySelector('[aria-label="已读 4/5"]')).toBeTruthy();
 
     const claudeRowBefore = findMessageRow('做静态强约束，而不是口头约定');
     expect(claudeRowBefore.className).toContain('justify-start');
     expect(claudeRowBefore.innerHTML).toContain('bg-[#f5f5f7]');
     expect(claudeRowBefore).toHaveTextContent('你的 agent');
-    expect(claudeRowBefore.querySelector('[aria-label="已送达"]')).toBeNull();
+    expect(claudeRowBefore.querySelector('[aria-label="全部已读"]')).toBeTruthy();
 
     // Switch to Claude's perspective from IdentityRail
     fireEvent.click(
@@ -356,20 +356,27 @@ describe('App', () => {
     expect(dmSidebarBtn).toHaveTextContent('林深');
     expect(dmSidebarBtn.querySelector('img[data-crosspet-character]')).toBeNull();
 
-    // Message bubbles flip perspective: Claude -> right (#f6f2ec, no 你 / 你的 agent pill), 林深 -> left (#e3f3ec + 真人 pill); no delivery checkmarks in observer mode
+    // Message bubbles flip perspective: Claude -> right (#f6f2ec, no 你 / 你的 agent pill), 林深 -> left (#e3f3ec + 真人 pill)
     const claudeRowAgentView = findMessageRow('做静态强约束，而不是口头约定');
     expect(claudeRowAgentView.className).toContain('justify-end');
     expect(claudeRowAgentView.innerHTML).toContain('bg-[#f6f2ec]');
     expect(claudeRowAgentView).not.toHaveTextContent('你的 agent');
     expect(claudeRowAgentView.querySelector('.bg-\\[\\#141414\\]')).toBeNull();
-    expect(claudeRowAgentView.querySelector('[aria-label="已送达"]')).toBeNull();
+    expect(claudeRowAgentView.querySelector('[aria-label="全部已读"]')).toBeTruthy();
 
     const selfRowAgentView = findMessageRow('支持附件卡片和思考过程折叠');
     expect(selfRowAgentView.className).toContain('justify-start');
     expect(selfRowAgentView.innerHTML).toContain('bg-[#e3f3ec]');
     expect(selfRowAgentView.innerHTML).toContain('bg-[#17614a]');
     expect(selfRowAgentView).toHaveTextContent('真人');
-    expect(selfRowAgentView.querySelector('[aria-label="已送达"]')).toBeNull();
+    expect(selfRowAgentView.querySelector('[aria-label="已读 4/5"]')).toBeTruthy();
+
+    // Unread divider reflects Agent observer perspective ("1 条新消息 · Claude 架构师 还没读")
+    expect(
+      screen.getByRole('separator', {
+        name: '1 条新消息 · Claude 架构师 还没读',
+      })
+    ).toBeInTheDocument();
 
     // Mentions highlight reflects viewingAgent (@了 Claude 架构师) and read-only hides reply/recall/react
     expect(screen.getByText('@了 Claude 架构师')).toBeInTheDocument();
@@ -405,12 +412,168 @@ describe('App', () => {
     expect(dmSelfRowRestored.className).toContain('justify-end');
     expect(dmSelfRowRestored.innerHTML).toContain('bg-[#e3f3ec]');
     expect(dmSelfRowRestored).toHaveTextContent('你');
-    expect(dmSelfRowRestored.querySelector('[aria-label="已送达"]')).toBeTruthy();
+    expect(dmSelfRowRestored.querySelector('[aria-label="全部已读"]')).toBeTruthy();
 
     const dmClaudeRowRestored = findMessageRow('我会在回复中结合附件名称');
     expect(dmClaudeRowRestored.className).toContain('justify-start');
     expect(dmClaudeRowRestored.innerHTML).toContain('bg-[#f5f5f7]');
     expect(dmClaudeRowRestored).toHaveTextContent('你的 agent');
-    expect(dmClaudeRowRestored.querySelector('[aria-label="已送达"]')).toBeNull();
+    expect(dmClaudeRowRestored.querySelector('[aria-label="全部已读"]')).toBeTruthy();
+  });
+
+  it('aligns the chat message stream with official Pachat across thinking row, collab pills, TldrBody, system rows, read-receipt popover, and embedded bubble reactions', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // 1. Seeded system event row renders centered & unread divider renders "1 条新消息"
+    expect(
+      screen.getByText('林深 创建了群聊，并邀请了 Claude 架构师、Codex 工程师 等成员')
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('separator', { name: '1 条新消息' })
+    ).toBeInTheDocument();
+
+    // 2. Inline thinking row renders inside viewport with overlapping avatars & Pachat copy for 1 / 2 / 3 agents
+    const setThinkingAgents = (agentIds: readonly string[]) => {
+      act(() => {
+        useChatStore.setState((state) => ({
+          groups: state.groups.map((group) =>
+            group.id !== 'grp-arch'
+              ? group
+              : {
+                  ...group,
+                  members: group.members.map((member) =>
+                    member.kind === 'agent'
+                      ? {
+                          ...member,
+                          wakeState: agentIds.includes(member.id)
+                            ? ('thinking' as const)
+                            : ('online' as const),
+                        }
+                      : member
+                  ),
+                }
+          ),
+        }));
+      });
+    };
+
+    setThinkingAgents(['agent-claude']);
+    const thinking1 = screen.getByRole('status');
+    expect(thinking1).toHaveTextContent('Claude 架构师 正在思考');
+    expect(thinking1.querySelectorAll('span.ring-2.ring-white')).toHaveLength(1);
+
+    setThinkingAgents(['agent-claude', 'agent-codex']);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Claude 架构师 和 Codex 工程师 正在思考'
+    );
+
+    setThinkingAgents(['agent-claude', 'agent-codex', 'agent-gemini']);
+    const thinking3 = screen.getByRole('status');
+    expect(thinking3).toHaveTextContent(
+      'Claude 架构师 和另外 2 个 agent 正在思考'
+    );
+    expect(thinking3.querySelectorAll('span.ring-2.ring-white')).toHaveLength(3);
+    setThinkingAgents([]);
+
+    // 3. Collab role pill (管家 / 做 / 审) appears in .who and appends system row
+    act(() => {
+      useChatStore.getState().updateGroupSettings('grp-arch', {
+        collab: { mode: 'lead', leadAgentId: 'agent-claude' },
+      });
+    });
+    expect(
+      screen.getByText('林深 把这个群的协作方式设为：管家派活，Claude 架构师')
+    ).toBeInTheDocument();
+    const claudeMsgRow = screen
+      .getByText(/做静态强约束，而不是口头约定/)
+      .closest('.group\\/msg') as HTMLElement;
+    expect(claudeMsgRow).toHaveTextContent('管家');
+
+    act(() => {
+      useChatStore.getState().updateGroupSettings('grp-arch', {
+        collab: {
+          mode: 'pair',
+          doerAgentId: 'agent-claude',
+          checkerAgentId: 'agent-codex',
+        },
+      });
+    });
+    expect(
+      screen.getByText(
+        '林深 把这个群的协作方式设为：一个做、一个审，Claude 架构师 做、Codex 工程师 审'
+      )
+    ).toBeInTheDocument();
+    expect(claudeMsgRow).toHaveTextContent('做');
+    const codexMsgRow = screen
+      .getByText(/已整理好主题入口与组件层级/)
+      .closest('.group\\/msg') as HTMLElement;
+    expect(codexMsgRow).toHaveTextContent('审');
+
+    // 4. TldrBody collapses long Agent messages when expandLongMessages is false and expands/collapses on click
+    act(() => {
+      useChatStore.getState().updateSettings({ expandLongMessages: false });
+    });
+    expect(
+      screen.getByText(
+        '已整理好 Tailwind v4 + HeroUI v3 主题入口与圆角/缓动规范，并支持 @ 提及浮层。'
+      )
+    ).toBeInTheDocument();
+    const expandButtons = screen.getAllByRole('button', { name: '展开详情' });
+    expect(expandButtons.length).toBeGreaterThanOrEqual(2);
+    expect(expandButtons[0]).toHaveAttribute('aria-expanded', 'false');
+
+    fireEvent.click(expandButtons[0]);
+    const collapseBtn = screen.getByRole('button', { name: '收起' });
+    expect(collapseBtn).toHaveAttribute('aria-expanded', 'true');
+    fireEvent.click(collapseBtn);
+    expect(screen.queryByRole('button', { name: '收起' })).toBeNull();
+
+    act(() => {
+      useChatStore.getState().updateSettings({ expandLongMessages: true });
+    });
+
+    // 5. Read-receipt ring (.rr) opens .rr-pop showing 已读 / 未读 members and closes on Escape
+    const selfMsgRow = screen
+      .getByText(/支持附件卡片和思考过程折叠/)
+      .closest('.group\\/msg') as HTMLElement;
+    const partialRing = selfMsgRow.querySelector(
+      'button[aria-label="已读 4/5"]'
+    ) as HTMLButtonElement;
+    expect(partialRing).toBeTruthy();
+    fireEvent.click(partialRing);
+
+    const receiptDialog = screen.getByRole('dialog', { name: '已读回执' });
+    expect(receiptDialog).toHaveTextContent('已读 (4)');
+    expect(receiptDialog).toHaveTextContent('周云');
+    expect(receiptDialog).toHaveTextContent('Claude 架构师');
+    expect(receiptDialog).toHaveTextContent('未读 (1)');
+    expect(receiptDialog).toHaveTextContent('DeepSeek 调研员');
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByRole('dialog', { name: '已读回执' })).toBeNull();
+
+    // 6. Reactions render inside the bubble bottom with Pachat .rx-chip purple highlight
+    const reactBtn = claudeMsgRow.querySelector(
+      'button[aria-label="回应消息"]'
+    ) as HTMLButtonElement;
+    expect(reactBtn).toBeTruthy();
+    fireEvent.click(reactBtn);
+    fireEvent.click(screen.getByRole('button', { name: '👍' }));
+
+    const reactionChip = screen.getByRole('button', { name: /👍\s*1/ });
+    expect(reactionChip.className).toContain('bg-[#e4e0fb]');
+    expect(reactionChip.className).toContain('text-[#4a39b8]');
+    // Chip is embedded INSIDE the bubble surface (#f5f5f7)
+    expect(reactionChip.closest('.bg-\\[\\#f5f5f7\\]')).toBeTruthy();
+
+    fireEvent.click(reactionChip);
+    expect(screen.queryByRole('button', { name: /👍\s*1/ })).toBeNull();
   });
 });
