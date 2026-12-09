@@ -43,10 +43,10 @@ const sampleGroups: ChatGroup[] = [
 ];
 
 describe('GroupSidebar', () => {
-  it('renders IM conversation rows, handles group selection, settings triggers, and switches to contacts tab', () => {
+  it('renders IM conversation rows, handles group selection, profile triggers, and switches to contacts tab', () => {
     const onSelectGroup = vi.fn();
     const onOpenCreateGroup = vi.fn();
-    const onOpenSettings = vi.fn();
+    const onOpenProfile = vi.fn();
     const onContactAgent = vi.fn();
 
     render(
@@ -57,7 +57,7 @@ describe('GroupSidebar', () => {
         activeGroupId="grp-1"
         onSelectGroup={onSelectGroup}
         onOpenCreateGroup={onOpenCreateGroup}
-        onOpenSettings={onOpenSettings}
+        onOpenProfile={onOpenProfile}
         onContactAgent={onContactAgent}
       />
     );
@@ -67,9 +67,9 @@ describe('GroupSidebar', () => {
     expect(screen.getByText('示例')).toBeTruthy();
     expect(screen.getByText('Claude: @林深 请检查最新边界规则')).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: '打开偏好设置' }));
-    fireEvent.click(screen.getByRole('button', { name: '偏好设置' }));
-    expect(onOpenSettings).toHaveBeenCalledTimes(2);
+    fireEvent.click(screen.getByRole('button', { name: '打开你的资料' }));
+    fireEvent.click(screen.getByRole('button', { name: '你的资料' }));
+    expect(onOpenProfile).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByText('日常随记'));
     expect(onSelectGroup).toHaveBeenCalledWith('grp-2');
@@ -83,7 +83,7 @@ describe('GroupSidebar', () => {
   });
 
   it('renders clean agent header and opens AgentSettingsModal when an agent identity is selected', () => {
-    const onOpenSettings = vi.fn();
+    const onOpenProfile = vi.fn();
     const onOpenAgentSettings = vi.fn();
 
     render(
@@ -95,7 +95,7 @@ describe('GroupSidebar', () => {
         activeGroupId="grp-1"
         onSelectGroup={vi.fn()}
         onOpenCreateGroup={vi.fn()}
-        onOpenSettings={onOpenSettings}
+        onOpenProfile={onOpenProfile}
         onOpenAgentSettings={onOpenAgentSettings}
       />
     );
@@ -110,6 +110,6 @@ describe('GroupSidebar', () => {
       screen.getByRole('button', { name: '打开 Claude 架构师 设置' })
     );
     expect(onOpenAgentSettings).toHaveBeenCalledWith(claudeAgent);
-    expect(onOpenSettings).not.toHaveBeenCalled();
+    expect(onOpenProfile).not.toHaveBeenCalled();
   });
 });

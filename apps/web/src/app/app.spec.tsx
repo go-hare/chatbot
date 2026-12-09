@@ -96,6 +96,25 @@ describe('App', () => {
     });
     expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
 
+    // Clicking the self gear opens ProfileCardModal ("你的资料") and saves edits into the sidebar
+    fireEvent.click(screen.getByRole('button', { name: '你的资料' }));
+    expect(screen.getByRole('heading', { name: '你的资料' })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('昵称'), {
+      target: { value: '林深 · 架构' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: '你的资料' })).toBeNull();
+      expect(screen.getAllByText('林深 · 架构').length).toBeGreaterThanOrEqual(
+        1
+      );
+    });
+
+    // Cmd/Ctrl + , opens SettingsModal ("偏好设置")
+    fireEvent.keyDown(window, { key: ',', metaKey: true });
+    expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
     // Selecting an Agent in IdentityRail shows the Agent gear and transitions from AgentSettingsModal to AgentWakeModal
     fireEvent.click(
       screen.getByRole('button', { name: '查看 Claude 参与的群' })

@@ -10,6 +10,9 @@ export const SELF_USER: HumanSender = {
   id: 'human-self',
   name: '林深',
   isSelf: true,
+  intro: '全栈架构师，专注多 Agent 协作工具与桌面端交互设计。',
+  acceptFriendRequests: true,
+  cardCode: 'ls8x2k',
 };
 
 export const TEAMMATE_YUN: HumanSender = {

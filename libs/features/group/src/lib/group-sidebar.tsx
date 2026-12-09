@@ -24,7 +24,7 @@ export interface GroupSidebarProps {
   readonly activeGroupId: string | null;
   readonly onSelectGroup: (groupId: string) => void;
   readonly onOpenCreateGroup: () => void;
-  readonly onOpenSettings: () => void;
+  readonly onOpenProfile: () => void;
   readonly onOpenAgentSettings?: (agent: AgentSender) => void;
   readonly onContactAgent?: (agent: AgentSender) => void;
 }
@@ -51,7 +51,7 @@ export function GroupSidebar({
   activeGroupId,
   onSelectGroup,
   onOpenCreateGroup,
-  onOpenSettings,
+  onOpenProfile,
   onOpenAgentSettings,
   onContactAgent,
 }: GroupSidebarProps) {
@@ -212,8 +212,8 @@ export function GroupSidebar({
             ) : currentUser ? (
               <button
                 type="button"
-                aria-label="打开偏好设置"
-                onClick={onOpenSettings}
+                aria-label="打开你的资料"
+                onClick={onOpenProfile}
                 className="shrink-0 cursor-pointer rounded-full transition-opacity hover:opacity-85"
               >
                 <AgentAvatar
@@ -234,17 +234,17 @@ export function GroupSidebar({
           </div>
 
           <AppTooltip
-            label={selectedAgent ? `${selectedAgent.name} 设置` : '偏好设置'}
+            label={selectedAgent ? `${selectedAgent.name} 设置` : '你的资料'}
           >
             <button
               type="button"
               aria-label={
-                selectedAgent ? `打开 ${selectedAgent.name} 设置` : '偏好设置'
+                selectedAgent ? `打开 ${selectedAgent.name} 设置` : '你的资料'
               }
               onClick={
                 selectedAgent
                   ? () => onOpenAgentSettings?.(selectedAgent)
-                  : onOpenSettings
+                  : onOpenProfile
               }
               className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#6e6e73] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
             >

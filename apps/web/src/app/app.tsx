@@ -16,7 +16,7 @@ import {
   InviteOthersModal,
   type FindMatchCard,
 } from '@chatbot/feature-group';
-import { SettingsModal } from '@chatbot/feature-settings';
+import { ProfileCardModal, SettingsModal } from '@chatbot/feature-settings';
 import { SEED_HUMAN_CONTACTS } from '@chatbot/shared-api-client';
 import {
   isAgentSender,
@@ -71,6 +71,7 @@ export function App() {
   const updateAgentWakeMode = useChatStore((s) => s.updateAgentWakeMode);
   const createPairingCode = useChatStore((s) => s.createPairingCode);
   const updateSettings = useChatStore((s) => s.updateSettings);
+  const updateUserProfile = useChatStore((s) => s.updateUserProfile);
 
   const [activeView, setActiveView] = useState<ActiveView>('chats');
   const [selectedIdentityId, setSelectedIdentityId] = useState<'self' | string>(
@@ -90,6 +91,7 @@ export function App() {
     string | null
   >(null);
   const [wakeModalAgentId, setWakeModalAgentId] = useState<string | null>(null);
+  const [profileModalOpen, setProfileModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pendingMentionRequest, setPendingMentionRequest] = useState<{
     readonly name: string;
@@ -99,6 +101,23 @@ export function App() {
   useEffect(() => {
     void initialize();
   }, [initialize]);
+
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key === ','
+      ) {
+        event.preventDefault();
+        setProfileModalOpen(false);
+        setSettingsModalOpen(true);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, []);
 
   const activeGroup = useMemo(
     () => groups.find((group) => group.id === activeGroupId) ?? null,
@@ -399,7 +418,7 @@ export function App() {
               activeGroupId={activeGroupId}
               onSelectGroup={handleSelectGroup}
               onOpenCreateGroup={() => setCreateGroupOpen(true)}
-              onOpenSettings={() => setSettingsModalOpen(true)}
+              onOpenProfile={() => setProfileModalOpen(true)}
               onOpenAgentSettings={(agent) => setAgentSettingsModalId(agent.id)}
               onContactAgent={handleContactAgent}
             />
@@ -644,6 +663,13 @@ export function App() {
         }}
         agent={wakeModalAgent}
         onSaveWakeMode={updateAgentWakeMode}
+      />
+
+      <ProfileCardModal
+        isOpen={profileModalOpen}
+        onOpenChange={setProfileModalOpen}
+        user={currentUser}
+        onSaveProfile={updateUserProfile}
       />
 
       <SettingsModal

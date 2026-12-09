@@ -21,6 +21,16 @@ export interface HumanSender {
   readonly name: string;
   readonly avatar?: string;
   readonly isSelf?: boolean;
+  readonly intro?: string;
+  readonly acceptFriendRequests?: boolean;
+  readonly cardCode?: string;
+}
+
+export interface UserProfilePatch {
+  readonly name?: string;
+  readonly avatar?: string | undefined;
+  readonly intro?: string;
+  readonly acceptFriendRequests?: boolean;
 }
 
 export interface AgentSender {

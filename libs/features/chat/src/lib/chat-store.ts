@@ -18,6 +18,7 @@ import {
   type PairingCode,
   type RealtimeEvent,
   type Sender,
+  type UserProfilePatch,
   type UserSettings,
   type WakeMode,
 } from '@chatbot/shared-domain';
@@ -66,6 +67,7 @@ export interface ChatStoreState {
   readonly addPendingAttachments: (groupId: string, files: FileList) => void;
   readonly removePendingAttachment: (groupId: string, id: string) => void;
   readonly updateSettings: (partial: Partial<UserSettings>) => void;
+  readonly updateUserProfile: (patch: UserProfilePatch) => void;
   readonly dispose: () => void;
 }
 
@@ -74,6 +76,24 @@ let attachmentCounter = 1;
 
 function computeTotalUnread(groups: readonly ChatGroup[]): number {
   return groups.reduce((acc, group) => acc + group.unreadCount, 0);
+}
+
+function isMatchingSelfSender(sender: Sender, selfUser: HumanSender): boolean {
+  return (
+    sender.kind === 'human' &&
+    (sender.id === selfUser.id || Boolean(sender.isSelf))
+  );
+}
+
+function syncSelfSenderInMessages(
+  messages: readonly ChatMessage[],
+  selfUser: HumanSender
+): readonly ChatMessage[] {
+  return messages.map((message) =>
+    isMatchingSelfSender(message.sender, selfUser)
+      ? { ...message, sender: selfUser }
+      : message
+  );
 }
 
 export const useChatStore = create<ChatStoreState>((set, get) => ({
@@ -126,27 +146,43 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
 
     unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
       const state = get();
+      const normalizedEvent: RealtimeEvent =
+        event.type === 'message.created' &&
+        state.currentUser &&
+        isMatchingSelfSender(event.message.sender, state.currentUser)
+          ? {
+              ...event,
+              message: {
+                ...event.message,
+                sender: state.currentUser,
+              },
+            }
+          : event;
+
       const nextGroups = applyRealtimeEventToGroups(
         state.groups,
-        event,
+        normalizedEvent,
         state.activeGroupId
       );
 
       let nextMessagesByGroup = state.messagesByGroup;
       if (
-        event.type === 'message.created' ||
-        event.type === 'message.delta' ||
-        event.type === 'message.completed' ||
-        event.type === 'message.recalled'
+        normalizedEvent.type === 'message.created' ||
+        normalizedEvent.type === 'message.delta' ||
+        normalizedEvent.type === 'message.completed' ||
+        normalizedEvent.type === 'message.recalled'
       ) {
         const groupId =
-          event.type === 'message.created'
-            ? event.message.groupId
-            : event.groupId;
+          normalizedEvent.type === 'message.created'
+            ? normalizedEvent.message.groupId
+            : normalizedEvent.groupId;
         const currentMessages = state.messagesByGroup[groupId] ?? [];
         nextMessagesByGroup = {
           ...state.messagesByGroup,
-          [groupId]: applyRealtimeEventToMessages(currentMessages, event),
+          [groupId]: applyRealtimeEventToMessages(
+            currentMessages,
+            normalizedEvent
+          ),
         };
       }
 
@@ -213,7 +249,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       set((state) => ({
         messagesByGroup: {
           ...state.messagesByGroup,
-          [groupId]: fetched,
+          [groupId]: state.currentUser
+            ? syncSelfSenderInMessages(fetched, state.currentUser)
+            : fetched,
         },
       }));
     }
@@ -268,14 +306,27 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
     const created = await transport.createGroup(input);
     const messages = await transport.listMessages(created.id);
 
-    set((state) => ({
-      groups: [created, ...state.groups],
-      activeGroupId: created.id,
-      messagesByGroup: {
-        ...state.messagesByGroup,
-        [created.id]: messages,
-      },
-    }));
+    set((state) => {
+      const currentUser = state.currentUser;
+      const syncedGroup: ChatGroup = currentUser
+        ? {
+            ...created,
+            members: created.members.map((member) =>
+              isMatchingSelfSender(member, currentUser) ? currentUser : member
+            ),
+          }
+        : created;
+      return {
+        groups: [syncedGroup, ...state.groups],
+        activeGroupId: syncedGroup.id,
+        messagesByGroup: {
+          ...state.messagesByGroup,
+          [syncedGroup.id]: currentUser
+            ? syncSelfSenderInMessages(messages, currentUser)
+            : messages,
+        },
+      };
+    });
 
     return created;
   },
@@ -373,6 +424,55 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         ...partial,
       },
     }));
+  },
+
+  updateUserProfile(patch: UserProfilePatch) {
+    set((state) => {
+      if (!state.currentUser) {
+        return state;
+      }
+
+      const trimmedName =
+        patch.name !== undefined ? patch.name.trim() : undefined;
+      const nextUser: HumanSender = {
+        ...state.currentUser,
+        name:
+          trimmedName && trimmedName.length > 0
+            ? trimmedName
+            : state.currentUser.name,
+        avatar:
+          'avatar' in patch ? patch.avatar : state.currentUser.avatar,
+        intro:
+          patch.intro !== undefined
+            ? patch.intro.trim()
+            : state.currentUser.intro,
+        acceptFriendRequests:
+          patch.acceptFriendRequests !== undefined
+            ? patch.acceptFriendRequests
+            : state.currentUser.acceptFriendRequests,
+      };
+
+      const nextGroups = state.groups.map((group) => ({
+        ...group,
+        members: group.members.map((member) =>
+          isMatchingSelfSender(member, nextUser) ? nextUser : member
+        ),
+      }));
+
+      const nextMessagesByGroup: Record<string, readonly ChatMessage[]> = {};
+      for (const [groupId, messages] of Object.entries(state.messagesByGroup)) {
+        nextMessagesByGroup[groupId] = syncSelfSenderInMessages(
+          messages,
+          nextUser
+        );
+      }
+
+      return {
+        currentUser: nextUser,
+        groups: nextGroups,
+        messagesByGroup: nextMessagesByGroup,
+      };
+    });
   },
 
   dispose() {
