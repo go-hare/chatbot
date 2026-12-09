@@ -3,7 +3,7 @@ package boot_test
 import (
 	gatewayconfig "chatbot/backend/gateway/config"
 	"chatbot/backend/pkg/boot"
-	democonfig "chatbot/backend/services/demo/config"
+	imconfig "chatbot/backend/services/im/config"
 	"path/filepath"
 	"testing"
 )
@@ -23,8 +23,8 @@ func TestAllConfigurationSamplesLoad(t *testing.T) {
 		}
 	}
 	for _, name := range []string{"example", "container", "postgres", "observability"} {
-		path := filepath.Join("..", "..", "services", "demo", "resources", "config."+name+".yaml")
-		if _, err := democonfig.Load(path); err != nil {
+		path := filepath.Join("..", "..", "services", "im", "resources", "config."+name+".yaml")
+		if _, err := imconfig.Load(path); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
 	}

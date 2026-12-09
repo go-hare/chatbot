@@ -1,0 +1,1926 @@
+package dao
+
+import (
+	"context"
+	"fmt"
+	"maps"
+	"net/http"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+
+	"chatbot/backend/pkg/errno"
+	"chatbot/backend/services/im/model"
+	"github.com/google/uuid"
+)
+
+type MemoryStore struct {
+	mu sync.RWMutex
+
+	users            map[string]model.HumanSender
+	settings         map[string]model.UserSettings
+	workspaces       map[string]model.Workspace
+	workspaceOrder   []string
+	workspaceMembers map[string][]model.WorkspaceMember
+	workspaceInvites map[string]model.WorkspaceInvite
+	workspaceSkills  map[string][]model.SkillEntry
+
+	agents     map[string]model.AgentSender
+	agentOrder map[string][]string // workspaceID -> agentIDs
+	agentEnvs  map[string]map[string]string
+	pairCodes  map[string]model.PairingCode
+
+	groups     map[string]model.ChatGroup
+	groupOrder map[string][]string // workspaceID -> groupIDs
+	messages   map[string][]model.ChatMessage
+
+	issueStatuses map[string][]model.IssueStatusEntry // workspaceID -> statuses
+	issues        map[string]model.TeamIssue
+	issueOrder    map[string][]string // workspaceID -> issueIDs
+	issueSeq      map[string]int      // workspaceID -> monotonic issue counter
+
+	friendsByUser    map[string][]model.Sender
+	friendRequests   map[string][]model.FriendRequest
+	groupInvitations map[string][]model.GroupInvitation
+	knowledgeFiles   map[string][]model.KnowledgeFile
+}
+
+func NewMemoryStore() *MemoryStore {
+	s := &MemoryStore{
+		users:            make(map[string]model.HumanSender),
+		settings:         make(map[string]model.UserSettings),
+		workspaces:       make(map[string]model.Workspace),
+		workspaceMembers: make(map[string][]model.WorkspaceMember),
+		workspaceInvites: make(map[string]model.WorkspaceInvite),
+		workspaceSkills:  make(map[string][]model.SkillEntry),
+		agents:           make(map[string]model.AgentSender),
+		agentOrder:       make(map[string][]string),
+		agentEnvs:        make(map[string]map[string]string),
+		pairCodes:        make(map[string]model.PairingCode),
+		groups:           make(map[string]model.ChatGroup),
+		groupOrder:       make(map[string][]string),
+		messages:         make(map[string][]model.ChatMessage),
+		issueStatuses:    make(map[string][]model.IssueStatusEntry),
+		issues:           make(map[string]model.TeamIssue),
+		issueOrder:       make(map[string][]string),
+		issueSeq:         make(map[string]int),
+		friendsByUser:    make(map[string][]model.Sender),
+		friendRequests:   make(map[string][]model.FriendRequest),
+		groupInvitations: make(map[string][]model.GroupInvitation),
+		knowledgeFiles:   make(map[string][]model.KnowledgeFile),
+	}
+	s.seedLocked()
+	return s
+}
+
+func nowISO() string {
+	return time.Now().UTC().Format(time.RFC3339Nano)
+}
+
+func cloneAgent(a model.AgentSender) model.AgentSender {
+	a.ConversationStarters = slices.Clone(a.ConversationStarters)
+	a.CustomArgs = slices.Clone(a.CustomArgs)
+	a.InvocationTargets = slices.Clone(a.InvocationTargets)
+	a.Skills = slices.Clone(a.Skills)
+	a.RuntimeSkills = slices.Clone(a.RuntimeSkills)
+	return a
+}
+
+func cloneGroup(g model.ChatGroup, viewerID string) model.ChatGroup {
+	members := make([]model.Sender, len(g.Members))
+	for i, m := range g.Members {
+		if m.Kind == "human" {
+			m.IsSelf = m.ID == viewerID
+		}
+		members[i] = m
+	}
+	g.Members = members
+	if g.Collab != nil {
+		cp := *g.Collab
+		g.Collab = &cp
+	}
+	return g
+}
+
+func cloneMessage(m model.ChatMessage, viewerID string) model.ChatMessage {
+	if m.Sender.Kind == "human" {
+		m.Sender.IsSelf = m.Sender.ID == viewerID
+	}
+	m.Parts = slices.Clone(m.Parts)
+	m.Attachments = slices.Clone(m.Attachments)
+	m.ReadByIDs = slices.Clone(m.ReadByIDs)
+	if len(m.Reactions) > 0 {
+		rx := make([]model.MessageReaction, len(m.Reactions))
+		for i, r := range m.Reactions {
+			rx[i] = model.MessageReaction{Emoji: r.Emoji, MemberIDs: slices.Clone(r.MemberIDs)}
+		}
+		m.Reactions = rx
+	}
+	if m.ReplyToSeq != nil {
+		v := *m.ReplyToSeq
+		m.ReplyToSeq = &v
+	}
+	return m
+}
+
+func cloneIssue(issue model.TeamIssue) model.TeamIssue {
+	issue.AssigneeIDs = slices.Clone(issue.AssigneeIDs)
+	return issue
+}
+
+func (s *MemoryStore) ensureUserLocked(userID string) model.HumanSender {
+	if userID == "" {
+		userID = "user-self"
+	}
+	if u, ok := s.users[userID]; ok {
+		return u
+	}
+	u := model.HumanSender{
+		ID:                   userID,
+		Name:                 userID,
+		AcceptFriendRequests: true,
+		CardCode:             "u-" + shortID(),
+	}
+	s.users[userID] = u
+	s.settings[userID] = defaultUserSettings()
+	return u
+}
+
+func (s *MemoryStore) resolveSenderLocked(id, viewerID string) (model.Sender, bool) {
+	if u, ok := s.users[id]; ok {
+		return model.SenderFromHuman(u, viewerID), true
+	}
+	if a, ok := s.agents[id]; ok {
+		return model.SenderFromAgent(a), true
+	}
+	return model.Sender{}, false
+}
+
+func (s *MemoryStore) ensureWorkspaceLocked(workspaceID string) (model.Workspace, error) {
+	if workspaceID == "" {
+		workspaceID = "ws-default"
+	}
+	ws, ok := s.workspaces[workspaceID]
+	if !ok {
+		return model.Workspace{}, errno.New(http.StatusNotFound, "NOT_FOUND", "工作空间不存在")
+	}
+	return ws, nil
+}
+
+func shortID() string {
+	return strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+}
+
+// ============================================================================
+// Workspaces
+// ============================================================================
+
+func (s *MemoryStore) ListWorkspaces(_ context.Context, actorID string) ([]model.Workspace, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	out := make([]model.Workspace, 0, len(s.workspaceOrder))
+	for _, id := range s.workspaceOrder {
+		ws := s.workspaces[id]
+		if actorID == "" {
+			out = append(out, ws)
+			continue
+		}
+		members := s.workspaceMembers[id]
+		isMember := false
+		for _, m := range members {
+			if m.UserID == actorID {
+				isMember = true
+				break
+			}
+		}
+		if isMember {
+			out = append(out, ws)
+		}
+	}
+	if len(out) == 0 && len(s.workspaceOrder) > 0 {
+		// Newly provisioned dev/smoke users still see ws-default.
+		if ws, ok := s.workspaces["ws-default"]; ok {
+			out = append(out, ws)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) CreateWorkspace(_ context.Context, actorID, name, description, issuePrefix string) (model.Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	user := s.ensureUserLocked(actorID)
+	id := "ws-" + shortID()
+	slug := strings.ToLower(strings.ReplaceAll(strings.TrimSpace(name), " ", "-"))
+	if slug == "" {
+		slug = id
+	}
+	ws := model.Workspace{
+		ID:          id,
+		Name:        name,
+		Slug:        slug,
+		Description: description,
+		IssuePrefix: issuePrefix,
+		CreatedAt:   nowISO(),
+	}
+	s.workspaces[id] = ws
+	s.workspaceOrder = append(s.workspaceOrder, id)
+	s.workspaceMembers[id] = []model.WorkspaceMember{
+		{
+			ID:          "wm-" + shortID(),
+			WorkspaceID: id,
+			UserID:      user.ID,
+			Name:        user.Name,
+			Avatar:      user.Avatar,
+			Role:        "owner",
+			CreatedAt:   ws.CreatedAt,
+		},
+	}
+	s.issueStatuses[id] = defaultStatusesForWorkspace(id)
+	s.workspaceSkills[id] = defaultWorkspaceSkills(id)
+	return ws, nil
+}
+
+func (s *MemoryStore) UpdateWorkspace(_ context.Context, workspaceID string, patch UpdateWorkspacePatch) (model.Workspace, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.Workspace{}, err
+	}
+	if patch.Name != nil {
+		ws.Name = *patch.Name
+	}
+	if patch.Description != nil {
+		ws.Description = *patch.Description
+	}
+	if patch.IssuePrefix != nil {
+		ws.IssuePrefix = *patch.IssuePrefix
+	}
+	s.workspaces[ws.ID] = ws
+	return ws, nil
+}
+
+func (s *MemoryStore) ListWorkspaceMembers(_ context.Context, workspaceID string) ([]model.WorkspaceMember, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	members := slices.Clone(s.workspaceMembers[ws.ID])
+	for i := range members {
+		if u, ok := s.users[members[i].UserID]; ok {
+			members[i].Name = u.Name
+			members[i].Avatar = u.Avatar
+		}
+	}
+	return members, nil
+}
+
+func (s *MemoryStore) CreateWorkspaceInvite(_ context.Context, workspaceID string) (model.WorkspaceInvite, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.WorkspaceInvite{}, err
+	}
+	code := "INV-" + strings.ToUpper(shortID()[:6])
+	inv := model.WorkspaceInvite{
+		Code:        code,
+		WorkspaceID: ws.ID,
+		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano),
+	}
+	s.workspaceInvites[code] = inv
+	return inv, nil
+}
+
+func (s *MemoryStore) JoinWorkspace(_ context.Context, actorID, code string) (model.Workspace, model.WorkspaceMember, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	inv, ok := s.workspaceInvites[strings.TrimSpace(code)]
+	if !ok {
+		return model.Workspace{}, model.WorkspaceMember{}, errno.New(http.StatusNotFound, "NOT_FOUND", "邀请码无效或已过期")
+	}
+	ws, err := s.ensureWorkspaceLocked(inv.WorkspaceID)
+	if err != nil {
+		return model.Workspace{}, model.WorkspaceMember{}, err
+	}
+	user := s.ensureUserLocked(actorID)
+	for _, m := range s.workspaceMembers[ws.ID] {
+		if m.UserID == user.ID {
+			return ws, m, nil
+		}
+	}
+	member := model.WorkspaceMember{
+		ID:          "wm-" + shortID(),
+		WorkspaceID: ws.ID,
+		UserID:      user.ID,
+		Name:        user.Name,
+		Avatar:      user.Avatar,
+		Role:        "member",
+		CreatedAt:   nowISO(),
+	}
+	s.workspaceMembers[ws.ID] = append(s.workspaceMembers[ws.ID], member)
+	return ws, member, nil
+}
+
+// ============================================================================
+// User & Settings
+// ============================================================================
+
+func (s *MemoryStore) GetUser(_ context.Context, userID string) (model.HumanSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.ensureUserLocked(userID)
+	u.IsSelf = true
+	return u, nil
+}
+
+func (s *MemoryStore) UpdateUserProfile(_ context.Context, userID string, patch UpdateUserProfilePatch) (model.HumanSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.ensureUserLocked(userID)
+	if patch.Name != nil {
+		u.Name = *patch.Name
+	}
+	if patch.Avatar != nil {
+		u.Avatar = *patch.Avatar
+	}
+	if patch.Intro != nil {
+		u.Intro = *patch.Intro
+	}
+	if patch.AcceptFriendRequests != nil {
+		u.AcceptFriendRequests = *patch.AcceptFriendRequests
+	}
+	s.users[u.ID] = u
+	u.IsSelf = true
+	return u, nil
+}
+
+func (s *MemoryStore) GetUserSettings(_ context.Context, userID string) (model.UserSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.ensureUserLocked(userID)
+	st, ok := s.settings[u.ID]
+	if !ok {
+		st = defaultUserSettings()
+		s.settings[u.ID] = st
+	}
+	return st, nil
+}
+
+func (s *MemoryStore) UpdateUserSettings(_ context.Context, userID string, patch UpdateUserSettingsPatch) (model.UserSettings, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	u := s.ensureUserLocked(userID)
+	st, ok := s.settings[u.ID]
+	if !ok {
+		st = defaultUserSettings()
+	}
+	if patch.NotificationsEnabled != nil {
+		st.NotificationsEnabled = *patch.NotificationsEnabled
+	}
+	if patch.SoundEnabled != nil {
+		st.SoundEnabled = *patch.SoundEnabled
+	}
+	if patch.VoiceDictationEnabled != nil {
+		st.VoiceDictationEnabled = *patch.VoiceDictationEnabled
+	}
+	if patch.Density != nil {
+		st.Density = *patch.Density
+	}
+	if patch.Theme != nil {
+		st.Theme = *patch.Theme
+	}
+	if patch.AvatarTheme != nil {
+		st.AvatarTheme = *patch.AvatarTheme
+	}
+	if patch.LocalAgentFallbackConsent != nil {
+		st.LocalAgentFallbackConsent = *patch.LocalAgentFallbackConsent
+	}
+	if patch.Locale != nil {
+		st.Locale = *patch.Locale
+	}
+	if patch.ExpandLongMessages != nil {
+		st.ExpandLongMessages = *patch.ExpandLongMessages
+	}
+	s.settings[u.ID] = st
+	return st, nil
+}
+
+// ============================================================================
+// Groups
+// ============================================================================
+
+func (s *MemoryStore) ListGroups(_ context.Context, workspaceID, viewerID string) ([]model.ChatGroup, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ids := s.groupOrder[ws.ID]
+	out := make([]model.ChatGroup, 0, len(ids))
+	for _, id := range ids {
+		if g, ok := s.groups[id]; ok {
+			out = append(out, cloneGroup(g, viewerID))
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) GetGroup(_ context.Context, workspaceID, groupID, viewerID string) (model.ChatGroup, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatGroup{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	return cloneGroup(g, viewerID), nil
+}
+
+func (s *MemoryStore) CreateGroup(_ context.Context, in CreateGroupInput) (model.ChatGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(in.WorkspaceID)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	actor := s.ensureUserLocked(in.ActorID)
+	seen := map[string]bool{actor.ID: true}
+	members := []model.Sender{model.SenderFromHuman(actor, actor.ID)}
+	for _, id := range append(slices.Clone(in.MemberIDs), in.AgentIDs...) {
+		if id == "" || seen[id] {
+			continue
+		}
+		if sender, ok := s.resolveSenderLocked(id, actor.ID); ok {
+			seen[id] = true
+			members = append(members, sender)
+		}
+	}
+	now := nowISO()
+	id := "grp-" + shortID()
+	collab := in.Collab
+	if collab == nil {
+		collab = &model.GroupCollabConfig{Mode: "none"}
+	}
+	g := model.ChatGroup{
+		ID:          id,
+		WorkspaceID: ws.ID,
+		Name:        in.Name,
+		Topic:       in.Topic,
+		Category:    in.Category,
+		Members:     members,
+		Visibility:  "private",
+		CreatedAt:   now,
+		OwnerID:     actor.ID,
+		IsDirect:    in.IsDirect,
+		Collab:      collab,
+		UpdatedAt:   now,
+	}
+	s.groups[id] = g
+	s.groupOrder[ws.ID] = append([]string{id}, s.groupOrder[ws.ID]...)
+	s.messages[id] = nil
+	return cloneGroup(g, actor.ID), nil
+}
+
+func (s *MemoryStore) UpdateGroup(_ context.Context, workspaceID, groupID, viewerID string, patch UpdateGroupPatch) (model.ChatGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatGroup{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	if patch.Name != nil {
+		g.Name = *patch.Name
+	}
+	if patch.Topic != nil {
+		g.Topic = *patch.Topic
+	}
+	if patch.Rules != nil {
+		g.Rules = *patch.Rules
+	}
+	if patch.Category != nil {
+		g.Category = *patch.Category
+	}
+	if patch.Visibility != nil {
+		g.Visibility = *patch.Visibility
+	}
+	if patch.Pinned != nil {
+		g.Pinned = *patch.Pinned
+	}
+	if patch.Muted != nil {
+		g.Muted = *patch.Muted
+	}
+	if patch.JoinEmails != nil {
+		g.JoinEmails = *patch.JoinEmails
+	}
+	if patch.Collab != nil {
+		cp := *patch.Collab
+		g.Collab = &cp
+	}
+	g.UpdatedAt = nowISO()
+	s.groups[groupID] = g
+	return cloneGroup(g, viewerID), nil
+}
+
+func (s *MemoryStore) AddGroupMember(_ context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatGroup{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	sender, ok := s.resolveSenderLocked(memberID, viewerID)
+	if !ok {
+		return model.ChatGroup{}, errno.New(http.StatusNotFound, "NOT_FOUND", "成员不存在")
+	}
+	for _, m := range g.Members {
+		if m.ID == memberID {
+			return cloneGroup(g, viewerID), nil
+		}
+	}
+	g.Members = append(g.Members, sender)
+	g.UpdatedAt = nowISO()
+	s.groups[groupID] = g
+	return cloneGroup(g, viewerID), nil
+}
+
+func (s *MemoryStore) RemoveGroupMember(_ context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatGroup{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	next := make([]model.Sender, 0, len(g.Members))
+	for _, m := range g.Members {
+		if m.ID != memberID {
+			next = append(next, m)
+		}
+	}
+	g.Members = next
+	g.UpdatedAt = nowISO()
+	s.groups[groupID] = g
+	return cloneGroup(g, viewerID), nil
+}
+
+func (s *MemoryStore) DissolveGroup(_ context.Context, workspaceID, groupID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	delete(s.groups, groupID)
+	delete(s.messages, groupID)
+	delete(s.knowledgeFiles, groupID)
+	order := s.groupOrder[ws.ID]
+	next := make([]string, 0, len(order))
+	for _, id := range order {
+		if id != groupID {
+			next = append(next, id)
+		}
+	}
+	s.groupOrder[ws.ID] = next
+	return nil
+}
+
+func (s *MemoryStore) MarkGroupRead(_ context.Context, workspaceID, groupID, viewerID string, readSeq int64) (model.ChatGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatGroup{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	if readSeq > g.ReadSeq {
+		g.ReadSeq = readSeq
+	}
+	if g.ReadSeq > g.LastSeq {
+		g.ReadSeq = g.LastSeq
+	}
+	unread := g.LastSeq - g.ReadSeq
+	if unread < 0 {
+		unread = 0
+	}
+	g.UnreadCount = int32(unread)
+	s.groups[groupID] = g
+	return cloneGroup(g, viewerID), nil
+}
+
+// ============================================================================
+// Messages
+// ============================================================================
+
+func (s *MemoryStore) ListMessages(_ context.Context, workspaceID, groupID, viewerID string) ([]model.ChatMessage, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	list := s.messages[groupID]
+	out := make([]model.ChatMessage, len(list))
+	for i, m := range list {
+		out[i] = cloneMessage(m, viewerID)
+	}
+	return out, nil
+}
+
+func previewOf(senderName, text string) string {
+	clean := strings.TrimSpace(strings.ReplaceAll(text, "\n", " "))
+	runes := []rune(clean)
+	if len(runes) > 48 {
+		clean = string(runes[:48]) + "…"
+	}
+	if senderName == "" {
+		return clean
+	}
+	return senderName + ": " + clean
+}
+
+func (s *MemoryStore) SendMessage(_ context.Context, in SendMessageInput) (model.ChatMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(in.WorkspaceID)
+	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	g, ok := s.groups[in.GroupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	// Idempotency by (group_id, op_key)
+	if in.OpKey != "" {
+		for _, existing := range s.messages[in.GroupID] {
+			if existing.OpKey == in.OpKey {
+				return cloneMessage(existing, in.ActorID), nil
+			}
+		}
+	}
+	actor := s.ensureUserLocked(in.ActorID)
+	sender := model.SenderFromHuman(actor, actor.ID)
+	nextSeq := g.LastSeq + 1
+	now := nowISO()
+	opKey := in.OpKey
+	if opKey == "" {
+		opKey = "op-" + shortID()
+	}
+	msg := model.ChatMessage{
+		ID:          "msg-" + shortID(),
+		GroupID:     in.GroupID,
+		Seq:         nextSeq,
+		OpKey:       opKey,
+		Kind:        "message",
+		Sender:      sender,
+		Text:        in.Text,
+		Attachments: slices.Clone(in.Attachments),
+		ReplyToSeq:  in.ReplyToSeq,
+		ReadByIDs:   []string{actor.ID},
+		CreatedAt:   now,
+		Status:      "sent",
+	}
+	s.messages[in.GroupID] = append(s.messages[in.GroupID], msg)
+	g.LastSeq = nextSeq
+	g.ReadSeq = nextSeq
+	g.UnreadCount = 0
+	g.LastMessagePreview = previewOf(sender.Name, in.Text)
+	g.UpdatedAt = now
+	s.groups[in.GroupID] = g
+	return cloneMessage(msg, in.ActorID), nil
+}
+
+func (s *MemoryStore) CreateStreamingMessage(_ context.Context, workspaceID, groupID, senderID, viewerID string, replyToSeq *int64) (model.ChatMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	sender, ok := s.resolveSenderLocked(senderID, viewerID)
+	if !ok {
+		return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "发送者不存在")
+	}
+	nextSeq := g.LastSeq + 1
+	now := nowISO()
+	msg := model.ChatMessage{
+		ID:         "msg-" + shortID(),
+		GroupID:    groupID,
+		Seq:        nextSeq,
+		OpKey:      "stream-" + shortID(),
+		Kind:       "message",
+		Sender:     sender,
+		ReplyToSeq: replyToSeq,
+		CreatedAt:  now,
+		Status:     "streaming",
+	}
+	s.messages[groupID] = append(s.messages[groupID], msg)
+	g.LastSeq = nextSeq
+	g.UpdatedAt = now
+	s.groups[groupID] = g
+	return cloneMessage(msg, viewerID), nil
+}
+
+func (s *MemoryStore) FinalizeStreamingMessage(_ context.Context, in FinalizeStreamingInput, viewerID string) (model.ChatMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(in.WorkspaceID)
+	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	g, ok := s.groups[in.GroupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	list := s.messages[in.GroupID]
+	for i := range list {
+		if list[i].ID == in.MessageID {
+			list[i].Text = in.Text
+			list[i].Reasoning = in.Reasoning
+			list[i].Summary = in.Summary
+			list[i].Parts = slices.Clone(in.Parts)
+			list[i].Status = in.Status
+			s.messages[in.GroupID] = list
+			if in.Text != "" {
+				g.LastMessagePreview = previewOf(list[i].Sender.Name, in.Text)
+			}
+			g.UpdatedAt = nowISO()
+			s.groups[in.GroupID] = g
+			return cloneMessage(list[i], viewerID), nil
+		}
+	}
+	return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
+}
+
+func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, viewerID string, seq int64) (model.ChatMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	list := s.messages[groupID]
+	for i := range list {
+		if list[i].Seq == seq {
+			list[i].Status = "recalled"
+			list[i].Text = ""
+			list[i].Reasoning = ""
+			list[i].Summary = ""
+			list[i].Parts = nil
+			list[i].Attachments = nil
+			s.messages[groupID] = list
+			return cloneMessage(list[i], viewerID), nil
+		}
+	}
+	return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
+}
+
+func (s *MemoryStore) ToggleReaction(_ context.Context, workspaceID, groupID, actorID string, seq int64, emoji string) (model.ChatMessage, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	if g, ok := s.groups[groupID]; !ok || g.WorkspaceID != ws.ID {
+		return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	list := s.messages[groupID]
+	for i := range list {
+		if list[i].Seq == seq {
+			found := false
+			for j := range list[i].Reactions {
+				if list[i].Reactions[j].Emoji == emoji {
+					found = true
+					idx := slices.Index(list[i].Reactions[j].MemberIDs, actorID)
+					if idx >= 0 {
+						list[i].Reactions[j].MemberIDs = slices.Delete(list[i].Reactions[j].MemberIDs, idx, idx+1)
+						if len(list[i].Reactions[j].MemberIDs) == 0 {
+							list[i].Reactions = slices.Delete(list[i].Reactions, j, j+1)
+						}
+					} else {
+						list[i].Reactions[j].MemberIDs = append(list[i].Reactions[j].MemberIDs, actorID)
+					}
+					break
+				}
+			}
+			if !found {
+				list[i].Reactions = append(list[i].Reactions, model.MessageReaction{
+					Emoji:     emoji,
+					MemberIDs: []string{actorID},
+				})
+			}
+			s.messages[groupID] = list
+			return cloneMessage(list[i], actorID), nil
+		}
+	}
+	return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
+}
+
+// ============================================================================
+// Team Issues & Customizable Status Catalog
+// ============================================================================
+
+func (s *MemoryStore) ListIssueStatuses(_ context.Context, workspaceID string, includeArchived bool) ([]model.IssueStatusEntry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	all := s.issueStatuses[ws.ID]
+	out := make([]model.IssueStatusEntry, 0, len(all))
+	for _, st := range all {
+		if !includeArchived && st.ArchivedAt != "" {
+			continue
+		}
+		out = append(out, st)
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) CreateIssueStatus(_ context.Context, in CreateIssueStatusInput) (model.IssueStatusEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(in.WorkspaceID)
+	if err != nil {
+		return model.IssueStatusEntry{}, err
+	}
+	list := s.issueStatuses[ws.ID]
+	for _, st := range list {
+		if st.Key == in.Key {
+			return model.IssueStatusEntry{}, errno.New(http.StatusConflict, "CONFLICT", "状态 key 已存在")
+		}
+	}
+	now := nowISO()
+	entry := model.IssueStatusEntry{
+		ID:          ws.ID + "-st-" + shortID(),
+		WorkspaceID: ws.ID,
+		Key:         in.Key,
+		Name:        in.Name,
+		Description: in.Description,
+		Category:    in.Category,
+		Color:       in.Color,
+		Icon:        in.Icon,
+		IsSystem:    false,
+		Position:    int32(len(list)),
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+	s.issueStatuses[ws.ID] = append(list, entry)
+	return entry, nil
+}
+
+func (s *MemoryStore) UpdateIssueStatus(_ context.Context, workspaceID, statusID string, patch UpdateIssueStatusPatch) (model.IssueStatusEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.IssueStatusEntry{}, err
+	}
+	list := s.issueStatuses[ws.ID]
+	for i := range list {
+		if list[i].ID != statusID {
+			continue
+		}
+		if list[i].IsSystem && patch.Archived != nil && *patch.Archived {
+			return model.IssueStatusEntry{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "系统内置状态不可归档")
+		}
+		if patch.Name != nil {
+			list[i].Name = *patch.Name
+		}
+		if patch.Description != nil {
+			list[i].Description = *patch.Description
+		}
+		if patch.Color != nil {
+			list[i].Color = *patch.Color
+		}
+		if patch.Icon != nil {
+			list[i].Icon = *patch.Icon
+		}
+		if patch.Position != nil {
+			list[i].Position = *patch.Position
+		}
+		if patch.Archived != nil {
+			if *patch.Archived {
+				active := 0
+				for _, st := range list {
+					if st.ArchivedAt == "" {
+						active++
+					}
+				}
+				if active <= 1 && list[i].ArchivedAt == "" {
+					return model.IssueStatusEntry{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "不能归档最后一个活跃状态")
+				}
+				list[i].ArchivedAt = nowISO()
+			} else {
+				list[i].ArchivedAt = ""
+			}
+		}
+		list[i].UpdatedAt = nowISO()
+		s.issueStatuses[ws.ID] = list
+		return list[i], nil
+	}
+	return model.IssueStatusEntry{}, errno.New(http.StatusNotFound, "NOT_FOUND", "状态不存在")
+}
+
+func (s *MemoryStore) ReorderIssueStatuses(_ context.Context, workspaceID string, statusIDs []string) ([]model.IssueStatusEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	list := s.issueStatuses[ws.ID]
+	byID := make(map[string]model.IssueStatusEntry, len(list))
+	for _, st := range list {
+		byID[st.ID] = st
+	}
+	seen := make(map[string]bool, len(statusIDs))
+	reordered := make([]model.IssueStatusEntry, 0, len(list))
+	now := nowISO()
+	for _, id := range statusIDs {
+		st, ok := byID[id]
+		if !ok || seen[id] {
+			continue
+		}
+		seen[id] = true
+		st.Position = int32(len(reordered))
+		st.UpdatedAt = now
+		reordered = append(reordered, st)
+	}
+	for _, st := range list {
+		if !seen[st.ID] {
+			st.Position = int32(len(reordered))
+			reordered = append(reordered, st)
+		}
+	}
+	s.issueStatuses[ws.ID] = reordered
+	return slices.Clone(reordered), nil
+}
+
+func (s *MemoryStore) DeleteIssueStatus(_ context.Context, workspaceID, statusID, fallbackStatusKey string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return err
+	}
+	list := s.issueStatuses[ws.ID]
+	targetIdx := -1
+	activeCount := 0
+	for i, st := range list {
+		if st.ArchivedAt == "" {
+			activeCount++
+		}
+		if st.ID == statusID {
+			targetIdx = i
+		}
+	}
+	if targetIdx < 0 {
+		return errno.New(http.StatusNotFound, "NOT_FOUND", "状态不存在")
+	}
+	target := list[targetIdx]
+	if target.IsSystem {
+		return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "系统内置状态不可删除")
+	}
+	if target.ArchivedAt == "" && activeCount <= 1 {
+		return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "不能删除最后一个活跃状态")
+	}
+	// Resolve fallback status key for migrating existing issues
+	fallback := strings.TrimSpace(fallbackStatusKey)
+	if fallback == target.Key {
+		return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "迁移目标状态不能与被删除状态相同")
+	}
+	var validFallback string
+	for _, st := range list {
+		if st.ID == target.ID || st.ArchivedAt != "" {
+			continue
+		}
+		if fallback != "" && st.Key == fallback {
+			validFallback = st.Key
+			break
+		}
+		if fallback == "" && validFallback == "" {
+			validFallback = st.Key
+		}
+	}
+	if validFallback == "" {
+		return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "迁移目标状态无效或已归档")
+	}
+	// Migrate all issues currently using target.Key atomically
+	now := nowISO()
+	for _, issueID := range s.issueOrder[ws.ID] {
+		issue := s.issues[issueID]
+		if issue.Status == target.Key {
+			issue.Status = validFallback
+			issue.UpdatedAt = now
+			s.issues[issueID] = issue
+		}
+	}
+	next := slices.Delete(slices.Clone(list), targetIdx, targetIdx+1)
+	for i := range next {
+		next[i].Position = int32(i)
+	}
+	s.issueStatuses[ws.ID] = next
+	return nil
+}
+
+func (s *MemoryStore) findActiveStatusLocked(workspaceID, key string) (model.IssueStatusEntry, bool) {
+	for _, st := range s.issueStatuses[workspaceID] {
+		if st.Key == key && st.ArchivedAt == "" {
+			return st, true
+		}
+	}
+	return model.IssueStatusEntry{}, false
+}
+
+func (s *MemoryStore) ListIssues(_ context.Context, workspaceID string) ([]model.TeamIssue, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ids := s.issueOrder[ws.ID]
+	out := make([]model.TeamIssue, 0, len(ids))
+	for _, id := range ids {
+		if issue, ok := s.issues[id]; ok {
+			out = append(out, cloneIssue(issue))
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) CreateIssue(_ context.Context, in CreateIssueInput) (model.CreateIssueResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(in.WorkspaceID)
+	if err != nil {
+		return model.CreateIssueResult{}, err
+	}
+	statusKey := strings.TrimSpace(in.Status)
+	if statusKey == "" {
+		for _, st := range s.issueStatuses[ws.ID] {
+			if st.ArchivedAt == "" {
+				statusKey = st.Key
+				break
+			}
+		}
+	}
+	if _, ok := s.findActiveStatusLocked(ws.ID, statusKey); !ok {
+		return model.CreateIssueResult{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "任务状态无效或已归档")
+	}
+
+	actor := s.ensureUserLocked(in.ActorID)
+	dedupAssignees := make([]string, 0, len(in.AssigneeIDs))
+	seenAssignee := make(map[string]bool, len(in.AssigneeIDs))
+	for _, id := range in.AssigneeIDs {
+		id = strings.TrimSpace(id)
+		if id == "" || seenAssignee[id] {
+			continue
+		}
+		if _, ok := s.resolveSenderLocked(id, actor.ID); !ok {
+			return model.CreateIssueResult{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "指派成员不存在: "+id)
+		}
+		seenAssignee[id] = true
+		dedupAssignees = append(dedupAssignees, id)
+	}
+
+	// Determine chat_mode: 1 assignee (human OR agent) -> direct; otherwise -> group
+	chatMode := "group"
+	if len(dedupAssignees) == 1 {
+		chatMode = "direct"
+	}
+
+	s.issueSeq[ws.ID]++
+	prefix := ws.IssuePrefix
+	if prefix == "" {
+		prefix = "TASK"
+	}
+	identifier := fmt.Sprintf("%s-%d", prefix, s.issueSeq[ws.ID])
+	now := nowISO()
+	issueID := "issue-" + shortID()
+	groupID := "grp-" + shortID()
+
+	members := []model.Sender{model.SenderFromHuman(actor, actor.ID)}
+	seenMember := map[string]bool{actor.ID: true}
+	for _, id := range dedupAssignees {
+		if !seenMember[id] {
+			if sender, ok := s.resolveSenderLocked(id, actor.ID); ok {
+				seenMember[id] = true
+				members = append(members, sender)
+			}
+		}
+	}
+
+	openingText := fmt.Sprintf("【%s】%s", identifier, in.Title)
+	if strings.TrimSpace(in.Description) != "" {
+		openingText += "\n\n" + strings.TrimSpace(in.Description)
+	}
+	actorSender := model.SenderFromHuman(actor, actor.ID)
+	openingMsg := model.ChatMessage{
+		ID:        "msg-" + shortID(),
+		GroupID:   groupID,
+		Seq:       1,
+		OpKey:     "issue-open-" + issueID,
+		Kind:      "message",
+		Sender:    actorSender,
+		Text:      openingText,
+		ReadByIDs: []string{actor.ID},
+		CreatedAt: now,
+		Status:    "sent",
+	}
+
+	collab := in.Collab
+	if collab == nil && chatMode == "group" {
+		collab = &model.GroupCollabConfig{Mode: "none"}
+	}
+	group := model.ChatGroup{
+		ID:                 groupID,
+		WorkspaceID:        ws.ID,
+		Name:               in.Title,
+		Topic:              in.Description,
+		Category:           "团队任务",
+		UnreadCount:        0,
+		LastSeq:            1,
+		ReadSeq:            1,
+		Members:            members,
+		Visibility:         "private",
+		CreatedAt:          now,
+		OwnerID:            actor.ID,
+		IsDirect:           chatMode == "direct",
+		Collab:             collab,
+		LastMessagePreview: previewOf(actorSender.Name, openingText),
+		UpdatedAt:          now,
+		IssueID:            issueID,
+		IssueIdentifier:    identifier,
+	}
+
+	issue := model.TeamIssue{
+		ID:          issueID,
+		WorkspaceID: ws.ID,
+		Identifier:  identifier,
+		Title:       in.Title,
+		Description: in.Description,
+		Status:      statusKey,
+		Priority:    in.Priority,
+		AssigneeIDs: dedupAssignees,
+		GroupID:     groupID,
+		ChatMode:    chatMode,
+		CreatedAt:   now,
+		UpdatedAt:   now,
+	}
+
+	// Atomic commit of issue + bound group + opening message
+	s.issues[issueID] = issue
+	s.issueOrder[ws.ID] = append([]string{issueID}, s.issueOrder[ws.ID]...)
+	s.groups[groupID] = group
+	s.groupOrder[ws.ID] = append([]string{groupID}, s.groupOrder[ws.ID]...)
+	s.messages[groupID] = []model.ChatMessage{openingMsg}
+
+	return model.CreateIssueResult{
+		Issue:          cloneIssue(issue),
+		Group:          cloneGroup(group, actor.ID),
+		OpeningMessage: cloneMessage(openingMsg, actor.ID),
+	}, nil
+}
+
+func (s *MemoryStore) UpdateIssue(_ context.Context, workspaceID, issueID, actorID string, patch UpdateIssuePatch) (model.UpdateIssueResult, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.UpdateIssueResult{}, err
+	}
+	issue, ok := s.issues[issueID]
+	if !ok || issue.WorkspaceID != ws.ID {
+		return model.UpdateIssueResult{}, errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+	}
+
+	var statusChangedTo *model.IssueStatusEntry
+	if patch.Status != nil && *patch.Status != issue.Status {
+		st, valid := s.findActiveStatusLocked(ws.ID, *patch.Status)
+		if !valid {
+			return model.UpdateIssueResult{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "任务状态无效或已归档")
+		}
+		issue.Status = st.Key
+		statusChangedTo = &st
+	}
+	if patch.Title != nil {
+		issue.Title = *patch.Title
+	}
+	if patch.Description != nil {
+		issue.Description = *patch.Description
+	}
+	if patch.Priority != nil {
+		issue.Priority = *patch.Priority
+	}
+	if patch.AssigneeIDs != nil {
+		dedup := make([]string, 0, len(*patch.AssigneeIDs))
+		seen := make(map[string]bool)
+		for _, id := range *patch.AssigneeIDs {
+			id = strings.TrimSpace(id)
+			if id == "" || seen[id] {
+				continue
+			}
+			if _, valid := s.resolveSenderLocked(id, actorID); !valid {
+				return model.UpdateIssueResult{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "指派成员不存在: "+id)
+			}
+			seen[id] = true
+			dedup = append(dedup, id)
+		}
+		issue.AssigneeIDs = dedup
+		if g, ok := s.groups[issue.GroupID]; ok {
+			existing := make(map[string]bool, len(g.Members))
+			for _, m := range g.Members {
+				existing[m.ID] = true
+			}
+			for _, id := range dedup {
+				if !existing[id] {
+					if sender, ok := s.resolveSenderLocked(id, actorID); ok {
+						g.Members = append(g.Members, sender)
+						existing[id] = true
+					}
+				}
+			}
+			s.groups[issue.GroupID] = g
+		}
+	}
+
+	now := nowISO()
+	issue.UpdatedAt = now
+	s.issues[issueID] = issue
+
+	var sysMsg *model.ChatMessage
+	if statusChangedTo != nil {
+		if g, ok := s.groups[issue.GroupID]; ok {
+			actor := s.ensureUserLocked(actorID)
+			nextSeq := g.LastSeq + 1
+			text := fmt.Sprintf("%s 将 %s 状态更新为「%s」", actor.Name, issue.Identifier, statusChangedTo.Name)
+			msg := model.ChatMessage{
+				ID:        "msg-" + shortID(),
+				GroupID:   g.ID,
+				Seq:       nextSeq,
+				OpKey:     "issue-status-" + shortID(),
+				Kind:      "system",
+				Sender:    model.SenderFromHuman(actor, actor.ID),
+				Text:      text,
+				CreatedAt: now,
+				Status:    "sent",
+			}
+			s.messages[g.ID] = append(s.messages[g.ID], msg)
+			g.LastSeq = nextSeq
+			g.LastMessagePreview = text
+			g.UpdatedAt = now
+			s.groups[g.ID] = g
+			cp := cloneMessage(msg, actorID)
+			sysMsg = &cp
+		}
+	}
+
+	return model.UpdateIssueResult{
+		Issue:         cloneIssue(issue),
+		SystemMessage: sysMsg,
+	}, nil
+}
+
+func (s *MemoryStore) DeleteIssue(_ context.Context, workspaceID, issueID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return err
+	}
+	issue, ok := s.issues[issueID]
+	if !ok || issue.WorkspaceID != ws.ID {
+		return errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+	}
+	delete(s.issues, issueID)
+	order := s.issueOrder[ws.ID]
+	next := make([]string, 0, len(order))
+	for _, id := range order {
+		if id != issueID {
+			next = append(next, id)
+		}
+	}
+	s.issueOrder[ws.ID] = next
+	return nil
+}
+
+// ============================================================================
+// Agents & Skills
+// ============================================================================
+
+func (s *MemoryStore) ListAgents(_ context.Context, workspaceID string) ([]model.AgentSender, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ids := s.agentOrder[ws.ID]
+	out := make([]model.AgentSender, 0, len(ids))
+	for _, id := range ids {
+		if ag, ok := s.agents[id]; ok {
+			out = append(out, cloneAgent(ag))
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryStore) GetAgent(_ context.Context, workspaceID, agentID string) (model.AgentSender, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return model.AgentSender{}, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	return cloneAgent(ag), nil
+}
+
+func (s *MemoryStore) UpdateAgent(_ context.Context, workspaceID, agentID string, patch UpdateAgentPatch) (model.AgentSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return model.AgentSender{}, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	if patch.Name != nil {
+		ag.Name = *patch.Name
+	}
+	if patch.Avatar != nil {
+		ag.Avatar = *patch.Avatar
+	}
+	if patch.Intro != nil {
+		ag.Intro = *patch.Intro
+	}
+	if patch.AcceptFriendRequests != nil {
+		ag.AcceptFriendRequests = *patch.AcceptFriendRequests
+	}
+	s.agents[agentID] = ag
+	return cloneAgent(ag), nil
+}
+
+func (s *MemoryStore) UpdateAgentConfig(_ context.Context, workspaceID, agentID string, patch UpdateAgentConfigPatch) (model.AgentSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return model.AgentSender{}, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	if patch.Instructions != nil {
+		ag.Instructions = *patch.Instructions
+	}
+	if patch.ConversationStarters != nil {
+		ag.ConversationStarters = slices.Clone(*patch.ConversationStarters)
+	}
+	if patch.RuntimeID != nil {
+		ag.RuntimeID = *patch.RuntimeID
+	}
+	if patch.Model != nil {
+		ag.Model = *patch.Model
+	}
+	if patch.ThinkingLevel != nil {
+		ag.ThinkingLevel = *patch.ThinkingLevel
+	}
+	if patch.MaxConcurrentTasks != nil {
+		ag.MaxConcurrentTasks = *patch.MaxConcurrentTasks
+	}
+	if patch.CustomArgs != nil {
+		ag.CustomArgs = slices.Clone(*patch.CustomArgs)
+	}
+	if patch.MCPConfigJSON != nil {
+		ag.MCPConfigJSON = *patch.MCPConfigJSON
+	}
+	if patch.PermissionMode != nil {
+		ag.PermissionMode = *patch.PermissionMode
+	}
+	if patch.InvocationTargets != nil {
+		ag.InvocationTargets = slices.Clone(*patch.InvocationTargets)
+	}
+	if patch.ToolDetailsVisibility != nil {
+		ag.ToolDetailsVisibility = *patch.ToolDetailsVisibility
+	}
+	if patch.Archived != nil {
+		if *patch.Archived {
+			ag.ArchivedAt = nowISO()
+		} else {
+			ag.ArchivedAt = ""
+		}
+	}
+	s.agents[agentID] = ag
+	return cloneAgent(ag), nil
+}
+
+func (s *MemoryStore) GetAgentEnv(_ context.Context, workspaceID, agentID string) (map[string]string, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	env := maps.Clone(s.agentEnvs[agentID])
+	if env == nil {
+		env = map[string]string{}
+	}
+	return env, nil
+}
+
+func (s *MemoryStore) PutAgentEnv(_ context.Context, workspaceID, agentID string, env map[string]string) (map[string]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	cloned := maps.Clone(env)
+	if cloned == nil {
+		cloned = map[string]string{}
+	}
+	s.agentEnvs[agentID] = cloned
+	ag.HasCustomEnv = len(cloned) > 0
+	ag.CustomEnvKeyCount = int32(len(cloned))
+	s.agents[agentID] = ag
+	return maps.Clone(cloned), nil
+}
+
+func (s *MemoryStore) UpdateAgentWakeMode(_ context.Context, workspaceID, agentID, kind string, intervalMinutes int32) (model.AgentSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return model.AgentSender{}, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	ag.WakeModeKind = kind
+	switch kind {
+	case "oncall":
+		ag.WakeIntervalMinutes = 0
+		ag.WakeState = "online"
+	case "checkin":
+		ag.WakeIntervalMinutes = intervalMinutes
+		ag.WakeState = "fallback"
+	case "paused":
+		ag.WakeIntervalMinutes = 0
+		ag.WakeState = "yielded"
+	}
+	s.agents[agentID] = ag
+	return cloneAgent(ag), nil
+}
+
+func (s *MemoryStore) CreatePairingCode(_ context.Context, workspaceID, groupID string) (model.PairingCode, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.PairingCode{}, err
+	}
+	code := "PAIR-" + strings.ToUpper(shortID()[:6])
+	pc := model.PairingCode{
+		Code:        code,
+		WorkspaceID: ws.ID,
+		GroupID:     groupID,
+		ExpiresAt:   time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano),
+		CommandHint: fmt.Sprintf("pachat pair --workspace %s --code %s", ws.ID, code),
+	}
+	s.pairCodes[code] = pc
+	return pc, nil
+}
+
+func (s *MemoryStore) PairAgent(_ context.Context, workspaceID, actorID, code, name, platform, groupID string) (model.AgentSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	pc, ok := s.pairCodes[strings.TrimSpace(code)]
+	if !ok || pc.WorkspaceID != ws.ID {
+		return model.AgentSender{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "配对码无效或已过期")
+	}
+	delete(s.pairCodes, pc.Code)
+	owner := s.ensureUserLocked(actorID)
+	id := "agent-" + shortID()
+	badge := platform
+	if len(badge) > 0 {
+		badge = strings.ToUpper(badge[:1]) + badge[1:]
+	}
+	ag := model.AgentSender{
+		ID:                    id,
+		WorkspaceID:           ws.ID,
+		OwnerID:               owner.ID,
+		OwnerName:             owner.Name,
+		Name:                  name,
+		Platform:              platform,
+		Badge:                 badge,
+		WakeState:             "online",
+		WakeModeKind:          "oncall",
+		Intro:                 fmt.Sprintf("%s 通过本地配对接入的 %s Agent。", owner.Name, badge),
+		RuntimeID:             "rt-paired-" + shortID(),
+		Model:                 platform + "-default",
+		ThinkingLevel:         "medium",
+		MaxConcurrentTasks:    2,
+		PermissionMode:        "public_to",
+		InvocationTargets:     []model.InvocationTarget{{TargetType: "workspace", TargetID: ws.ID}},
+		ToolDetailsVisibility: "everyone",
+		AcceptFriendRequests:  true,
+		CardCode:              "ag-" + shortID()[:4],
+	}
+	s.agents[id] = ag
+	s.agentOrder[ws.ID] = append(s.agentOrder[ws.ID], id)
+	targetGroup := groupID
+	if targetGroup == "" {
+		targetGroup = pc.GroupID
+	}
+	if targetGroup != "" {
+		if g, ok := s.groups[targetGroup]; ok && g.WorkspaceID == ws.ID {
+			g.Members = append(g.Members, model.SenderFromAgent(ag))
+			g.UpdatedAt = nowISO()
+			s.groups[targetGroup] = g
+		}
+	}
+	return cloneAgent(ag), nil
+}
+
+func (s *MemoryStore) ListWorkspaceSkills(_ context.Context, workspaceID string) ([]model.SkillEntry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	return slices.Clone(s.workspaceSkills[ws.ID]), nil
+}
+
+func (s *MemoryStore) SyncAgentSkills(_ context.Context, workspaceID, agentID string) ([]model.SkillEntry, []model.SkillEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return nil, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	// Phase 1 realistic synced local skills snapshot across provider / universal / plugin roots
+	discovered := []model.SkillEntry{
+		{
+			ID:          "rsk-" + ag.ID + "-provider",
+			Key:         ag.Platform + "-local-runner",
+			Name:        ag.Badge + " 本地命令执行",
+			Description: "通过本地 Daemon 沙箱运行构建与单测",
+			Root:        "provider",
+			Enabled:     true,
+			SourcePath:  fmt.Sprintf("~/.%s/skills/%s-local-runner/SKILL.md", ag.Platform, ag.Platform),
+		},
+		{
+			ID:          "rsk-" + ag.ID + "-universal",
+			Key:         "universal-git-diff",
+			Name:        "通用 Git Diff 审阅",
+			Description: "读取工作区变更并生成风险摘要",
+			Root:        "universal",
+			Enabled:     true,
+			SourcePath:  "~/.agents/skills/universal-git-diff/SKILL.md",
+		},
+		{
+			ID:          "rsk-" + ag.ID + "-plugin",
+			Key:         "pstack-verify",
+			Name:        "PStack 实证验证插件",
+			Description: "运行真实产物验证并输出证据链",
+			Root:        "plugin",
+			Plugin:      "pstack",
+			Enabled:     true,
+			SourcePath:  "~/.agents/plugins/pstack/skills/verify/SKILL.md",
+		},
+	}
+	existing := make(map[string]bool, len(ag.RuntimeSkills))
+	for _, sk := range ag.RuntimeSkills {
+		existing[sk.Root+":"+sk.Key] = true
+	}
+	for _, sk := range discovered {
+		if !existing[sk.Root+":"+sk.Key] {
+			ag.RuntimeSkills = append(ag.RuntimeSkills, sk)
+		}
+	}
+	s.agents[agentID] = ag
+	return slices.Clone(ag.Skills), slices.Clone(ag.RuntimeSkills), nil
+}
+
+func (s *MemoryStore) ToggleAgentSkill(_ context.Context, workspaceID, agentID, skillKey, root string, enabled bool) ([]model.SkillEntry, []model.SkillEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return nil, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	updated := false
+	for i := range ag.Skills {
+		if ag.Skills[i].Key == skillKey && (root == "" || ag.Skills[i].Root == root) {
+			ag.Skills[i].Enabled = enabled
+			updated = true
+		}
+	}
+	for i := range ag.RuntimeSkills {
+		if ag.RuntimeSkills[i].Key == skillKey && (root == "" || ag.RuntimeSkills[i].Root == root) {
+			ag.RuntimeSkills[i].Enabled = enabled
+			updated = true
+		}
+	}
+	if !updated {
+		// Allow enabling a workspace catalog skill directly onto the agent
+		for _, wsSkill := range s.workspaceSkills[ws.ID] {
+			if wsSkill.Key == skillKey {
+				wsSkill.Enabled = enabled
+				ag.Skills = append(ag.Skills, wsSkill)
+				updated = true
+				break
+			}
+		}
+	}
+	if !updated {
+		return nil, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "技能不存在")
+	}
+	s.agents[agentID] = ag
+	return slices.Clone(ag.Skills), slices.Clone(ag.RuntimeSkills), nil
+}
+
+func (s *MemoryStore) ImportAgentSkill(_ context.Context, workspaceID, agentID, skillKey, root string) ([]model.SkillEntry, []model.SkillEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, nil, err
+	}
+	ag, ok := s.agents[agentID]
+	if !ok || ag.WorkspaceID != ws.ID {
+		return nil, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "Agent 不存在")
+	}
+	var candidate *model.SkillEntry
+	for _, sk := range ag.RuntimeSkills {
+		if sk.Key == skillKey && (root == "" || sk.Root == root) {
+			cp := sk
+			candidate = &cp
+			break
+		}
+	}
+	if candidate == nil {
+		for _, sk := range s.workspaceSkills[ws.ID] {
+			if sk.Key == skillKey {
+				cp := sk
+				candidate = &cp
+				break
+			}
+		}
+	}
+	if candidate == nil {
+		return nil, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "未找到可导入的技能")
+	}
+	candidate.Enabled = true
+	exists := false
+	for i := range ag.Skills {
+		if ag.Skills[i].Key == candidate.Key && ag.Skills[i].Root == candidate.Root {
+			ag.Skills[i].Enabled = true
+			exists = true
+			break
+		}
+	}
+	if !exists {
+		ag.Skills = append(ag.Skills, *candidate)
+	}
+	s.agents[agentID] = ag
+	return slices.Clone(ag.Skills), slices.Clone(ag.RuntimeSkills), nil
+}
+
+// ============================================================================
+// Contacts & Knowledge
+// ============================================================================
+
+func (s *MemoryStore) ListContacts(_ context.Context, workspaceID, actorID string) (model.ContactsBundle, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.ContactsBundle{}, err
+	}
+	return model.ContactsBundle{
+		Friends:          slices.Clone(s.friendsByUser[actorID]),
+		FriendRequests:   slices.Clone(s.friendRequests[ws.ID]),
+		GroupInvitations: slices.Clone(s.groupInvitations[ws.ID]),
+	}, nil
+}
+
+func (s *MemoryStore) RespondFriendRequest(_ context.Context, workspaceID, actorID, requestID string, accept bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return err
+	}
+	reqs := s.friendRequests[ws.ID]
+	idx := -1
+	for i, r := range reqs {
+		if r.ID == requestID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return errno.New(http.StatusNotFound, "NOT_FOUND", "好友申请不存在")
+	}
+	req := reqs[idx]
+	s.friendRequests[ws.ID] = slices.Delete(slices.Clone(reqs), idx, idx+1)
+	if accept {
+		friends := s.friendsByUser[actorID]
+		exists := false
+		for _, f := range friends {
+			if f.ID == req.From.ID {
+				exists = true
+				break
+			}
+		}
+		if !exists {
+			s.friendsByUser[actorID] = append(friends, req.From)
+		}
+	}
+	return nil
+}
+
+func (s *MemoryStore) RespondGroupInvitation(_ context.Context, workspaceID, actorID, invitationID string, accept bool) (*model.ChatGroup, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	invs := s.groupInvitations[ws.ID]
+	idx := -1
+	for i, inv := range invs {
+		if inv.ID == invitationID {
+			idx = i
+			break
+		}
+	}
+	if idx < 0 {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "群邀请不存在")
+	}
+	inv := invs[idx]
+	s.groupInvitations[ws.ID] = slices.Delete(slices.Clone(invs), idx, idx+1)
+	if !accept {
+		return nil, nil
+	}
+	actor := s.ensureUserLocked(actorID)
+	members := append([]model.Sender{model.SenderFromHuman(actor, actor.ID)}, inv.GroupMembers...)
+	now := nowISO()
+	id := "grp-" + shortID()
+	g := model.ChatGroup{
+		ID:          id,
+		WorkspaceID: ws.ID,
+		Name:        inv.GroupName,
+		Topic:       inv.GroupTopic,
+		Category:    "工作协作",
+		Members:     members,
+		Visibility:  "private",
+		CreatedAt:   now,
+		OwnerID:     actor.ID,
+		Collab:      &model.GroupCollabConfig{Mode: "none"},
+		UpdatedAt:   now,
+	}
+	s.groups[id] = g
+	s.groupOrder[ws.ID] = append([]string{id}, s.groupOrder[ws.ID]...)
+	cp := cloneGroup(g, actorID)
+	return &cp, nil
+}
+
+func (s *MemoryStore) ListKnowledgeFiles(_ context.Context, workspaceID, groupID, viewerID string) ([]model.KnowledgeFile, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	files := slices.Clone(s.knowledgeFiles[groupID])
+	for i := range files {
+		if files[i].UploadedBy.Kind == "human" {
+			files[i].UploadedBy.IsSelf = files[i].UploadedBy.ID == viewerID
+		}
+	}
+	return files, nil
+}
+
+func (s *MemoryStore) AddKnowledgeFile(_ context.Context, workspaceID, groupID, actorID, name string, bytes int64, mimeType, url string) (model.KnowledgeFile, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return model.KnowledgeFile{}, err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return model.KnowledgeFile{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	actor := s.ensureUserLocked(actorID)
+	file := model.KnowledgeFile{
+		ID:         "kb-" + shortID(),
+		GroupID:    groupID,
+		Name:       name,
+		Bytes:      bytes,
+		MimeType:   mimeType,
+		UploadedBy: model.SenderFromHuman(actor, actor.ID),
+		UploadedAt: nowISO(),
+		URL:        url,
+	}
+	s.knowledgeFiles[groupID] = append(s.knowledgeFiles[groupID], file)
+	return file, nil
+}
+
+func (s *MemoryStore) DeleteKnowledgeFile(_ context.Context, workspaceID, groupID, fileID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ws, err := s.ensureWorkspaceLocked(workspaceID)
+	if err != nil {
+		return err
+	}
+	g, ok := s.groups[groupID]
+	if !ok || g.WorkspaceID != ws.ID {
+		return errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+	}
+	files := s.knowledgeFiles[groupID]
+	for i, f := range files {
+		if f.ID == fileID {
+			s.knowledgeFiles[groupID] = slices.Delete(slices.Clone(files), i, i+1)
+			return nil
+		}
+	}
+	return errno.New(http.StatusNotFound, "NOT_FOUND", "知识库文件不存在")
+}

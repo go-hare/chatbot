@@ -17,7 +17,7 @@ func Load(path string) (Config, error) {
 		return Config{}, err
 	}
 	boot.NormalizeServer(&c.Server, "gateway", "127.0.0.1:7900")
-	boot.NormalizeRPC(&c.RPC, "demo-rpc", "127.0.0.1:8810")
+	boot.NormalizeRPC(&c.RPC, "im-rpc", "127.0.0.1:8810")
 	if c.Registry.Type == "" {
 		c.Registry.Type = "consul"
 	}

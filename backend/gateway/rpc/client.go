@@ -1,13 +1,14 @@
 package rpc
 
 import (
-	"chatbot/backend/gateway/config"
-	"chatbot/backend/kitex_gen/demo/demoservice"
-	"chatbot/backend/pkg/boot"
 	"time"
+
+	"chatbot/backend/gateway/config"
+	"chatbot/backend/kitex_gen/im/imservice"
+	"chatbot/backend/pkg/boot"
 )
 
-func New(c config.Config) (demoservice.Client, error) {
+func New(c config.Config) (imservice.Client, error) {
 	opts, err := boot.KitexClientOptionsFrom(boot.KitexClientSpec{
 		ConsulAddr: c.Registry.Address, ConsulEnable: c.Registry.DiscoveryEnabled(c.RPC), DirectAddr: c.RPC.Addr,
 		DisableFailureRetry: c.RPC.DisableFailureRetry,
@@ -17,5 +18,5 @@ func New(c config.Config) (demoservice.Client, error) {
 	if err != nil {
 		return nil, err
 	}
-	return demoservice.NewClient(c.RPC.Name, opts...)
+	return imservice.NewClient(c.RPC.Name, opts...)
 }

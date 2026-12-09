@@ -5,7 +5,7 @@ server:
   mode: release
   max-request-body-bytes: 33554432
 rpc:
-  name: demo-rpc
+  name: im-rpc
   addr: 127.0.0.1:8810
   timeout-ms: 2000
   connect-timeout-ms: 2000

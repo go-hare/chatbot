@@ -16,20 +16,20 @@ import (
 	"github.com/opentracing/opentracing-go"
 	"github.com/uber/jaeger-client-go"
 
-	"chatbot/backend/kitex_gen/demo"
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/kitex_gen/im/imservice"
 	"chatbot/backend/pkg/boot"
 	"chatbot/backend/pkg/middleware"
 )
 
 type tracedPing struct {
-	demo.DemoService
+	im.IMService
 	contexts chan opentracing.SpanContext
 }
 
-func (p *tracedPing) Create(ctx context.Context, name string) (*demo.Item, error) {
+func (p *tracedPing) CreateWorkspace(ctx context.Context, req *im.CreateWorkspaceRequest) (*im.Workspace, error) {
 	p.contexts <- opentracing.SpanFromContext(ctx).Context()
-	return &demo.Item{Name: name}, nil
+	return &im.Workspace{Name: req.GetName()}, nil
 }
 
 // 使用真实 Jaeger tracer，验证仅一方启用 Tracing 时 RPC 仍可调用。
@@ -66,7 +66,7 @@ func TestJaegerOptionalTracingRPC(t *testing.T) {
 			}
 			options = append(options, server.WithListener(listener), server.WithExitWaitTime(time.Second))
 			handler := &tracedPing{contexts: make(chan opentracing.SpanContext, 16)}
-			srv := demoservice.NewServer(handler, options...)
+			srv := imservice.NewServer(handler, options...)
 			done := make(chan error, 1)
 			go func() { done <- srv.Run() }()
 			defer func() {
@@ -95,7 +95,7 @@ func TestJaegerOptionalTracingRPC(t *testing.T) {
 				t.Fatal(err)
 			}
 			clientOptions = append(clientOptions, kitexclient.WithShortConnection())
-			client, err := demoservice.NewClient("test-server", clientOptions...)
+			client, err := imservice.NewClient("test-server", clientOptions...)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -104,7 +104,7 @@ func TestJaegerOptionalTracingRPC(t *testing.T) {
 			ctx, cancel := context.WithTimeout(opentracing.ContextWithSpan(context.Background(), root), 5*time.Second)
 			defer cancel()
 			for {
-				response, err := client.Create(ctx, "hello")
+				response, err := client.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "hello"})
 				if err == nil {
 					if response.Name != "hello" {
 						t.Fatal("business response changed")
@@ -168,7 +168,7 @@ func TestHertzToKitexTracePropagation(t *testing.T) {
 	}
 	serverOptions = append(serverOptions, server.WithListener(listener), server.WithExitWaitTime(time.Second))
 	pingHandler := &tracedPing{contexts: make(chan opentracing.SpanContext, 1)}
-	rpcServer := demoservice.NewServer(pingHandler, serverOptions...)
+	rpcServer := imservice.NewServer(pingHandler, serverOptions...)
 	done := make(chan error, 1)
 	go func() { done <- rpcServer.Run() }()
 	defer func() {
@@ -192,7 +192,7 @@ func TestHertzToKitexTracePropagation(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientOptions = append(clientOptions, kitexclient.WithShortConnection())
-	client, err := demoservice.NewClient("test-rpc", clientOptions...)
+	client, err := imservice.NewClient("test-rpc", clientOptions...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -206,7 +206,7 @@ func TestHertzToKitexTracePropagation(t *testing.T) {
 	var callErr error
 	c.SetHandlers(app.HandlersChain{func(ctx context.Context, c *app.RequestContext) {
 		httpSpanContext = opentracing.SpanFromContext(ctx).Context()
-		response, err := client.Create(ctx, "from-http")
+		response, err := client.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "from-http"})
 		if err != nil {
 			callErr = err
 			c.SetStatusCode(consts.StatusInternalServerError)

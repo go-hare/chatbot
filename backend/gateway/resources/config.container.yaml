@@ -5,8 +5,8 @@ server:
   mode: release
   max-request-body-bytes: 33554432
 rpc:
-  name: demo-rpc
-  addr: demo:8810
+  name: im-rpc
+  addr: im:8810
   timeout-ms: 2000
   connect-timeout-ms: 2000
   # CRUD 写请求禁止自动重放。仅幂等调用方可显式改为 false。

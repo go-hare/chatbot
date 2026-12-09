@@ -16,14 +16,11 @@ import (
 	"time"
 
 	"chatbot/backend/gateway/config"
-	"chatbot/backend/kitex_gen/demo"
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/kitex_gen/im/imservice"
 	"chatbot/backend/pkg/boot"
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/pkg/response"
-	"chatbot/backend/services/demo/logic/item"
-	"chatbot/backend/services/demo/logic/item/dto"
-	"chatbot/backend/services/demo/service"
 	"github.com/cloudwego/hertz/pkg/app"
 	hertz "github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
@@ -37,18 +34,22 @@ import (
 	"github.com/cloudwego/kitex/transport"
 )
 
-type rpcErrorLogic struct{ item.Logic }
+type rpcErrorHandler struct{ im.IMService }
 
-func (rpcErrorLogic) Create(_ context.Context, req dto.CreateRequest) (dto.ItemResponse, error) {
-	switch req.Name {
+func (rpcErrorHandler) Ping(context.Context) (*im.PingResponse, error) {
+	return &im.PingResponse{Message: "pong"}, nil
+}
+
+func (rpcErrorHandler) CreateWorkspace(_ context.Context, req *im.CreateWorkspaceRequest) (*im.Workspace, error) {
+	switch req.GetName() {
 	case "internal":
-		return dto.ItemResponse{}, errors.New("private database SQL/DSN")
+		return nil, errors.New("private database SQL/DSN")
 	case "missing":
-		return dto.ItemResponse{}, errno.New(http.StatusNotFound, "", "商品不存在").
+		return nil, errno.New(http.StatusNotFound, "", "资源不存在").
 			WithMetadata(map[string]string{"private-store-id": "42"}).
 			WithCause(errors.New("private-store-id"))
 	default:
-		return dto.ItemResponse{}, fmt.Errorf("业务调用失败: %w", errno.New(http.StatusBadRequest, "INVALID_NAME", "名称无效").
+		return nil, fmt.Errorf("业务调用失败: %w", errno.New(http.StatusBadRequest, "INVALID_NAME", "名称无效").
 			WithMetadata(map[string]string{"field": "name", "reason": "metadata-value", "private-metadata": "private-value"}).
 			WithCause(errors.New("private-cause")))
 	}
@@ -87,7 +88,7 @@ func (c *rpcConnections) close() {
 	}
 }
 
-func startRPCServer(t *testing.T, handler demo.DemoService, maxQPS int) string {
+func startRPCServer(t *testing.T, handler im.IMService, maxQPS int) string {
 	t.Helper()
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -100,7 +101,7 @@ func startRPCServer(t *testing.T, handler demo.DemoService, maxQPS int) string {
 	}
 	connections := &rpcConnections{}
 	opts = append(opts, server.WithListener(listener), server.WithExitWaitTime(time.Second), server.WithBoundHandler(connections))
-	srv := demoservice.NewServer(handler, opts...)
+	srv := imservice.NewServer(handler, opts...)
 	done := make(chan error, 1)
 	go func() { done <- srv.Run() }()
 	t.Cleanup(func() {
@@ -120,7 +121,7 @@ func startRPCServer(t *testing.T, handler demo.DemoService, maxQPS int) string {
 	return listener.Addr().String()
 }
 
-func newRPCClient(t *testing.T, addr string) demoservice.Client {
+func newRPCClient(t *testing.T, addr string) imservice.Client {
 	t.Helper()
 	cli, err := New(config.Config{RPC: boot.RPCConf{Name: "rpc-boundary-test", Addr: addr, TimeoutMS: 2000, ConnectTimeoutMS: 1000, DisableFailureRetry: true}})
 	if err != nil {
@@ -130,7 +131,7 @@ func newRPCClient(t *testing.T, addr string) demoservice.Client {
 }
 
 func TestNewNormalizesBusinessErrorsBeforeHTTP(t *testing.T) {
-	addr := startRPCServer(t, service.New(rpcErrorLogic{}), 0)
+	addr := startRPCServer(t, &rpcErrorHandler{}, 0)
 	cli := newRPCClient(t, addr)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
@@ -145,8 +146,8 @@ func TestNewNormalizesBusinessErrorsBeforeHTTP(t *testing.T) {
 		}
 	}
 	h := hertz.New()
-	h.GET("/items/:name", func(ctx context.Context, c *app.RequestContext) {
-		result, err := cli.Create(ctx, c.Param("name"))
+	h.GET("/workspaces/:name", func(ctx context.Context, c *app.RequestContext) {
+		result, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: c.Param("name")})
 		response.Reply(c, result, err)
 	})
 	for _, tc := range []struct {
@@ -160,10 +161,10 @@ func TestNewNormalizesBusinessErrorsBeforeHTTP(t *testing.T) {
 	}{
 		{"business", http.StatusBadRequest, "INVALID_NAME", "名称无效", map[string]string{"field": "name", "reason": "metadata-value", "private-metadata": "private-value"}, "INVALID_NAME", "名称无效"},
 		{"internal", http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "服务内部错误", nil, "INTERNAL_SERVER_ERROR", "服务内部错误"},
-		{"missing", http.StatusNotFound, "", "商品不存在", map[string]string{"private-store-id": "42"}, "NOT_FOUND", "商品不存在"},
+		{"missing", http.StatusNotFound, "", "资源不存在", map[string]string{"private-store-id": "42"}, "NOT_FOUND", "资源不存在"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := cli.Create(ctx, tc.name)
+			_, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: tc.name})
 			domain, ok := err.(*errno.Error)
 			if !ok || domain.Code != tc.code || domain.Reason != tc.reason || domain.Message != tc.message || !maps.Equal(domain.Metadata, tc.metadata) {
 				t.Fatalf("New入口未统一真实RPC错误: %T %+v", err, err)
@@ -171,7 +172,7 @@ func TestNewNormalizesBusinessErrorsBeforeHTTP(t *testing.T) {
 			if strings.Contains(err.Error(), "private-cause") || strings.Contains(err.Error(), "private database") {
 				t.Fatal("服务端 cause 跨越网络")
 			}
-			w := ut.PerformRequest(h.Engine, http.MethodGet, "/items/"+tc.name, nil)
+			w := ut.PerformRequest(h.Engine, http.MethodGet, "/workspaces/"+tc.name, nil)
 			var body map[string]any
 			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 				t.Fatal(err)
@@ -190,20 +191,20 @@ func TestNewNormalizesBusinessErrorsBeforeHTTP(t *testing.T) {
 }
 
 type timeoutHandler struct {
-	demo.DemoService
+	im.IMService
 	release <-chan struct{}
 }
 
-func (*timeoutHandler) Ping(context.Context) (*demo.PingResponse, error) {
-	return &demo.PingResponse{Message: "ready"}, nil
+func (*timeoutHandler) Ping(context.Context) (*im.PingResponse, error) {
+	return &im.PingResponse{Message: "ready"}, nil
 }
 
-func (h *timeoutHandler) Create(context.Context, string) (*demo.Item, error) {
+func (h *timeoutHandler) CreateWorkspace(context.Context, *im.CreateWorkspaceRequest) (*im.Workspace, error) {
 	<-h.release
-	return &demo.Item{Name: "completed"}, nil
+	return &im.Workspace{Name: "completed"}, nil
 }
 
-func (h *timeoutHandler) Delete(context.Context, string) error {
+func (h *timeoutHandler) DeleteIssue(context.Context, *im.DeleteIssueRequest) error {
 	<-h.release
 	return nil
 }
@@ -229,12 +230,12 @@ func TestCallOptionTimeoutUsesCommonErrnoEntry(t *testing.T) {
 		name string
 		call func(context.Context) error
 	}{
-		{"Create", func(ctx context.Context) error {
-			_, err := cli.Create(ctx, "timeout", callopt.WithRPCTimeout(50*time.Millisecond))
+		{"CreateWorkspace", func(ctx context.Context) error {
+			_, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "timeout"}, callopt.WithRPCTimeout(50*time.Millisecond))
 			return err
 		}},
-		{"Delete", func(ctx context.Context) error {
-			return cli.Delete(ctx, "timeout", callopt.WithRPCTimeout(50*time.Millisecond))
+		{"DeleteIssue", func(ctx context.Context) error {
+			return cli.DeleteIssue(ctx, &im.DeleteIssueRequest{IssueId: "timeout"}, callopt.WithRPCTimeout(50*time.Millisecond))
 		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,15 +265,15 @@ func TestCallOptionTimeoutUsesCommonErrnoEntry(t *testing.T) {
 }
 
 type rateLimitHandler struct {
-	demo.DemoService
+	im.IMService
 	calls atomic.Int64
 }
 
-func (h *rateLimitHandler) Create(_ context.Context, name string) (*demo.Item, error) {
-	if name != "ready" {
+func (h *rateLimitHandler) CreateWorkspace(_ context.Context, req *im.CreateWorkspaceRequest) (*im.Workspace, error) {
+	if req.GetName() != "ready" {
 		h.calls.Add(1)
 	}
-	return &demo.Item{Name: name}, nil
+	return &im.Workspace{Name: req.GetName()}, nil
 }
 
 func TestClientNormalizesRealRateLimits(t *testing.T) {
@@ -280,7 +281,7 @@ func TestClientNormalizesRealRateLimits(t *testing.T) {
 		t.Run(protocol, func(t *testing.T) {
 			handler := &rateLimitHandler{}
 			addr := startRPCServer(t, handler, 1)
-			var cli demoservice.Client
+			var cli imservice.Client
 			if protocol == "TTHeaderFramed" {
 				cli = newRPCClient(t, addr)
 			} else {
@@ -295,7 +296,7 @@ func TestClientNormalizesRealRateLimits(t *testing.T) {
 					}
 				})
 				opts = append(opts, kitex.WithTransportProtocol(transport.Framed), kitex.WithConnPool(pool))
-				raw, err := demoservice.NewClient("rpc-boundary-test", opts...)
+				raw, err := imservice.NewClient("rpc-boundary-test", opts...)
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -304,7 +305,7 @@ func TestClientNormalizesRealRateLimits(t *testing.T) {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			for {
-				if _, err := cli.Create(ctx, "ready"); err == nil {
+				if _, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "ready"}); err == nil {
 					break
 				}
 				select {
@@ -314,15 +315,15 @@ func TestClientNormalizesRealRateLimits(t *testing.T) {
 				}
 			}
 			h := hertz.New()
-			h.POST("/items", func(ctx context.Context, c *app.RequestContext) {
-				result, err := cli.Create(ctx, "rejected")
+			h.POST("/workspaces", func(ctx context.Context, c *app.RequestContext) {
+				result, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "rejected"})
 				domain, ok := err.(*errno.Error)
 				if !ok || domain.Code != http.StatusServiceUnavailable || domain.Reason != "RATE_LIMITED" || !errno.IsRPCRateLimited(domain) {
 					t.Errorf("真实限流未统一为errno: %T %v", err, err)
 				}
 				response.Reply(c, result, err)
 			})
-			w := ut.PerformRequest(h.Engine, http.MethodPost, "/items", nil)
+			w := ut.PerformRequest(h.Engine, http.MethodPost, "/workspaces", nil)
 			var body map[string]any
 			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
 				t.Fatal(err)
@@ -335,7 +336,7 @@ func TestClientNormalizesRealRateLimits(t *testing.T) {
 				t.Fatal("拒绝请求进入了业务")
 			}
 			time.Sleep(1100 * time.Millisecond)
-			if _, err := cli.Create(ctx, "recovered"); err != nil {
+			if _, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "recovered"}); err != nil {
 				t.Fatalf("限流恢复后调用失败: %v", err)
 			}
 			if handler.calls.Load() != 1 {

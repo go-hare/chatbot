@@ -56,7 +56,7 @@ func TestRPCClientErrors(t *testing.T) {
 }
 
 func TestRPCClientReadsInvocationWhenEndpointReturnsNil(t *testing.T) {
-	invocation := rpcinfo.NewInvocation("demo", "Create")
+	invocation := rpcinfo.NewInvocation("im", "CreateWorkspace")
 	invocation.SetBizStatusErr(kerrors.NewBizStatusErrorWithExtra(400, "名称无效", map[string]string{"reason": "INVALID_NAME"}))
 	ctx := rpcinfo.NewCtxWithRPCInfo(context.Background(), rpcinfo.NewRPCInfo(nil, nil, invocation, nil, nil))
 	call := middleware.ClientErrorMiddleware(func(context.Context, any, any) error { return nil })
@@ -80,7 +80,7 @@ func TestRPCServerMasksInternalErrorsAndPreservesRateSignal(t *testing.T) {
 		{"限流线信号", errno.RPCRateLimitedErr},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			invocation := rpcinfo.NewInvocation("demo", "Create")
+			invocation := rpcinfo.NewInvocation("im", "CreateWorkspace")
 			ctx := rpcinfo.NewCtxWithRPCInfo(context.Background(), rpcinfo.NewRPCInfo(nil, nil, invocation, nil, nil))
 			call := middleware.ServerErrorMiddleware(func(context.Context, any, any) error { return tc.err })
 			err := call(ctx, nil, nil)

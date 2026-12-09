@@ -1,17 +1,18 @@
 package main
 
 import (
-	"chatbot/backend/gateway/config"
-	"chatbot/backend/gateway/handlers/demo"
-	"chatbot/backend/gateway/handlers/item"
-	"chatbot/backend/gateway/router"
-	"chatbot/backend/gateway/rpc"
-	"chatbot/backend/pkg/boot"
-	applog "chatbot/backend/pkg/log"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+
+	"chatbot/backend/gateway/config"
+	imhandler "chatbot/backend/gateway/handlers/im"
+	"chatbot/backend/gateway/router"
+	"chatbot/backend/gateway/rpc"
+	"chatbot/backend/gateway/sse"
+	"chatbot/backend/pkg/boot"
+	applog "chatbot/backend/pkg/log"
 )
 
 func run() error {
@@ -40,12 +41,24 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	router.Register(h, item.New(client), demo.New(client), c.JWTSecret)
+	hub := sse.NewEventHub()
+	responder := sse.NewAgentResponder(client, hub)
+	defer func() {
+		responder.Shutdown()
+		hub.Close()
+	}()
+	router.Register(h, imhandler.New(client, hub, responder, c.JWTSecret), c.JWTSecret)
 	ctx, stop := boot.SignalContext()
 	defer stop()
+	go func() {
+		<-ctx.Done()
+		responder.Shutdown()
+		hub.Close()
+	}()
 	slog.Info("网关正在启动", "addr", c.Server.Addr)
 	return boot.RunHertz(ctx, h)
 }
+
 func main() {
 	if err := run(); err != nil {
 		slog.Error("网关退出", "error", err)

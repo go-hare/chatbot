@@ -14,21 +14,21 @@ import (
 	remotepool "github.com/cloudwego/kitex/pkg/remote/connpool"
 	"github.com/cloudwego/kitex/server"
 
-	"chatbot/backend/kitex_gen/demo"
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/kitex_gen/im/imservice"
 	"chatbot/backend/pkg/errno"
 )
 
 type qpsCountingPing struct {
-	demo.DemoService
+	im.IMService
 	calls atomic.Int64
 }
 
-func (h *qpsCountingPing) Create(_ context.Context, name string) (*demo.Item, error) {
-	if name != "ready" {
+func (h *qpsCountingPing) CreateWorkspace(_ context.Context, req *im.CreateWorkspaceRequest) (*im.Workspace, error) {
+	if req.GetName() != "ready" {
 		h.calls.Add(1)
 	}
-	return &demo.Item{Name: name}, nil
+	return &im.Workspace{Name: req.GetName()}, nil
 }
 
 func TestRPCQPSLimiterPreservesNonDecimalLimits(t *testing.T) {
@@ -75,7 +75,7 @@ func TestKitexServerQPSUsesConfiguredLimit(t *testing.T) {
 			// Go net 传输层每 100ms 检查连接退出，测试关闭超时需覆盖此轮询周期。
 			opts = append(opts, server.WithListener(listener), server.WithExitWaitTime(time.Second))
 			handler := &qpsCountingPing{}
-			srv := demoservice.NewServer(handler, opts...)
+			srv := imservice.NewServer(handler, opts...)
 			done := make(chan error, 1)
 			go func() { done <- srv.Run() }()
 			t.Cleanup(func() {
@@ -103,14 +103,14 @@ func TestKitexServerQPSUsesConfiguredLimit(t *testing.T) {
 				}
 			})
 			clientOptions = append(clientOptions, client.WithConnPool(pool))
-			cli, err := demoservice.NewClient("qps-config-test", clientOptions...)
+			cli, err := imservice.NewClient("qps-config-test", clientOptions...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 			defer cancel()
 			for {
-				if _, err := cli.Create(ctx, "ready"); err == nil {
+				if _, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "ready"}); err == nil {
 					break
 				}
 				select {
@@ -127,7 +127,7 @@ func TestKitexServerQPSUsesConfiguredLimit(t *testing.T) {
 				workers.Go(func() {
 					<-start
 					for range 10 {
-						if _, err := cli.Create(ctx, "load"); err == nil {
+						if _, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "load"}); err == nil {
 							accepted.Add(1)
 						} else {
 							if !errno.IsRPCRateLimited(err) {
@@ -145,7 +145,7 @@ func TestKitexServerQPSUsesConfiguredLimit(t *testing.T) {
 			}
 			if tc.wantReject {
 				time.Sleep(1100 * time.Millisecond)
-				if _, err := cli.Create(ctx, "recovered"); err != nil {
+				if _, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "recovered"}); err != nil {
 					t.Fatalf("额度%d补充后真实RPC未恢复：%v", tc.qps, err)
 				}
 				accepted.Add(1)

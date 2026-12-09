@@ -14,8 +14,8 @@ import (
 
 	"github.com/cloudwego/kitex/server"
 
-	"chatbot/backend/kitex_gen/demo"
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/kitex_gen/im/imservice"
 )
 
 func TestRPCHealthReadiness(t *testing.T) {
@@ -91,10 +91,10 @@ func TestRPCHealthListener(t *testing.T) {
 	stop()
 }
 
-type rpcHealthPing struct{ demo.DemoService }
+type rpcHealthPing struct{ im.IMService }
 
-func (*rpcHealthPing) Ping(context.Context) (*demo.PingResponse, error) {
-	return &demo.PingResponse{Message: "ok"}, nil
+func (*rpcHealthPing) Ping(context.Context) (*im.PingResponse, error) {
+	return &im.PingResponse{Message: "ok"}, nil
 }
 
 func TestRPCHealthKitexLifecycle(t *testing.T) {
@@ -134,7 +134,7 @@ func TestRPCHealthKitexLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	exit := make(chan error, 1)
-	srv := demoservice.NewServer(&rpcHealthPing{}, server.WithListener(rpcListener), server.WithExitSignal(func() <-chan error { return exit }))
+	srv := imservice.NewServer(&rpcHealthPing{}, server.WithListener(rpcListener), server.WithExitSignal(func() <-chan error { return exit }))
 	done := make(chan error, 1)
 	go func() { done <- srv.Run() }()
 	stopped := false

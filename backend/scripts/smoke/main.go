@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"crypto/rand"
@@ -108,20 +109,14 @@ type envelope struct {
 	Reason string          `json:"reason"`
 }
 
-type item struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
-}
-
 type probe struct {
 	ctx        context.Context
 	client     *http.Client
 	base       string
-	token      string
 	wrongToken string
 }
 
-func (p probe) request(method, path, body, token string, status, code int) (envelope, http.Header, error) {
+func (p probe) request(method, path, body, token, workspaceID string, status, code int) (envelope, http.Header, error) {
 	req, err := http.NewRequestWithContext(p.ctx, method, p.base+path, strings.NewReader(body))
 	if err != nil {
 		return envelope{}, nil, err
@@ -129,6 +124,9 @@ func (p probe) request(method, path, body, token string, status, code int) (enve
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Request-ID", "forged-request-id")
 	req.Header.Set("X-User-ID", "forged-user")
+	if workspaceID != "" {
+		req.Header.Set("X-Workspace-ID", workspaceID)
+	}
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
@@ -137,7 +135,7 @@ func (p probe) request(method, path, body, token string, status, code int) (enve
 		return envelope{}, nil, err
 	}
 	defer resp.Body.Close()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return envelope{}, nil, err
 	}
@@ -151,6 +149,8 @@ func (p probe) request(method, path, body, token string, status, code int) (enve
 		reason = "INVALID_ARGUMENT"
 	case http.StatusUnauthorized:
 		reason = "UNAUTHORIZED"
+	case http.StatusForbidden:
+		reason = "FORBIDDEN"
 	case http.StatusNotFound:
 		reason = "NOT_FOUND"
 	case http.StatusMethodNotAllowed:
@@ -171,7 +171,7 @@ func (p probe) waitReady(gateway *process) error {
 	defer tick.Stop()
 	var last error
 	for {
-		if _, _, err := p.request("GET", "/v1/demo/ping", "", "", 200, 200); err == nil {
+		if _, _, err := p.request("GET", "/api/v1/ping", "", "", "", 200, 200); err == nil {
 			return nil
 		} else {
 			last = err
@@ -188,9 +188,82 @@ func (p probe) waitReady(gateway *process) error {
 	}
 }
 
+type sseEvent struct {
+	Type      string          `json:"type"`
+	GroupID   string          `json:"groupId"`
+	AgentID   string          `json:"agentId"`
+	Thinking  *bool           `json:"thinking"`
+	MessageID string          `json:"messageId"`
+	PartType  string          `json:"partType"`
+	ToolName  string          `json:"toolName"`
+	Status    string          `json:"status"`
+	Seq       int64           `json:"seq"`
+	Message   json.RawMessage `json:"message"`
+}
+
+func openSSE(ctx context.Context, url string) (<-chan sseEvent, func(), error) {
+	streamCtx, cancel := context.WithCancel(ctx)
+	req, err := http.NewRequestWithContext(streamCtx, http.MethodGet, url, nil)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	client := &http.Client{Transport: &http.Transport{Proxy: nil}}
+	resp, err := client.Do(req)
+	if err != nil {
+		cancel()
+		return nil, nil, err
+	}
+	if resp.StatusCode != http.StatusOK || !strings.Contains(resp.Header.Get("Content-Type"), "text/event-stream") {
+		resp.Body.Close()
+		cancel()
+		return nil, nil, fmt.Errorf("SSE 连接异常: HTTP %d Content-Type=%q", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	ch := make(chan sseEvent, 128)
+	ready := make(chan struct{})
+	go func() {
+		defer close(ch)
+		defer resp.Body.Close()
+		defer client.CloseIdleConnections()
+		scanner := bufio.NewScanner(resp.Body)
+		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		signaled := false
+		for scanner.Scan() {
+			line := scanner.Text()
+			if !signaled && strings.HasPrefix(line, ": connected") {
+				close(ready)
+				signaled = true
+				continue
+			}
+			if !strings.HasPrefix(line, "data: ") {
+				continue
+			}
+			var ev sseEvent
+			if err := json.Unmarshal([]byte(strings.TrimPrefix(line, "data: ")), &ev); err == nil {
+				select {
+				case ch <- ev:
+				case <-streamCtx.Done():
+					return
+				}
+			}
+		}
+		if !signaled {
+			close(ready)
+		}
+	}()
+	select {
+	case <-ready:
+	case <-time.After(3 * time.Second):
+		cancel()
+		return nil, nil, fmt.Errorf("等待 SSE connected 握手超时")
+	}
+	return ch, cancel, nil
+}
+
 func (p probe) check() (string, error) {
+	// 1. Probes + RPC ping + request_id + 404/405
 	for _, path := range []string{"/api/health", "/ready"} {
-		body, _, err := p.request("GET", path, "", "", 200, 200)
+		body, _, err := p.request("GET", path, "", "", "", 200, 200)
 		if err != nil {
 			return "", err
 		}
@@ -198,13 +271,13 @@ func (p probe) check() (string, error) {
 			return "", fmt.Errorf("/ready 缺少进程级探针范围: %s", body.Data)
 		}
 	}
-	body, header, err := p.request("GET", "/v1/demo/ping", "", "", 200, 200)
+	body, header, err := p.request("GET", "/api/v1/ping", "", "", "", 200, 200)
 	if err != nil {
 		return "", err
 	}
 	var ping struct {
 		Message   string `json:"message"`
-		RequestID string `json:"request_id"`
+		RequestID string `json:"requestId"`
 	}
 	if err := json.Unmarshal(body.Data, &ping); err != nil {
 		return "", err
@@ -215,91 +288,260 @@ func (p probe) check() (string, error) {
 	if _, err := uuid.Parse(ping.RequestID); err != nil {
 		return "", fmt.Errorf("request_id 不是 UUID: %w", err)
 	}
-	if _, _, err := p.request("GET", "/missing-route", "", "", http.StatusNotFound, http.StatusNotFound); err != nil {
+	if _, _, err := p.request("GET", "/missing-route", "", "", "", http.StatusNotFound, http.StatusNotFound); err != nil {
 		return "", err
 	}
-	if _, _, err := p.request("POST", "/v1/demo/ping", "", "", http.StatusMethodNotAllowed, http.StatusMethodNotAllowed); err != nil {
+	if _, _, err := p.request("POST", "/api/v1/ping", "", "", "", http.StatusMethodNotAllowed, http.StatusMethodNotAllowed); err != nil {
 		return "", err
 	}
 	fmt.Println("PASS 公开探针、真实 RPC ping、request_id 传播、404/405 Reason")
+
+	// 2. JWT rejection
 	for _, token := range []string{"", p.wrongToken} {
-		if _, _, err := p.request("GET", "/v1/items", "", token, http.StatusUnauthorized, http.StatusUnauthorized); err != nil {
+		if _, _, err := p.request("GET", "/api/v1/groups", "", token, "", http.StatusUnauthorized, http.StatusUnauthorized); err != nil {
+			return "", err
+		}
+		if _, _, err := p.request("GET", "/api/v1/events/stream", "", token, "", http.StatusUnauthorized, http.StatusUnauthorized); err != nil {
 			return "", err
 		}
 	}
-	fmt.Println("PASS 无 token 与错误签名被拒绝")
-	body, _, err = p.request("POST", "/v1/items", `{"name":"  第一条  "}`, p.token, 200, 200)
+	fmt.Println("PASS 无 token 与错误签名被拒绝（REST + SSE）")
+
+	// 3. Dev-session login for user-self & user-zhou
+	type devSessionResp struct {
+		Token      string `json:"token"`
+		User       struct {
+			ID   string `json:"id"`
+			Name string `json:"name"`
+		} `json:"user"`
+		Workspaces []struct {
+			ID          string `json:"id"`
+			IssuePrefix string `json:"issuePrefix"`
+		} `json:"workspaces"`
+	}
+	body, _, err = p.request("POST", "/api/v1/auth/dev-session", `{"userId":"user-self"}`, "", "", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	var created item
-	if err := json.Unmarshal(body.Data, &created); err != nil {
-		return "", err
+	var selfSession devSessionResp
+	if err := json.Unmarshal(body.Data, &selfSession); err != nil || selfSession.Token == "" || selfSession.User.ID != "user-self" || len(selfSession.Workspaces) < 2 {
+		return "", fmt.Errorf("dev-session (user-self) 异常: %s", body.Data)
 	}
-	if _, err := uuid.Parse(created.ID); err != nil || created.Name != "第一条" {
-		return "", fmt.Errorf("创建结果错误: %+v", created)
-	}
-	path := "/v1/items/" + created.ID
-	body, _, err = p.request("GET", path, "", p.token, 200, 200)
+	body, _, err = p.request("POST", "/api/v1/auth/dev-session", `{"userId":"user-zhou"}`, "", "", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	var read item
-	if err := json.Unmarshal(body.Data, &read); err != nil || read != created {
-		return "", fmt.Errorf("创建读回不一致: %s", body.Data)
+	var zhouSession devSessionResp
+	if err := json.Unmarshal(body.Data, &zhouSession); err != nil || zhouSession.Token == "" || zhouSession.User.ID != "user-zhou" {
+		return "", fmt.Errorf("dev-session (user-zhou) 异常: %s", body.Data)
 	}
-	body, _, err = p.request("PUT", path, `{"name":"  第二条  "}`, p.token, 200, 200)
+	fmt.Println("PASS dev-session 登录（user-self / user-zhou）与双工作空间返回")
+
+	// 4. Multi-workspace + Full-org Agent visibility + Non-owner redaction
+	body, _, err = p.request("GET", "/api/v1/agents", "", selfSession.Token, "ws-default", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	if err := json.Unmarshal(body.Data, &read); err != nil || read.ID != created.ID || read.Name != "第二条" {
-		return "", fmt.Errorf("更新结果错误: %s", body.Data)
+	var agents []struct {
+		ID                string `json:"id"`
+		OwnerID           string `json:"ownerId"`
+		MCPConfigJSON     string `json:"mcpConfigJson"`
+		MCPConfigRedacted bool   `json:"mcpConfigRedacted"`
 	}
-	body, _, err = p.request("GET", path, "", p.token, 200, 200)
-	if err != nil {
-		return "", err
+	if err := json.Unmarshal(body.Data, &agents); err != nil || len(agents) != 5 {
+		return "", fmt.Errorf("ws-default 应返回 5 个全组织 Agent: %s", body.Data)
 	}
-	if err := json.Unmarshal(body.Data, &read); err != nil || read.ID != created.ID || read.Name != "第二条" {
-		return "", fmt.Errorf("更新读回错误: %s", body.Data)
-	}
-	body, _, err = p.request("GET", "/v1/items", "", p.token, 200, 200)
-	if err != nil {
-		return "", err
-	}
-	var items []item
-	if err := json.Unmarshal(body.Data, &items); err != nil || len(items) != 1 || items[0] != read {
-		return "", fmt.Errorf("列表读回错误: %s", body.Data)
-	}
-	for _, invalid := range []string{`{"name":" "}`, `{"name":"` + strings.Repeat("中", 101) + `"}`, `{"name":7}`, `{"name":"valid","unknown":true}`, `{"name":"valid"} {}`} {
-		if _, _, err := p.request("POST", "/v1/items", invalid, p.token, http.StatusBadRequest, http.StatusBadRequest); err != nil {
-			return "", err
+	sawRedactedKimi := false
+	for _, a := range agents {
+		if a.ID == "agent-kimi" && a.OwnerID == "user-zhou" && a.MCPConfigRedacted && a.MCPConfigJSON == "" {
+			sawRedactedKimi = true
 		}
 	}
-	if _, _, err := p.request("GET", "/v1/items/invalid", "", p.token, http.StatusBadRequest, http.StatusBadRequest); err != nil {
+	if !sawRedactedKimi {
+		return "", fmt.Errorf("非所有者未对队友 agent-kimi 脱敏: %s", body.Data)
+	}
+	if _, _, err := p.request("GET", "/api/v1/agents/agent-kimi/env", "", selfSession.Token, "ws-default", http.StatusForbidden, http.StatusForbidden); err != nil {
 		return "", err
 	}
-	if _, _, err := p.request("DELETE", path, "", p.token, 200, 200); err != nil {
+	if _, _, err := p.request("GET", "/api/v1/agents/agent-kimi/env", "", zhouSession.Token, "ws-default", 200, 200); err != nil {
 		return "", err
 	}
-	if _, _, err := p.request("GET", path, "", p.token, http.StatusNotFound, http.StatusNotFound); err != nil {
-		return "", err
-	}
-	body, _, err = p.request("GET", "/v1/items", "", p.token, 200, 200)
+	body, _, err = p.request("GET", "/api/v1/agents", "", selfSession.Token, "ws-lab", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	if err := json.Unmarshal(body.Data, &items); err != nil || len(items) != 0 {
-		return "", fmt.Errorf("删除后列表非空: %s", body.Data)
+	var labAgents []json.RawMessage
+	if err := json.Unmarshal(body.Data, &labAgents); err != nil || len(labAgents) != 1 {
+		return "", fmt.Errorf("ws-lab 隔离异常，期望 1 个 Agent: %s", body.Data)
 	}
-	fmt.Println("PASS JWT CRUD 读回、无效输入、删除后 404")
+	fmt.Println("PASS 多工作空间隔离、全组织 Agent 可见性与非所有者脱敏/403 保护")
+
+	// 5. Custom Chinese issue status creation + atomic CreateIssue + status system message + delete migration
+	body, _, err = p.request("POST", "/api/v1/issue-statuses", `{"name":"待验收","description":"等待最终验收","category":"started","color":"#f59e0b","icon":"three_quarters"}`, selfSession.Token, "ws-default", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var customStatus struct {
+		ID  string `json:"id"`
+		Key string `json:"key"`
+	}
+	if err := json.Unmarshal(body.Data, &customStatus); err != nil || customStatus.Key != "started_2" {
+		return "", fmt.Errorf("中文自定义状态 key 推导错误: %s", body.Data)
+	}
+	body, _, err = p.request("POST", "/api/v1/issues", `{"title":"验收自定义状态与直聊","description":"自动建单聊并首条消息","status":"started_2","priority":"high","assigneeIds":["agent-codex"]}`, selfSession.Token, "ws-default", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var createdIssue struct {
+		Issue struct {
+			ID         string `json:"id"`
+			Identifier string `json:"identifier"`
+			Status     string `json:"status"`
+			GroupID    string `json:"groupId"`
+			ChatMode   string `json:"chatMode"`
+		} `json:"issue"`
+		Group struct {
+			ID              string `json:"id"`
+			IsDirect        bool   `json:"isDirect"`
+			IssueID         string `json:"issueId"`
+			IssueIdentifier string `json:"issueIdentifier"`
+		} `json:"group"`
+		OpeningMessage struct {
+			Seq int64 `json:"seq"`
+		} `json:"openingMessage"`
+	}
+	if err := json.Unmarshal(body.Data, &createdIssue); err != nil ||
+		createdIssue.Issue.ChatMode != "direct" ||
+		!createdIssue.Group.IsDirect ||
+		createdIssue.Group.IssueID != createdIssue.Issue.ID ||
+		createdIssue.OpeningMessage.Seq != 1 {
+		return "", fmt.Errorf("原子创建 Issue 与绑定群聊校验失败: %s", body.Data)
+	}
+	// Delete custom status and confirm issue migrated to in_review
+	if _, _, err := p.request("DELETE", "/api/v1/issue-statuses/"+customStatus.ID+"?fallbackStatusKey=in_review", "", selfSession.Token, "ws-default", 200, 200); err != nil {
+		return "", err
+	}
+	body, _, err = p.request("GET", "/api/v1/issues", "", selfSession.Token, "ws-default", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var allIssues []struct {
+		ID     string `json:"id"`
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(body.Data, &allIssues); err != nil {
+		return "", err
+	}
+	migrated := false
+	for _, it := range allIssues {
+		if it.ID == createdIssue.Issue.ID && it.Status == "in_review" {
+			migrated = true
+		}
+	}
+	if !migrated {
+		return "", fmt.Errorf("删除自定义状态后任务未迁移到 in_review: %s", body.Data)
+	}
+	fmt.Println("PASS 中文自定义状态(待验收->started_2)、原子 CreateIssue 建聊与删除迁移")
+
+	// 6. Live SSE + Idempotent SendMessage + Streaming reasoning/tool-call/text/completed + Cancel + Recall
+	sseCh, closeSSE, err := openSSE(p.ctx, fmt.Sprintf("%s/api/v1/events/stream?token=%s&workspaceId=ws-default", p.base, selfSession.Token))
+	if err != nil {
+		return "", err
+	}
+	defer closeSSE()
+
+	// Send idempotent message twice with same opKey
+	msgPayload := `{"text":"@Claude 架构师 请审查本次流式协议","opKey":"smoke-op-001"}`
+	body1, _, err := p.request("POST", "/api/v1/groups/grp-arch/messages", msgPayload, selfSession.Token, "ws-default", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var sent1, sent2 struct {
+		ID  string `json:"id"`
+		Seq int64  `json:"seq"`
+	}
+	if err := json.Unmarshal(body1.Data, &sent1); err != nil || sent1.Seq <= 0 {
+		return "", fmt.Errorf("发送消息返回异常: %s", body1.Data)
+	}
+
+	// Collect full SSE streaming lifecycle: reasoning, tool-call-start, tool-call-result, text, completed
+	var gotThinkingStart, gotReasoning, gotToolStart, gotToolResult, gotText, gotCompleted bool
+	streamDeadline := time.After(5 * time.Second)
+	for !(gotThinkingStart && gotReasoning && gotToolStart && gotToolResult && gotText && gotCompleted) {
+		select {
+		case ev, ok := <-sseCh:
+			if !ok {
+				return "", fmt.Errorf("SSE 流提前关闭")
+			}
+			if ev.GroupID != "grp-arch" {
+				continue
+			}
+			switch ev.Type {
+			case "agent.thinking":
+				if ev.Thinking != nil && *ev.Thinking {
+					gotThinkingStart = true
+				}
+			case "message.part.delta":
+				switch ev.PartType {
+				case "reasoning":
+					gotReasoning = true
+				case "tool-call-start":
+					gotToolStart = true
+				case "tool-call-result":
+					gotToolResult = true
+				case "text":
+					gotText = true
+				}
+			case "message.completed":
+				if ev.Status == "sent" {
+					gotCompleted = true
+				}
+			}
+		case <-streamDeadline:
+			return "", fmt.Errorf("等待 SSE 完整流式事件超时 (thinking=%v reasoning=%v toolStart=%v toolResult=%v text=%v completed=%v)",
+				gotThinkingStart, gotReasoning, gotToolStart, gotToolResult, gotText, gotCompleted)
+		}
+	}
+
+	// Verify idempotent re-send returns exact same message id & seq
+	body2, _, err := p.request("POST", "/api/v1/groups/grp-arch/messages", msgPayload, selfSession.Token, "ws-default", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	if err := json.Unmarshal(body2.Data, &sent2); err != nil || sent2.ID != sent1.ID || sent2.Seq != sent1.Seq {
+		return "", fmt.Errorf("opKey 幂等校验失败: first=%+v second=%+v", sent1, sent2)
+	}
+
+	// Trigger another stream and immediately cancel it
+	if _, _, err := p.request("POST", "/api/v1/groups/grp-arch/messages", `{"text":"@Codex 帮我生成完整报告","opKey":"smoke-op-cancel"}`, selfSession.Token, "ws-default", 200, 200); err != nil {
+		return "", err
+	}
+	time.Sleep(60 * time.Millisecond)
+	if _, _, err := p.request("POST", "/api/v1/groups/grp-arch/cancel", "", selfSession.Token, "ws-default", 200, 200); err != nil {
+		return "", err
+	}
+
+	// Recall our first message and verify status == recalled
+	recallBody, _, err := p.request("POST", fmt.Sprintf("/api/v1/groups/grp-arch/messages/%d/recall", sent1.Seq), "", selfSession.Token, "ws-default", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var recalled struct {
+		Status string `json:"status"`
+	}
+	if err := json.Unmarshal(recallBody.Data, &recalled); err != nil || recalled.Status != "recalled" {
+		return "", fmt.Errorf("撤回消息状态错误: %s", recallBody.Data)
+	}
+	closeSSE()
+	fmt.Println("PASS 实时 SSE（reasoning + tool-call + text + completed）、幂等发消息、取消生成与撤回")
 	return ping.RequestID, nil
 }
 
 func run(ctx context.Context) (err error) {
 	if _, err := os.Stat("go.mod"); err != nil {
-		return fmt.Errorf("请从模板根目录运行 go run ./scripts/smoke")
+		return fmt.Errorf("请从 backend 根目录运行 go run ./scripts/smoke")
 	}
-	dir, err := os.MkdirTemp("", "backend-scaffold-smoke-")
+	dir, err := os.MkdirTemp("", "chatbot-backend-smoke-")
 	if err != nil {
 		return err
 	}
@@ -308,8 +550,8 @@ func run(ctx context.Context) (err error) {
 	if runtime.GOOS == "windows" {
 		ext = ".exe"
 	}
-	gatewayBin, demoBin := filepath.Join(dir, "gateway"+ext), filepath.Join(dir, "demo"+ext)
-	for _, target := range []struct{ output, pkg string }{{gatewayBin, "./gateway"}, {demoBin, "./services/demo/cmd"}} {
+	gatewayBin, imBin := filepath.Join(dir, "gateway"+ext), filepath.Join(dir, "im"+ext)
+	for _, target := range []struct{ output, pkg string }{{gatewayBin, "./gateway"}, {imBin, "./services/im/cmd"}} {
 		cmd := exec.CommandContext(ctx, "go", "build", "-buildvcs=false", "-o", target.output, target.pkg)
 		if output, err := cmd.CombinedOutput(); err != nil {
 			return fmt.Errorf("构建 %s 失败: %w\n%s", target.pkg, err, output)
@@ -329,11 +571,11 @@ func run(ctx context.Context) (err error) {
 			return err
 		}
 	}
-	demoConfig, gatewayConfig := filepath.Join(dir, "demo.yaml"), filepath.Join(dir, "gateway.yaml")
-	if err := os.WriteFile(demoConfig, fmt.Appendf(nil, "rpc:\n  addr: %s\n  name: demo-smoke\nstorage:\n  driver: memory\n", rpcAddr), 0600); err != nil {
+	imConfig, gatewayConfig := filepath.Join(dir, "im.yaml"), filepath.Join(dir, "gateway.yaml")
+	if err := os.WriteFile(imConfig, fmt.Appendf(nil, "rpc:\n  addr: %s\n  name: im-smoke\nstorage:\n  driver: memory\n", rpcAddr), 0600); err != nil {
 		return err
 	}
-	if err := os.WriteFile(gatewayConfig, fmt.Appendf(nil, "server:\n  addr: %s\nrpc:\n  addr: %s\n  name: demo-smoke\n  timeout-ms: 1000\n", httpAddr, rpcAddr), 0600); err != nil {
+	if err := os.WriteFile(gatewayConfig, fmt.Appendf(nil, "server:\n  addr: %s\nrpc:\n  addr: %s\n  name: im-smoke\n  timeout-ms: 2000\n", httpAddr, rpcAddr), 0600); err != nil {
 		return err
 	}
 	var random [32]byte
@@ -342,27 +584,27 @@ func run(ctx context.Context) (err error) {
 	}
 	secret := hex.EncodeToString(random[:])
 	env := childEnvironment(os.Environ(), secret)
-	demoProc, err := start(demoBin, demoConfig, filepath.Join(dir, "demo.log"), env)
+	imProc, err := start(imBin, imConfig, filepath.Join(dir, "im.log"), env)
 	if err != nil {
 		return err
 	}
-	defer func() { err = errors.Join(err, demoProc.stop()) }()
+	defer func() { err = errors.Join(err, imProc.stop()) }()
 	gatewayProc, err := start(gatewayBin, gatewayConfig, filepath.Join(dir, "gateway.log"), env)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, gatewayProc.stop()) }()
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "smoke-user", ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}).SignedString([]byte(secret))
+
+	wrongToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
+		Subject:   "user-self",
+		ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour)),
+	}).SignedString([]byte(secret + "wrong-key"))
 	if err != nil {
 		return err
 	}
-	client := &http.Client{Timeout: 3 * time.Second, Transport: &http.Transport{Proxy: nil}}
+	client := &http.Client{Timeout: 5 * time.Second, Transport: &http.Transport{Proxy: nil}}
 	defer client.CloseIdleConnections()
-	wrongToken, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{Subject: "smoke-user", ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Hour))}).SignedString([]byte(secret + "wrong-key"))
-	if err != nil {
-		return err
-	}
-	p := probe{ctx: ctx, client: client, base: "http://" + httpAddr, token: token, wrongToken: wrongToken}
+	p := probe{ctx: ctx, client: client, base: "http://" + httpAddr, wrongToken: wrongToken}
 	if err := p.waitReady(gatewayProc); err != nil {
 		return err
 	}
@@ -370,20 +612,20 @@ func run(ctx context.Context) (err error) {
 	if err != nil {
 		return err
 	}
-	if err := demoProc.stop(); err != nil {
+	if err := imProc.stop(); err != nil {
 		return err
 	}
-	if _, _, err := p.request("GET", "/v1/demo/ping", "", "", http.StatusServiceUnavailable, http.StatusServiceUnavailable); err != nil {
+	if _, _, err := p.request("GET", "/api/v1/ping", "", "", "", http.StatusServiceUnavailable, http.StatusServiceUnavailable); err != nil {
 		return err
 	}
-	if _, _, err := p.request("GET", "/ready", "", "", 200, 200); err != nil {
+	if _, _, err := p.request("GET", "/ready", "", "", "", 200, 200); err != nil {
 		return err
 	}
 	fmt.Println("PASS 下游退出返回 503，进程探针仍可用")
 	if err := gatewayProc.stop(); err != nil {
 		return err
 	}
-	for _, name := range []string{"gateway", "demo"} {
+	for _, name := range []string{"gateway", "im"} {
 		data, err := os.ReadFile(filepath.Join(dir, name+".log"))
 		if err != nil {
 			return err
@@ -394,7 +636,7 @@ func run(ctx context.Context) (err error) {
 		if bytes.Contains(data, []byte(`"subject":"forged-user"`)) {
 			return fmt.Errorf("%s 信任了伪造身份 Header", name)
 		}
-		if name == "gateway" && !bytes.Contains(data, []byte(`"subject":"smoke-user"`)) {
+		if name == "gateway" && !bytes.Contains(data, []byte(`"subject":"user-self"`)) {
 			return fmt.Errorf("网关日志缺少 JWT 中的认证身份")
 		}
 	}

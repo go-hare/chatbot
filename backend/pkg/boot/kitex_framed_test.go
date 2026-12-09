@@ -2,7 +2,8 @@ package boot
 
 import (
 	"context"
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/kitex_gen/im/imservice"
 	"chatbot/backend/pkg/errno"
 	"github.com/cloudwego/kitex/client"
 	"github.com/cloudwego/kitex/server"
@@ -41,7 +42,7 @@ func TestFramedRateLimitKeepsConnectionAndRecovers(t *testing.T) {
 	}
 	handler := &qpsCountingPing{}
 	opts = append(opts, server.WithListener(listener), server.WithExitWaitTime(time.Second))
-	srv := demoservice.NewServer(handler, opts...)
+	srv := imservice.NewServer(handler, opts...)
 	done := make(chan error, 1)
 	go func() { done <- srv.Run() }()
 	t.Cleanup(func() {
@@ -57,14 +58,14 @@ func TestFramedRateLimitKeepsConnectionAndRecovers(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientOpts = append(clientOpts, client.WithTransportProtocol(transport.Framed))
-	cli, err := demoservice.NewClient("framed-test", clientOpts...)
+	cli, err := imservice.NewClient("framed-test", clientOpts...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	for {
-		if _, err := cli.Create(ctx, "ready"); err == nil {
+		if _, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "ready"}); err == nil {
 			break
 		}
 		if ctx.Err() != nil {
@@ -72,7 +73,7 @@ func TestFramedRateLimitKeepsConnectionAndRecovers(t *testing.T) {
 		}
 		time.Sleep(time.Millisecond)
 	}
-	_, err = cli.Create(ctx, "rejected")
+	_, err = cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "rejected"})
 	if !errno.IsRPCRateLimited(err) || errno.IsRPCRateLimited(context.DeadlineExceeded) {
 		t.Fatalf("Framed 限流不可识别: %T %v", err, err)
 	}
@@ -80,7 +81,7 @@ func TestFramedRateLimitKeepsConnectionAndRecovers(t *testing.T) {
 		t.Fatal("拒绝请求进入了业务")
 	}
 	time.Sleep(1100 * time.Millisecond)
-	if _, err := cli.Create(ctx, "recovered"); err != nil {
+	if _, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "recovered"}); err != nil {
 		t.Fatalf("限流后连接未恢复: %v", err)
 	}
 	if handler.calls.Load() != 1 {

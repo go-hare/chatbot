@@ -11,25 +11,25 @@ import (
 	"github.com/cloudwego/kitex/client"
 	"github.com/cloudwego/kitex/server"
 
-	"chatbot/backend/kitex_gen/demo"
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/kitex_gen/im/imservice"
 )
 
 type retryCountingPing struct {
-	demo.DemoService
+	im.IMService
 	calls       atomic.Int64
 	release     <-chan struct{}
 	lateSuccess bool
 }
 
-func (s *retryCountingPing) Create(_ context.Context, name string) (*demo.Item, error) {
-	if name == "ready" {
-		return &demo.Item{Name: "ready"}, nil
+func (s *retryCountingPing) CreateWorkspace(_ context.Context, req *im.CreateWorkspaceRequest) (*im.Workspace, error) {
+	if req.GetName() == "ready" {
+		return &im.Workspace{Name: "ready"}, nil
 	}
 	s.calls.Add(1)
 	<-s.release
 	if s.lateSuccess {
-		return &demo.Item{Name: "late response"}, nil
+		return &im.Workspace{Name: "late response"}, nil
 	}
 	return nil, errors.New("test request ended after client timeout")
 }
@@ -51,7 +51,7 @@ func verifyKitexFailureRetryLocalRPCCounts(t *testing.T, lateSuccess bool) {
 			}
 			release := make(chan struct{})
 			handler := &retryCountingPing{release: release, lateSuccess: lateSuccess}
-			srv := demoservice.NewServer(handler, server.WithListener(listener), server.WithExitWaitTime(time.Second))
+			srv := imservice.NewServer(handler, server.WithListener(listener), server.WithExitWaitTime(time.Second))
 			done := make(chan error, 1)
 			go func() { done <- srv.Run() }()
 			t.Cleanup(func() {
@@ -73,14 +73,14 @@ func verifyKitexFailureRetryLocalRPCCounts(t *testing.T, lateSuccess bool) {
 				t.Fatal(err)
 			}
 			opts = append(opts, client.WithRPCTimeout(50*time.Millisecond))
-			c, err := demoservice.NewClient("retry-test-"+tc.name, opts...)
+			c, err := imservice.NewClient("retry-test-"+tc.name, opts...)
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 			defer cancel()
 			for {
-				if r, err := c.Create(ctx, "ready"); err == nil && r.Name == "ready" {
+				if r, err := c.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "ready"}); err == nil && r.Name == "ready" {
 					break
 				}
 				select {
@@ -89,7 +89,7 @@ func verifyKitexFailureRetryLocalRPCCounts(t *testing.T, lateSuccess bool) {
 				case <-time.After(10 * time.Millisecond):
 				}
 			}
-			if _, err := c.Create(ctx, "timeout"); err == nil {
+			if _, err := c.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "timeout"}); err == nil {
 				t.Fatal("blocked RPC unexpectedly succeeded")
 			}
 			if got := handler.calls.Load(); got != tc.want {

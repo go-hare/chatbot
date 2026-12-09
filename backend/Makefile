@@ -5,14 +5,14 @@ BUILD_FLAGS := -buildvcs=false -trimpath
 .PHONY: gen test build smoke check
 
 gen:
-	kitex -module chatbot/backend idl/demo.thrift
+	kitex -module chatbot/backend idl/im.thrift
 
 test:
 	$(GO) test ./...
 
 build:
 	$(GO) build $(BUILD_FLAGS) -o gateway/bin/gateway$(GOEXE) ./gateway
-	$(GO) build $(BUILD_FLAGS) -o services/demo/bin/demo$(GOEXE) ./services/demo/cmd
+	$(GO) build $(BUILD_FLAGS) -o services/im/bin/im$(GOEXE) ./services/im/cmd
 	$(GO) build $(BUILD_FLAGS) -o cmd/devtoken/bin/devtoken$(GOEXE) ./cmd/devtoken
 
 smoke:

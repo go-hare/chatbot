@@ -5,17 +5,21 @@ import (
 	"net/http"
 	"testing"
 
-	"chatbot/backend/gateway/handlers/demo"
-	"chatbot/backend/gateway/handlers/item"
+	imhandler "chatbot/backend/gateway/handlers/im"
 	"chatbot/backend/gateway/router"
+	"chatbot/backend/gateway/sse"
 	"chatbot/backend/pkg/response"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
 )
 
-func TestFallbackResponses(t *testing.T) {
+func TestFallbackResponsesAndCORS(t *testing.T) {
 	h := server.New(server.WithHandleMethodNotAllowed(true))
-	router.Register(h, item.New(nil), demo.New(nil), []byte("test-secret"))
+	hub := sse.NewEventHub()
+	defer hub.Close()
+	handler := imhandler.New(nil, hub, sse.NewAgentResponder(nil, hub), []byte("test-secret"))
+	router.Register(h, handler, []byte("test-secret"))
+
 	for _, tc := range []struct {
 		name   string
 		method string
@@ -25,7 +29,9 @@ func TestFallbackResponses(t *testing.T) {
 		msg    string
 	}{
 		{"路由不存在", http.MethodGet, "/not-a-route", http.StatusNotFound, "NOT_FOUND", "路由不存在"},
-		{"请求方法不支持", http.MethodPost, "/v1/demo/ping", http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持"},
+		{"请求方法不支持", http.MethodPost, "/api/v1/ping", http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "请求方法不支持"},
+		{"未认证拒绝访问", http.MethodGet, "/api/v1/groups", http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"},
+		{"SSE未认证拒绝", http.MethodGet, "/api/v1/events/stream", http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			w := ut.PerformRequest(h.Engine, tc.method, tc.path, nil)
@@ -37,5 +43,11 @@ func TestFallbackResponses(t *testing.T) {
 				t.Fatalf("路由响应 = %d %s", w.Code, w.Body.String())
 			}
 		})
+	}
+
+	// CORS preflight
+	w := ut.PerformRequest(h.Engine, http.MethodOptions, "/api/v1/groups", nil, ut.Header{Key: "Origin", Value: "http://localhost:4200"})
+	if w.Code != http.StatusNoContent || w.Header().Get("Access-Control-Allow-Origin") != "http://localhost:4200" {
+		t.Fatalf("CORS preflight failed: status=%d allow-origin=%q", w.Code, w.Header().Get("Access-Control-Allow-Origin"))
 	}
 }

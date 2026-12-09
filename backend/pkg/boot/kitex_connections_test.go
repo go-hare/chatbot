@@ -10,7 +10,7 @@ import (
 	"github.com/cloudwego/kitex/pkg/limiter"
 	"github.com/cloudwego/kitex/server"
 
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im/imservice"
 )
 
 type observedConnectionLimiter struct {
@@ -37,7 +37,7 @@ func TestKitexClosedHealthProbesReleaseConnectionQuota(t *testing.T) {
 	}
 	connections := &observedConnectionLimiter{ConcurrencyLimiter: limiter.NewConnectionLimiter(2)}
 	options = append(options, server.WithListener(listener), server.WithConcurrencyLimiter(connections), server.WithExitWaitTime(time.Second))
-	srv := demoservice.NewServer(&qpsCountingPing{}, options...)
+	srv := imservice.NewServer(&qpsCountingPing{}, options...)
 	done := make(chan error, 1)
 	go func() { done <- srv.Run() }()
 	t.Cleanup(func() {

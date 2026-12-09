@@ -2,7 +2,8 @@ package boot_test
 
 import (
 	"context"
-	"chatbot/backend/kitex_gen/demo/demoservice"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/kitex_gen/im/imservice"
 	"chatbot/backend/pkg/boot"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/cloudwego/kitex/client"
@@ -55,7 +56,7 @@ func TestRealHTTPToRPCCollectorTraceAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	opts = append(opts, server.WithListener(listener), server.WithExitWaitTime(time.Second))
-	srv := demoservice.NewServer(&tracedPing{contexts: make(chan opentracing.SpanContext, 16)}, opts...)
+	srv := imservice.NewServer(&tracedPing{contexts: make(chan opentracing.SpanContext, 16)}, opts...)
 	rpcDone := make(chan error, 1)
 	go func() { rpcDone <- srv.Run() }()
 	defer func() {
@@ -76,7 +77,7 @@ func TestRealHTTPToRPCCollectorTraceAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	clientOpts = append(clientOpts, client.WithShortConnection())
-	cli, err := demoservice.NewClient("collector-rpc", clientOpts...)
+	cli, err := imservice.NewClient("collector-rpc", clientOpts...)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -89,7 +90,7 @@ func TestRealHTTPToRPCCollectorTraceAndFlush(t *testing.T) {
 		t.Fatal(err)
 	}
 	h.GET("/trace", func(ctx context.Context, c *app.RequestContext) {
-		result, err := cli.Create(ctx, "through-real-http")
+		result, err := cli.CreateWorkspace(ctx, &im.CreateWorkspaceRequest{Name: "through-real-http"})
 		if err != nil {
 			c.String(503, "RPC unavailable")
 			return

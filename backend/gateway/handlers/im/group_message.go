@@ -1,0 +1,350 @@
+package im
+
+import (
+	"context"
+	"net/http"
+	"strconv"
+
+	"chatbot/backend/gateway/dto"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/pkg/errno"
+	applog "chatbot/backend/pkg/log"
+	"chatbot/backend/pkg/response"
+	"github.com/cloudwego/hertz/pkg/app"
+)
+
+// ============================================================================
+// Groups & Collaboration
+// ============================================================================
+
+func (h *Handler) ListGroups(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListGroups(ctx, &im.ListGroupsRequest{WorkspaceId: workspaceID(c)})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := make([]dto.ChatGroup, len(resp.GetGroups()))
+	for i, g := range resp.GetGroups() {
+		out[i] = dto.FromGroup(g)
+	}
+	response.Success(c, out)
+}
+
+func (h *Handler) GetGroup(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.GetGroup(ctx, &im.GetGroupRequest{
+		WorkspaceId: workspaceID(c),
+		GroupId:     c.Param("id"),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.FromGroup(resp))
+}
+
+type createGroupBody struct {
+	Name      string                 `json:"name"`
+	Topic     string                 `json:"topic"`
+	Category  string                 `json:"category"`
+	AgentIDs  []string               `json:"agentIds"`
+	MemberIDs []string               `json:"memberIds"`
+	IsDirect  bool                   `json:"isDirect"`
+	Collab    *dto.GroupCollabConfig `json:"collab"`
+}
+
+func (h *Handler) CreateGroup(ctx context.Context, c *app.RequestContext) {
+	var body createGroupBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.CreateGroup(ctx, &im.CreateGroupRequest{
+		WorkspaceId: wsID,
+		Name:        body.Name,
+		Topic:       body.Topic,
+		Category:    body.Category,
+		AgentIds:    body.AgentIDs,
+		MemberIds:   body.MemberIDs,
+		IsDirect:    body.IsDirect,
+		Collab:      dto.ToThriftCollab(body.Collab),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	g := dto.FromGroup(resp)
+	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	response.Success(c, g)
+}
+
+type updateGroupBody struct {
+	Name       *string                `json:"name"`
+	Topic      *string                `json:"topic"`
+	Rules      *string                `json:"rules"`
+	Category   *string                `json:"category"`
+	Visibility *string                `json:"visibility"`
+	Pinned     *bool                  `json:"pinned"`
+	Muted      *bool                  `json:"muted"`
+	JoinEmails *bool                  `json:"joinEmails"`
+	Collab     *dto.GroupCollabConfig `json:"collab"`
+}
+
+func (h *Handler) UpdateGroup(ctx context.Context, c *app.RequestContext) {
+	var body updateGroupBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.UpdateGroup(ctx, &im.UpdateGroupRequest{
+		WorkspaceId: wsID,
+		GroupId:     c.Param("id"),
+		Name:        body.Name,
+		Topic:       body.Topic,
+		Rules:       body.Rules,
+		Category:    body.Category,
+		Visibility:  body.Visibility,
+		Pinned:      body.Pinned,
+		Muted:       body.Muted,
+		JoinEmails:  body.JoinEmails,
+		Collab:      dto.ToThriftCollab(body.Collab),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	g := dto.FromGroup(resp)
+	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	response.Success(c, g)
+}
+
+type addMemberBody struct {
+	MemberID string `json:"memberId"`
+}
+
+func (h *Handler) AddGroupMember(ctx context.Context, c *app.RequestContext) {
+	var body addMemberBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.AddGroupMember(ctx, &im.AddGroupMemberRequest{
+		WorkspaceId: wsID,
+		GroupId:     c.Param("id"),
+		MemberId:    body.MemberID,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	g := dto.FromGroup(resp)
+	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	response.Success(c, g)
+}
+
+func (h *Handler) RemoveGroupMember(ctx context.Context, c *app.RequestContext) {
+	wsID := workspaceID(c)
+	resp, err := h.client.RemoveGroupMember(ctx, &im.RemoveGroupMemberRequest{
+		WorkspaceId: wsID,
+		GroupId:     c.Param("id"),
+		MemberId:    c.Param("memberId"),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	g := dto.FromGroup(resp)
+	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	response.Success(c, g)
+}
+
+func (h *Handler) DissolveGroup(ctx context.Context, c *app.RequestContext) {
+	wsID := workspaceID(c)
+	if err := h.client.DissolveGroup(ctx, &im.DissolveGroupRequest{
+		WorkspaceId: wsID,
+		GroupId:     c.Param("id"),
+	}); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, map[string]any{"dissolved": true})
+}
+
+type markReadBody struct {
+	ReadSeq int64 `json:"readSeq"`
+}
+
+func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
+	var body markReadBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.MarkGroupRead(ctx, &im.MarkGroupReadRequest{
+		WorkspaceId: wsID,
+		GroupId:     c.Param("id"),
+		ReadSeq:     body.ReadSeq,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	g := dto.FromGroup(resp)
+	h.hub.Publish(wsID, "group.read", map[string]any{
+		"type":    "group.read",
+		"groupId": g.ID,
+		"readSeq": g.ReadSeq,
+	})
+	response.Success(c, g)
+}
+
+// ============================================================================
+// Messages & Streaming Cancel
+// ============================================================================
+
+func (h *Handler) ListMessages(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListMessages(ctx, &im.ListMessagesRequest{
+		WorkspaceId: workspaceID(c),
+		GroupId:     c.Param("id"),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := make([]dto.ChatMessage, len(resp.GetMessages()))
+	for i, m := range resp.GetMessages() {
+		out[i] = dto.FromMessage(m)
+	}
+	response.Success(c, out)
+}
+
+type sendMessageBody struct {
+	Text        string                  `json:"text"`
+	Attachments []dto.MessageAttachment `json:"attachments"`
+	ReplyToSeq  *int64                  `json:"replyToSeq"`
+	OpKey       string                  `json:"opKey"`
+}
+
+func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
+	var body sendMessageBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	groupID := c.Param("id")
+	atts := make([]*im.MessageAttachment, len(body.Attachments))
+	for i, a := range body.Attachments {
+		atts[i] = &im.MessageAttachment{
+			Id:       a.ID,
+			Name:     a.Name,
+			MimeType: a.MimeType,
+			Size:     a.Size,
+			Url:      a.URL,
+			Width:    a.Width,
+			Height:   a.Height,
+		}
+	}
+	resp, err := h.client.SendMessage(ctx, &im.SendMessageRequest{
+		WorkspaceId: wsID,
+		GroupId:     groupID,
+		Text:        body.Text,
+		Attachments: atts,
+		ReplyToSeq:  body.ReplyToSeq,
+		OpKey:       body.OpKey,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	msgDTO := dto.FromMessage(resp)
+	h.hub.Publish(wsID, "message.created", map[string]any{
+		"type":    "message.created",
+		"groupId": groupID,
+		"message": msgDTO,
+	})
+	// Trigger async cancellable agent streaming responder if group has online/fallback agent(s).
+	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+		h.responder.TriggerForMessage(wsID, actorID(c), applog.RequestID(ctx), dto.FromGroup(groupResp), msgDTO)
+	}
+	response.Success(c, msgDTO)
+}
+
+func (h *Handler) CancelStreaming(_ context.Context, c *app.RequestContext) {
+	cancelled := h.responder.Cancel(c.Param("id"))
+	response.Success(c, map[string]any{"cancelled": cancelled})
+}
+
+func parseSeqParam(c *app.RequestContext) (int64, error) {
+	seq, err := strconv.ParseInt(c.Param("seq"), 10, 64)
+	if err != nil || seq <= 0 {
+		return 0, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "消息序号无效")
+	}
+	return seq, nil
+}
+
+func (h *Handler) RecallMessage(ctx context.Context, c *app.RequestContext) {
+	seq, err := parseSeqParam(c)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	groupID := c.Param("id")
+	resp, err := h.client.RecallMessage(ctx, &im.RecallMessageRequest{
+		WorkspaceId: wsID,
+		GroupId:     groupID,
+		Seq:         seq,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	msgDTO := dto.FromMessage(resp)
+	h.hub.Publish(wsID, "message.recalled", map[string]any{
+		"type":    "message.recalled",
+		"groupId": groupID,
+		"seq":     seq,
+	})
+	response.Success(c, msgDTO)
+}
+
+type toggleReactionBody struct {
+	Emoji string `json:"emoji"`
+}
+
+func (h *Handler) ToggleReaction(ctx context.Context, c *app.RequestContext) {
+	seq, err := parseSeqParam(c)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	var body toggleReactionBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	groupID := c.Param("id")
+	resp, err := h.client.ToggleReaction(ctx, &im.ToggleReactionRequest{
+		WorkspaceId: wsID,
+		GroupId:     groupID,
+		Seq:         seq,
+		Emoji:       body.Emoji,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	msgDTO := dto.FromMessage(resp)
+	h.hub.Publish(wsID, "message.reaction", map[string]any{
+		"type":      "message.reaction",
+		"groupId":   groupID,
+		"seq":       seq,
+		"reactions": msgDTO.Reactions,
+	})
+	response.Success(c, msgDTO)
+}

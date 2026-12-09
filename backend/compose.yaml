@@ -1,8 +1,8 @@
 services:
-  demo:
+  im:
     build:
       context: .
-      target: demo
+      target: im
     stop_grace_period: 10s
   gateway:
     build:
@@ -13,6 +13,6 @@ services:
     ports:
       - "127.0.0.1:7900:7900"
     depends_on:
-      demo:
+      im:
         condition: service_healthy
     stop_grace_period: 10s

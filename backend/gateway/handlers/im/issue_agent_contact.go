@@ -1,0 +1,750 @@
+package im
+
+import (
+	"context"
+	"strings"
+
+	"chatbot/backend/gateway/dto"
+	"chatbot/backend/kitex_gen/im"
+	applog "chatbot/backend/pkg/log"
+	"chatbot/backend/pkg/response"
+	"github.com/cloudwego/hertz/pkg/app"
+)
+
+// ============================================================================
+// Team Issues & Customizable Status Catalog
+// ============================================================================
+
+func (h *Handler) ListIssueStatuses(ctx context.Context, c *app.RequestContext) {
+	includeArchived := strings.EqualFold(c.Query("includeArchived"), "true")
+	resp, err := h.client.ListIssueStatuses(ctx, &im.ListIssueStatusesRequest{
+		WorkspaceId:     workspaceID(c),
+		IncludeArchived: includeArchived,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.FromIssueStatuses(resp.GetStatuses()))
+}
+
+type createIssueStatusBody struct {
+	Key         string `json:"key"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Category    string `json:"category"`
+	Color       string `json:"color"`
+	Icon        string `json:"icon"`
+}
+
+func (h *Handler) CreateIssueStatus(ctx context.Context, c *app.RequestContext) {
+	var body createIssueStatusBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.CreateIssueStatus(ctx, &im.CreateIssueStatusRequest{
+		WorkspaceId: wsID,
+		Key:         body.Key,
+		Name:        body.Name,
+		Description: body.Description,
+		Category:    body.Category,
+		Color:       body.Color,
+		Icon:        body.Icon,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	h.broadcastStatuses(ctx, wsID)
+	response.Success(c, dto.FromIssueStatus(resp))
+}
+
+type updateIssueStatusBody struct {
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	Color       *string `json:"color"`
+	Icon        *string `json:"icon"`
+	Position    *int32  `json:"position"`
+	Archived    *bool   `json:"archived"`
+}
+
+func (h *Handler) UpdateIssueStatus(ctx context.Context, c *app.RequestContext) {
+	var body updateIssueStatusBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.UpdateIssueStatus(ctx, &im.UpdateIssueStatusRequest{
+		WorkspaceId: wsID,
+		StatusId:    c.Param("id"),
+		Name:        body.Name,
+		Description: body.Description,
+		Color:       body.Color,
+		Icon:        body.Icon,
+		Position:    body.Position,
+		Archived:    body.Archived,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	h.broadcastStatuses(ctx, wsID)
+	response.Success(c, dto.FromIssueStatus(resp))
+}
+
+type reorderIssueStatusesBody struct {
+	StatusIDs []string `json:"statusIds"`
+}
+
+func (h *Handler) ReorderIssueStatuses(ctx context.Context, c *app.RequestContext) {
+	var body reorderIssueStatusesBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.ReorderIssueStatuses(ctx, &im.ReorderIssueStatusesRequest{
+		WorkspaceId: wsID,
+		StatusIds:   body.StatusIDs,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	statuses := dto.FromIssueStatuses(resp.GetStatuses())
+	h.hub.Publish(wsID, "issue.statuses.updated", map[string]any{
+		"type":     "issue.statuses.updated",
+		"statuses": statuses,
+	})
+	response.Success(c, statuses)
+}
+
+type deleteIssueStatusBody struct {
+	FallbackStatusKey string `json:"fallbackStatusKey"`
+}
+
+func (h *Handler) DeleteIssueStatus(ctx context.Context, c *app.RequestContext) {
+	var body deleteIssueStatusBody
+	if err := bindOptionalJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	fallback := strings.TrimSpace(body.FallbackStatusKey)
+	if fallback == "" {
+		fallback = strings.TrimSpace(c.Query("fallbackStatusKey"))
+	}
+	wsID := workspaceID(c)
+	if err := h.client.DeleteIssueStatus(ctx, &im.DeleteIssueStatusRequest{
+		WorkspaceId:       wsID,
+		StatusId:          c.Param("id"),
+		FallbackStatusKey: fallback,
+	}); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	h.broadcastStatuses(ctx, wsID)
+	response.Success(c, map[string]any{"deleted": true})
+}
+
+func (h *Handler) broadcastStatuses(ctx context.Context, wsID string) {
+	if resp, err := h.client.ListIssueStatuses(ctx, &im.ListIssueStatusesRequest{WorkspaceId: wsID}); err == nil {
+		h.hub.Publish(wsID, "issue.statuses.updated", map[string]any{
+			"type":     "issue.statuses.updated",
+			"statuses": dto.FromIssueStatuses(resp.GetStatuses()),
+		})
+	}
+}
+
+func (h *Handler) ListIssues(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListIssues(ctx, &im.ListIssuesRequest{WorkspaceId: workspaceID(c)})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := make([]dto.TeamIssue, len(resp.GetIssues()))
+	for i, issue := range resp.GetIssues() {
+		out[i] = dto.FromIssue(issue)
+	}
+	response.Success(c, out)
+}
+
+type createIssueBody struct {
+	Title       string                 `json:"title"`
+	Description string                 `json:"description"`
+	Status      string                 `json:"status"`
+	Priority    string                 `json:"priority"`
+	AssigneeIDs []string               `json:"assigneeIds"`
+	Collab      *dto.GroupCollabConfig `json:"collab"`
+}
+
+func (h *Handler) CreateIssue(ctx context.Context, c *app.RequestContext) {
+	var body createIssueBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.CreateIssue(ctx, &im.CreateIssueRequest{
+		WorkspaceId: wsID,
+		Title:       body.Title,
+		Description: body.Description,
+		Status:      body.Status,
+		Priority:    body.Priority,
+		AssigneeIds: body.AssigneeIDs,
+		Collab:      dto.ToThriftCollab(body.Collab),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := dto.CreateIssueResponse{
+		Issue:          dto.FromIssue(resp.Issue),
+		Group:          dto.FromGroup(resp.Group),
+		OpeningMessage: dto.FromMessage(resp.OpeningMessage),
+	}
+	h.hub.Publish(wsID, "issue.created", map[string]any{
+		"type":  "issue.created",
+		"issue": out.Issue,
+		"group": out.Group,
+	})
+	h.hub.Publish(wsID, "group.updated", map[string]any{
+		"type":  "group.updated",
+		"group": out.Group,
+	})
+	h.hub.Publish(wsID, "message.created", map[string]any{
+		"type":    "message.created",
+		"groupId": out.Group.ID,
+		"message": out.OpeningMessage,
+	})
+	h.responder.TriggerForIssue(wsID, actorID(c), applog.RequestID(ctx), out.Group, out.Issue, out.OpeningMessage)
+	response.Success(c, out)
+}
+
+type updateIssueBody struct {
+	Title       *string   `json:"title"`
+	Description *string   `json:"description"`
+	Status      *string   `json:"status"`
+	Priority    *string   `json:"priority"`
+	AssigneeIDs *[]string `json:"assigneeIds"`
+}
+
+func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
+	var body updateIssueBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	req := &im.UpdateIssueRequest{
+		WorkspaceId: wsID,
+		IssueId:     c.Param("id"),
+		Title:       body.Title,
+		Description: body.Description,
+		Status:      body.Status,
+		Priority:    body.Priority,
+	}
+	if body.AssigneeIDs != nil {
+		req.AssigneeIds = *body.AssigneeIDs
+	}
+	resp, err := h.client.UpdateIssue(ctx, req)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := dto.UpdateIssueResponse{Issue: dto.FromIssue(resp.Issue)}
+	if resp.SystemMessage != nil {
+		m := dto.FromMessage(resp.SystemMessage)
+		out.SystemMessage = &m
+		h.hub.Publish(wsID, "message.created", map[string]any{
+			"type":    "message.created",
+			"groupId": m.GroupID,
+			"message": m,
+		})
+	}
+	h.hub.Publish(wsID, "issue.updated", map[string]any{
+		"type":  "issue.updated",
+		"issue": out.Issue,
+	})
+	response.Success(c, out)
+}
+
+func (h *Handler) DeleteIssue(ctx context.Context, c *app.RequestContext) {
+	if err := h.client.DeleteIssue(ctx, &im.DeleteIssueRequest{
+		WorkspaceId: workspaceID(c),
+		IssueId:     c.Param("id"),
+	}); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, map[string]any{"deleted": true})
+}
+
+// ============================================================================
+// Agents, Config & Three-Root Skills
+// ============================================================================
+
+func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: workspaceID(c)})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := make([]dto.AgentSender, len(resp.GetAgents()))
+	for i, a := range resp.GetAgents() {
+		out[i] = dto.FromAgent(a)
+	}
+	response.Success(c, out)
+}
+
+type updateAgentBody struct {
+	Name                 *string `json:"name"`
+	Avatar               *string `json:"avatar"`
+	Intro                *string `json:"intro"`
+	AcceptFriendRequests *bool   `json:"acceptFriendRequests"`
+}
+
+func (h *Handler) UpdateAgent(ctx context.Context, c *app.RequestContext) {
+	var body updateAgentBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.UpdateAgent(ctx, &im.UpdateAgentRequest{
+		WorkspaceId:          wsID,
+		AgentId:              c.Param("id"),
+		Name:                 body.Name,
+		Avatar:               body.Avatar,
+		Intro:                body.Intro,
+		AcceptFriendRequests: body.AcceptFriendRequests,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	ag := dto.FromAgent(resp)
+	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	response.Success(c, ag)
+}
+
+type updateAgentConfigBody struct {
+	Instructions          *string                    `json:"instructions"`
+	ConversationStarters  *[]dto.ConversationStarter `json:"conversationStarters"`
+	RuntimeID             *string                    `json:"runtimeId"`
+	Model                 *string                    `json:"model"`
+	ThinkingLevel         *string                    `json:"thinkingLevel"`
+	MaxConcurrentTasks    *int32                     `json:"maxConcurrentTasks"`
+	CustomArgs            *[]string                  `json:"customArgs"`
+	MCPConfigJSON         *string                    `json:"mcpConfigJson"`
+	PermissionMode        *string                    `json:"permissionMode"`
+	InvocationTargets     *[]dto.InvocationTarget    `json:"invocationTargets"`
+	ToolDetailsVisibility *string                    `json:"toolDetailsVisibility"`
+	Archived              *bool                      `json:"archived"`
+}
+
+func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) {
+	var body updateAgentConfigBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	req := &im.UpdateAgentConfigRequest{
+		WorkspaceId:           wsID,
+		AgentId:               c.Param("id"),
+		Instructions:          body.Instructions,
+		RuntimeId:             body.RuntimeID,
+		Model:                 body.Model,
+		ThinkingLevel:         body.ThinkingLevel,
+		MaxConcurrentTasks:    body.MaxConcurrentTasks,
+		McpConfigJson:         body.MCPConfigJSON,
+		PermissionMode:        body.PermissionMode,
+		ToolDetailsVisibility: body.ToolDetailsVisibility,
+		Archived:              body.Archived,
+	}
+	if body.ConversationStarters != nil {
+		starters := make([]*im.ConversationStarter, len(*body.ConversationStarters))
+		for i, s := range *body.ConversationStarters {
+			starters[i] = &im.ConversationStarter{Label: s.Label, Prompt: s.Prompt}
+		}
+		req.ConversationStarters = starters
+	}
+	if body.CustomArgs != nil {
+		req.CustomArgs_ = *body.CustomArgs
+	}
+	if body.InvocationTargets != nil {
+		targets := make([]*im.InvocationTarget, len(*body.InvocationTargets))
+		for i, t := range *body.InvocationTargets {
+			targets[i] = &im.InvocationTarget{TargetType: t.TargetType, TargetId: t.TargetID}
+		}
+		req.InvocationTargets = targets
+	}
+	resp, err := h.client.UpdateAgentConfig(ctx, req)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	ag := dto.FromAgent(resp)
+	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	response.Success(c, ag)
+}
+
+func (h *Handler) GetAgentEnv(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.GetAgentEnv(ctx, &im.GetAgentEnvRequest{
+		WorkspaceId: workspaceID(c),
+		AgentId:     c.Param("id"),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	env := resp.GetEnv()
+	if env == nil {
+		env = map[string]string{}
+	}
+	response.Success(c, map[string]any{"env": env})
+}
+
+type putAgentEnvBody struct {
+	Env map[string]string `json:"env"`
+}
+
+func (h *Handler) PutAgentEnv(ctx context.Context, c *app.RequestContext) {
+	var body putAgentEnvBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	resp, err := h.client.PutAgentEnv(ctx, &im.PutAgentEnvRequest{
+		WorkspaceId: workspaceID(c),
+		AgentId:     c.Param("id"),
+		Env:         body.Env,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, map[string]any{"env": resp.GetEnv()})
+}
+
+type updateWakeModeBody struct {
+	Kind            string `json:"kind"`
+	IntervalMinutes int32  `json:"intervalMinutes"`
+}
+
+func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext) {
+	var body updateWakeModeBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.UpdateAgentWakeMode(ctx, &im.UpdateAgentWakeModeRequest{
+		WorkspaceId:     wsID,
+		AgentId:         c.Param("id"),
+		Kind:            body.Kind,
+		IntervalMinutes: body.IntervalMinutes,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	ag := dto.FromAgent(resp)
+	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	response.Success(c, ag)
+}
+
+type createPairingCodeBody struct {
+	GroupID string `json:"groupId"`
+}
+
+func (h *Handler) CreatePairingCode(ctx context.Context, c *app.RequestContext) {
+	var body createPairingCodeBody
+	if err := bindOptionalJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	resp, err := h.client.CreatePairingCode(ctx, &im.CreatePairingCodeRequest{
+		WorkspaceId: workspaceID(c),
+		GroupId:     body.GroupID,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.PairingCode{
+		Code:        resp.Code,
+		ExpiresAt:   resp.ExpiresAt,
+		CommandHint: resp.CommandHint,
+	})
+}
+
+type pairAgentBody struct {
+	Code     string `json:"code"`
+	Name     string `json:"name"`
+	Platform string `json:"platform"`
+	GroupID  string `json:"groupId"`
+}
+
+func (h *Handler) PairAgent(ctx context.Context, c *app.RequestContext) {
+	var body pairAgentBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.PairAgent(ctx, &im.PairAgentRequest{
+		WorkspaceId: wsID,
+		Code:        body.Code,
+		Name:        body.Name,
+		Platform:    body.Platform,
+		GroupId:     body.GroupID,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	ag := dto.FromAgent(resp)
+	h.hub.Publish(wsID, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	response.Success(c, ag)
+}
+
+func (h *Handler) ListWorkspaceSkills(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListWorkspaceSkills(ctx, &im.ListWorkspaceSkillsRequest{
+		WorkspaceId: workspaceID(c),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.FromSkills(resp.GetSkills()))
+}
+
+func (h *Handler) ListAgentSkills(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListAgentSkills(ctx, &im.ListAgentSkillsRequest{
+		WorkspaceId: workspaceID(c),
+		AgentId:     c.Param("id"),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.SkillsResponse{
+		Skills:        dto.FromSkills(resp.GetSkills()),
+		RuntimeSkills: dto.FromSkills(resp.GetRuntimeSkills()),
+	})
+}
+
+func (h *Handler) SyncAgentSkills(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.SyncAgentSkills(ctx, &im.SyncAgentSkillsRequest{
+		WorkspaceId: workspaceID(c),
+		AgentId:     c.Param("id"),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.SkillsResponse{
+		Skills:        dto.FromSkills(resp.GetSkills()),
+		RuntimeSkills: dto.FromSkills(resp.GetRuntimeSkills()),
+	})
+}
+
+type toggleSkillBody struct {
+	SkillKey string `json:"skillKey"`
+	Root     string `json:"root"`
+	Enabled  bool   `json:"enabled"`
+}
+
+func (h *Handler) ToggleAgentSkill(ctx context.Context, c *app.RequestContext) {
+	var body toggleSkillBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	resp, err := h.client.ToggleAgentSkill(ctx, &im.ToggleAgentSkillRequest{
+		WorkspaceId: workspaceID(c),
+		AgentId:     c.Param("id"),
+		SkillKey:    body.SkillKey,
+		Root:        body.Root,
+		Enabled:     body.Enabled,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.SkillsResponse{
+		Skills:        dto.FromSkills(resp.GetSkills()),
+		RuntimeSkills: dto.FromSkills(resp.GetRuntimeSkills()),
+	})
+}
+
+type importSkillBody struct {
+	SkillKey string `json:"skillKey"`
+	Root     string `json:"root"`
+}
+
+func (h *Handler) ImportAgentSkill(ctx context.Context, c *app.RequestContext) {
+	var body importSkillBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	resp, err := h.client.ImportAgentSkill(ctx, &im.ImportAgentSkillRequest{
+		WorkspaceId: workspaceID(c),
+		AgentId:     c.Param("id"),
+		SkillKey:    body.SkillKey,
+		Root:        body.Root,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.SkillsResponse{
+		Skills:        dto.FromSkills(resp.GetSkills()),
+		RuntimeSkills: dto.FromSkills(resp.GetRuntimeSkills()),
+	})
+}
+
+// ============================================================================
+// Contacts & Knowledge
+// ============================================================================
+
+func (h *Handler) ListContacts(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListContacts(ctx, &im.ListContactsRequest{WorkspaceId: workspaceID(c)})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	reqs := make([]dto.FriendRequest, len(resp.GetFriendRequests()))
+	for i, r := range resp.GetFriendRequests() {
+		reqs[i] = dto.FriendRequest{
+			ID:        r.Id,
+			From:      dto.FromSender(r.FromSender),
+			To:        dto.FromSender(r.ToSender),
+			Note:      r.Note,
+			CreatedAt: r.CreatedAt,
+		}
+	}
+	invs := make([]dto.GroupInvitation, len(resp.GetGroupInvitations()))
+	for i, inv := range resp.GetGroupInvitations() {
+		invs[i] = dto.GroupInvitation{
+			ID:           inv.Id,
+			Inviters:     dto.FromSenders(inv.Inviters),
+			GroupName:    inv.GroupName,
+			GroupTopic:   inv.GroupTopic,
+			GroupMembers: dto.FromSenders(inv.GroupMembers),
+			CreatedAt:    inv.CreatedAt,
+		}
+	}
+	response.Success(c, dto.ContactsBundle{
+		Friends:          dto.FromSenders(resp.GetFriends()),
+		FriendRequests:   reqs,
+		GroupInvitations: invs,
+	})
+}
+
+type respondInviteBody struct {
+	Accept bool `json:"accept"`
+}
+
+func (h *Handler) RespondFriendRequest(ctx context.Context, c *app.RequestContext) {
+	var body respondInviteBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	if err := h.client.RespondFriendRequest(ctx, &im.RespondFriendRequestRequest{
+		WorkspaceId: workspaceID(c),
+		RequestId:   c.Param("id"),
+		Accept:      body.Accept,
+	}); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, map[string]any{"handled": true})
+}
+
+func (h *Handler) RespondGroupInvitation(ctx context.Context, c *app.RequestContext) {
+	var body respondInviteBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	wsID := workspaceID(c)
+	resp, err := h.client.RespondGroupInvitation(ctx, &im.RespondGroupInvitationRequest{
+		WorkspaceId:  wsID,
+		InvitationId: c.Param("id"),
+		Accept:       body.Accept,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	var group *dto.ChatGroup
+	if resp.Group != nil {
+		g := dto.FromGroup(resp.Group)
+		group = &g
+		h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	}
+	response.Success(c, map[string]any{"group": group})
+}
+
+func (h *Handler) ListKnowledgeFiles(ctx context.Context, c *app.RequestContext) {
+	resp, err := h.client.ListKnowledgeFiles(ctx, &im.ListKnowledgeFilesRequest{
+		WorkspaceId: workspaceID(c),
+		GroupId:     c.Param("id"),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := make([]dto.KnowledgeFile, len(resp.GetFiles()))
+	for i, f := range resp.GetFiles() {
+		out[i] = dto.FromKnowledgeFile(f)
+	}
+	response.Success(c, out)
+}
+
+type addKnowledgeFileBody struct {
+	Name     string `json:"name"`
+	Bytes    int64  `json:"bytes"`
+	MimeType string `json:"mimeType"`
+	URL      string `json:"url"`
+}
+
+func (h *Handler) AddKnowledgeFile(ctx context.Context, c *app.RequestContext) {
+	var body addKnowledgeFileBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	resp, err := h.client.AddKnowledgeFile(ctx, &im.AddKnowledgeFileRequest{
+		WorkspaceId: workspaceID(c),
+		GroupId:     c.Param("id"),
+		Name:        body.Name,
+		Bytes:       body.Bytes,
+		MimeType:    body.MimeType,
+		Url:         body.URL,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, dto.FromKnowledgeFile(resp))
+}
+
+func (h *Handler) DeleteKnowledgeFile(ctx context.Context, c *app.RequestContext) {
+	if err := h.client.DeleteKnowledgeFile(ctx, &im.DeleteKnowledgeFileRequest{
+		WorkspaceId: workspaceID(c),
+		GroupId:     c.Param("id"),
+		FileId:      c.Param("fileId"),
+	}); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, map[string]any{"deleted": true})
+}
