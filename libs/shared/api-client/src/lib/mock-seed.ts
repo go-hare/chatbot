@@ -216,7 +216,7 @@ export function createInitialGroups(): ChatGroup[] {
         AGENT_DEEPSEEK,
         AGENT_GEMINI,
       ],
-      pinned: true,
+      pinned: false,
       visibility: 'private',
       createdAt: '2026-12-01T10:00:00+08:00',
       ownerId: 'human-self',

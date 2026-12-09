@@ -88,11 +88,11 @@ describe('App', () => {
 
     // Toggling "置顶聊天" works directly in the drawer
     const pinSwitch = screen.getByRole('switch', { name: /置顶聊天/ });
-    expect(pinSwitch).toHaveAttribute('aria-checked', 'true');
-    fireEvent.click(pinSwitch);
     expect(pinSwitch).toHaveAttribute('aria-checked', 'false');
     fireEvent.click(pinSwitch);
     expect(pinSwitch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(pinSwitch);
+    expect(pinSwitch).toHaveAttribute('aria-checked', 'false');
 
     // Opening "编辑" updates group name & topic immediately in header and drawer
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));

@@ -187,7 +187,7 @@ describe('useChatStore agent profile & direct chat actions', () => {
       rules: '先给结论再展开',
       category: '工作协作',
       visibility: 'public',
-      pinned: false,
+      pinned: true,
       muted: true,
       joinEmails: true,
       collab: { mode: 'lead', leadAgentId: 'agent-claude' },
@@ -201,7 +201,7 @@ describe('useChatStore agent profile & direct chat actions', () => {
     expect(updatedArch?.rules).toBe('先给结论再展开');
     expect(updatedArch?.category).toBe('工作协作');
     expect(updatedArch?.visibility).toBe('public');
-    expect(updatedArch?.pinned).toBe(false);
+    expect(updatedArch?.pinned).toBe(true);
     expect(updatedArch?.muted).toBe(true);
     expect(updatedArch?.joinEmails).toBe(true);
     expect(updatedArch?.collab).toEqual({

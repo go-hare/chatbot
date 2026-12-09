@@ -186,14 +186,16 @@ export function GroupSidebar({
         type="button"
         onClick={() => onSelectGroup(group.id)}
         className={cn(
-          'group relative flex w-full items-start gap-3 rounded-[16px] p-[10px] text-left transition-colors',
+          'group relative flex w-full items-start gap-3 p-[10px] text-left transition-colors',
           isPinnedSection
-            ? isActive
-              ? 'bg-[#e9e4f8]'
-              : 'hover:bg-[#ebe5fa]/70'
-            : isActive
-              ? 'bg-[#efeff3]'
-              : 'hover:bg-black/[0.035]'
+            ? cn(
+                'rounded-none first:rounded-t-[18px] last:rounded-b-[18px]',
+                isActive ? 'bg-[#e9e4f8]' : 'hover:bg-[#3c1e8c0a]'
+              )
+            : cn(
+                'rounded-[16px]',
+                isActive ? 'bg-[#efeff3]' : 'hover:bg-black/[0.035]'
+              )
         )}
       >
         {isActive ? (
@@ -381,7 +383,7 @@ export function GroupSidebar({
           ) : (
             <>
               {pinnedGroups.length > 0 ? (
-                <div className="space-y-0.5 rounded-[18px] bg-[#f3effd] p-1">
+                <div className="overflow-hidden rounded-[18px] bg-[#f3effd]">
                   {pinnedGroups.map((group) => renderGroupRow(group, true))}
                 </div>
               ) : null}
