@@ -13,24 +13,24 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
   }
 
   return (
-    <div className="mb-2.5 overflow-hidden rounded-2xl border border-[#00000010] bg-[#f5f5f7]/80">
+    <div className="mb-2.5 overflow-hidden rounded-2xl border border-indigo-200/70 bg-gradient-to-r from-indigo-50/90 via-sky-50/80 to-violet-50/80">
       <button
         type="button"
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-[#00000080] transition-colors hover:bg-black/[0.03]"
+        className="flex w-full items-center gap-2 px-3 py-2 text-left text-[12px] text-indigo-700/80 transition-colors hover:bg-indigo-500/[0.05]"
       >
         <Sparkles
           className={cn(
-            'h-3.5 w-3.5 shrink-0 text-sky-600',
+            'h-3.5 w-3.5 shrink-0 text-indigo-500',
             isStreaming && 'animate-pulse'
           )}
         />
-        <span className="font-medium text-[#000000a6]">
+        <span className="font-medium text-indigo-950/80">
           {isStreaming ? '正在思考推演…' : '思考过程'}
         </span>
         <ChevronRight
           className={cn(
-            'ml-auto h-3.5 w-3.5 transition-transform duration-200',
+            'ml-auto h-3.5 w-3.5 text-indigo-400 transition-transform duration-200',
             expanded && 'rotate-90'
           )}
         />
@@ -45,7 +45,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
             transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
             className="overflow-hidden"
           >
-            <div className="border-t border-[#0000000c] px-3.5 py-2.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-[#00000080]">
+            <div className="border-t border-indigo-200/50 px-3.5 py-2.5 text-[12.5px] leading-relaxed whitespace-pre-wrap text-slate-600">
               {text}
             </div>
           </motion.div>

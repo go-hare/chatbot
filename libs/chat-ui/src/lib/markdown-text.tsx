@@ -1,6 +1,7 @@
-import { useState, type ComponentPropsWithoutRef } from 'react';
+import { useMemo, useState, type ComponentPropsWithoutRef } from 'react';
 import {
   MarkdownTextPrimitive,
+  useIsMarkdownCodeBlock,
   type CodeHeaderProps,
 } from '@assistant-ui/react-markdown';
 import { cn } from '@chatbot/ui';
@@ -21,14 +22,14 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
   };
 
   return (
-    <div className="flex items-center justify-between border-b border-[#00000010] bg-black/[0.03] px-3.5 py-1.5 text-[11px] text-[#00000075]">
+    <div className="mt-2.5 flex items-center justify-between rounded-t-2xl border border-b-0 border-indigo-200/70 bg-gradient-to-r from-indigo-50/90 via-slate-50/95 to-sky-50/80 px-3.5 py-1.5 text-[11px] font-medium text-indigo-700/80">
       <span className="font-mono tracking-tight uppercase">
         {language || 'text'}
       </span>
       <button
         type="button"
         onClick={handleCopy}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-[#00000080] transition-colors hover:bg-black/[0.06] hover:text-[#000000db]"
+        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11px] text-indigo-700/80 transition-colors hover:bg-indigo-100/70 hover:text-indigo-900"
       >
         {copied ? (
           <>
@@ -46,11 +47,42 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
   );
 }
 
+function createMarkdownCode(inverted: boolean) {
+  return function MarkdownCode({
+    className,
+    ...props
+  }: ComponentPropsWithoutRef<'code'>) {
+    const isCodeBlock = useIsMarkdownCodeBlock();
+    if (isCodeBlock) {
+      return (
+        <code
+          {...props}
+          className={cn('bg-transparent p-0 font-mono text-inherit', className)}
+        />
+      );
+    }
+    return (
+      <code
+        {...props}
+        className={cn(
+          'rounded-md px-1.5 py-0.5 font-mono text-[12.5px]',
+          inverted
+            ? 'border border-white/15 bg-white/20 text-white'
+            : 'bg-indigo-50 text-indigo-700',
+          className
+        )}
+      />
+    );
+  };
+}
+
 export interface MarkdownTextProps {
   readonly inverted?: boolean;
 }
 
 export function MarkdownText({ inverted = false }: MarkdownTextProps) {
+  const MarkdownCode = useMemo(() => createMarkdownCode(inverted), [inverted]);
+
   return (
     <MarkdownTextPrimitive
       remarkPlugins={[remarkGfm]}
@@ -91,14 +123,14 @@ export function MarkdownText({ inverted = false }: MarkdownTextProps) {
             className={cn(
               'my-2.5 border-l-2 pl-3 text-[13px]',
               inverted
-                ? 'border-white/30 text-white/80'
-                : 'border-[#00000020] text-[#00000080]',
+                ? 'border-white/35 text-white/85'
+                : 'border-indigo-300 text-slate-600',
               className
             )}
           />
         ),
         table: ({ className, ...props }: ComponentPropsWithoutRef<'table'>) => (
-          <div className="my-3 overflow-x-auto rounded-xl border border-[#00000012]">
+          <div className="my-3 overflow-x-auto rounded-xl border border-indigo-950/[0.08]">
             <table
               {...props}
               className={cn('w-full border-collapse text-left text-[13px]', className)}
@@ -109,7 +141,7 @@ export function MarkdownText({ inverted = false }: MarkdownTextProps) {
           <th
             {...props}
             className={cn(
-              'border-b border-[#00000012] bg-[#f5f5f7] px-3 py-2 font-medium text-[#000000b8]',
+              'border-b border-indigo-950/[0.08] bg-indigo-50/60 px-3 py-2 font-medium text-slate-700',
               className
             )}
           />
@@ -118,7 +150,7 @@ export function MarkdownText({ inverted = false }: MarkdownTextProps) {
           <td
             {...props}
             className={cn(
-              'border-b border-[#0000000c] px-3 py-2 last:border-b-0',
+              'border-b border-indigo-950/[0.06] px-3 py-2 last:border-b-0',
               className
             )}
           />
@@ -127,23 +159,12 @@ export function MarkdownText({ inverted = false }: MarkdownTextProps) {
           <pre
             {...props}
             className={cn(
-              'my-2.5 overflow-x-auto rounded-2xl border border-[#00000012] bg-[#f5f5f7] p-3.5 font-mono text-[12.5px] leading-relaxed text-[#1d1d1f]',
+              'mt-0 mb-2.5 overflow-x-auto rounded-b-2xl border border-indigo-200/70 bg-[#f6f8fe] p-3.5 font-mono text-[12.5px] leading-relaxed text-slate-800',
               className
             )}
           />
         ),
-        code: ({ className, ...props }: ComponentPropsWithoutRef<'code'>) => (
-          <code
-            {...props}
-            className={cn(
-              'rounded-md px-1.5 py-0.5 font-mono text-[12.5px]',
-              inverted
-                ? 'bg-white/15 text-white'
-                : 'bg-black/[0.05] text-[#1d1d1f]',
-              className
-            )}
-          />
-        ),
+        code: MarkdownCode,
         a: ({ className, ...props }: ComponentPropsWithoutRef<'a'>) => (
           <a
             {...props}

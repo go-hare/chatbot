@@ -173,12 +173,12 @@ export function createChatMessageItem({
           {replyTo ? (
             <div
               className={cn(
-                'mb-1.5 flex max-w-full items-center gap-1.5 rounded-xl border border-[#0000000e] bg-[#f5f5f7] px-2.5 py-1 text-[12px] text-[#00000078]',
+                'mb-1.5 flex max-w-full items-center gap-1.5 rounded-xl border border-blue-200/60 border-l-2 border-l-blue-500 bg-blue-50/70 px-2.5 py-1 text-[12px] text-slate-600',
                 isSelf && 'self-end'
               )}
             >
-              <CornerUpLeft className="h-3 w-3 shrink-0 opacity-60" />
-              <span className="shrink-0 font-medium text-[#000000a6]">
+              <CornerUpLeft className="h-3 w-3 shrink-0 text-blue-500/80" />
+              <span className="shrink-0 font-medium text-slate-700">
                 {replyTo.senderName}
               </span>
               <span className="truncate">{replyTo.excerpt}</span>
@@ -189,8 +189,8 @@ export function createChatMessageItem({
             className={cn(
               'relative rounded-[22px] px-4 py-3 transition-shadow',
               isSelf
-                ? 'rounded-tr-[8px] bg-[#1d1d1f] text-white shadow-[0_6px_20px_-10px_rgba(0,0,0,0.35)]'
-                : 'rounded-tl-[8px] border border-[#00000010] bg-white text-[#000000db] shadow-[0_4px_18px_-12px_rgba(0,0,0,0.1)]'
+                ? 'rounded-tr-[8px] bg-gradient-to-br from-[#2563eb] via-[#3b82f6] to-[#6366f1] text-white shadow-[0_10px_28px_-10px_rgba(59,130,246,0.55)]'
+                : 'rounded-tl-[8px] border border-indigo-950/[0.08] bg-white/95 text-[#000000db] shadow-[0_6px_22px_-12px_rgba(59,130,246,0.16)]'
             )}
           >
             <MessagePrimitive.Parts
@@ -223,7 +223,7 @@ export function createChatMessageItem({
 
             <ActionBarPrimitive.Root
               hideWhenRunning
-              className="inline-flex items-center gap-0.5 rounded-full border border-[#00000010] bg-white/90 px-1 py-0.5 shadow-xs backdrop-blur-md"
+              className="inline-flex items-center gap-0.5 rounded-full border border-indigo-950/[0.08] bg-white/95 px-1 py-0.5 shadow-xs backdrop-blur-md"
             >
               <AppTooltip label="复制">
                 <ActionBarPrimitive.Copy
@@ -231,7 +231,7 @@ export function createChatMessageItem({
                     setCopied(true);
                     window.setTimeout(() => setCopied(false), 1500);
                   }}
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-[#00000078] transition-colors hover:bg-black/[0.06] hover:text-[#000000db]"
+                  className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
                 >
                   {copied ? (
                     <Check className="h-3.5 w-3.5 text-emerald-600" />
@@ -247,7 +247,7 @@ export function createChatMessageItem({
                     type="button"
                     aria-label="引用回复"
                     onClick={() => onReply(chatMessage)}
-                    className="flex h-6 w-6 items-center justify-center rounded-full text-[#00000078] transition-colors hover:bg-black/[0.06] hover:text-[#000000db]"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
                   >
                     <CornerUpLeft className="h-3.5 w-3.5" />
                   </button>
@@ -260,7 +260,7 @@ export function createChatMessageItem({
                     type="button"
                     aria-label="撤回消息"
                     onClick={() => onRecall(chatMessage)}
-                    className="flex h-6 w-6 items-center justify-center rounded-full text-[#00000078] transition-colors hover:bg-rose-50 hover:text-rose-600"
+                    className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600"
                   >
                     <RotateCcw className="h-3.5 w-3.5" />
                   </button>

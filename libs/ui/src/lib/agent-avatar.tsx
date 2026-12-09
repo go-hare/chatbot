@@ -1,7 +1,7 @@
 import type { Sender } from '@chatbot/shared-domain';
 import { Avatar, cn } from '@heroui/react';
 import { Bot } from 'lucide-react';
-import { WAKE_STATE_META, pickAvatarTone } from './tokens';
+import { WAKE_STATE_META, pickSenderAvatarTone } from './tokens';
 
 export interface AgentAvatarProps {
   readonly sender: Sender;
@@ -30,10 +30,7 @@ export function AgentAvatar({
   showStatusDot = true,
   className,
 }: AgentAvatarProps) {
-  const tone =
-    sender.kind === 'human' && sender.isSelf
-      ? 'bg-[#1d1d1f] text-white'
-      : pickAvatarTone(sender.id);
+  const tone = pickSenderAvatarTone(sender);
 
   const wakeMeta =
     sender.kind === 'agent' ? WAKE_STATE_META[sender.wakeState] : null;
@@ -43,7 +40,7 @@ export function AgentAvatar({
       <Avatar
         size={size}
         className={cn(
-          'rounded-full border border-[#00000012] font-medium shadow-[0_1px_2px_rgba(0,0,0,0.04)]',
+          'rounded-full border border-white/60 font-medium shadow-[0_3px_10px_-3px_rgba(59,130,246,0.32)]',
           SIZE_CLASSES[size],
           tone
         )}

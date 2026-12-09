@@ -1,7 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
 import type { PairingCode } from '@chatbot/shared-domain';
-import { AppModal, Button } from '@chatbot/ui';
+import {
+  AppModal,
+  Button,
+  PRIMARY_ACTION_BUTTON_CLASS,
+  cn,
+} from '@chatbot/ui';
 import { Check, Copy, RefreshCw } from 'lucide-react';
 
 export interface AgentPairingModalProps {
@@ -76,7 +81,10 @@ export function AgentPairingModal({
           <Button
             variant="primary"
             onPress={() => onOpenChange(false)}
-            className="rounded-full bg-[#1d1d1f] px-5 text-[13px] text-white"
+            className={cn(
+              'rounded-full px-5 text-[13px]',
+              PRIMARY_ACTION_BUTTON_CLASS
+            )}
           >
             完成
           </Button>
@@ -84,22 +92,22 @@ export function AgentPairingModal({
       }
     >
       <div className="space-y-4">
-        <div className="flex flex-col items-center justify-center rounded-2xl border border-[#00000010] bg-[#f5f5f7] px-4 py-6">
-          <span className="text-[11px] font-medium tracking-wider text-[#00000060] uppercase">
+        <div className="flex flex-col items-center justify-center rounded-2xl border border-indigo-200/70 bg-gradient-to-br from-indigo-50/80 via-white to-sky-50/80 px-4 py-6">
+          <span className="text-[11px] font-medium tracking-wider text-indigo-600/75 uppercase">
             一次性配对码（10 分钟有效）
           </span>
-          <div className="mt-2 font-mono text-[30px] font-semibold tracking-[0.18em] text-[#1d1d1f] tabular-nums">
+          <div className="mt-2 font-mono text-[30px] font-semibold tracking-[0.18em] text-indigo-950 tabular-nums">
             {loading || !pairing ? '•••-•••' : pairing.code}
           </div>
         </div>
 
         {pairing ? (
           <div className="space-y-1.5">
-            <div className="text-[12px] font-medium text-[#00000075]">
+            <div className="text-[12px] font-medium text-slate-600">
               CLI 快捷接入命令
             </div>
-            <div className="flex items-center gap-2 rounded-2xl border border-[#00000012] bg-white px-3 py-2.5">
-              <code className="flex-1 truncate font-mono text-[12px] text-[#000000c2]">
+            <div className="flex items-center gap-2 rounded-2xl border border-indigo-950/[0.09] bg-white px-3 py-2.5">
+              <code className="flex-1 truncate font-mono text-[12px] text-slate-700">
                 {pairing.commandHint}
               </code>
               <button
@@ -108,7 +116,7 @@ export function AgentPairingModal({
                 onClick={() => {
                   void handleCopyCommand();
                 }}
-                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-[#f5f5f7] px-2.5 py-1 text-[12px] text-[#000000b8] transition-colors hover:bg-black/[0.08]"
+                className="inline-flex shrink-0 items-center gap-1 rounded-xl bg-indigo-50 px-2.5 py-1 text-[12px] font-medium text-indigo-600 transition-colors hover:bg-indigo-100"
               >
                 {copied ? (
                   <>

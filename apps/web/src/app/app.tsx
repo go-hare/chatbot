@@ -90,21 +90,22 @@ export function App() {
         onOpenSettings={() => setSettingsModalOpen(true)}
       />
 
-      <main className="flex min-w-0 flex-1 flex-col bg-[#fbfbfd] select-text">
-        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-[#00000010] bg-white/85 px-5 backdrop-blur-xl">
+      <main className="flex min-w-0 flex-1 flex-col bg-[#fcfdff] bg-[radial-gradient(circle_at_15%_10%,rgba(59,130,246,0.07),transparent_38%),radial-gradient(circle_at_88%_18%,rgba(236,72,153,0.06),transparent_36%),radial-gradient(circle_at_50%_92%,rgba(99,102,241,0.05),transparent_42%)] select-text">
+        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-indigo-950/[0.07] bg-white/80 px-5 backdrop-blur-xl">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[#000000db]">
                 {activeGroup?.name ?? '多 Agent 协作空间'}
               </h1>
               {activeAgents.length > 0 ? (
-                <span className="rounded-full bg-[#f5f5f7] px-2 py-0.5 text-[11px] font-medium text-[#00000078]">
-                  {activeAgents.length} Agents 在线
+                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-500/20">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  <span>{activeAgents.length} Agents 在线</span>
                 </span>
               ) : null}
             </div>
             {activeGroup?.topic ? (
-              <p className="truncate text-[12px] text-[#00000068]">
+              <p className="truncate text-[12px] text-slate-500">
                 {activeGroup.topic}
               </p>
             ) : null}
@@ -119,8 +120,8 @@ export function App() {
                 className={cn(
                   'flex h-8 w-8 items-center justify-center rounded-full transition-colors',
                   membersPanelOpen
-                    ? 'bg-black/[0.06] text-[#000000db]'
-                    : 'text-[#00000075] hover:bg-black/[0.05] hover:text-[#000000db]'
+                    ? 'bg-indigo-50 text-indigo-600'
+                    : 'text-slate-500 hover:bg-indigo-50/70 hover:text-indigo-600'
                 )}
               >
                 <PanelRight className="h-4 w-4" />
@@ -129,7 +130,7 @@ export function App() {
 
             <AppDropdown
               ariaLabel="群聊更多操作"
-              triggerClassName="flex h-8 w-8 items-center justify-center rounded-full text-[#00000075] hover:bg-black/[0.05] hover:text-[#000000db]"
+              triggerClassName="flex h-8 w-8 items-center justify-center rounded-full text-slate-500 hover:bg-indigo-50/70 hover:text-indigo-600"
               trigger={<MoreHorizontal className="h-4 w-4" />}
               items={[
                 {

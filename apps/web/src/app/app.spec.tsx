@@ -12,7 +12,7 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
 
-    expect(screen.getByText('Pachat')).toBeInTheDocument();
+    expect(screen.getByText('Chatbot')).toBeInTheDocument();
     expect(screen.getByText('成员与 Agent 状态')).toBeInTheDocument();
   });
 });

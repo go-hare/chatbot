@@ -55,9 +55,9 @@ export function MentionPopover({
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 6, scale: 0.98 }}
           transition={{ duration: 0.18, ease: PACHAT_TOKENS.easing }}
-          className="absolute right-5 bottom-[calc(100%-4px)] left-5 z-30 max-w-[340px] rounded-2xl border border-[#00000014] bg-white/95 p-1.5 shadow-[0_18px_42px_-12px_rgba(0,0,0,0.16)] backdrop-blur-xl"
+          className="absolute right-5 bottom-[calc(100%-4px)] left-5 z-30 max-w-[340px] rounded-2xl border border-indigo-950/[0.09] bg-white/95 p-1.5 shadow-[0_18px_42px_-12px_rgba(59,130,246,0.2)] backdrop-blur-xl"
         >
-          <div className="px-2.5 py-1.5 text-[11px] font-medium tracking-wide text-[#00000060]">
+          <div className="px-2.5 py-1.5 text-[11px] font-medium tracking-wide text-indigo-600/75">
             选择要 @ 提及的 Agent
           </div>
           <div className="space-y-0.5">
@@ -68,7 +68,7 @@ export function MentionPopover({
                 role="option"
                 aria-selected={false}
                 onClick={() => handleSelectAgent(agent)}
-                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-black/[0.05]"
+                className="flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors hover:bg-indigo-50/70"
               >
                 <AgentAvatar sender={agent} size="sm" />
                 <div className="min-w-0 flex-1">

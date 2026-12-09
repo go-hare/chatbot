@@ -5,12 +5,12 @@
 @source "../../../node_modules/@heroui/react";
 
 :root {
-  --pachat-surface-canvas: #ffffff;
-  --pachat-surface-muted: #f5f5f7;
-  --pachat-surface-thread: #fbfbfd;
+  --pachat-surface-canvas: #fcfdff;
+  --pachat-surface-muted: #f4f7ff;
+  --pachat-surface-thread: #fcfdff;
   --pachat-ink-primary: #000000db;
   --pachat-ink-secondary: #00000080;
-  --pachat-border-subtle: #00000012;
+  --pachat-border-subtle: rgba(30, 27, 75, 0.08);
   --pachat-radius-modal: 26px;
   --pachat-ease: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: light;
@@ -50,10 +50,10 @@ body,
 }
 
 ::-webkit-scrollbar-thumb {
-  background-color: rgba(0, 0, 0, 0.14);
+  background-color: rgba(79, 70, 229, 0.16);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background-color: rgba(0, 0, 0, 0.24);
+  background-color: rgba(79, 70, 229, 0.28);
 }

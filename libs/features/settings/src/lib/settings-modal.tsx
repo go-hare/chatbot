@@ -5,7 +5,14 @@ import type {
   ThemePreference,
   UserSettings,
 } from '@chatbot/shared-domain';
-import { AppModal, AppSwitch, Button, Tabs, cn } from '@chatbot/ui';
+import {
+  AppModal,
+  AppSwitch,
+  Button,
+  PRIMARY_ACTION_BUTTON_CLASS,
+  Tabs,
+  cn,
+} from '@chatbot/ui';
 import { Laptop, ShieldCheck } from 'lucide-react';
 
 export interface SettingsModalProps {
@@ -62,7 +69,10 @@ export function SettingsModal({
         <Button
           variant="primary"
           onPress={() => onOpenChange(false)}
-          className="rounded-full bg-[#1d1d1f] px-5 text-[13px] text-white"
+          className={cn(
+            'rounded-full px-5 text-[13px]',
+            PRIMARY_ACTION_BUTTON_CLASS
+          )}
         >
           完成
         </Button>
@@ -72,7 +82,7 @@ export function SettingsModal({
         <Tabs.ListContainer>
           <Tabs.List
             aria-label="设置分类"
-            className="mb-4 inline-flex rounded-2xl bg-[#f5f5f7] p-1"
+            className="mb-4 inline-flex rounded-2xl bg-indigo-50/70 p-1"
           >
             <Tabs.Tab
               id="general"
@@ -139,8 +149,8 @@ export function SettingsModal({
                     className={cn(
                       'rounded-2xl border p-3.5 text-left transition-all',
                       active
-                        ? 'border-[#1d1d1f]/35 bg-[#f5f5f7] shadow-2xs'
-                        : 'border-[#00000010] bg-white hover:bg-[#f5f5f7]/60'
+                        ? 'border-blue-400/60 bg-blue-50/60 shadow-2xs'
+                        : 'border-indigo-950/[0.08] bg-white hover:bg-[#f6f8ff]/70'
                     )}
                   >
                     <div className="text-[13.5px] font-medium text-[#000000db]">
@@ -170,8 +180,8 @@ export function SettingsModal({
                     className={cn(
                       'rounded-2xl border px-4 py-3 text-left text-[13.5px] font-medium transition-all',
                       active
-                        ? 'border-[#1d1d1f]/35 bg-[#f5f5f7] text-[#000000db]'
-                        : 'border-[#00000010] bg-white text-[#00000080] hover:bg-[#f5f5f7]/60'
+                        ? 'border-blue-400/60 bg-blue-50/60 text-blue-700'
+                        : 'border-indigo-950/[0.08] bg-white text-slate-600 hover:bg-[#f6f8ff]/70'
                     )}
                   >
                     {option.label}

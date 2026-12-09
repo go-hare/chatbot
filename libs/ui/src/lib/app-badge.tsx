@@ -1,6 +1,6 @@
 import type { AgentWakeState } from '@chatbot/shared-domain';
 import { Chip, cn } from '@heroui/react';
-import { WAKE_STATE_META } from './tokens';
+import { WAKE_STATE_META, pickPlatformBadgeTone } from './tokens';
 
 export interface PlatformBadgeProps {
   readonly label: string;
@@ -13,7 +13,8 @@ export function PlatformBadge({ label, className }: PlatformBadgeProps) {
       size="sm"
       variant="soft"
       className={cn(
-        'h-5 rounded-full border border-[#00000010] bg-black/[0.04] px-2 text-[11px] font-medium tracking-tight text-[#0000008c]',
+        'h-5 rounded-full border px-2 text-[11px] font-medium tracking-tight',
+        pickPlatformBadgeTone(label),
         className
       )}
     >
@@ -36,7 +37,7 @@ export function UnreadBadge({ count, className }: UnreadBadgeProps) {
     <span
       aria-label={`${count} 条未读消息`}
       className={cn(
-        'inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-[#1d1d1f] px-1.5 text-[11px] font-medium text-white tabular-nums',
+        'inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-gradient-to-r from-[#ff4d6d] to-[#ff6b4a] px-1.5 text-[11px] font-semibold text-white shadow-[0_3px_10px_-2px_rgba(255,77,109,0.5)] tabular-nums',
         className
       )}
     >

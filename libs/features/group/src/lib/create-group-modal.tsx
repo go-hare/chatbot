@@ -4,6 +4,7 @@ import {
   AgentAvatar,
   AppModal,
   Button,
+  PRIMARY_ACTION_BUTTON_CLASS,
   PlatformBadge,
   WakeStateBadge,
   cn,
@@ -83,7 +84,10 @@ export function CreateGroupModal({
               ) as HTMLFormElement | null;
               form?.requestSubmit();
             }}
-            className="rounded-full bg-[#1d1d1f] px-5 text-[13px] text-white"
+            className={cn(
+              'rounded-full px-5 text-[13px]',
+              PRIMARY_ACTION_BUTTON_CLASS
+            )}
           >
             {submitting ? '创建中…' : '创建群聊'}
           </Button>
@@ -105,7 +109,7 @@ export function CreateGroupModal({
             value={name}
             onChange={(event) => setName(event.target.value)}
             placeholder="例如：移动端体验打磨"
-            className="w-full rounded-2xl border border-[#00000014] bg-[#f5f5f7]/70 px-3.5 py-2.5 text-[14px] text-[#000000db] placeholder:text-[#0000004d] focus:border-[#00000030] focus:bg-white focus:outline-none"
+            className="w-full rounded-2xl border border-indigo-950/[0.1] bg-[#f6f8ff]/70 px-3.5 py-2.5 text-[14px] text-[#000000db] placeholder:text-slate-400 focus:border-blue-400/70 focus:bg-white focus:ring-2 focus:ring-blue-500/10 focus:outline-none"
           />
         </div>
 
@@ -122,7 +126,7 @@ export function CreateGroupModal({
             value={topic}
             onChange={(event) => setTopic(event.target.value)}
             placeholder="简述目标或上下文背景"
-            className="w-full rounded-2xl border border-[#00000014] bg-[#f5f5f7]/70 px-3.5 py-2.5 text-[14px] text-[#000000db] placeholder:text-[#0000004d] focus:border-[#00000030] focus:bg-white focus:outline-none"
+            className="w-full rounded-2xl border border-indigo-950/[0.1] bg-[#f6f8ff]/70 px-3.5 py-2.5 text-[14px] text-[#000000db] placeholder:text-slate-400 focus:border-blue-400/70 focus:bg-white focus:ring-2 focus:ring-blue-500/10 focus:outline-none"
           />
         </div>
 
@@ -141,8 +145,8 @@ export function CreateGroupModal({
                   className={cn(
                     'flex items-center gap-3 rounded-2xl border px-3.5 py-2.5 text-left transition-all',
                     selected
-                      ? 'border-[#1d1d1f]/30 bg-[#f5f5f7] shadow-2xs'
-                      : 'border-[#00000010] bg-white hover:bg-[#f5f5f7]/60'
+                      ? 'border-blue-400/60 bg-blue-50/60 shadow-2xs'
+                      : 'border-indigo-950/[0.08] bg-white hover:bg-[#f6f8ff]/70'
                   )}
                 >
                   <AgentAvatar sender={agent} size="sm" />
@@ -153,7 +157,7 @@ export function CreateGroupModal({
                       </span>
                       <PlatformBadge label={agent.badge} />
                     </div>
-                    <div className="text-[11.5px] text-[#00000066]">
+                    <div className="text-[11.5px] text-slate-500">
                       {agent.platform}
                     </div>
                   </div>
@@ -162,8 +166,8 @@ export function CreateGroupModal({
                     className={cn(
                       'flex h-5 w-5 shrink-0 items-center justify-center rounded-full border transition-colors',
                       selected
-                        ? 'border-[#1d1d1f] bg-[#1d1d1f] text-white'
-                        : 'border-[#00000024] bg-white'
+                        ? 'border-indigo-500 bg-gradient-to-br from-blue-500 to-indigo-600 text-white'
+                        : 'border-slate-300 bg-white'
                     )}
                   >
                     {selected ? <Check className="h-3 w-3" /> : null}
