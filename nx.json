@@ -28,17 +28,7 @@
           "watchDepsName": "watch-deps"
         }
       },
-      "exclude": ["packages/shared/models/*"]
-    },
-    {
-      "plugin": "@nx/react/router-plugin",
-      "options": {
-        "buildTargetName": "build",
-        "devTargetName": "dev",
-        "startTargetName": "start",
-        "watchDepsTargetName": "watch-deps",
-        "buildDepsTargetName": "build-deps"
-      }
+      "exclude": ["apps/*"]
     },
     {
       "plugin": "@nx/eslint/plugin",
@@ -60,46 +50,18 @@
       }
     },
     {
-      "plugin": "@nx/playwright/plugin",
-      "options": {
-        "targetName": "e2e",
-        "ciTargetName": "e2e-ci"
-      }
-    },
-    {
-      "plugin": "@nx/js/typescript",
-      "include": ["packages/shared/models/*"],
-      "options": {
-        "typecheck": {
-          "targetName": "typecheck"
-        }
-      }
-    },
-    {
       "plugin": "@nx/vitest",
       "options": {
         "testTargetName": "test"
-      }
-    },
-    "@nx/js/node",
-    {
-      "plugin": "@nx/js/typescript",
-      "include": ["apps/api/*"],
-      "options": {
-        "typecheck": false,
-        "build": {
-          "targetName": "build",
-          "configName": "tsconfig.app.json",
-          "buildDepsName": "build-deps",
-          "watchDepsName": "watch-deps",
-          "skipBuildCheck": true
-        }
       }
     }
   ],
   "targetDefaults": {
     "test": {
       "dependsOn": ["^build"]
+    },
+    "typecheck": {
+      "dependsOn": ["^typecheck"]
     },
     "@nx/js:tsc": {
       "cache": true,
@@ -110,7 +72,7 @@
   "generators": {
     "@nx/react": {
       "application": {
-        "babel": true,
+        "babel": false,
         "style": "css",
         "linter": "eslint",
         "bundler": "vite"

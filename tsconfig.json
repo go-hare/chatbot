@@ -3,35 +3,14 @@
   "compileOnSave": false,
   "files": [],
   "references": [
-    {
-      "path": "./apps/api"
-    },
-    {
-      "path": "./apps/shop-e2e"
-    },
-    {
-      "path": "./apps/shop"
-    },
-    {
-      "path": "./packages/api/products"
-    },
-    {
-      "path": "./packages/shared/models"
-    },
-    {
-      "path": "./packages/shop/data"
-    },
-    {
-      "path": "./packages/shop/feature-product-detail"
-    },
-    {
-      "path": "./packages/shop/feature-products"
-    },
-    {
-      "path": "./packages/shop/shared-ui"
-    },
-    {
-      "path": "./packages/shared/test-utils"
-    }
+    { "path": "./libs/shared/domain" },
+    { "path": "./libs/shared/desktop-contract" },
+    { "path": "./libs/shared/api-client" },
+    { "path": "./libs/ui" },
+    { "path": "./libs/chat-ui" },
+    { "path": "./libs/features/chat" },
+    { "path": "./libs/features/group" },
+    { "path": "./libs/features/settings" },
+    { "path": "./apps/web" }
   ]
 }

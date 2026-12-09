@@ -1,5 +1,5 @@
 packages:
   - 'apps/*'
-  - 'packages/api/products'
-  - 'packages/shared/*'
-  - 'packages/shop/*'
+  - 'libs/*'
+  - 'libs/shared/*'
+  - 'libs/features/*'
