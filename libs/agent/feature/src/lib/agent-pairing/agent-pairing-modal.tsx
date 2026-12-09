@@ -1,8 +1,12 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
-import type { AgentSender, PairingCode } from '@chatbot/shared-util-domain';
-import { Modal } from '@chatbot/shared-ui';
+import type {
+  AgentSender,
+  CreatedPersonalAccessToken,
+  PairingCode,
+} from '@chatbot/shared-util-domain';
+import { Modal, cn } from '@chatbot/shared-ui';
 import { ArrowLeft } from 'lucide-react';
 import { OwnAgentsStep } from './own-agents-step';
 import { PlatformPickStep } from './platform-pick-step';
@@ -39,6 +43,28 @@ export interface AgentPairingModalProps {
   readonly onMockConnected?: (platform: AgentPlatformOption) => void;
 }
 
+function resolveDaemonServerUrl(): string {
+  if (
+    typeof window !== 'undefined' &&
+    window.location?.origin &&
+    window.location.origin !== 'null'
+  ) {
+    return window.location.origin;
+  }
+  return 'http://127.0.0.1:7900';
+}
+
+export function buildDaemonCliCommands(
+  platform: AgentPlatformOption,
+  plainToken: string,
+  serverUrl = resolveDaemonServerUrl()
+): string {
+  return [
+    `pachat-daemon login --server ${serverUrl} --token ${plainToken}`,
+    `pachat-daemon start --agents ${platform.id}`,
+  ].join('\n');
+}
+
 export function AgentPairingModal({
   isOpen,
   onOpenChange,
@@ -52,6 +78,11 @@ export function AgentPairingModal({
   onMockConnected,
 }: AgentPairingModalProps) {
   const storeCreatePairingCode = useAgentStore((s) => s.createPairingCode);
+  const daemonRuntimes = useAgentStore((s) => s.daemonRuntimes);
+  const refreshDaemonStatus = useAgentStore((s) => s.refreshDaemonStatus);
+  const createDaemonPairingToken = useAgentStore(
+    (s) => s.createDaemonPairingToken
+  );
   const generateCode = onGenerateCode ?? storeCreatePairingCode;
 
   const [step, setStep] = useState<ConnectStep>(() => {
@@ -76,11 +107,29 @@ export function AgentPairingModal({
   const [pairing, setPairing] = useState<PairingCode | null>(null);
   const [loading, setLoading] = useState(false);
   const [copied, setCopied] = useState(false);
+  const [daemonToken, setDaemonToken] =
+    useState<CreatedPersonalAccessToken | null>(null);
+  const [daemonTokenLoading, setDaemonTokenLoading] = useState(false);
+  const [daemonTokenError, setDaemonTokenError] = useState<string | null>(null);
+  const [daemonCopied, setDaemonCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const daemonCopyTimerRef = useRef<number | null>(null);
   const ownAgentsRef = useRef(ownAgentsNotInGroup);
   ownAgentsRef.current = ownAgentsNotInGroup;
 
   const canReturnToList = initialMode === 'own-list' && listSnapshot.length > 0;
+
+  const onlineDaemonPlatforms = useMemo(
+    () =>
+      Array.from(
+        new Set(
+          daemonRuntimes
+            .filter((runtime) => runtime.online)
+            .map((runtime) => runtime.platform)
+        )
+      ),
+    [daemonRuntimes]
+  );
 
   const clearCopyState = useCallback(() => {
     if (copyTimerRef.current !== null) {
@@ -89,6 +138,21 @@ export function AgentPairingModal({
     }
     setCopied(false);
   }, []);
+
+  const clearDaemonCopyState = useCallback(() => {
+    if (daemonCopyTimerRef.current !== null) {
+      window.clearTimeout(daemonCopyTimerRef.current);
+      daemonCopyTimerRef.current = null;
+    }
+    setDaemonCopied(false);
+  }, []);
+
+  const resetDaemonTokenState = useCallback(() => {
+    clearDaemonCopyState();
+    setDaemonToken(null);
+    setDaemonTokenLoading(false);
+    setDaemonTokenError(null);
+  }, [clearDaemonCopyState]);
 
   const loadCode = useCallback(async () => {
     if (!groupId) {
@@ -121,8 +185,15 @@ export function AgentPairingModal({
     setPromptExpanded(false);
     setHelpOpen(false);
     clearCopyState();
+    resetDaemonTokenState();
 
-    if (!isOpen || !groupId) {
+    if (!isOpen) {
+      return;
+    }
+
+    void refreshDaemonStatus();
+
+    if (!groupId) {
       return;
     }
 
@@ -149,13 +220,18 @@ export function AgentPairingModal({
     initialMode,
     initialPlatformId,
     generateCode,
+    refreshDaemonStatus,
     clearCopyState,
+    resetDaemonTokenState,
   ]);
 
   useEffect(() => {
     return () => {
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
+      }
+      if (daemonCopyTimerRef.current !== null) {
+        window.clearTimeout(daemonCopyTimerRef.current);
       }
     };
   }, []);
@@ -179,6 +255,7 @@ export function AgentPairingModal({
 
   const handleSelectPlatform = (platform: AgentPlatformOption) => {
     clearCopyState();
+    resetDaemonTokenState();
     setPromptExpanded(false);
     setHelpOpen(false);
     setStep({ kind: 'picked', platform });
@@ -189,6 +266,7 @@ export function AgentPairingModal({
 
   const handleBackToPick = () => {
     clearCopyState();
+    resetDaemonTokenState();
     setPromptExpanded(false);
     setHelpOpen(false);
     setStep({ kind: 'pick' });
@@ -196,6 +274,7 @@ export function AgentPairingModal({
 
   const handleBackToList = () => {
     clearCopyState();
+    resetDaemonTokenState();
     setMoreExpanded(false);
     setPromptExpanded(false);
     setHelpOpen(false);
@@ -226,8 +305,47 @@ export function AgentPairingModal({
     }
   };
 
+  const handleGenerateDaemonToken = async (platform: AgentPlatformOption) => {
+    if (daemonTokenLoading) {
+      return;
+    }
+    setDaemonTokenLoading(true);
+    setDaemonTokenError(null);
+    try {
+      const created = await createDaemonPairingToken(
+        `Daemon - ${platform.label}`
+      );
+      setDaemonToken(created);
+    } catch (error: unknown) {
+      const msg =
+        error instanceof Error && error.message
+          ? error.message
+          : '签发 PAT 失败，请确认已登录后重试。';
+      setDaemonTokenError(msg);
+    } finally {
+      setDaemonTokenLoading(false);
+    }
+  };
+
+  const handleCopyDaemonCommands = async (platform: AgentPlatformOption) => {
+    if (!daemonToken) {
+      return;
+    }
+    const commands = buildDaemonCliCommands(platform, daemonToken.plainToken);
+    const ok = await getDesktopBridge().copyText(commands);
+    if (ok) {
+      clearDaemonCopyState();
+      setDaemonCopied(true);
+      daemonCopyTimerRef.current = window.setTimeout(() => {
+        setDaemonCopied(false);
+        daemonCopyTimerRef.current = null;
+      }, 2000);
+    }
+  };
+
   const handleMockComplete = (platform: AgentPlatformOption) => {
     clearCopyState();
+    clearDaemonCopyState();
     setHelpOpen(false);
     onMockConnected?.(platform);
     setStep({ kind: 'done', platform });
@@ -236,6 +354,11 @@ export function AgentPairingModal({
   const promptText =
     step.kind === 'picked'
       ? buildPairingPrompt(step.platform, pairing, groupName)
+      : '';
+
+  const daemonCommands =
+    step.kind === 'picked' && daemonToken
+      ? buildDaemonCliCommands(step.platform, daemonToken.plainToken)
       : '';
 
   return (
@@ -273,6 +396,35 @@ export function AgentPairingModal({
           />
 
           <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain px-[28px] py-[26px] text-inherit">
+            {step.kind !== 'done' ? (
+              <div className="mb-3 flex justify-center px-10">
+                <div
+                  data-testid="daemon-status-pill"
+                  className={cn(
+                    'inline-flex max-w-full items-center gap-1.5 rounded-full border px-3 py-1 text-2xs font-medium',
+                    onlineDaemonPlatforms.length > 0
+                      ? 'border-status-online/25 bg-status-online-bg text-status-online-ink'
+                      : 'border-line bg-surface-muted text-ink-muted'
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      'h-2 w-2 shrink-0 rounded-full',
+                      onlineDaemonPlatforms.length > 0
+                        ? 'bg-status-online'
+                        : 'bg-ink-subtle/60'
+                    )}
+                  />
+                  <span className="truncate">
+                    {onlineDaemonPlatforms.length > 0
+                      ? `本机 Daemon 已在线 · ${onlineDaemonPlatforms.join(', ')}`
+                      : '本机 Daemon 未连接'}
+                  </span>
+                </div>
+              </div>
+            ) : null}
+
             {step.kind === 'list' ? (
               <OwnAgentsStep
                 agents={listSnapshot}
@@ -301,7 +453,15 @@ export function AgentPairingModal({
                 helpOpen={helpOpen}
                 promptExpanded={promptExpanded}
                 promptText={promptText}
+                daemonRuntimes={daemonRuntimes}
+                daemonToken={daemonToken}
+                daemonTokenLoading={daemonTokenLoading}
+                daemonTokenError={daemonTokenError}
+                daemonCopied={daemonCopied}
+                daemonCommands={daemonCommands}
                 onCopyPrompt={handleCopyPrompt}
+                onGenerateDaemonToken={handleGenerateDaemonToken}
+                onCopyDaemonCommands={handleCopyDaemonCommands}
                 onToggleHelp={() => setHelpOpen((prev) => !prev)}
                 onTogglePrompt={() => setPromptExpanded((prev) => !prev)}
                 onMockComplete={handleMockComplete}

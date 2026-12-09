@@ -335,6 +335,22 @@ export interface MessageAttachment {
   readonly height?: number;
 }
 
+export interface UploadedFileResult {
+  readonly id: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly size: number;
+  readonly url: string;
+}
+
+export interface DaemonRuntimeStatus {
+  readonly runtimeId: string;
+  readonly agentId: string;
+  readonly platform: string;
+  readonly daemonId: string;
+  readonly online: boolean;
+}
+
 export const MAX_MESSAGE_ATTACHMENTS = 8;
 
 export interface KnowledgeFile {

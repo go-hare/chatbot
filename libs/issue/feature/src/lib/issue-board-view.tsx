@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo, useState, type DragEvent } from 'react';
 import { useIssueStore } from '@chatbot/issue-data-access';
 import type {
   AgentSender,
@@ -93,6 +93,10 @@ export function IssueBoardView({
   >(undefined);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [editingStatus, setEditingStatus] = useState<IssueStatusEntry | null>(
+    null
+  );
+  const [draggingIssueId, setDraggingIssueId] = useState<string | null>(null);
+  const [dragOverStatusKey, setDragOverStatusKey] = useState<string | null>(
     null
   );
 
@@ -253,6 +257,64 @@ export function IssueBoardView({
     await deleteStatus(statusId, fallbackStatusKey);
   };
 
+  const handleCardDragStart = (
+    event: DragEvent<HTMLElement>,
+    issueId: string
+  ) => {
+    event.dataTransfer?.setData('text/plain', issueId);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+    }
+    setDraggingIssueId(issueId);
+  };
+
+  const handleCardDragEnd = () => {
+    setDraggingIssueId(null);
+    setDragOverStatusKey(null);
+  };
+
+  const handleColumnDragOver = (
+    event: DragEvent<HTMLDivElement>,
+    statusKey: string
+  ) => {
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = 'move';
+    }
+    if (dragOverStatusKey !== statusKey) {
+      setDragOverStatusKey(statusKey);
+    }
+  };
+
+  const handleColumnDragLeave = (
+    event: DragEvent<HTMLDivElement>,
+    statusKey: string
+  ) => {
+    const related = event.relatedTarget as Node | null;
+    if (!related || !event.currentTarget.contains(related)) {
+      setDragOverStatusKey((prev) => (prev === statusKey ? null : prev));
+    }
+  };
+
+  const handleColumnDrop = (
+    event: DragEvent<HTMLDivElement>,
+    targetStatusKey: string
+  ) => {
+    event.preventDefault();
+    const droppedIssueId =
+      event.dataTransfer?.getData('text/plain') || draggingIssueId;
+    setDraggingIssueId(null);
+    setDragOverStatusKey(null);
+    if (!droppedIssueId) {
+      return;
+    }
+    const targetIssue = issues.find((item) => item.id === droppedIssueId);
+    if (!targetIssue || targetIssue.status === targetStatusKey) {
+      return;
+    }
+    void updateIssue(droppedIssueId, { status: targetStatusKey });
+  };
+
   return (
     <section
       aria-label="团队任务看板"
@@ -377,11 +439,24 @@ export function IssueBoardView({
           <div className="flex h-full items-start gap-4">
             {activeStatuses.map((status, columnIndex) => {
               const columnIssues = issuesByStatusKey.get(status.key) ?? [];
+              const isDropTarget = dragOverStatusKey === status.key;
               return (
                 <div
                   key={status.id}
                   data-testid={`issue-column-${status.key}`}
-                  className="flex max-h-full w-[304px] shrink-0 flex-col rounded-panel border border-line bg-surface-muted/80"
+                  data-status-column={status.key}
+                  onDragOver={(event) =>
+                    handleColumnDragOver(event, status.key)
+                  }
+                  onDragLeave={(event) =>
+                    handleColumnDragLeave(event, status.key)
+                  }
+                  onDrop={(event) => handleColumnDrop(event, status.key)}
+                  className={cn(
+                    'flex max-h-full w-[304px] shrink-0 flex-col rounded-panel border border-line bg-surface-muted/80 transition-colors',
+                    isDropTarget &&
+                      'ring-2 ring-brand-violet/40 bg-brand-violet-soft/30'
+                  )}
                 >
                   <div className="flex items-center gap-2 px-3.5 py-3">
                     <IssueStatusIconBadge
@@ -443,8 +518,18 @@ export function IssueBoardView({
                       return (
                         <article
                           key={issue.id}
+                          draggable
+                          data-issue-id={issue.id}
                           data-testid={`issue-card-${issue.identifier}`}
-                          className="group rounded-card border border-line bg-surface p-3 shadow-card transition-colors hover:border-line-strong"
+                          onDragStart={(event) =>
+                            handleCardDragStart(event, issue.id)
+                          }
+                          onDragEnd={handleCardDragEnd}
+                          className={cn(
+                            'group cursor-grab rounded-card border border-line bg-surface p-3 shadow-card transition-all hover:border-line-strong active:cursor-grabbing',
+                            draggingIssueId === issue.id &&
+                              'opacity-60 ring-2 ring-brand-violet/40'
+                          )}
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-mono text-2xs font-semibold text-ink-muted">

@@ -14,6 +14,7 @@ import type {
   CreateIssueResponse,
   CreateIssueStatusInput,
   CreateWorkspaceInput,
+  DaemonRuntimeStatus,
   GroupSettingsPatch,
   HumanSender,
   IssueStatusEntry,
@@ -36,6 +37,7 @@ import type {
   UpdateIssueResponse,
   UpdateIssueStatusInput,
   UpdateWorkspaceInput,
+  UploadedFileResult,
   UserProfilePatch,
   UserSettings,
   UserSettingsPatch,
@@ -1034,6 +1036,50 @@ export class HttpChatTransport implements ChatTransport {
       'DELETE',
       `/api/v1/groups/${encodeURIComponent(groupId)}/knowledge/${encodeURIComponent(fileId)}`
     );
+  }
+
+  // ============================================================================
+  // Uploads & Local Daemon
+  // ============================================================================
+
+  async uploadFile(file: File): Promise<UploadedFileResult> {
+    const form = new FormData();
+    form.append('file', file);
+
+    const headers: Record<string, string> = {
+      'X-Workspace-ID': this.workspaceId,
+    };
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+
+    const response = await this.fetchImpl(`${this.baseUrl}/api/v1/uploads`, {
+      method: 'POST',
+      headers,
+      credentials: 'include',
+      body: form,
+    });
+
+    try {
+      return await this.unwrapResponse<UploadedFileResult>(response);
+    } catch (error) {
+      if (
+        error instanceof HttpTransportError &&
+        (error.httpStatus === 401 || error.code === 401)
+      ) {
+        this.token = null;
+        this.closeEventSource();
+        this.onUnauthorized?.();
+      }
+      throw error;
+    }
+  }
+
+  async listDaemonStatus(): Promise<DaemonRuntimeStatus[]> {
+    const resp = await this.request<{
+      readonly runtimes?: DaemonRuntimeStatus[];
+    }>('GET', '/api/v1/daemon/status');
+    return resp.runtimes ?? [];
   }
 
   // ============================================================================

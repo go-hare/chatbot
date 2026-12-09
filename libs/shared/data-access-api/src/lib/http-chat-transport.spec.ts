@@ -533,4 +533,155 @@ describe('HttpChatTransport', () => {
       statuses: [],
     });
   });
+
+  it('uploads files via multipart FormData without manual Content-Type and unwraps UploadedFileResult', async () => {
+    const captured: Array<{
+      readonly url: string;
+      readonly method: string;
+      readonly headers: Record<string, string>;
+      readonly credentials?: RequestCredentials;
+      readonly body: BodyInit | null | undefined;
+    }> = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      captured.push({
+        url,
+        method,
+        headers,
+        credentials: init?.credentials,
+        body: init?.body,
+      });
+
+      if (url.endsWith('/api/v1/auth/login')) {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            token: 'jwt-upload-token',
+            account: DEMO_ACCOUNT,
+            workspaces: [],
+          },
+        });
+      }
+
+      if (url.endsWith('/api/v1/uploads') && method === 'POST') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            id: 'upl-abc123',
+            name: 'photo.png',
+            mimeType: 'image/png',
+            size: 12,
+            url: '/api/v1/uploads/upl-abc123/photo.png',
+          },
+        });
+      }
+
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-alpha',
+      fetchImpl: fetchMock,
+    });
+
+    await transport.login('lin@pachat.local', 'password123');
+    const file = new File(['png-content!'], 'photo.png', { type: 'image/png' });
+    const uploaded = await transport.uploadFile(file);
+
+    expect(uploaded).toEqual({
+      id: 'upl-abc123',
+      name: 'photo.png',
+      mimeType: 'image/png',
+      size: 12,
+      url: '/api/v1/uploads/upl-abc123/photo.png',
+    });
+
+    const uploadCall = captured[1];
+    expect(uploadCall?.method).toBe('POST');
+    expect(uploadCall?.url).toBe('http://127.0.0.1:7900/api/v1/uploads');
+    expect(uploadCall?.credentials).toBe('include');
+    expect(uploadCall?.headers['X-Workspace-ID']).toBe('ws-alpha');
+    expect(uploadCall?.headers['Authorization']).toBe(
+      'Bearer jwt-upload-token'
+    );
+    expect(uploadCall?.headers['Content-Type']).toBeUndefined();
+    expect(uploadCall?.body).toBeInstanceOf(FormData);
+    const form = uploadCall?.body as FormData;
+    const sentFile = form.get('file');
+    expect(sentFile).toBeInstanceOf(File);
+    expect((sentFile as File).name).toBe('photo.png');
+  });
+
+  it('lists live daemon runtime status from GET /api/v1/daemon/status', async () => {
+    const calls: CapturedCall[] = [];
+    let callIndex = 0;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url, method, headers, credentials: init?.credentials });
+
+      callIndex += 1;
+      if (callIndex === 1) {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            runtimes: [
+              {
+                runtimeId: 'rt-claude-1',
+                agentId: 'agent-claude',
+                platform: 'claude',
+                daemonId: 'daemon-macbook',
+                online: true,
+              },
+              {
+                runtimeId: 'rt-codex-1',
+                agentId: 'agent-codex',
+                platform: 'codex',
+                daemonId: 'daemon-macbook',
+                online: true,
+              },
+            ],
+          },
+        });
+      }
+
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      fetchImpl: fetchMock,
+    });
+
+    const runtimes = await transport.listDaemonStatus();
+    expect(runtimes).toEqual([
+      {
+        runtimeId: 'rt-claude-1',
+        agentId: 'agent-claude',
+        platform: 'claude',
+        daemonId: 'daemon-macbook',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-codex-1',
+        agentId: 'agent-codex',
+        platform: 'codex',
+        daemonId: 'daemon-macbook',
+        online: true,
+      },
+    ]);
+
+    const emptyRuntimes = await transport.listDaemonStatus();
+    expect(emptyRuntimes).toEqual([]);
+
+    expect(calls[0]?.method).toBe('GET');
+    expect(calls[0]?.url).toBe('http://127.0.0.1:7900/api/v1/daemon/status');
+    expect(calls[0]?.credentials).toBe('include');
+  });
 });

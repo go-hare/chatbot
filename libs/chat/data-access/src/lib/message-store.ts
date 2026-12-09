@@ -14,6 +14,7 @@ import {
   type MessageAttachment,
   type RealtimeEvent,
   type Sender,
+  type UploadedFileResult,
 } from '@chatbot/shared-util-domain';
 
 export interface UnreadBoundarySnapshot {
@@ -30,10 +31,22 @@ export interface HydrateMessagesInput {
   readonly agents?: readonly AgentSender[];
 }
 
+interface PendingUploadEntry {
+  readonly promise: Promise<UploadedFileResult>;
+  readonly previewUrl: string;
+}
+
 let attachmentCounter = 1;
 let systemMessageCounter = 1;
 let knownSelfUser: HumanSender | null = null;
 const knownAgentsById = new Map<string, AgentSender>();
+const pendingUploadsById = new Map<string, PendingUploadEntry>();
+const resolvedUploadsById = new Map<string, UploadedFileResult>();
+const probedDimensionsById = new Map<
+  string,
+  { readonly width: number; readonly height: number }
+>();
+const cancelledAttachmentIds = new Set<string>();
 
 function revokeBlobUrl(url?: string): void {
   if (
@@ -44,6 +57,36 @@ function revokeBlobUrl(url?: string): void {
   ) {
     URL.revokeObjectURL(url);
   }
+}
+
+function probeImageDimensions(
+  previewUrl: string,
+  onLoaded: (width: number, height: number) => void
+): void {
+  if (
+    !previewUrl ||
+    typeof Image === 'undefined' ||
+    typeof window === 'undefined'
+  ) {
+    return;
+  }
+  const img = new Image();
+  img.onload = () => {
+    if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+      onLoaded(img.naturalWidth, img.naturalHeight);
+    }
+  };
+  img.src = previewUrl;
+}
+
+function cleanupPendingAttachmentMeta(id: string): void {
+  const pending = pendingUploadsById.get(id);
+  if (pending) {
+    revokeBlobUrl(pending.previewUrl);
+    pendingUploadsById.delete(id);
+  }
+  resolvedUploadsById.delete(id);
+  probedDimensionsById.delete(id);
 }
 
 function isMatchingSelfSender(sender: Sender, selfUser: HumanSender): boolean {
@@ -220,6 +263,46 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
 
     const replyTarget = get().replyTargetByGroup[groupId] ?? null;
 
+    const resolvedAttachments: MessageAttachment[] = await Promise.all(
+      pendingAttachments.map(async (att) => {
+        const pendingUpload = pendingUploadsById.get(att.id);
+        const alreadyResolved = resolvedUploadsById.get(att.id);
+        const uploaded =
+          alreadyResolved ??
+          (pendingUpload ? await pendingUpload.promise : undefined);
+        const dims = probedDimensionsById.get(att.id);
+        const width = dims?.width ?? att.width;
+        const height = dims?.height ?? att.height;
+
+        if (!uploaded) {
+          return width !== undefined && height !== undefined
+            ? { ...att, width, height }
+            : att;
+        }
+
+        if (pendingUpload?.previewUrl && pendingUpload.previewUrl !== uploaded.url) {
+          revokeBlobUrl(pendingUpload.previewUrl);
+        }
+
+        return {
+          id: uploaded.id || att.id,
+          name: uploaded.name || att.name,
+          mimeType: uploaded.mimeType || att.mimeType,
+          size: uploaded.size,
+          url: uploaded.url,
+          ...(width !== undefined && height !== undefined
+            ? { width, height }
+            : {}),
+        };
+      })
+    );
+
+    for (const att of pendingAttachments) {
+      pendingUploadsById.delete(att.id);
+      resolvedUploadsById.delete(att.id);
+      probedDimensionsById.delete(att.id);
+    }
+
     set((state) => ({
       replyTargetByGroup: {
         ...state.replyTargetByGroup,
@@ -242,7 +325,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     const sent = await getChatTransport().sendMessage({
       groupId,
       text: trimmed,
-      attachments: pendingAttachments,
+      attachments: resolvedAttachments,
       replyToSeq: replyTarget?.seq,
     });
 
@@ -288,16 +371,23 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       ? `一条消息里的图片和文件加起来最多 ${MAX_MESSAGE_ATTACHMENTS} 个。`
       : null;
 
-    const nextItems: MessageAttachment[] = accepted.map((file) => ({
-      id: `att-local-${++attachmentCounter}-${Date.now()}`,
-      name: file.name,
-      mimeType: file.type || 'application/octet-stream',
-      size: file.size,
-      url:
+    const acceptedEntries = accepted.map((file) => {
+      const localId = `att-local-${++attachmentCounter}-${Date.now()}`;
+      const previewUrl =
         typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
           ? URL.createObjectURL(file)
-          : '',
-    }));
+          : '';
+      const item: MessageAttachment = {
+        id: localId,
+        name: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        size: file.size,
+        url: previewUrl,
+      };
+      return { file, item };
+    });
+
+    const nextItems: MessageAttachment[] = acceptedEntries.map((e) => e.item);
 
     set((state) => ({
       pendingAttachmentsByGroup: {
@@ -313,10 +403,105 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       },
     }));
 
+    const transport = getChatTransport();
+    for (const { file, item } of acceptedEntries) {
+      if (item.mimeType.startsWith('image/') && item.url) {
+        probeImageDimensions(item.url, (width, height) => {
+          if (cancelledAttachmentIds.has(item.id)) {
+            return;
+          }
+          probedDimensionsById.set(item.id, { width, height });
+          set((state) => {
+            const list = state.pendingAttachmentsByGroup[groupId];
+            if (!list || !list.some((att) => att.id === item.id)) {
+              return state;
+            }
+            return {
+              pendingAttachmentsByGroup: {
+                ...state.pendingAttachmentsByGroup,
+                [groupId]: list.map((att) =>
+                  att.id === item.id ? { ...att, width, height } : att
+                ),
+              },
+            };
+          });
+        });
+      }
+
+      const uploadPromise = transport.uploadFile(file).then(
+        (uploaded) => {
+          if (cancelledAttachmentIds.has(item.id)) {
+            if (item.url && item.url !== uploaded.url) {
+              revokeBlobUrl(item.url);
+            }
+            pendingUploadsById.delete(item.id);
+            return uploaded;
+          }
+          resolvedUploadsById.set(item.id, uploaded);
+          pendingUploadsById.delete(item.id);
+          set((state) => {
+            const list = state.pendingAttachmentsByGroup[groupId];
+            if (!list || !list.some((att) => att.id === item.id)) {
+              if (item.url && item.url !== uploaded.url) {
+                revokeBlobUrl(item.url);
+              }
+              return state;
+            }
+            const dims = probedDimensionsById.get(item.id);
+            return {
+              pendingAttachmentsByGroup: {
+                ...state.pendingAttachmentsByGroup,
+                [groupId]: list.map((att) => {
+                  if (att.id !== item.id) {
+                    return att;
+                  }
+                  if (att.url && att.url !== uploaded.url) {
+                    revokeBlobUrl(att.url);
+                  }
+                  return {
+                    ...att,
+                    name: uploaded.name || att.name,
+                    mimeType: uploaded.mimeType || att.mimeType,
+                    size: uploaded.size,
+                    url: uploaded.url,
+                    ...(dims ? { width: dims.width, height: dims.height } : {}),
+                  };
+                }),
+              },
+            };
+          });
+          return uploaded;
+        },
+        (error: unknown) => {
+          if (!cancelledAttachmentIds.has(item.id)) {
+            const detail =
+              error instanceof Error && error.message
+                ? `：${error.message}`
+                : '，请稍后重试。';
+            set((state) => ({
+              attachmentErrorByGroup: {
+                ...state.attachmentErrorByGroup,
+                [groupId]: `附件「${file.name}」上传失败${detail}`,
+              },
+            }));
+          }
+          throw error;
+        }
+      );
+
+      void uploadPromise.catch(() => undefined);
+      pendingUploadsById.set(item.id, {
+        promise: uploadPromise,
+        previewUrl: item.url,
+      });
+    }
+
     return errorMessage;
   },
 
   removePendingAttachment(groupId: string, id: string) {
+    cancelledAttachmentIds.add(id);
+    cleanupPendingAttachmentMeta(id);
     set((state) => {
       const current = state.pendingAttachmentsByGroup[groupId] ?? [];
       const removed = current.find((item) => item.id === id);
@@ -444,6 +629,13 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
   resetMessageStore() {
     knownSelfUser = null;
     knownAgentsById.clear();
+    for (const entry of pendingUploadsById.values()) {
+      revokeBlobUrl(entry.previewUrl);
+    }
+    pendingUploadsById.clear();
+    resolvedUploadsById.clear();
+    probedDimensionsById.clear();
+    cancelledAttachmentIds.clear();
     set({ ...INITIAL_STATE });
   },
 }));
@@ -510,6 +702,8 @@ export function ensureMessageStoreSubscriptions(): void {
           const nextErrors = { ...state.attachmentErrorByGroup };
 
           for (const att of nextPending[event.groupId] ?? []) {
+            cancelledAttachmentIds.add(att.id);
+            cleanupPendingAttachmentMeta(att.id);
             revokeBlobUrl(att.url);
           }
 

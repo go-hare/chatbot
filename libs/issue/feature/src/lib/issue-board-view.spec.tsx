@@ -216,4 +216,67 @@ describe('IssueBoardView', () => {
     const personalDialog = await screen.findByRole('dialog');
     expect(within(personalDialog).getByRole('button', { name: /Kimi 助手/ })).toBeInTheDocument();
   });
+
+  it('moves an issue to another status column on drag-and-drop and ignores same-column drops', async () => {
+    const updateSpy = vi.spyOn(useIssueStore.getState(), 'updateIssue');
+
+    render(
+      <IssueBoardView
+        workspaceName="核心研发空间"
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    const task1 = useIssueStore
+      .getState()
+      .issues.find((item) => item.identifier === 'TASK-1');
+    expect(task1).toBeTruthy();
+    if (!task1) {
+      return;
+    }
+
+    const card = screen.getByTestId('issue-card-TASK-1');
+    expect(card).toHaveAttribute('draggable', 'true');
+    expect(card).toHaveAttribute('data-issue-id', task1.id);
+
+    const sameColumn = screen.getByTestId(`issue-column-${task1.status}`);
+    const targetStatusKey = task1.status === 'done' ? 'todo' : 'done';
+    const targetColumn = screen.getByTestId(`issue-column-${targetStatusKey}`);
+    expect(targetColumn).toHaveAttribute('data-status-column', targetStatusKey);
+
+    const dataStore: Record<string, string> = {};
+    const dataTransfer = {
+      effectAllowed: 'none',
+      dropEffect: 'none',
+      setData: (format: string, value: string) => {
+        dataStore[format] = value;
+      },
+      getData: (format: string) => dataStore[format] ?? '',
+    };
+
+    // Dropping onto the same column does not invoke updateIssue
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.dragOver(sameColumn, { dataTransfer });
+    fireEvent.drop(sameColumn, { dataTransfer });
+    expect(updateSpy).not.toHaveBeenCalled();
+
+    // Dragging onto a different column invokes updateIssue and moves the card
+    fireEvent.dragStart(card, { dataTransfer });
+    fireEvent.dragOver(targetColumn, { dataTransfer });
+    expect(targetColumn.className).toContain('ring-brand-violet/40');
+    fireEvent.drop(targetColumn, { dataTransfer });
+
+    await waitFor(() => {
+      expect(updateSpy).toHaveBeenCalledWith(task1.id, {
+        status: targetStatusKey,
+      });
+    });
+    await waitFor(() => {
+      expect(
+        within(targetColumn).getByTestId('issue-card-TASK-1')
+      ).toBeInTheDocument();
+    });
+  });
 });

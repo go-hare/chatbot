@@ -14,6 +14,7 @@ import type {
   CreateIssueResponse,
   CreateIssueStatusInput,
   CreateWorkspaceInput,
+  DaemonRuntimeStatus,
   GroupSettingsPatch,
   HumanSender,
   IssueStatusEntry,
@@ -33,6 +34,7 @@ import type {
   UpdateIssueResponse,
   UpdateIssueStatusInput,
   UpdateWorkspaceInput,
+  UploadedFileResult,
   UserProfilePatch,
   UserSettings,
   UserSettingsPatch,
@@ -173,6 +175,10 @@ export interface ChatTransport {
     input: AddKnowledgeFileInput
   ): Promise<KnowledgeFile>;
   deleteKnowledgeFile(groupId: string, fileId: string): Promise<void>;
+
+  // Uploads & Local Daemon
+  uploadFile(file: File): Promise<UploadedFileResult>;
+  listDaemonStatus(): Promise<DaemonRuntimeStatus[]>;
 
   // Real-time stream
   subscribe(listener: RealtimeEventListener): () => void;

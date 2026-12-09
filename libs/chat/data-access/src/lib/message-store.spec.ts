@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENT_CLAUDE,
   AVAILABLE_AGENTS,
@@ -221,5 +221,48 @@ describe('useMessageStore', () => {
       },
       { type: 'text', text: '核查完成。' },
     ]);
+  });
+
+  it('uploads pending attachments via transport.uploadFile and sends persisted /api/v1/uploads URLs', async () => {
+    const transport = await hydrateArchGroup();
+    const uploadSpy = vi.spyOn(transport, 'uploadFile').mockResolvedValue({
+      id: 'upl-photo-99',
+      name: 'photo.png',
+      mimeType: 'image/png',
+      size: 1024,
+      url: '/api/v1/uploads/upl-photo-99/photo.png',
+    });
+    const sendSpy = vi.spyOn(transport, 'sendMessage');
+
+    const file = new File(['png-bytes'], 'photo.png', { type: 'image/png' });
+    const err = useMessageStore
+      .getState()
+      .addPendingAttachments('grp-arch', [file]);
+    expect(err).toBeNull();
+    expect(uploadSpy).toHaveBeenCalledTimes(1);
+    expect(uploadSpy).toHaveBeenCalledWith(file);
+
+    await useMessageStore.getState().sendMessage('grp-arch', '看看这张图');
+
+    expect(sendSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: 'grp-arch',
+        text: '看看这张图',
+        attachments: [
+          expect.objectContaining({
+            id: 'upl-photo-99',
+            name: 'photo.png',
+            mimeType: 'image/png',
+            size: 1024,
+            url: '/api/v1/uploads/upl-photo-99/photo.png',
+          }),
+        ],
+      })
+    );
+    const lastMsg =
+      useMessageStore.getState().messagesByGroup['grp-arch']?.at(-1);
+    expect(lastMsg?.attachments[0]?.url).toBe(
+      '/api/v1/uploads/upl-photo-99/photo.png'
+    );
   });
 });

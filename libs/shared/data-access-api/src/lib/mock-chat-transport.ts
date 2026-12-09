@@ -21,6 +21,7 @@ import {
   type CreateIssueResponse,
   type CreateIssueStatusInput,
   type CreateWorkspaceInput,
+  type DaemonRuntimeStatus,
   type FriendRequest,
   type GroupInvitation,
   type GroupSettingsPatch,
@@ -42,6 +43,7 @@ import {
   type UpdateIssueResponse,
   type UpdateIssueStatusInput,
   type UpdateWorkspaceInput,
+  type UploadedFileResult,
   type UserProfilePatch,
   type UserSettings,
   type UserSettingsPatch,
@@ -1667,10 +1669,17 @@ export class MockChatTransport implements ChatTransport {
       uploadedAt: new Date().toISOString(),
       url: input.url,
     };
-    this.knowledgeByGroup[groupId] = [
-      file,
-      ...(this.knowledgeByGroup[groupId] ?? []),
-    ];
+    const existingList = this.knowledgeByGroup[groupId] ?? [];
+    const existingIndex = existingList.findIndex(
+      (item) => item.name === input.name
+    );
+    if (existingIndex >= 0) {
+      const nextList = [...existingList];
+      nextList[existingIndex] = file;
+      this.knowledgeByGroup[groupId] = nextList;
+    } else {
+      this.knowledgeByGroup[groupId] = [file, ...existingList];
+    }
     return { ...file };
   }
 
@@ -1678,6 +1687,30 @@ export class MockChatTransport implements ChatTransport {
     this.knowledgeByGroup[groupId] = (
       this.knowledgeByGroup[groupId] ?? []
     ).filter((f) => f.id !== fileId);
+  }
+
+  // ============================================================================
+  // Uploads & Local Daemon
+  // ============================================================================
+
+  async uploadFile(file: File): Promise<UploadedFileResult> {
+    const id = `upl-${++this.idCounter}`;
+    const safeName = encodeURIComponent(file.name || 'file');
+    const url =
+      typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function'
+        ? URL.createObjectURL(file)
+        : `mock://uploads/${id}/${safeName}`;
+    return {
+      id,
+      name: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      size: file.size,
+      url,
+    };
+  }
+
+  async listDaemonStatus(): Promise<DaemonRuntimeStatus[]> {
+    return [];
   }
 
   // ============================================================================

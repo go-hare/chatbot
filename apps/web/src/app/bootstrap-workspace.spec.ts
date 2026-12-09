@@ -73,7 +73,7 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
     const fileA = new File(['hello'], 'arch-spec.md', {
       type: 'text/markdown',
     });
-    useKnowledgeStore
+    await useKnowledgeStore
       .getState()
       .uploadKnowledgeFiles('grp-arch', [fileA], currentUser);
     expect(

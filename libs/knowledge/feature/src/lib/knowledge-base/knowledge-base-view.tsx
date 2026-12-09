@@ -44,12 +44,16 @@ export function KnowledgeBaseView({
   const storeFiles = useKnowledgeStore(
     (s) => s.knowledgeFilesByGroup[group.id]
   );
+  const storeUploadError = useKnowledgeStore(
+    (s) => s.uploadErrorByGroup[group.id] ?? null
+  );
   const storeUploadKnowledgeFiles = useKnowledgeStore(
     (s) => s.uploadKnowledgeFiles
   );
   const storeDeleteKnowledgeFile = useKnowledgeStore(
     (s) => s.deleteKnowledgeFile
   );
+  const clearUploadError = useKnowledgeStore((s) => s.clearUploadError);
 
   const files = filesProp ?? storeFiles ?? EMPTY_KNOWLEDGE_FILES;
   const resolvedUploader = useMemo(
@@ -121,7 +125,7 @@ export function KnowledgeBaseView({
         if (onUploadFiles) {
           onUploadFiles(accepted);
         } else {
-          storeUploadKnowledgeFiles(group.id, accepted, resolvedUploader);
+          void storeUploadKnowledgeFiles(group.id, accepted, resolvedUploader);
         }
       }
     },
@@ -190,10 +194,12 @@ export function KnowledgeBaseView({
     if (onDeleteFile) {
       onDeleteFile(pendingDeleteFile.id);
     } else {
-      storeDeleteKnowledgeFile(group.id, pendingDeleteFile.id);
+      void storeDeleteKnowledgeFile(group.id, pendingDeleteFile.id);
     }
     setPendingDeleteFile(null);
   }, [group.id, onDeleteFile, pendingDeleteFile, storeDeleteKnowledgeFile]);
+
+  const activeUploadNotice = uploadNotice ?? storeUploadError;
 
   return (
     <div
@@ -217,16 +223,19 @@ export function KnowledgeBaseView({
         className="hidden"
       />
 
-      {uploadNotice ? (
+      {activeUploadNotice ? (
         <div
           role="alert"
           className="mb-3.5 flex items-center justify-between gap-3 rounded-item border border-status-warn/25 bg-status-warn-bg px-3.5 py-2 text-ui-sm text-status-warn-ink"
         >
-          <span>{uploadNotice}</span>
+          <span>{activeUploadNotice}</span>
           <button
             type="button"
             aria-label="关闭提示"
-            onClick={() => setUploadNotice(null)}
+            onClick={() => {
+              setUploadNotice(null);
+              clearUploadError(group.id);
+            }}
             className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-status-warn-ink/80 hover:bg-status-warn/15 hover:text-status-warn-ink"
           >
             <X className="h-3.5 w-3.5" />

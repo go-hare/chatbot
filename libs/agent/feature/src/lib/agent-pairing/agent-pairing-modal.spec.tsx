@@ -1,5 +1,6 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { resetAgentStore, useAgentStore } from '@chatbot/agent-data-access';
 import type { PairingCode } from '@chatbot/shared-util-domain';
 import { AvatarThemeProvider } from '@chatbot/shared-ui';
 import {
@@ -16,6 +17,7 @@ const SAMPLE_PAIRING: PairingCode = {
 
 describe('AgentPairingModal', () => {
   afterEach(() => {
+    resetAgentStore();
     vi.restoreAllMocks();
   });
 
@@ -261,5 +263,108 @@ describe('AgentPairingModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '返回已有 agent 列表' }));
     expect(screen.getByText('添加我自己的 agent')).toBeTruthy();
+  });
+
+  it('displays live local Daemon online status and generates copyable PAT CLI commands', async () => {
+    const onGenerateCode = vi.fn().mockResolvedValue(SAMPLE_PAIRING);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+
+    const onlineRuntimes = [
+      {
+        runtimeId: 'rt-claude-1',
+        agentId: 'agent-claude',
+        platform: 'claude',
+        daemonId: 'daemon-mac',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-codex-1',
+        agentId: 'agent-codex',
+        platform: 'codex',
+        daemonId: 'daemon-mac',
+        online: true,
+      },
+    ];
+
+    const refreshSpy = vi
+      .spyOn(useAgentStore.getState(), 'refreshDaemonStatus')
+      .mockImplementation(async () => {
+        useAgentStore.setState({
+          daemonRuntimes: onlineRuntimes,
+          daemonStatusLoaded: true,
+        });
+        return onlineRuntimes;
+      });
+
+    const createTokenSpy = vi
+      .spyOn(useAgentStore.getState(), 'createDaemonPairingToken')
+      .mockResolvedValue({
+        token: {
+          id: 'pat-99',
+          userId: 'user-self',
+          name: 'Daemon - Claude Code',
+          tokenPrefix: 'pat_live_99',
+          createdAt: '2026-12-09T12:00:00.000Z',
+        },
+        plainToken: 'pat_live_99_secret_value',
+      });
+
+    render(
+      <AgentPairingModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        groupId="grp-1"
+        groupName="架构评审室"
+        onGenerateCode={onGenerateCode}
+      />
+    );
+
+    await waitFor(() => {
+      expect(refreshSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('daemon-status-pill')).toHaveTextContent(
+        '本机 Daemon 已在线 · claude, codex'
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+
+    expect(
+      screen.getByTestId('daemon-platform-online-badge')
+    ).toHaveTextContent('本机 Claude Code 已在线运行中');
+    expect(screen.getByText('通过本机 pachat-daemon 真实接入')).toBeTruthy();
+
+    fireEvent.click(
+      screen.getByRole('button', {
+        name: /生成 Daemon 登录命令（自动签发 PAT）/,
+      })
+    );
+
+    await waitFor(() => {
+      expect(createTokenSpy).toHaveBeenCalledWith('Daemon - Claude Code');
+      expect(screen.getByTestId('daemon-cli-commands')).toHaveTextContent(
+        'pachat-daemon login --server'
+      );
+      expect(screen.getByTestId('daemon-cli-commands')).toHaveTextContent(
+        '--token pat_live_99_secret_value'
+      );
+      expect(screen.getByTestId('daemon-cli-commands')).toHaveTextContent(
+        'pachat-daemon start --agents claude'
+      );
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '复制命令' }));
+
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith(
+        expect.stringContaining(
+          '--token pat_live_99_secret_value\npachat-daemon start --agents claude'
+        )
+      );
+      expect(screen.getByText('已复制命令')).toBeTruthy();
+    });
   });
 });
