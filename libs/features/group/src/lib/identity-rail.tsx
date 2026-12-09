@@ -1,7 +1,8 @@
-import { useId } from 'react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { AgentSender, HumanSender } from '@chatbot/shared-domain';
 import { AgentAvatar, cn } from '@chatbot/ui';
-import { Plus } from 'lucide-react';
+import { Plus, SlidersHorizontal, User } from 'lucide-react';
 
 export interface IdentityRailProps {
   readonly currentUser: HumanSender | null;
@@ -11,6 +12,8 @@ export interface IdentityRailProps {
   readonly onSelectIdentity: (id: 'self' | string) => void;
   readonly onOpenPairingModal: () => void;
   readonly onOpenFindPeople: () => void;
+  readonly onOpenProfile?: () => void;
+  readonly onOpenSettings?: () => void;
 }
 
 function wakePillConfig(agent: AgentSender): {
@@ -54,12 +57,85 @@ export function IdentityRail({
   onSelectIdentity,
   onOpenPairingModal,
   onOpenFindPeople,
+  onOpenProfile,
+  onOpenSettings,
 }: IdentityRailProps) {
   const isSelfSelected = !isFindActive && selectedIdentityId === 'self';
   const starGradId = useId();
+  const railRef = useRef<HTMLElement | null>(null);
+  const accountButtonRef = useRef<HTMLButtonElement | null>(null);
+  const accountMenuRef = useRef<HTMLDivElement | null>(null);
+  const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [menuPosition, setMenuPosition] = useState<{
+    readonly left: number;
+    readonly bottom: number;
+  }>({ left: 92, bottom: 16 });
+
+  const updateMenuPosition = useCallback(() => {
+    const railRect = railRef.current?.getBoundingClientRect();
+    const btnRect = accountButtonRef.current?.getBoundingClientRect();
+    const left = railRect ? railRect.right + 8 : 92;
+    const bottom =
+      btnRect && typeof window !== 'undefined'
+        ? Math.max(8, window.innerHeight - btnRect.bottom)
+        : 16;
+    setMenuPosition({ left, bottom });
+  }, []);
+
+  useEffect(() => {
+    if (!currentUser) {
+      setAccountMenuOpen(false);
+    }
+  }, [currentUser]);
+
+  useEffect(() => {
+    if (!accountMenuOpen) {
+      return;
+    }
+
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setAccountMenuOpen(false);
+      }
+    };
+
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      if (
+        accountMenuRef.current?.contains(target) ||
+        accountButtonRef.current?.contains(target)
+      ) {
+        return;
+      }
+      setAccountMenuOpen(false);
+    };
+
+    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('resize', updateMenuPosition);
+    document.addEventListener('pointerdown', handlePointerDown, true);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('resize', updateMenuPosition);
+      document.removeEventListener('pointerdown', handlePointerDown, true);
+    };
+  }, [accountMenuOpen, updateMenuPosition]);
+
+  const handleToggleAccountMenu = () => {
+    if (accountMenuOpen) {
+      setAccountMenuOpen(false);
+      return;
+    }
+    updateMenuPosition();
+    setAccountMenuOpen(true);
+  };
 
   return (
     <nav
+      ref={railRef}
       aria-label="身份与 Agent 导航"
       className="flex h-full w-[84px] flex-none flex-col overflow-hidden border-r border-[#0000000d] bg-[linear-gradient(#fff0e7_0%,#feeef2_34%,#f4edfc_64%,#eaedff_100%)] px-[6px] py-4"
     >
@@ -252,7 +328,80 @@ export function IdentityRail({
             扩列
           </span>
         </button>
+
+        {currentUser ? (
+          <button
+            ref={accountButtonRef}
+            type="button"
+            aria-label="账号与设置"
+            aria-haspopup="menu"
+            aria-expanded={accountMenuOpen}
+            onClick={handleToggleAccountMenu}
+            className={cn(
+              'mt-2 flex h-[34px] w-[34px] shrink-0 cursor-pointer items-center justify-center rounded-full transition-shadow',
+              accountMenuOpen
+                ? 'shadow-[0_0_0_2px_#fff,0_0_0_4px_#141414]'
+                : 'hover:shadow-[0_0_0_2px_#fff,0_0_0_3px_#00000026]'
+            )}
+          >
+            <AgentAvatar
+              sender={currentUser}
+              size="md"
+              showStatusDot={false}
+              className="h-[34px] w-[34px] [&>*:first-child]:!h-[34px] [&>*:first-child]:!w-[34px] [&>*:first-child]:!text-[12px]"
+            />
+          </button>
+        ) : null}
       </div>
+
+      {accountMenuOpen && currentUser && typeof document !== 'undefined'
+        ? createPortal(
+            <div
+              ref={accountMenuRef}
+              role="menu"
+              aria-label="账号与设置"
+              style={{
+                position: 'fixed',
+                left: menuPosition.left,
+                bottom: menuPosition.bottom,
+                zIndex: 60,
+              }}
+              className="min-w-[208px] rounded-[16px] bg-white p-1.5 shadow-[0_18px_40px_#14102829,0_1px_3px_#00000014] ring-1 ring-black/[0.06]"
+            >
+              <div className="mb-1 truncate border-b border-[#0000000e] px-3 py-1.5 text-[12px] font-medium text-[#6e6e73]">
+                {currentUser.name}
+              </div>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  onOpenProfile?.();
+                }}
+                className="flex w-full cursor-pointer items-center gap-2.5 rounded-[11px] px-3 py-2 text-left text-[13.5px] font-medium text-[#141414] transition-colors hover:bg-[#f2f2f5] focus-visible:bg-[#f2f2f5] focus-visible:outline-none"
+              >
+                <User className="h-4 w-4 shrink-0 text-[#5f5f64]" />
+                <span>个人资料</span>
+              </button>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setAccountMenuOpen(false);
+                  onOpenSettings?.();
+                }}
+                className="flex w-full cursor-pointer items-center justify-between gap-3 rounded-[11px] px-3 py-2 text-left text-[13.5px] font-medium text-[#141414] transition-colors hover:bg-[#f2f2f5] focus-visible:bg-[#f2f2f5] focus-visible:outline-none"
+              >
+                <span className="flex items-center gap-2.5">
+                  <SlidersHorizontal className="h-4 w-4 shrink-0 text-[#5f5f64]" />
+                  <span>偏好设置</span>
+                </span>
+                <kbd className="font-sans text-[11.5px] text-[#8e8e93]">⌘,</kbd>
+              </button>
+            </div>,
+            document.body
+          )
+        : null}
     </nav>
   );
 }

@@ -81,15 +81,14 @@ export function ChatThread({
     <MentionDirectoryProvider members={members}>
       <ThreadPrimitive.Root className="relative flex h-full min-h-0 flex-1 flex-col bg-white">
         {topBannerSlot ? (
-          <div className="pointer-events-none absolute top-3 right-0 left-0 z-20 mx-auto w-full max-w-[820px] px-6">
-            <div className="pointer-events-auto">{topBannerSlot}</div>
+          <div className="shrink-0 bg-white px-6 pt-3 pb-1">
+            <div className="mx-auto w-full max-w-[772px]">{topBannerSlot}</div>
           </div>
         ) : null}
 
         <ThreadPrimitive.Viewport
           className={cn(
-            'flex min-h-0 flex-1 flex-col overflow-y-auto [mask-image:linear-gradient(transparent_0,#000_22px_100%)]',
-            topBannerSlot ? 'pt-[88px]' : 'pt-4',
+            'flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 [mask-image:linear-gradient(transparent_0,#000_22px_100%)]',
             density === 'compact' ? 'space-y-0.5' : 'space-y-1'
           )}
         >

@@ -543,6 +543,14 @@ export function App() {
             setMembersDrawerOpen(false);
             setActiveView('find');
           }}
+          onOpenProfile={() => {
+            setSettingsModalOpen(false);
+            setProfileModalOpen(true);
+          }}
+          onOpenSettings={() => {
+            setProfileModalOpen(false);
+            setSettingsModalOpen(true);
+          }}
         />
 
         {activeView === 'find' ? (

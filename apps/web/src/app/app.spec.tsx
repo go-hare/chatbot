@@ -213,6 +213,20 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 
+    // Bottom-left IdentityRail account menu opens ProfileCardModal & SettingsModal via mouse
+    fireEvent.click(screen.getByRole('button', { name: '账号与设置' }));
+    expect(
+      screen.getByRole('menu', { name: '账号与设置' })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: '个人资料' }));
+    expect(screen.getByRole('heading', { name: '你的资料' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    fireEvent.click(screen.getByRole('button', { name: '账号与设置' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: /偏好设置/ }));
+    expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
     // Selecting an Agent in IdentityRail shows the Agent gear, supports platform switching, AgentProfileCardModal handoff, and transitions to AgentWakeModal
     fireEvent.click(
       screen.getByRole('button', { name: '查看 Claude 参与的群' })
@@ -300,16 +314,18 @@ describe('App', () => {
       return row as HTMLElement;
     };
 
-    // In "我" perspective, 林深 is right-aligned (#e3f3ec, 你 badge) and Claude is left-aligned (#f5f5f7)
+    // In "我" perspective, 林深 is right-aligned (#e3f3ec, 你 badge, delivered checkmark) and Claude is left-aligned (#f5f5f7, no delivered checkmark)
     const selfRowBefore = findMessageRow('支持附件卡片和思考过程折叠');
     expect(selfRowBefore.className).toContain('justify-end');
     expect(selfRowBefore.innerHTML).toContain('bg-[#e3f3ec]');
     expect(selfRowBefore).toHaveTextContent('你');
+    expect(selfRowBefore.querySelector('[aria-label="已送达"]')).toBeTruthy();
 
     const claudeRowBefore = findMessageRow('做静态强约束，而不是口头约定');
     expect(claudeRowBefore.className).toContain('justify-start');
     expect(claudeRowBefore.innerHTML).toContain('bg-[#f5f5f7]');
     expect(claudeRowBefore).toHaveTextContent('你的 agent');
+    expect(claudeRowBefore.querySelector('[aria-label="已送达"]')).toBeNull();
 
     // Switch to Claude's perspective from IdentityRail
     fireEvent.click(
@@ -340,18 +356,20 @@ describe('App', () => {
     expect(dmSidebarBtn).toHaveTextContent('林深');
     expect(dmSidebarBtn.querySelector('img[data-crosspet-character]')).toBeNull();
 
-    // Message bubbles flip perspective: Claude -> right (#f6f2ec, no 你 / 你的 agent pill), 林深 -> left (#e3f3ec + 真人 pill)
+    // Message bubbles flip perspective: Claude -> right (#f6f2ec, no 你 / 你的 agent pill), 林深 -> left (#e3f3ec + 真人 pill); no delivery checkmarks in observer mode
     const claudeRowAgentView = findMessageRow('做静态强约束，而不是口头约定');
     expect(claudeRowAgentView.className).toContain('justify-end');
     expect(claudeRowAgentView.innerHTML).toContain('bg-[#f6f2ec]');
     expect(claudeRowAgentView).not.toHaveTextContent('你的 agent');
     expect(claudeRowAgentView.querySelector('.bg-\\[\\#141414\\]')).toBeNull();
+    expect(claudeRowAgentView.querySelector('[aria-label="已送达"]')).toBeNull();
 
     const selfRowAgentView = findMessageRow('支持附件卡片和思考过程折叠');
     expect(selfRowAgentView.className).toContain('justify-start');
     expect(selfRowAgentView.innerHTML).toContain('bg-[#e3f3ec]');
     expect(selfRowAgentView.innerHTML).toContain('bg-[#17614a]');
     expect(selfRowAgentView).toHaveTextContent('真人');
+    expect(selfRowAgentView.querySelector('[aria-label="已送达"]')).toBeNull();
 
     // Mentions highlight reflects viewingAgent (@了 Claude 架构师) and read-only hides reply/recall/react
     expect(screen.getByText('@了 Claude 架构师')).toBeInTheDocument();
@@ -387,10 +405,12 @@ describe('App', () => {
     expect(dmSelfRowRestored.className).toContain('justify-end');
     expect(dmSelfRowRestored.innerHTML).toContain('bg-[#e3f3ec]');
     expect(dmSelfRowRestored).toHaveTextContent('你');
+    expect(dmSelfRowRestored.querySelector('[aria-label="已送达"]')).toBeTruthy();
 
     const dmClaudeRowRestored = findMessageRow('我会在回复中结合附件名称');
     expect(dmClaudeRowRestored.className).toContain('justify-start');
     expect(dmClaudeRowRestored.innerHTML).toContain('bg-[#f5f5f7]');
     expect(dmClaudeRowRestored).toHaveTextContent('你的 agent');
+    expect(dmClaudeRowRestored.querySelector('[aria-label="已送达"]')).toBeNull();
   });
 });

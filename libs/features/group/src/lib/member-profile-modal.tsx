@@ -240,7 +240,7 @@ export function MemberProfileModal({
                   ) : (
                     <>
                       <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-2.5 py-[2px] text-[11px] font-semibold text-white">
-                        人类
+                        真人
                       </span>
                       {member.kind === 'human' && member.isSelf ? (
                         <span className="inline-flex shrink-0 items-center rounded-full bg-[#141414] px-2.5 py-[2px] text-[11px] font-semibold text-white">

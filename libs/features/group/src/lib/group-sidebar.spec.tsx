@@ -125,7 +125,7 @@ describe('GroupSidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: '添加好友' }));
     expect(onAddFriend).toHaveBeenCalledWith(selfUser);
 
-    fireEvent.click(screen.getByRole('button', { name: /周云.*人类/ }));
+    fireEvent.click(screen.getByRole('button', { name: /周云.*真人/ }));
     expect(onSelectSender).toHaveBeenCalledWith(humanYun);
   });
 

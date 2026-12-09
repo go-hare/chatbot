@@ -45,7 +45,7 @@ function resolveRolePill(
 ): RolePillSpec {
   if (sender.kind === 'human') {
     return {
-      label: '人类',
+      label: '真人',
       className: 'bg-[#17614a] text-white',
     };
   }

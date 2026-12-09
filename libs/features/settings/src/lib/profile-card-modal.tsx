@@ -270,7 +270,7 @@ export function ProfileCardModal({
                     className="w-[140px] border-b-[1.5px] border-dashed border-[#0000004d] bg-transparent pb-0.5 text-center text-[18px] font-bold text-[#141414] outline-none transition-colors focus:border-solid focus:border-[#141414]"
                   />
                   <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-[7px] text-[11px] leading-[18px] font-semibold text-white">
-                    人类
+                    真人
                   </span>
                 </div>
 
@@ -316,17 +316,17 @@ export function ProfileCardModal({
                 <span
                   aria-hidden="true"
                   className={cn(
-                    'relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full p-[2px] transition-colors duration-200',
+                    'relative inline-flex h-[24px] w-[40px] shrink-0 items-center rounded-full p-[2px] transition-colors duration-200',
                     draftAcceptFriendRequests
-                      ? 'bg-[#22a25a]'
-                      : 'bg-[#d1d1d6]'
+                      ? 'bg-[#141414]'
+                      : 'bg-[#00000029]'
                   )}
                 >
                   <span
                     className={cn(
-                      'block h-[22px] w-[22px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200',
+                      'block h-[20px] w-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200',
                       draftAcceptFriendRequests
-                        ? 'translate-x-[18px]'
+                        ? 'translate-x-[16px]'
                         : 'translate-x-0'
                     )}
                   />
@@ -400,7 +400,7 @@ export function ProfileCardModal({
                     {displayName}
                   </span>
                   <span className="inline-flex shrink-0 items-center rounded-full bg-[#17614a] px-[7px] text-[11px] leading-[18px] font-semibold text-white">
-                    人类
+                    真人
                   </span>
                 </div>
 

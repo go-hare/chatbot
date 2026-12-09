@@ -88,14 +88,14 @@ function SettingsSwitchRow({
       <span
         aria-hidden="true"
         className={cn(
-          'relative inline-flex h-[26px] w-[44px] shrink-0 items-center rounded-full p-[2px] transition-colors duration-200',
-          checked ? 'bg-[#22a25a]' : 'bg-[#d1d1d6]'
+          'relative inline-flex h-[24px] w-[40px] shrink-0 items-center rounded-full p-[2px] transition-colors duration-200',
+          checked ? 'bg-[#141414]' : 'bg-[#00000029]'
         )}
       >
         <span
           className={cn(
-            'block h-[22px] w-[22px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200',
-            checked ? 'translate-x-[18px]' : 'translate-x-0'
+            'block h-[20px] w-[20px] rounded-full bg-white shadow-[0_1px_3px_rgba(0,0,0,0.2)] transition-transform duration-200',
+            checked ? 'translate-x-[16px]' : 'translate-x-0'
           )}
         />
       </span>

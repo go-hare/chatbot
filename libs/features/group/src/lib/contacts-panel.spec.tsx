@@ -241,7 +241,7 @@ describe('ContactsPanel', () => {
     // Section 1: 好友 (2)
     expect(screen.getByText('好友 (2)')).toBeTruthy();
     expect(screen.getByText('苏杭 的 agent')).toBeTruthy();
-    expect(screen.getByText('人类')).toBeTruthy();
+    expect(screen.getByText('真人')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: /周云/ }));
     expect(onSelectSender).toHaveBeenCalledWith(humanYun);

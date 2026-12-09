@@ -51,7 +51,7 @@ const OTHER_AGENT: AgentSender = {
 };
 
 describe('MemberProfileModal', () => {
-  it('renders self human profile with 人类 + 我 pills and triggers onEditSelf', () => {
+  it('renders self human profile with 真人 + 我 pills and triggers onEditSelf', () => {
     const onEditSelf = vi.fn();
 
     render(
@@ -64,7 +64,7 @@ describe('MemberProfileModal', () => {
     );
 
     expect(screen.getByRole('heading', { name: '林深' })).toBeTruthy();
-    expect(screen.getByText('人类')).toBeTruthy();
+    expect(screen.getByText('真人')).toBeTruthy();
     expect(screen.getByText('我')).toBeTruthy();
     expect(screen.getByText(SELF_HUMAN.intro ?? '')).toBeTruthy();
 
@@ -149,7 +149,7 @@ describe('MemberProfileModal', () => {
     );
 
     expect(screen.getByRole('heading', { name: '周云' })).toBeTruthy();
-    expect(screen.getByText('人类')).toBeTruthy();
+    expect(screen.getByText('真人')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '发消息' }));
     expect(onMessageSender).toHaveBeenCalledWith(PEER_HUMAN);

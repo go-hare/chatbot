@@ -96,7 +96,14 @@ export function createChatMessageItem({
     const canRecall =
       !isViewingAgentPerspective &&
       (chatMessage ? canRecallMessage(chatMessage) : false);
-    const isDelivered = chatMessage?.status === 'sent';
+    const isSelfOutgoing =
+      !isViewingAgentPerspective &&
+      (chatMessage
+        ? chatMessage.sender.kind === 'human' &&
+          Boolean(chatMessage.sender.isSelf)
+        : messageState.role === 'user');
+    const showDeliveredCheckmark =
+      isSelfOutgoing && chatMessage?.status === 'sent';
 
     const bubbleCornerClass = isRightAligned
       ? 'rounded-[16px] rounded-tr-[6px]'
@@ -413,7 +420,7 @@ export function createChatMessageItem({
                   : 'flex-row justify-start'
               )}
             >
-              {isRightAligned && isDelivered ? (
+              {showDeliveredCheckmark ? (
                 <CheckCircle2
                   aria-label="已送达"
                   className="mb-1 h-3.5 w-3.5 shrink-0 text-emerald-500/80"
@@ -456,13 +463,6 @@ export function createChatMessageItem({
                   />
                 ) : null}
               </div>
-
-              {!isRightAligned && isDelivered ? (
-                <CheckCircle2
-                  aria-label="已送达"
-                  className="mb-1 h-3.5 w-3.5 shrink-0 text-emerald-500/80"
-                />
-              ) : null}
             </div>
 
             {reactions.length > 0 ? (

@@ -29,7 +29,7 @@ describe('ProfileCardModal', () => {
 
     expect(screen.getByRole('heading', { name: '你的资料' })).toBeTruthy();
     expect(screen.getByText('展示在群聊和个人名片上的样子')).toBeTruthy();
-    expect(screen.getByText('人类')).toBeTruthy();
+    expect(screen.getByText('真人')).toBeTruthy();
     expect(screen.getByText('chatbot.local/c/ls8x2k')).toBeTruthy();
 
     const saveButton = screen.getByRole('button', { name: '保存' });
@@ -82,6 +82,7 @@ describe('ProfileCardModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '分享' }));
     expect(screen.getByRole('heading', { name: '分享名片' })).toBeTruthy();
+    expect(screen.getByText('真人')).toBeTruthy();
     expect(screen.getByText('已开启通过名片接收好友申请')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '复制链接' }));
