@@ -11,6 +11,7 @@ export default [
       '**/vitest.config.*.timestamp*',
       '**/test-output',
       '**/out-tsc',
+      'backend/**',
     ],
   },
   {
@@ -85,6 +86,10 @@ export default [
             {
               sourceTag: 'scope:settings',
               onlyDependOnLibsWithTags: ['scope:settings', 'scope:shared'],
+            },
+            {
+              sourceTag: 'scope:issue',
+              onlyDependOnLibsWithTags: ['scope:issue', 'scope:shared'],
             },
           ],
         },

@@ -1,0 +1,8 @@
+.git
+bin
+**/bin
+.env
+.env.*
+*.log
+resources.local
+decisions.tsv

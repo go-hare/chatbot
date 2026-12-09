@@ -49,3 +49,8 @@ test-output
 .nx/self-healing
 .nx/migrate-runs
 .vitest
+
+# Go build outputs under backend/
+backend/gateway/bin/
+backend/services/*/bin/
+backend/cmd/*/bin/
