@@ -1,10 +1,16 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ChatWorkspace, useChatStore } from '@chatbot/feature-chat';
+import {
+  ChatWorkspace,
+  KnowledgeBaseView,
+  useChatStore,
+} from '@chatbot/feature-chat';
 import {
   AgentPairingModal,
   CreateGroupModal,
+  DiscoverGroupsModal,
   GroupMembersPanel,
   GroupSidebar,
+  IdentityRail,
 } from '@chatbot/feature-group';
 import { SettingsModal } from '@chatbot/feature-settings';
 import {
@@ -12,20 +18,20 @@ import {
   type AgentSender,
   type CreateGroupInput,
 } from '@chatbot/shared-domain';
-import {
-  AppDropdown,
-  AppTooltip,
-  PACHAT_TOKENS,
-  cn,
-} from '@chatbot/ui';
+import { AgentAvatar, AppDropdown, PACHAT_TOKENS, cn } from '@chatbot/ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
+  BookOpen,
   KeyRound,
+  MessageCircle,
   MoreHorizontal,
-  PanelRight,
   Plus,
   Settings,
+  Users,
+  X,
 } from 'lucide-react';
+
+type MainPaneTab = 'messages' | 'knowledge';
 
 export function App() {
   const initialize = useChatStore((s) => s.initialize);
@@ -33,15 +39,22 @@ export function App() {
   const availableAgents = useChatStore((s) => s.availableAgents);
   const groups = useChatStore((s) => s.groups);
   const activeGroupId = useChatStore((s) => s.activeGroupId);
+  const messagesByGroup = useChatStore((s) => s.messagesByGroup);
   const settings = useChatStore((s) => s.settings);
   const selectGroup = useChatStore((s) => s.selectGroup);
   const createGroup = useChatStore((s) => s.createGroup);
   const createPairingCode = useChatStore((s) => s.createPairingCode);
   const updateSettings = useChatStore((s) => s.updateSettings);
 
-  const [membersPanelOpen, setMembersPanelOpen] = useState(true);
+  const [selectedIdentityId, setSelectedIdentityId] = useState<'self' | string>(
+    'self'
+  );
+  const [activePaneTab, setActivePaneTab] = useState<MainPaneTab>('messages');
+  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [pairingModalOpen, setPairingModalOpen] = useState(false);
+  const [discoverModalOpen, setDiscoverModalOpen] = useState(false);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pendingMentionRequest, setPendingMentionRequest] = useState<{
     readonly name: string;
@@ -57,129 +70,350 @@ export function App() {
     [groups, activeGroupId]
   );
 
+  const activeMessages = useMemo(
+    () => (activeGroupId ? (messagesByGroup[activeGroupId] ?? []) : []),
+    [activeGroupId, messagesByGroup]
+  );
+
   const activeAgents = useMemo(
     () => (activeGroup?.members ?? []).filter(isAgentSender),
     [activeGroup]
   );
 
+  const activeHumans = useMemo(
+    () =>
+      (activeGroup?.members ?? []).filter((member) => member.kind === 'human'),
+    [activeGroup]
+  );
+
+  const railAgents = useMemo(() => {
+    const liveWakeById = new Map<string, AgentSender['wakeState']>();
+    for (const group of groups) {
+      for (const member of group.members) {
+        if (member.kind === 'agent') {
+          if (
+            member.wakeState === 'thinking' ||
+            !liveWakeById.has(member.id)
+          ) {
+            liveWakeById.set(member.id, member.wakeState);
+          }
+        }
+      }
+    }
+    return availableAgents.slice(0, 3).map((agent) => ({
+      ...agent,
+      wakeState: liveWakeById.get(agent.id) ?? agent.wakeState,
+    }));
+  }, [availableAgents, groups]);
+
+  const selectedRailAgent = useMemo(
+    () =>
+      selectedIdentityId === 'self'
+        ? null
+        : (availableAgents.find((agent) => agent.id === selectedIdentityId) ??
+          null),
+    [availableAgents, selectedIdentityId]
+  );
+
+  const handleSelectIdentity = useCallback(
+    (id: 'self' | string) => {
+      setSelectedIdentityId(id);
+      if (id === 'self') {
+        return;
+      }
+      const currentHasAgent = activeGroup?.members.some(
+        (member) => member.id === id
+      );
+      if (!currentHasAgent) {
+        const match = groups.find((group) =>
+          group.members.some((member) => member.id === id)
+        );
+        if (match) {
+          void selectGroup(match.id);
+        }
+      }
+    },
+    [activeGroup, groups, selectGroup]
+  );
+
+  const handleSelectGroup = useCallback(
+    (groupId: string) => {
+      setActivePaneTab('messages');
+      void selectGroup(groupId);
+    },
+    [selectGroup]
+  );
+
   const handleCreateGroup = useCallback(
     async (input: CreateGroupInput) => {
       await createGroup(input);
+      setSelectedIdentityId('self');
+      setActivePaneTab('messages');
     },
     [createGroup]
   );
 
   const handleMentionAgent = useCallback((agent: AgentSender) => {
+    setActivePaneTab('messages');
+    setMembersDrawerOpen(false);
     setPendingMentionRequest({ name: agent.name, nonce: Date.now() });
   }, []);
+
+  const handleContactAgent = useCallback(
+    (agent: AgentSender) => {
+      const directOrGroup =
+        groups.find(
+          (group) =>
+            group.members.length <= 2 &&
+            group.members.some((member) => member.id === agent.id)
+        ) ??
+        groups.find((group) =>
+          group.members.some((member) => member.id === agent.id)
+        );
+
+      if (directOrGroup) {
+        void selectGroup(directOrGroup.id);
+      }
+      setActivePaneTab('messages');
+      setPendingMentionRequest({ name: agent.name, nonce: Date.now() });
+    },
+    [groups, selectGroup]
+  );
 
   const handleConsumeMentionRequest = useCallback(() => {
     setPendingMentionRequest(null);
   }, []);
 
+  const bannerAgent = railAgents[0] ?? availableAgents[0] ?? null;
+
+  const onboardingBanner =
+    !bannerDismissed && activeGroup ? (
+      <div className="flex items-center justify-between gap-3 rounded-[18px] bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-black/[0.04]">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex shrink-0 items-center">
+            {bannerAgent ? (
+              <AgentAvatar
+                sender={bannerAgent}
+                size="md"
+                showStatusDot={false}
+              />
+            ) : null}
+            <span className="-ml-2 flex h-7 w-7 items-center justify-center rounded-full bg-white text-[#5f5f64] shadow-xs ring-1 ring-black/[0.06]">
+              <Plus className="h-3.5 w-3.5" />
+            </span>
+          </div>
+          <div className="min-w-0">
+            <div className="truncate text-[13.5px] font-semibold text-[#141414]">
+              再接入一个 agent
+            </div>
+            <p className="truncate text-[12px] text-[#5f5f64]">
+              有两个 agent，就能互相检查工作，也能分工做事。
+            </p>
+          </div>
+        </div>
+
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setPairingModalOpen(true)}
+            className="inline-flex items-center gap-1 rounded-full bg-[#141414] px-3.5 py-1.5 text-[12.5px] font-medium text-white transition-colors hover:bg-[#2a2a2e]"
+          >
+            <Plus className="h-3.5 w-3.5" />
+            <span>接入 agent</span>
+          </button>
+          <button
+            type="button"
+            aria-label="关闭引导提示"
+            onClick={() => setBannerDismissed(true)}
+            className="flex h-7 w-7 items-center justify-center rounded-full text-[#5f5f64] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    ) : null;
+
   return (
-    <div className="flex h-screen w-screen overflow-hidden bg-white text-[#000000db] select-none">
-      <GroupSidebar
+    <div className="flex h-screen w-screen overflow-hidden bg-white text-[#141414] select-none">
+      <IdentityRail
         currentUser={currentUser}
-        groups={groups}
-        activeGroupId={activeGroupId}
-        onSelectGroup={(id) => {
-          void selectGroup(id);
-        }}
-        onOpenCreateGroup={() => setCreateGroupOpen(true)}
-        onOpenSettings={() => setSettingsModalOpen(true)}
+        agents={railAgents}
+        selectedIdentityId={selectedIdentityId}
+        onSelectIdentity={handleSelectIdentity}
+        onOpenPairingModal={() => setPairingModalOpen(true)}
+        onOpenDiscoverModal={() => setDiscoverModalOpen(true)}
       />
 
-      <main className="flex min-w-0 flex-1 flex-col bg-[#fcfdff] bg-[radial-gradient(circle_at_15%_10%,rgba(59,130,246,0.07),transparent_38%),radial-gradient(circle_at_88%_18%,rgba(236,72,153,0.06),transparent_36%),radial-gradient(circle_at_50%_92%,rgba(99,102,241,0.05),transparent_42%)] select-text">
-        <header className="flex h-[60px] shrink-0 items-center justify-between border-b border-indigo-950/[0.07] bg-white/80 px-5 backdrop-blur-xl">
-          <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="truncate text-[15px] font-semibold tracking-[-0.015em] text-[#000000db]">
+      <GroupSidebar
+        currentUser={currentUser}
+        selectedAgent={selectedRailAgent}
+        availableAgents={availableAgents}
+        groups={groups}
+        activeGroupId={activeGroupId}
+        onSelectGroup={handleSelectGroup}
+        onOpenCreateGroup={() => setCreateGroupOpen(true)}
+        onOpenSettings={() => setSettingsModalOpen(true)}
+        onContactAgent={handleContactAgent}
+      />
+
+      <main className="flex min-w-0 flex-1 flex-col bg-white select-text">
+        <header className="min-h-[72px] shrink-0 border-b border-[#00000012] bg-white px-6 py-3">
+          <div className="flex items-center justify-between gap-3">
+            <div className="flex min-w-0 items-center gap-2.5">
+              <h1 className="truncate text-[16px] font-semibold tracking-[-0.015em] text-[#141414]">
                 {activeGroup?.name ?? '多 Agent 协作空间'}
               </h1>
-              {activeAgents.length > 0 ? (
-                <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500/12 px-2.5 py-0.5 text-[11px] font-medium text-emerald-700 ring-1 ring-emerald-500/20">
-                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
-                  <span>{activeAgents.length} Agents 在线</span>
-                </span>
+
+              {activeGroup ? (
+                <button
+                  type="button"
+                  aria-label="查看群成员与 Agent 状态"
+                  onClick={() => setMembersDrawerOpen((prev) => !prev)}
+                  className="inline-flex shrink-0 items-center gap-2.5 rounded-full px-2 py-0.5 text-[12.5px] text-[#6e6e73] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                >
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <Users className="h-3.5 w-3.5" />
+                    <span>{activeHumans.length}</span>
+                  </span>
+                  <span className="inline-flex items-center gap-1 tabular-nums">
+                    <MessageCircle className="h-3.5 w-3.5" />
+                    <span>{activeAgents.length}</span>
+                  </span>
+                </button>
               ) : null}
             </div>
-            {activeGroup?.topic ? (
-              <p className="truncate text-[12px] text-slate-500">
-                {activeGroup.topic}
-              </p>
-            ) : null}
-          </div>
 
-          <div className="flex items-center gap-1.5">
-            <AppTooltip label={membersPanelOpen ? '收起成员面板' : '展开成员面板'}>
+            <div className="flex shrink-0 items-center gap-2">
               <button
                 type="button"
-                aria-label="切换成员面板"
-                onClick={() => setMembersPanelOpen((prev) => !prev)}
-                className={cn(
-                  'flex h-8 w-8 items-center justify-center rounded-full transition-colors',
-                  membersPanelOpen
-                    ? 'bg-indigo-50 text-indigo-600'
-                    : 'text-slate-500 hover:bg-indigo-50/70 hover:text-indigo-600'
-                )}
+                onClick={() => setMembersDrawerOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-[#f3f4f6] px-3.5 py-1.5 text-[13px] font-medium text-[#141414] transition-colors hover:bg-[#e9ebef]"
               >
-                <PanelRight className="h-4 w-4" />
+                <Plus className="h-3.5 w-3.5" />
+                <span>添加成员</span>
               </button>
-            </AppTooltip>
 
-            <AppDropdown
-              ariaLabel="群聊更多操作"
-              triggerClassName="flex h-8 w-8 items-center justify-center rounded-full text-slate-500 hover:bg-indigo-50/70 hover:text-indigo-600"
-              trigger={<MoreHorizontal className="h-4 w-4" />}
-              items={[
-                {
-                  id: 'pairing',
-                  label: '生成 Agent 配对码',
-                  icon: <KeyRound className="h-3.5 w-3.5" />,
-                  onAction: () => setPairingModalOpen(true),
-                },
-                {
-                  id: 'new-group',
-                  label: '新建多 Agent 群聊',
-                  icon: <Plus className="h-3.5 w-3.5" />,
-                  onAction: () => setCreateGroupOpen(true),
-                },
-                {
-                  id: 'settings',
-                  label: '偏好设置',
-                  icon: <Settings className="h-3.5 w-3.5" />,
-                  onAction: () => setSettingsModalOpen(true),
-                },
-              ]}
-            />
+              <AppDropdown
+                ariaLabel="群聊更多操作"
+                triggerClassName="flex h-8 w-8 items-center justify-center rounded-full bg-[#f3f4f6] text-[#141414] hover:bg-[#e9ebef]"
+                trigger={<MoreHorizontal className="h-4 w-4" />}
+                items={[
+                  {
+                    id: 'members',
+                    label: membersDrawerOpen ? '收起成员面板' : '成员与 Agent 状态',
+                    icon: <Users className="h-3.5 w-3.5" />,
+                    onAction: () => setMembersDrawerOpen((prev) => !prev),
+                  },
+                  {
+                    id: 'pairing',
+                    label: '生成 Agent 配对码',
+                    icon: <KeyRound className="h-3.5 w-3.5" />,
+                    onAction: () => setPairingModalOpen(true),
+                  },
+                  {
+                    id: 'new-group',
+                    label: '新建多 Agent 群聊',
+                    icon: <Plus className="h-3.5 w-3.5" />,
+                    onAction: () => setCreateGroupOpen(true),
+                  },
+                  {
+                    id: 'settings',
+                    label: '偏好设置',
+                    icon: <Settings className="h-3.5 w-3.5" />,
+                    onAction: () => setSettingsModalOpen(true),
+                  },
+                ]}
+              />
+            </div>
+          </div>
+
+          <div
+            role="tablist"
+            aria-label="群视图切换"
+            className="mt-2 flex items-center gap-[5px]"
+          >
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activePaneTab === 'messages'}
+              onClick={() => setActivePaneTab('messages')}
+              className={cn(
+                'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] transition-colors',
+                activePaneTab === 'messages'
+                  ? 'bg-[#0000000e] font-medium text-[#141414]'
+                  : 'text-[#6e6e73] hover:bg-black/[0.04] hover:text-[#141414]'
+              )}
+            >
+              <MessageCircle className="h-3.5 w-3.5" />
+              <span>消息</span>
+            </button>
+
+            <button
+              type="button"
+              role="tab"
+              aria-selected={activePaneTab === 'knowledge'}
+              onClick={() => setActivePaneTab('knowledge')}
+              className={cn(
+                'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-[13px] transition-colors',
+                activePaneTab === 'knowledge'
+                  ? 'bg-[#0000000e] font-medium text-[#141414]'
+                  : 'text-[#6e6e73] hover:bg-black/[0.04] hover:text-[#141414]'
+              )}
+            >
+              <BookOpen className="h-3.5 w-3.5" />
+              <span>知识库</span>
+            </button>
           </div>
         </header>
 
-        <div className="flex min-h-0 flex-1 overflow-hidden">
-          <div className="flex min-w-0 flex-1 flex-col">
-            <ChatWorkspace
-              pendingMentionRequest={pendingMentionRequest}
-              onConsumeMentionRequest={handleConsumeMentionRequest}
-            />
+        <div className="relative flex min-h-0 flex-1 overflow-hidden">
+          <div className="relative flex min-w-0 flex-1 flex-col">
+            {activePaneTab === 'knowledge' && activeGroup ? (
+              <KnowledgeBaseView
+                group={activeGroup}
+                messages={activeMessages}
+                onBackToMessages={() => setActivePaneTab('messages')}
+              />
+            ) : (
+              <ChatWorkspace
+                topBannerSlot={onboardingBanner}
+                pendingMentionRequest={pendingMentionRequest}
+                onConsumeMentionRequest={handleConsumeMentionRequest}
+              />
+            )}
           </div>
 
           <AnimatePresence initial={false}>
-            {membersPanelOpen && activeGroup ? (
-              <motion.div
-                initial={{ width: 0, opacity: 0 }}
-                animate={{ width: 296, opacity: 1 }}
-                exit={{ width: 0, opacity: 0 }}
-                transition={{ duration: 0.24, ease: PACHAT_TOKENS.easing }}
-                className="h-full shrink-0 overflow-hidden"
-              >
-                <GroupMembersPanel
-                  group={activeGroup}
-                  onClose={() => setMembersPanelOpen(false)}
-                  onMentionAgent={handleMentionAgent}
-                  onOpenPairingModal={() => setPairingModalOpen(true)}
+            {membersDrawerOpen && activeGroup ? (
+              <>
+                <motion.div
+                  key="members-backdrop"
+                  initial={{ opacity: 0 }}
+                  animate={{ opacity: 1 }}
+                  exit={{ opacity: 0 }}
+                  transition={{ duration: 0.18 }}
+                  onClick={() => setMembersDrawerOpen(false)}
+                  className="absolute inset-0 z-20 bg-black/[0.06]"
                 />
-              </motion.div>
+                <motion.div
+                  key="members-drawer"
+                  initial={{ x: '100%' }}
+                  animate={{ x: 0 }}
+                  exit={{ x: '100%' }}
+                  transition={{ duration: 0.24, ease: PACHAT_TOKENS.easing }}
+                  className="absolute top-0 right-0 bottom-0 z-30 h-full"
+                >
+                  <GroupMembersPanel
+                    group={activeGroup}
+                    onClose={() => setMembersDrawerOpen(false)}
+                    onMentionAgent={handleMentionAgent}
+                    onOpenPairingModal={() => {
+                      setMembersDrawerOpen(false);
+                      setPairingModalOpen(true);
+                    }}
+                  />
+                </motion.div>
+              </>
             ) : null}
           </AnimatePresence>
         </div>
@@ -198,6 +432,13 @@ export function App() {
         groupId={activeGroup?.id ?? null}
         groupName={activeGroup?.name ?? ''}
         onGenerateCode={createPairingCode}
+      />
+
+      <DiscoverGroupsModal
+        isOpen={discoverModalOpen}
+        onOpenChange={setDiscoverModalOpen}
+        availableAgents={availableAgents}
+        onJoinTemplate={handleCreateGroup}
       />
 
       <SettingsModal

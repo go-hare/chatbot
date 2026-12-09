@@ -11,13 +11,18 @@ import {
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
-  AppTooltip,
   ContextMenu,
-  PlatformBadge,
   cn,
   type ContextMenuItem,
 } from '@chatbot/ui';
-import { Check, Copy, CornerUpLeft, RotateCcw } from 'lucide-react';
+import {
+  Check,
+  CheckCircle2,
+  Copy,
+  CornerUpLeft,
+  RotateCcw,
+  SmilePlus,
+} from 'lucide-react';
 import { AttachmentCards } from './attachment-cards';
 import { MarkdownText } from './markdown-text';
 import { parseMessageCustomMetadata } from './message-metadata';
@@ -27,6 +32,8 @@ export interface ChatMessageActionsProps {
   readonly onReply?: (message: ChatMessage) => void;
   readonly onRecall?: (message: ChatMessage) => void;
 }
+
+const QUICK_REACTIONS = ['👍', '❤️', '🎉', '👀'] as const;
 
 function formatMessageTime(iso: string): string {
   const date = new Date(iso);
@@ -40,12 +47,8 @@ function formatMessageTime(iso: string): string {
   });
 }
 
-function AssistantMarkdown() {
-  return <MarkdownText inverted={false} />;
-}
-
-function UserMarkdown() {
-  return <MarkdownText inverted={true} />;
+function BubbleMarkdown() {
+  return <MarkdownText />;
 }
 
 export function createChatMessageItem({
@@ -59,6 +62,8 @@ export function createChatMessageItem({
     );
 
     const [copied, setCopied] = useState(false);
+    const [reactionPickerOpen, setReactionPickerOpen] = useState(false);
+    const [reactions, setReactions] = useState<readonly string[]>([]);
     const [contextMenu, setContextMenu] = useState<{
       open: boolean;
       x: number;
@@ -67,9 +72,23 @@ export function createChatMessageItem({
 
     const chatMessage = parsed?.chatMessage;
     const replyTo = parsed?.replyTo;
+    const mentionsSelf = Boolean(parsed?.mentionsSelf);
+    const isNewMessage = Boolean(parsed?.isNewMessage);
+    const unreadDividerCount = parsed?.unreadDividerCount ?? 0;
+
     const isSelf = messageState.role === 'user';
     const isRecalled = chatMessage?.status === 'recalled';
     const canRecall = chatMessage ? canRecallMessage(chatMessage) : false;
+    const isDelivered = chatMessage?.status === 'sent';
+
+    const toggleReaction = (emoji: string) => {
+      setReactions((prev) =>
+        prev.includes(emoji)
+          ? prev.filter((item) => item !== emoji)
+          : [...prev, emoji]
+      );
+      setReactionPickerOpen(false);
+    };
 
     const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {
       if (!chatMessage || isRecalled) {
@@ -128,7 +147,7 @@ export function createChatMessageItem({
 
     if (isRecalled) {
       return (
-        <MessagePrimitive.Root className="mx-auto my-2 flex w-full max-w-[780px] justify-center px-4">
+        <MessagePrimitive.Root className="mx-auto my-2 flex w-full max-w-[820px] justify-center px-6">
           <span className="rounded-full bg-black/[0.04] px-3 py-1 text-[12px] text-[#00000066]">
             {chatMessage?.sender.name ?? '成员'} 撤回了一条消息
           </span>
@@ -139,135 +158,270 @@ export function createChatMessageItem({
     return (
       <MessagePrimitive.Root
         onContextMenu={handleContextMenu}
-        className={cn(
-          'group/msg mx-auto flex w-full max-w-[780px] gap-3 px-5 py-2.5',
-          isSelf ? 'justify-end' : 'justify-start'
-        )}
+        className="mx-auto w-full max-w-[820px] px-6"
       >
-        {!isSelf && chatMessage ? (
-          <div className="pt-0.5">
-            <AgentAvatar sender={chatMessage.sender} size="md" />
+        {unreadDividerCount > 0 ? (
+          <div
+            role="separator"
+            aria-label={`${unreadDividerCount} 条新消息`}
+            className="my-4 flex items-center gap-3"
+          >
+            <div className="h-px flex-1 bg-[#dbeafe]" />
+            <span className="shrink-0 text-[12px] font-medium text-[#3b82f6]">
+              {unreadDividerCount} 条新消息
+            </span>
+            <div className="h-px flex-1 bg-[#dbeafe]" />
           </div>
         ) : null}
 
         <div
           className={cn(
-            'flex max-w-[82%] min-w-0 flex-col',
-            isSelf ? 'items-end' : 'items-start'
+            'group/msg flex w-full gap-3 py-2.5',
+            isSelf ? 'justify-end' : 'justify-start'
           )}
         >
           {!isSelf && chatMessage ? (
-            <div className="mb-1.5 flex items-center gap-2">
-              <span className="text-[13px] font-medium text-[#000000db]">
-                {chatMessage.sender.name}
-              </span>
-              {isAgentSender(chatMessage.sender) ? (
-                <PlatformBadge label={chatMessage.sender.badge} />
-              ) : null}
-              <span className="text-[11px] text-[#00000052] tabular-nums">
-                {formatMessageTime(chatMessage.createdAt)}
-              </span>
-            </div>
-          ) : null}
-
-          {replyTo ? (
-            <div
-              className={cn(
-                'mb-1.5 flex max-w-full items-center gap-1.5 rounded-xl border border-blue-200/60 border-l-2 border-l-blue-500 bg-blue-50/70 px-2.5 py-1 text-[12px] text-slate-600',
-                isSelf && 'self-end'
-              )}
-            >
-              <CornerUpLeft className="h-3 w-3 shrink-0 text-blue-500/80" />
-              <span className="shrink-0 font-medium text-slate-700">
-                {replyTo.senderName}
-              </span>
-              <span className="truncate">{replyTo.excerpt}</span>
+            <div className="shrink-0 pt-0.5">
+              <AgentAvatar sender={chatMessage.sender} size="md" showStatusDot />
             </div>
           ) : null}
 
           <div
             className={cn(
-              'relative rounded-[22px] px-4 py-3 transition-shadow',
-              isSelf
-                ? 'rounded-tr-[8px] bg-gradient-to-br from-[#2563eb] via-[#3b82f6] to-[#6366f1] text-white shadow-[0_10px_28px_-10px_rgba(59,130,246,0.55)]'
-                : 'rounded-tl-[8px] border border-indigo-950/[0.08] bg-white/95 text-[#000000db] shadow-[0_6px_22px_-12px_rgba(59,130,246,0.16)]'
-            )}
-          >
-            <MessagePrimitive.Parts
-              components={{
-                Text: isSelf ? UserMarkdown : AssistantMarkdown,
-                Reasoning: ReasoningBlock,
-              }}
-            />
-
-            {chatMessage && chatMessage.attachments.length > 0 ? (
-              <AttachmentCards
-                attachments={chatMessage.attachments}
-                inverted={isSelf}
-                className="mt-2.5"
-              />
-            ) : null}
-          </div>
-
-          <div
-            className={cn(
-              'mt-1 flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 focus-within:opacity-100',
-              isSelf ? 'flex-row-reverse' : 'flex-row'
+              'flex min-w-0 flex-col',
+              isSelf ? 'max-w-[78%] items-end' : 'max-w-[82%] flex-1 items-start'
             )}
           >
             {isSelf && chatMessage ? (
-              <span className="px-1 text-[11px] text-[#00000048] tabular-nums">
-                {formatMessageTime(chatMessage.createdAt)}
-              </span>
+              <div className="mb-1 flex items-center justify-end gap-2">
+                <ActionBarPrimitive.Root
+                  hideWhenRunning
+                  className="inline-flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 focus-within:opacity-100"
+                >
+                  <ActionBarPrimitive.Copy
+                    onClick={() => {
+                      setCopied(true);
+                      window.setTimeout(() => setCopied(false), 1500);
+                    }}
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
+                  >
+                    {copied ? (
+                      <Check className="h-3 w-3 text-emerald-600" />
+                    ) : (
+                      <Copy className="h-3 w-3" />
+                    )}
+                    <span>{copied ? '已复制' : '复制'}</span>
+                  </ActionBarPrimitive.Copy>
+
+                  {onReply ? (
+                    <button
+                      type="button"
+                      aria-label="引用回复"
+                      onClick={() => onReply(chatMessage)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
+                    >
+                      <CornerUpLeft className="h-3 w-3" />
+                      <span>回复</span>
+                    </button>
+                  ) : null}
+
+                  {canRecall && onRecall ? (
+                    <button
+                      type="button"
+                      aria-label="撤回消息"
+                      onClick={() => onRecall(chatMessage)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-rose-50 hover:text-rose-600"
+                    >
+                      <RotateCcw className="h-3 w-3" />
+                      <span>撤回</span>
+                    </button>
+                  ) : null}
+                </ActionBarPrimitive.Root>
+
+                <span className="text-[12.5px] font-medium text-[#141414]">
+                  {chatMessage.sender.name}
+                </span>
+                <span className="inline-flex items-center rounded-full bg-[#141414] px-[7px] py-[1px] text-[11.5px] font-semibold text-white">
+                  你
+                </span>
+                <span className="text-[11.5px] text-[#0000004d] tabular-nums">
+                  {formatMessageTime(chatMessage.createdAt)}
+                </span>
+              </div>
             ) : null}
 
-            <ActionBarPrimitive.Root
-              hideWhenRunning
-              className="inline-flex items-center gap-0.5 rounded-full border border-indigo-950/[0.08] bg-white/95 px-1 py-0.5 shadow-xs backdrop-blur-md"
+            {!isSelf && chatMessage ? (
+              <div className="mb-1.5 flex w-full items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-1.5">
+                  <span className="truncate text-[13px] font-medium text-[#141414]">
+                    {chatMessage.sender.name}
+                  </span>
+                  {isAgentSender(chatMessage.sender) ? (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-[#ebe9fe] px-2 py-[1px] text-[11px] font-medium text-[#5b4ce6]">
+                      你的 agent
+                    </span>
+                  ) : null}
+                  <span className="shrink-0 text-[11.5px] text-[#0000004d] tabular-nums">
+                    {formatMessageTime(chatMessage.createdAt)}
+                  </span>
+                  {isNewMessage ? (
+                    <span className="inline-flex shrink-0 items-center rounded-full bg-[#2563eb] px-1.5 py-[1px] text-[10.5px] font-semibold text-white">
+                      新
+                    </span>
+                  ) : null}
+                </div>
+
+                <div className="relative flex shrink-0 items-center gap-1.5">
+                  <ActionBarPrimitive.Root
+                    hideWhenRunning
+                    className="inline-flex items-center gap-1 opacity-0 transition-opacity duration-150 group-hover/msg:opacity-100 focus-within:opacity-100"
+                  >
+                    <button
+                      type="button"
+                      aria-label="回应消息"
+                      onClick={() => setReactionPickerOpen((prev) => !prev)}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
+                    >
+                      <SmilePlus className="h-3 w-3" />
+                      <span>回应</span>
+                    </button>
+
+                    {onReply ? (
+                      <button
+                        type="button"
+                        aria-label="引用回复"
+                        onClick={() => onReply(chatMessage)}
+                        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
+                      >
+                        <CornerUpLeft className="h-3 w-3" />
+                        <span>回复</span>
+                      </button>
+                    ) : null}
+
+                    <ActionBarPrimitive.Copy
+                      onClick={() => {
+                        setCopied(true);
+                        window.setTimeout(() => setCopied(false), 1500);
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[#00000066] transition-colors hover:bg-black/[0.04] hover:text-[#141414]"
+                    >
+                      {copied ? (
+                        <Check className="h-3 w-3 text-emerald-600" />
+                      ) : (
+                        <Copy className="h-3 w-3" />
+                      )}
+                    </ActionBarPrimitive.Copy>
+                  </ActionBarPrimitive.Root>
+
+                  {mentionsSelf ? (
+                    <span className="inline-flex items-center rounded-full bg-[#fef3c7] px-2 py-0.5 text-[11px] font-medium text-[#b45309]">
+                      @了你
+                    </span>
+                  ) : null}
+
+                  {reactionPickerOpen ? (
+                    <div className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-black/[0.08] bg-white px-2 py-1 shadow-md">
+                      {QUICK_REACTIONS.map((emoji) => (
+                        <button
+                          key={emoji}
+                          type="button"
+                          onClick={() => toggleReaction(emoji)}
+                          className="flex h-6 w-6 items-center justify-center rounded-full text-[13px] transition-transform hover:scale-110 hover:bg-black/[0.05]"
+                        >
+                          {emoji}
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              </div>
+            ) : null}
+
+            <div
+              className={cn(
+                'flex max-w-full items-end gap-1.5',
+                isSelf ? 'flex-row justify-end' : 'flex-row justify-start'
+              )}
             >
-              <AppTooltip label="复制">
-                <ActionBarPrimitive.Copy
-                  onClick={() => {
-                    setCopied(true);
-                    window.setTimeout(() => setCopied(false), 1500);
+              {isSelf && isDelivered ? (
+                <CheckCircle2
+                  aria-label="已送达"
+                  className="mb-1 h-3.5 w-3.5 shrink-0 text-emerald-500/80"
+                />
+              ) : null}
+
+              <div
+                className={cn(
+                  'relative min-w-0 px-[14px] py-[9px] text-[15px] leading-[1.45] text-[#141414]',
+                  isSelf
+                    ? 'rounded-[16px_6px_16px_16px] bg-[#e3f3ec]'
+                    : 'rounded-[6px_16px_16px_16px] bg-[#f5f5f7]'
+                )}
+              >
+                {replyTo ? (
+                  <div
+                    className={cn(
+                      'mb-2 border-l-2 pl-2.5 text-[12.5px] leading-snug text-[#00000073]',
+                      isSelf ? 'border-emerald-500/40' : 'border-black/15'
+                    )}
+                  >
+                    <span className="font-medium text-[#0000008c]">
+                      {replyTo.senderName}:{' '}
+                    </span>
+                    <span className="break-words">{replyTo.excerpt}</span>
+                  </div>
+                ) : null}
+
+                <MessagePrimitive.Parts
+                  components={{
+                    Text: BubbleMarkdown,
+                    Reasoning: ReasoningBlock,
                   }}
-                  className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
-                >
-                  {copied ? (
-                    <Check className="h-3.5 w-3.5 text-emerald-600" />
-                  ) : (
-                    <Copy className="h-3.5 w-3.5" />
-                  )}
-                </ActionBarPrimitive.Copy>
-              </AppTooltip>
+                />
 
-              {chatMessage && onReply ? (
-                <AppTooltip label="回复">
-                  <button
-                    type="button"
-                    aria-label="引用回复"
-                    onClick={() => onReply(chatMessage)}
-                    className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
-                  >
-                    <CornerUpLeft className="h-3.5 w-3.5" />
-                  </button>
-                </AppTooltip>
-              ) : null}
+                {chatMessage && chatMessage.attachments.length > 0 ? (
+                  <AttachmentCards
+                    attachments={chatMessage.attachments}
+                    inverted={false}
+                    className="mt-2.5"
+                  />
+                ) : null}
+              </div>
 
-              {chatMessage && canRecall && onRecall ? (
-                <AppTooltip label="撤回">
-                  <button
-                    type="button"
-                    aria-label="撤回消息"
-                    onClick={() => onRecall(chatMessage)}
-                    className="flex h-6 w-6 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-rose-50 hover:text-rose-600"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                  </button>
-                </AppTooltip>
+              {!isSelf && isDelivered ? (
+                <CheckCircle2
+                  aria-label="已送达"
+                  className="mb-1 h-3.5 w-3.5 shrink-0 text-emerald-500/80"
+                />
               ) : null}
-            </ActionBarPrimitive.Root>
+            </div>
+
+            {reactions.length > 0 ? (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                {reactions.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => toggleReaction(emoji)}
+                    className="inline-flex items-center gap-1 rounded-full border border-black/[0.08] bg-[#f5f5f7] px-2 py-0.5 text-[11.5px] text-[#141414] transition-colors hover:bg-black/[0.06]"
+                  >
+                    <span>{emoji}</span>
+                    <span className="text-[10.5px] text-[#00000066]">1</span>
+                  </button>
+                ))}
+              </div>
+            ) : null}
           </div>
+
+          {isSelf && chatMessage ? (
+            <div className="shrink-0 pt-0.5">
+              <AgentAvatar
+                sender={chatMessage.sender}
+                size="md"
+                showStatusDot={false}
+              />
+            </div>
+          ) : null}
         </div>
 
         <ContextMenu

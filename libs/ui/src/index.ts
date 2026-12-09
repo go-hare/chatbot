@@ -4,6 +4,7 @@ export * from './lib/app-modal';
 export * from './lib/app-popover';
 export * from './lib/app-dropdown';
 export * from './lib/agent-avatar';
+export * from './lib/group-mosaic-avatar';
 export * from './lib/app-tooltip';
 export * from './lib/app-switch';
 export * from './lib/app-badge';

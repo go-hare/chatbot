@@ -1,20 +1,46 @@
-import { useRef, type ChangeEvent, type ReactNode } from 'react';
-import { ComposerPrimitive, useAui } from '@assistant-ui/react';
-import type { ChatMessage, MessageAttachment } from '@chatbot/shared-domain';
-import { AppTooltip, cn } from '@chatbot/ui';
+import { useRef, useState, type ChangeEvent, type ReactNode } from 'react';
+import { ComposerPrimitive, useAui, useAuiState } from '@assistant-ui/react';
+import type {
+  ChatMessage,
+  HumanSender,
+  MessageAttachment,
+} from '@chatbot/shared-domain';
+import { AgentAvatar, AppTooltip, cn } from '@chatbot/ui';
 import {
   ArrowUp,
   AtSign,
   CornerUpLeft,
+  Image as ImageIcon,
   Mic,
   MicOff,
   Paperclip,
+  Smile,
   Square,
   X,
 } from 'lucide-react';
 import { AttachmentCards } from './attachment-cards';
 
+const COMMON_EMOJIS = [
+  '😀',
+  '😂',
+  '🙂',
+  '😉',
+  '🤔',
+  '👍',
+  '👏',
+  '🎉',
+  '🚀',
+  '🔥',
+  '❤️',
+  '✨',
+  '💡',
+  '✅',
+  '👀',
+  '🙏',
+] as const;
+
 export interface ChatComposerProps {
+  readonly currentUser?: HumanSender | null;
   readonly placeholder?: string;
   readonly isRunning: boolean;
   readonly replyTarget: ChatMessage | null;
@@ -31,7 +57,8 @@ export interface ChatComposerProps {
 }
 
 export function ChatComposer({
-  placeholder = '发消息，输入 @ 指定 Agent 回复…',
+  currentUser,
+  placeholder = '以你自己的身份说点什么',
   isRunning,
   replyTarget,
   onClearReply,
@@ -46,7 +73,13 @@ export function ChatComposer({
   onToggleVoice,
 }: ChatComposerProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+
   const aui = useAui();
+  const composerText = useAuiState((s) => s.composer.text);
+  const hasContent =
+    composerText.trim().length > 0 || pendingAttachments.length > 0;
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     if (event.target.files && event.target.files.length > 0) {
@@ -55,16 +88,34 @@ export function ChatComposer({
     }
   };
 
+  const handleInsertEmoji = (emoji: string) => {
+    const current = aui.composer().getState().text;
+    const next = `${current}${emoji}`;
+    aui.composer().setText(next);
+    onInputChange?.(next);
+    setEmojiPickerOpen(false);
+  };
+
   return (
-    <div className="relative mx-auto w-full max-w-[780px] px-5 pt-2 pb-5">
+    <div className="relative mx-auto flex w-full max-w-[820px] flex-col gap-2">
       {mentionPopoverSlot}
 
-      <ComposerPrimitive.Root className="rounded-[24px] border border-indigo-950/[0.09] bg-white/95 shadow-[0_12px_36px_-14px_rgba(59,130,246,0.16)] backdrop-blur-xl transition-all focus-within:border-blue-400/70 focus-within:ring-4 focus-within:ring-blue-500/10">
+      {currentUser ? (
+        <div className="flex items-center gap-[7px] pl-1 text-[12.5px] text-[#5f5f64]">
+          <AgentAvatar sender={currentUser} size="xs" showStatusDot={false} />
+          <span>
+            以 <b className="font-semibold text-[#141414]">{currentUser.name}</b>{' '}
+            的身份发言
+          </span>
+        </div>
+      ) : null}
+
+      <ComposerPrimitive.Root className="rounded-[20px] border border-[#00000021] bg-white transition-all focus-within:border-[#141414] focus-within:shadow-[0_0_0_4px_#0000000f]">
         {replyTarget ? (
-          <div className="flex items-center justify-between gap-2 border-b border-blue-200/50 bg-blue-50/70 px-4 py-2 first:rounded-t-[23px]">
-            <div className="flex min-w-0 items-center gap-2 text-[12px] text-slate-600">
-              <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-blue-500" />
-              <span className="shrink-0 font-medium text-slate-700">
+          <div className="flex items-center justify-between gap-2 border-b border-black/[0.07] bg-[#f7f7f9] px-4 py-2 first:rounded-t-[19px]">
+            <div className="flex min-w-0 items-center gap-2 text-[12px] text-[#00000080]">
+              <CornerUpLeft className="h-3.5 w-3.5 shrink-0 text-[#00000066]" />
+              <span className="shrink-0 font-medium text-[#141414]">
                 回复 {replyTarget.sender.name}
               </span>
               <span className="truncate">{replyTarget.text}</span>
@@ -73,7 +124,7 @@ export function ChatComposer({
               type="button"
               aria-label="取消引用回复"
               onClick={onClearReply}
-              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-blue-100/80 hover:text-blue-700"
+              className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full text-[#00000066] transition-colors hover:bg-black/[0.07] hover:text-[#141414]"
             >
               <X className="h-3.5 w-3.5" />
             </button>
@@ -81,7 +132,7 @@ export function ChatComposer({
         ) : null}
 
         {pendingAttachments.length > 0 ? (
-          <div className="border-b border-indigo-950/[0.07] px-4 pt-3 pb-2.5">
+          <div className="border-b border-black/[0.07] px-4 pt-3 pb-2.5">
             <AttachmentCards
               attachments={pendingAttachments}
               onRemove={onRemoveAttachment}
@@ -89,7 +140,7 @@ export function ChatComposer({
           </div>
         ) : null}
 
-        <div className="px-4 pt-3 pb-2">
+        <div className="pt-[10px] pr-[10px] pb-[8px] pl-[16px]">
           <ComposerPrimitive.Input
             rows={1}
             autoFocus
@@ -97,87 +148,155 @@ export function ChatComposer({
             onChange={(event) => {
               onInputChange?.(event.target.value);
             }}
-            className="max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[14.5px] leading-relaxed text-[#000000db] placeholder:text-[#00000050] focus:outline-none"
+            className="max-h-40 min-h-[28px] w-full resize-none bg-transparent pr-2 text-[14.5px] leading-relaxed text-[#141414] placeholder:text-[#0000004d] focus:outline-none"
           />
-        </div>
 
-        <div className="flex items-center justify-between px-3 pb-2.5">
-          <div className="flex items-center gap-1">
-            <input
-              ref={fileInputRef}
-              type="file"
-              multiple
-              onChange={handleFileChange}
-              className="hidden"
-              aria-hidden="true"
-            />
-            <AppTooltip label="添加附件">
-              <button
-                type="button"
-                aria-label="添加附件"
-                onClick={() => fileInputRef.current?.click()}
-                className="flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-blue-50 hover:text-blue-600"
-              >
-                <Paperclip className="h-4 w-4" />
-              </button>
-            </AppTooltip>
+          <div className="mt-2 flex items-center justify-between">
+            <div className="relative flex items-center gap-0.5">
+              <input
+                ref={fileInputRef}
+                type="file"
+                multiple
+                onChange={handleFileChange}
+                className="hidden"
+                aria-hidden="true"
+              />
+              <input
+                ref={imageInputRef}
+                type="file"
+                accept="image/*"
+                multiple
+                onChange={handleFileChange}
+                className="hidden"
+                aria-hidden="true"
+              />
 
-            {onToggleMentionMenu ? (
-              <AppTooltip label="提及 Agent (@)">
+              <AppTooltip label="添加附件">
                 <button
                   type="button"
-                  aria-label="提及 Agent"
-                  onClick={() => {
-                    onToggleMentionMenu();
-                    const current = aui.composer().getState().text;
-                    if (!current.endsWith('@')) {
-                      aui.composer().setText(`${current}${current && !current.endsWith(' ') ? ' ' : ''}@`);
-                    }
-                  }}
-                  className="flex h-8 w-8 items-center justify-center rounded-full text-slate-500 transition-colors hover:bg-violet-50 hover:text-violet-600"
+                  aria-label="添加附件"
+                  onClick={() => fileInputRef.current?.click()}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#00000073] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
                 >
-                  <AtSign className="h-4 w-4" />
+                  <Paperclip className="h-[17px] w-[17px]" />
                 </button>
               </AppTooltip>
-            ) : null}
 
-            {voiceEnabled && onToggleVoice ? (
-              <AppTooltip label={isRecordingVoice ? '停止语音输入' : '语音输入'}>
+              <AppTooltip label="上传图片">
                 <button
                   type="button"
-                  aria-label={isRecordingVoice ? '停止语音输入' : '语音输入'}
-                  onClick={onToggleVoice}
+                  aria-label="上传图片"
+                  onClick={() => imageInputRef.current?.click()}
+                  className="flex h-8 w-8 items-center justify-center rounded-full text-[#00000073] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                >
+                  <ImageIcon className="h-[17px] w-[17px]" />
+                </button>
+              </AppTooltip>
+
+              {onToggleMentionMenu ? (
+                <AppTooltip label="提及 Agent (@)">
+                  <button
+                    type="button"
+                    aria-label="提及 Agent"
+                    onClick={() => {
+                      onToggleMentionMenu();
+                      const current = aui.composer().getState().text;
+                      if (!current.endsWith('@')) {
+                        aui
+                          .composer()
+                          .setText(
+                            `${current}${current && !current.endsWith(' ') ? ' ' : ''}@`
+                          );
+                      }
+                    }}
+                    className="flex h-8 w-8 items-center justify-center rounded-full text-[#00000073] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                  >
+                    <AtSign className="h-[17px] w-[17px]" />
+                  </button>
+                </AppTooltip>
+              ) : null}
+
+              <AppTooltip label="插入表情">
+                <button
+                  type="button"
+                  aria-label="插入表情"
+                  aria-expanded={emojiPickerOpen}
+                  onClick={() => setEmojiPickerOpen((prev) => !prev)}
                   className={cn(
                     'flex h-8 w-8 items-center justify-center rounded-full transition-colors',
-                    isRecordingVoice
-                      ? 'bg-rose-500/12 text-rose-600'
-                      : 'text-slate-500 hover:bg-rose-50 hover:text-rose-600'
+                    emojiPickerOpen
+                      ? 'bg-black/[0.07] text-[#141414]'
+                      : 'text-[#00000073] hover:bg-black/[0.05] hover:text-[#141414]'
                   )}
                 >
-                  {isRecordingVoice ? (
-                    <MicOff className="h-4 w-4 animate-pulse" />
-                  ) : (
-                    <Mic className="h-4 w-4" />
-                  )}
+                  <Smile className="h-[17px] w-[17px]" />
                 </button>
               </AppTooltip>
-            ) : null}
-          </div>
 
-          <div className="flex items-center gap-2">
-            {isRunning ? (
-              <AppTooltip label="停止生成">
-                <ComposerPrimitive.Cancel className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-rose-500 to-pink-600 text-white shadow-[0_6px_16px_-4px_rgba(244,63,94,0.5)] transition-transform hover:scale-[1.03] active:scale-[0.97]">
-                  <Square className="h-3 w-3 fill-current" />
-                </ComposerPrimitive.Cancel>
-              </AppTooltip>
-            ) : (
-              <AppTooltip label="发送 (Enter)">
-                <ComposerPrimitive.Send className="flex h-8 w-8 items-center justify-center rounded-full bg-gradient-to-br from-blue-500 via-indigo-500 to-violet-600 text-white shadow-[0_6px_18px_-4px_rgba(79,70,229,0.55)] transition-all hover:brightness-105 disabled:cursor-not-allowed disabled:opacity-35 disabled:shadow-none">
-                  <ArrowUp className="h-4 w-4" />
-                </ComposerPrimitive.Send>
-              </AppTooltip>
-            )}
+              {emojiPickerOpen ? (
+                <div
+                  role="dialog"
+                  aria-label="常用表情"
+                  className="absolute bottom-full left-0 z-30 mb-2 grid w-[224px] grid-cols-8 gap-1 rounded-2xl border border-black/[0.08] bg-white p-2 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.16)]"
+                >
+                  {COMMON_EMOJIS.map((emoji) => (
+                    <button
+                      key={emoji}
+                      type="button"
+                      onClick={() => handleInsertEmoji(emoji)}
+                      className="flex h-7 w-7 items-center justify-center rounded-lg text-[15px] transition-transform hover:scale-110 hover:bg-black/[0.05]"
+                    >
+                      {emoji}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {voiceEnabled && onToggleVoice ? (
+                <AppTooltip label={isRecordingVoice ? '停止语音输入' : '语音输入'}>
+                  <button
+                    type="button"
+                    aria-label={isRecordingVoice ? '停止语音输入' : '语音输入'}
+                    onClick={onToggleVoice}
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-full transition-colors',
+                      isRecordingVoice
+                        ? 'bg-rose-500/12 text-rose-600'
+                        : 'text-[#00000073] hover:bg-black/[0.05] hover:text-[#141414]'
+                    )}
+                  >
+                    {isRecordingVoice ? (
+                      <MicOff className="h-[17px] w-[17px] animate-pulse" />
+                    ) : (
+                      <Mic className="h-[17px] w-[17px]" />
+                    )}
+                  </button>
+                </AppTooltip>
+              ) : null}
+
+              {isRunning ? (
+                <AppTooltip label="停止生成">
+                  <ComposerPrimitive.Cancel className="flex h-8 w-8 items-center justify-center rounded-full bg-rose-500 text-white transition-transform hover:scale-[1.03] active:scale-[0.97]">
+                    <Square className="h-3 w-3 fill-current" />
+                  </ComposerPrimitive.Cancel>
+                </AppTooltip>
+              ) : (
+                <AppTooltip label="发送 (Enter)">
+                  <ComposerPrimitive.Send
+                    className={cn(
+                      'flex h-8 w-8 items-center justify-center rounded-full transition-all',
+                      hasContent
+                        ? 'bg-[#141414] text-white hover:bg-[#2a2a2e]'
+                        : 'bg-[#d8dae0] text-white disabled:cursor-not-allowed'
+                    )}
+                  >
+                    <ArrowUp className="h-4 w-4" />
+                  </ComposerPrimitive.Send>
+                </AppTooltip>
+              )}
+            </div>
           </div>
         </div>
       </ComposerPrimitive.Root>

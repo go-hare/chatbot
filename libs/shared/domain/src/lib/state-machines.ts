@@ -3,6 +3,7 @@ import type {
   AgentWakeState,
   ChatGroup,
   ChatMessage,
+  HumanSender,
   RealtimeEvent,
   Sender,
 } from './models';
@@ -13,6 +14,38 @@ export function isAgentSender(sender: Sender): sender is AgentSender {
 
 export function isSelfSender(sender: Sender): boolean {
   return sender.kind === 'human' && sender.isSelf === true;
+}
+
+export function doesMessageMentionHuman(
+  text: string,
+  human: HumanSender | null
+): boolean {
+  if (!human || !text) {
+    return false;
+  }
+  const normalizedText = text.toLowerCase();
+  const normalizedName = human.name.trim().toLowerCase();
+  if (!normalizedName) {
+    return false;
+  }
+  return normalizedText.includes(`@${normalizedName}`);
+}
+
+export function formatMessagePreview(message: ChatMessage): string {
+  if (message.status === 'recalled') {
+    return `${message.sender.name} 撤回了一条消息`;
+  }
+  const compact = message.text.replace(/\s+/g, ' ').trim();
+  const content =
+    compact ||
+    (message.attachments.length > 0
+      ? `[附件] ${message.attachments[0]?.name ?? '文件'}`
+      : '正在输入…');
+  const shortName =
+    message.sender.kind === 'agent'
+      ? message.sender.badge
+      : message.sender.name;
+  return `${shortName}: ${content}`;
 }
 
 export function canRecallMessage(message: ChatMessage): boolean {
@@ -165,6 +198,7 @@ export function applyRealtimeEventToGroups(
           lastSeq: nextLastSeq,
           readSeq: nextReadSeq,
           unreadCount: Math.max(0, nextLastSeq - nextReadSeq),
+          lastMessagePreview: formatMessagePreview(message),
           updatedAt: message.createdAt,
         };
       });

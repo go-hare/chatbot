@@ -3,16 +3,21 @@ import { ThreadPrimitive } from '@assistant-ui/react';
 import type {
   AgentSender,
   ChatMessage,
+  HumanSender,
   MessageAttachment,
+  Sender,
 } from '@chatbot/shared-domain';
 import { cn } from '@chatbot/ui';
 import { ArrowDown, Sparkles } from 'lucide-react';
 import { ChatComposer } from './chat-composer';
 import { createChatMessageItem } from './chat-message-item';
+import { MentionDirectoryProvider } from './markdown-text';
 
 export interface ChatThreadProps {
   readonly groupName: string;
   readonly groupTopic?: string;
+  readonly currentUser?: HumanSender | null;
+  readonly members?: readonly Sender[];
   readonly thinkingAgents: readonly AgentSender[];
   readonly isRunning: boolean;
   readonly replyTarget: ChatMessage | null;
@@ -22,6 +27,7 @@ export interface ChatThreadProps {
   readonly pendingAttachments: readonly MessageAttachment[];
   readonly onAddFiles: (files: FileList) => void;
   readonly onRemoveAttachment: (id: string) => void;
+  readonly topBannerSlot?: ReactNode;
   readonly mentionPopoverSlot?: ReactNode;
   readonly onComposerInputChange?: (value: string) => void;
   readonly onToggleMentionMenu?: () => void;
@@ -34,6 +40,8 @@ export interface ChatThreadProps {
 export function ChatThread({
   groupName,
   groupTopic,
+  currentUser,
+  members = [],
   thinkingAgents,
   isRunning,
   replyTarget,
@@ -43,6 +51,7 @@ export function ChatThread({
   pendingAttachments,
   onAddFiles,
   onRemoveAttachment,
+  topBannerSlot,
   mentionPopoverSlot,
   onComposerInputChange,
   onToggleMentionMenu,
@@ -61,59 +70,71 @@ export function ChatThread({
   );
 
   return (
-    <ThreadPrimitive.Root className="relative flex h-full min-h-0 flex-1 flex-col bg-transparent">
-      <ThreadPrimitive.Viewport
-        className={cn(
-          'flex min-h-0 flex-1 flex-col overflow-y-auto pt-4',
-          density === 'compact' ? 'space-y-0.5' : 'space-y-1.5'
-        )}
-      >
-        <ThreadPrimitive.Empty>
-          <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center">
-            <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-gradient-to-br from-blue-500 via-indigo-500 to-pink-500 text-white shadow-[0_8px_22px_-6px_rgba(99,102,241,0.5)]">
-              <Sparkles className="h-5 w-5" />
+    <MentionDirectoryProvider members={members}>
+      <ThreadPrimitive.Root className="relative flex h-full min-h-0 flex-1 flex-col bg-white">
+        {topBannerSlot ? (
+          <div className="pointer-events-none absolute top-3 right-0 left-0 z-20 mx-auto w-full max-w-[820px] px-6">
+            <div className="pointer-events-auto">{topBannerSlot}</div>
+          </div>
+        ) : null}
+
+        <ThreadPrimitive.Viewport
+          className={cn(
+            'flex min-h-0 flex-1 flex-col overflow-y-auto [mask-image:linear-gradient(transparent_0,#000_22px_100%)]',
+            topBannerSlot ? 'pt-[88px]' : 'pt-4',
+            density === 'compact' ? 'space-y-0.5' : 'space-y-1'
+          )}
+        >
+          <ThreadPrimitive.Empty>
+            <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center">
+              <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-[#f5f5f7] text-[#141414]">
+                <Sparkles className="h-5 w-5" />
+              </div>
+              <h2 className="text-[17px] font-medium tracking-tight text-[#141414]">
+                {groupName}
+              </h2>
+              {groupTopic ? (
+                <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#00000075]">
+                  {groupTopic}
+                </p>
+              ) : null}
             </div>
-            <h2 className="text-[17px] font-medium tracking-tight text-[#000000db]">
-              {groupName}
-            </h2>
-            {groupTopic ? (
-              <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#00000075]">
-                {groupTopic}
-              </p>
+          </ThreadPrimitive.Empty>
+
+          <ThreadPrimitive.Messages
+            components={{
+              UserMessage: MessageComponent,
+              AssistantMessage: MessageComponent,
+            }}
+          />
+
+          <div className="h-6 shrink-0" />
+        </ThreadPrimitive.Viewport>
+
+        <div className="relative shrink-0 bg-white px-6 pt-3.5 pb-5">
+          <div className="pointer-events-none absolute -top-10 right-0 left-0 flex flex-col items-center gap-1.5">
+            <ThreadPrimitive.ScrollToBottom asChild>
+              <button
+                type="button"
+                aria-label="滚动到最新消息"
+                className="pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-black/[0.1] bg-white/95 text-[#141414] shadow-sm backdrop-blur-md transition-all hover:bg-[#f5f5f7] disabled:pointer-events-none disabled:opacity-0"
+              >
+                <ArrowDown className="h-4 w-4" />
+              </button>
+            </ThreadPrimitive.ScrollToBottom>
+
+            {thinkingAgents.length > 0 ? (
+              <div className="pointer-events-auto flex items-center gap-2 rounded-full border border-black/[0.08] bg-white/95 px-3 py-1 text-[12px] text-[#5f5f64] shadow-xs backdrop-blur-md">
+                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-500" />
+                <span>
+                  {thinkingAgents.map((agent) => agent.name).join('、')} 正在思考…
+                </span>
+              </div>
             ) : null}
           </div>
-        </ThreadPrimitive.Empty>
-
-        <ThreadPrimitive.Messages
-          components={{
-            UserMessage: MessageComponent,
-            AssistantMessage: MessageComponent,
-          }}
-        />
-
-        <div className="h-4 shrink-0" />
-
-        <ThreadPrimitive.ViewportFooter className="sticky bottom-0 mt-auto flex flex-col items-center bg-gradient-to-t from-[#fcfdff] via-[#fcfdff]/85 to-transparent pt-2">
-          <ThreadPrimitive.ScrollToBottom asChild>
-            <button
-              type="button"
-              aria-label="滚动到最新消息"
-              className="mb-2 inline-flex h-8 w-8 items-center justify-center rounded-full border border-indigo-950/[0.1] bg-white/95 text-indigo-600 shadow-sm backdrop-blur-md transition-all hover:bg-indigo-50 hover:text-indigo-700 disabled:pointer-events-none disabled:opacity-0"
-            >
-              <ArrowDown className="h-4 w-4" />
-            </button>
-          </ThreadPrimitive.ScrollToBottom>
-
-          {thinkingAgents.length > 0 ? (
-            <div className="mb-1.5 flex items-center gap-2 rounded-full border border-sky-200/70 bg-white/95 px-3 py-1 text-[12px] text-slate-600 shadow-xs backdrop-blur-md">
-              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-sky-500" />
-              <span>
-                {thinkingAgents.map((agent) => agent.name).join('、')} 正在思考…
-              </span>
-            </div>
-          ) : null}
 
           <ChatComposer
+            currentUser={currentUser}
             isRunning={isRunning}
             replyTarget={replyTarget}
             onClearReply={onClearReply}
@@ -127,8 +148,8 @@ export function ChatThread({
             isRecordingVoice={isRecordingVoice}
             onToggleVoice={onToggleVoice}
           />
-        </ThreadPrimitive.ViewportFooter>
-      </ThreadPrimitive.Viewport>
-    </ThreadPrimitive.Root>
+        </div>
+      </ThreadPrimitive.Root>
+    </MentionDirectoryProvider>
   );
 }

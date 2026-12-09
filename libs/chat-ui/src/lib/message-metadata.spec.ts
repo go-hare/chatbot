@@ -25,12 +25,20 @@ describe('message metadata boundary parser', () => {
     status: 'sent',
   };
 
-  it('round-trips message and reply quote metadata safely', () => {
-    const encoded = buildMessageCustomMetadata(sampleMessage, {
-      seq: 3,
-      senderName: '林深',
-      excerpt: '请帮我核对边界',
-    });
+  it('round-trips message, reply quote, and IM highlight flags safely', () => {
+    const encoded = buildMessageCustomMetadata(
+      sampleMessage,
+      {
+        seq: 3,
+        senderName: '林深',
+        excerpt: '请帮我核对边界',
+      },
+      {
+        mentionsSelf: true,
+        isNewMessage: true,
+        unreadDividerCount: 2,
+      }
+    );
 
     const decoded = parseMessageCustomMetadata(encoded);
     expect(decoded?.chatMessage.id).toBe('m-1');
@@ -39,6 +47,9 @@ describe('message metadata boundary parser', () => {
       senderName: '林深',
       excerpt: '请帮我核对边界',
     });
+    expect(decoded?.mentionsSelf).toBe(true);
+    expect(decoded?.isNewMessage).toBe(true);
+    expect(decoded?.unreadDividerCount).toBe(2);
   });
 
   it('rejects malformed or missing custom metadata without throwing', () => {

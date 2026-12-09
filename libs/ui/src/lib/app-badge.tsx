@@ -37,7 +37,7 @@ export function UnreadBadge({ count, className }: UnreadBadgeProps) {
     <span
       aria-label={`${count} 条未读消息`}
       className={cn(
-        'inline-flex h-5 min-w-[20px] items-center justify-center rounded-full bg-gradient-to-r from-[#ff4d6d] to-[#ff6b4a] px-1.5 text-[11px] font-semibold text-white shadow-[0_3px_10px_-2px_rgba(255,77,109,0.5)] tabular-nums',
+        'inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#ff3b30] px-[5px] text-[10.5px] font-bold text-white tabular-nums',
         className
       )}
     >

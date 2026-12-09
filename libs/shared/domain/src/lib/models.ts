@@ -63,6 +63,8 @@ export interface ChatGroup {
   readonly readSeq: number;
   readonly members: readonly Sender[];
   readonly pinned?: boolean;
+  readonly isSample?: boolean;
+  readonly lastMessagePreview?: string;
   readonly updatedAt: string;
 }
 

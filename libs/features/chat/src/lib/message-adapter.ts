@@ -4,9 +4,21 @@ import type {
 } from '@assistant-ui/react';
 import {
   buildMessageCustomMetadata,
+  type ChatMessageMetadataFlags,
   type ReplyQuoteMetadata,
 } from '@chatbot/chat-ui';
-import { isSelfSender, type ChatMessage } from '@chatbot/shared-domain';
+import {
+  doesMessageMentionHuman,
+  isSelfSender,
+  type ChatMessage,
+  type HumanSender,
+} from '@chatbot/shared-domain';
+
+export interface ConvertMessageOptions {
+  readonly currentUser?: HumanSender | null;
+  readonly unreadBoundarySeq?: number;
+  readonly unreadCount?: number;
+}
 
 function mapMessageStatus(
   status: ChatMessage['status']
@@ -47,7 +59,8 @@ function buildReplyQuote(
 
 export function convertChatMessageToThreadMessageLike(
   message: ChatMessage,
-  allMessages: readonly ChatMessage[]
+  allMessages: readonly ChatMessage[],
+  options?: ConvertMessageOptions
 ): ThreadMessageLike {
   const role: ThreadMessageLike['role'] = isSelfSender(message.sender)
     ? 'user'
@@ -68,6 +81,31 @@ export function convertChatMessageToThreadMessageLike(
   });
 
   const replyTo = buildReplyQuote(message, allMessages);
+  const unreadBoundarySeq = options?.unreadBoundarySeq;
+  const unreadCount = options?.unreadCount ?? 0;
+
+  let firstUnreadSeq: number | undefined;
+  if (unreadBoundarySeq !== undefined && unreadCount > 0) {
+    firstUnreadSeq = allMessages.find(
+      (item) => item.seq > unreadBoundarySeq && item.status !== 'recalled'
+    )?.seq;
+  }
+
+  const flags: ChatMessageMetadataFlags = {
+    mentionsSelf:
+      role === 'assistant' &&
+      message.status !== 'recalled' &&
+      doesMessageMentionHuman(message.text, options?.currentUser ?? null),
+    isNewMessage:
+      unreadBoundarySeq !== undefined &&
+      unreadCount > 0 &&
+      role === 'assistant' &&
+      message.seq > unreadBoundarySeq,
+    unreadDividerCount:
+      firstUnreadSeq !== undefined && message.seq === firstUnreadSeq
+        ? unreadCount
+        : undefined,
+  };
 
   return {
     id: message.id,
@@ -76,7 +114,7 @@ export function convertChatMessageToThreadMessageLike(
     createdAt: new Date(message.createdAt),
     status: role === 'assistant' ? mapMessageStatus(message.status) : undefined,
     metadata: {
-      custom: buildMessageCustomMetadata(message, replyTo),
+      custom: buildMessageCustomMetadata(message, replyTo, flags),
     },
   };
 }

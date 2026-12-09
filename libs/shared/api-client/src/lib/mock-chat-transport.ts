@@ -239,6 +239,7 @@ export class MockChatTransport implements ChatTransport {
       readSeq: 1,
       members: [SELF_USER, ...agents],
       pinned: false,
+      lastMessagePreview: `${agents[0].badge}: ${welcomeMessage.text}`,
       updatedAt: now,
     };
 

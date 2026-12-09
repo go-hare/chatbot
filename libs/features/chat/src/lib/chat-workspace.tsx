@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
   AssistantRuntimeProvider,
   useAui,
@@ -15,6 +15,7 @@ interface ChatWorkspaceInnerProps {
   readonly groupId: string;
   readonly groupName: string;
   readonly groupTopic: string;
+  readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
 }
@@ -23,10 +24,12 @@ function ChatWorkspaceInner({
   groupId,
   groupName,
   groupTopic,
+  topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
 }: ChatWorkspaceInnerProps) {
   const aui = useAui();
+  const currentUser = useChatStore((s) => s.currentUser);
   const groups = useChatStore((s) => s.groups);
   const messagesByGroup = useChatStore((s) => s.messagesByGroup);
   const replyTargetByGroup = useChatStore((s) => s.replyTargetByGroup);
@@ -131,6 +134,8 @@ function ChatWorkspaceInner({
     <ChatThread
       groupName={groupName}
       groupTopic={groupTopic}
+      currentUser={currentUser}
+      members={activeGroup?.members ?? []}
       thinkingAgents={thinkingAgents}
       isRunning={isRunning}
       replyTarget={replyTargetByGroup[groupId] ?? null}
@@ -140,6 +145,7 @@ function ChatWorkspaceInner({
       pendingAttachments={pendingAttachmentsByGroup[groupId] ?? []}
       onAddFiles={(files) => addPendingAttachments(groupId, files)}
       onRemoveAttachment={(id) => removePendingAttachment(groupId, id)}
+      topBannerSlot={topBannerSlot}
       onComposerInputChange={handleComposerInputChange}
       onToggleMentionMenu={handleToggleMentionMenu}
       voiceEnabled={settings.voiceDictationEnabled}
@@ -159,17 +165,21 @@ function ChatWorkspaceInner({
 }
 
 export interface ChatWorkspaceProps {
+  readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
 }
 
 export function ChatWorkspace({
+  topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
 }: ChatWorkspaceProps) {
+  const currentUser = useChatStore((s) => s.currentUser);
   const activeGroupId = useChatStore((s) => s.activeGroupId);
   const groups = useChatStore((s) => s.groups);
   const messagesByGroup = useChatStore((s) => s.messagesByGroup);
+  const unreadBoundaryByGroup = useChatStore((s) => s.unreadBoundaryByGroup);
   const sendMessage = useChatStore((s) => s.sendMessage);
   const cancelResponse = useChatStore((s) => s.cancelResponse);
 
@@ -183,6 +193,10 @@ export function ChatWorkspace({
     [activeGroupId, messagesByGroup]
   );
 
+  const unreadBoundary = activeGroupId
+    ? unreadBoundaryByGroup[activeGroupId]
+    : undefined;
+
   const isRunning = useMemo(() => {
     const anyThinking = (activeGroup?.members ?? []).some(
       (member) => member.kind === 'agent' && member.wakeState === 'thinking'
@@ -194,8 +208,12 @@ export function ChatWorkspace({
 
   const convertMessage = useCallback(
     (message: ChatMessage) =>
-      convertChatMessageToThreadMessageLike(message, messages),
-    [messages]
+      convertChatMessageToThreadMessageLike(message, messages, {
+        currentUser,
+        unreadBoundarySeq: unreadBoundary?.readSeq,
+        unreadCount: unreadBoundary?.count,
+      }),
+    [messages, currentUser, unreadBoundary]
   );
 
   const onNew = useCallback(
@@ -241,6 +259,7 @@ export function ChatWorkspace({
         groupId={activeGroup.id}
         groupName={activeGroup.name}
         groupTopic={activeGroup.topic}
+        topBannerSlot={topBannerSlot}
         pendingMentionRequest={pendingMentionRequest}
         onConsumeMentionRequest={onConsumeMentionRequest}
       />

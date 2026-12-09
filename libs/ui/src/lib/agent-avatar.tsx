@@ -5,15 +5,23 @@ import { WAKE_STATE_META, pickSenderAvatarTone } from './tokens';
 
 export interface AgentAvatarProps {
   readonly sender: Sender;
-  readonly size?: 'sm' | 'md' | 'lg';
+  readonly size?: 'xs' | 'sm' | 'md' | 'lg';
   readonly showStatusDot?: boolean;
   readonly className?: string;
 }
 
-const SIZE_CLASSES: Record<'sm' | 'md' | 'lg', string> = {
+const SIZE_CLASSES: Record<'xs' | 'sm' | 'md' | 'lg', string> = {
+  xs: 'h-5 w-5 text-[9.5px]',
   sm: 'h-7 w-7 text-[11px]',
   md: 'h-9 w-9 text-[13px]',
   lg: 'h-11 w-11 text-[15px]',
+};
+
+const HEROUI_SIZE_MAP: Record<'xs' | 'sm' | 'md' | 'lg', 'sm' | 'md' | 'lg'> = {
+  xs: 'sm',
+  sm: 'sm',
+  md: 'md',
+  lg: 'lg',
 };
 
 function initialsForName(name: string): string {
@@ -38,9 +46,9 @@ export function AgentAvatar({
   return (
     <div className={cn('relative inline-flex shrink-0', className)}>
       <Avatar
-        size={size}
+        size={HEROUI_SIZE_MAP[size]}
         className={cn(
-          'rounded-full border border-white/60 font-medium shadow-[0_3px_10px_-3px_rgba(59,130,246,0.32)]',
+          'rounded-full border border-white/70 font-medium shadow-[0_2px_8px_-3px_rgba(0,0,0,0.18)]',
           SIZE_CLASSES[size],
           tone
         )}
@@ -51,7 +59,15 @@ export function AgentAvatar({
         <Avatar.Fallback className={cn('font-medium tracking-tight', tone)}>
           {sender.kind === 'agent' ? (
             <span className="flex items-center justify-center">
-              <Bot className={size === 'sm' ? 'h-3.5 w-3.5' : 'h-4 w-4'} />
+              <Bot
+                className={
+                  size === 'xs'
+                    ? 'h-3 w-3'
+                    : size === 'sm'
+                      ? 'h-3.5 w-3.5'
+                      : 'h-4 w-4'
+                }
+              />
             </span>
           ) : (
             initialsForName(sender.name)

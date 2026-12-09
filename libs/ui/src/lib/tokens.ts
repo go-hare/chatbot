@@ -1,10 +1,15 @@
 import type { AgentWakeState, Sender } from '@chatbot/shared-domain';
 
 export const PACHAT_TOKENS = {
-  surfaceCanvas: '#fcfdff',
+  surfaceCanvas: '#ffffff',
   surfaceMuted: '#f4f7ff',
-  surfaceElevated: 'rgba(255, 255, 255, 0.88)',
+  surfaceRail: 'linear-gradient(#fff0e7 0%, #feeef2 34%, #f4edfc 64%, #eaedff 100%)',
+  surfaceList: 'linear-gradient(#fff7f1 0, #fcfafb 150px, #fafafb 100%)',
+  surfaceElevated: 'rgba(255, 255, 255, 0.92)',
+  bubbleSelf: '#e3f3ec',
+  bubblePeer: '#f5f5f7',
   inkPrimary: '#000000db',
+  inkChat: '#141414',
   inkSecondary: '#00000080',
   inkTertiary: '#00000052',
   borderSubtle: '#00000012',

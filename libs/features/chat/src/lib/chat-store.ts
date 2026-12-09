@@ -20,6 +20,11 @@ import {
   type UserSettings,
 } from '@chatbot/shared-domain';
 
+export interface UnreadBoundarySnapshot {
+  readonly readSeq: number;
+  readonly count: number;
+}
+
 export interface ChatStoreState {
   readonly transport: ChatTransport;
   readonly initialized: boolean;
@@ -29,6 +34,9 @@ export interface ChatStoreState {
   readonly groups: readonly ChatGroup[];
   readonly activeGroupId: string | null;
   readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
+  readonly unreadBoundaryByGroup: Readonly<
+    Record<string, UnreadBoundarySnapshot | undefined>
+  >;
   readonly replyTargetByGroup: Readonly<Record<string, ChatMessage | null>>;
   readonly pendingAttachmentsByGroup: Readonly<
     Record<string, readonly MessageAttachment[]>
@@ -67,6 +75,7 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   groups: [],
   activeGroupId: null,
   messagesByGroup: {},
+  unreadBoundaryByGroup: {},
   replyTargetByGroup: {},
   pendingAttachmentsByGroup: {},
   settings: DEFAULT_USER_SETTINGS,
@@ -87,11 +96,22 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       transport.listGroups(),
     ]);
 
-    const firstGroupId = groups[0]?.id ?? null;
+    const firstGroup = groups[0] ?? null;
+    const firstGroupId = firstGroup?.id ?? null;
     const messagesByGroup: Record<string, readonly ChatMessage[]> = {};
+    const unreadBoundaryByGroup: Record<
+      string,
+      UnreadBoundarySnapshot | undefined
+    > = {};
 
     if (firstGroupId) {
       messagesByGroup[firstGroupId] = await transport.listMessages(firstGroupId);
+      if (firstGroup && firstGroup.unreadCount > 0) {
+        unreadBoundaryByGroup[firstGroupId] = {
+          readSeq: firstGroup.readSeq,
+          count: firstGroup.unreadCount,
+        };
+      }
     }
 
     unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
@@ -150,14 +170,33 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       groups,
       activeGroupId: firstGroupId,
       messagesByGroup,
+      unreadBoundaryByGroup,
     });
 
-    void getDesktopBridge().setBadgeCount(computeTotalUnread(groups));
+    if (firstGroup && firstGroup.unreadCount > 0) {
+      await transport.markGroupRead(firstGroup.id, firstGroup.lastSeq);
+    }
+
+    void getDesktopBridge().setBadgeCount(computeTotalUnread(get().groups));
   },
 
   async selectGroup(groupId: string) {
     const { transport, messagesByGroup, groups } = get();
-    set({ activeGroupId: groupId });
+    const targetGroup = groups.find((group) => group.id === groupId);
+
+    set((state) => ({
+      activeGroupId: groupId,
+      unreadBoundaryByGroup:
+        targetGroup && targetGroup.unreadCount > 0
+          ? {
+              ...state.unreadBoundaryByGroup,
+              [groupId]: {
+                readSeq: targetGroup.readSeq,
+                count: targetGroup.unreadCount,
+              },
+            }
+          : state.unreadBoundaryByGroup,
+    }));
 
     if (!messagesByGroup[groupId]) {
       const fetched = await transport.listMessages(groupId);
@@ -169,7 +208,6 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       }));
     }
 
-    const targetGroup = groups.find((group) => group.id === groupId);
     if (targetGroup && targetGroup.unreadCount > 0) {
       await transport.markGroupRead(groupId, targetGroup.lastSeq);
     }
@@ -188,6 +226,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       replyTargetByGroup: {
         ...state.replyTargetByGroup,
         [groupId]: null,
+      },
+      unreadBoundaryByGroup: {
+        ...state.unreadBoundaryByGroup,
+        [groupId]: undefined,
       },
       pendingAttachmentsByGroup: {
         ...state.pendingAttachmentsByGroup,
