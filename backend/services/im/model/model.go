@@ -39,6 +39,38 @@ type HumanSender struct {
 	CardCode             string
 }
 
+type AuthAccount struct {
+	UserID   string
+	Username string
+	Email    string
+	User     HumanSender
+}
+
+type UserCredential struct {
+	UserID       string
+	Username     string
+	Email        string
+	PasswordHash string
+	CreatedAt    string
+	UpdatedAt    string
+}
+
+type PersonalAccessToken struct {
+	ID          string
+	UserID      string
+	Name        string
+	TokenPrefix string
+	LastUsedAt  string
+	ExpiresAt   string
+	RevokedAt   string
+	CreatedAt   string
+}
+
+type CreatePATResult struct {
+	Token      PersonalAccessToken
+	PlainToken string
+}
+
 type UserSettings struct {
 	NotificationsEnabled      bool
 	SoundEnabled              bool

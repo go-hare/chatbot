@@ -15,10 +15,19 @@ import (
 	"github.com/google/uuid"
 )
 
+type memoryPATRecord struct {
+	token     model.PersonalAccessToken
+	tokenHash string
+}
+
 type MemoryStore struct {
 	mu sync.RWMutex
 
 	users            map[string]model.HumanSender
+	credentials      map[string]model.UserCredential
+	pats             map[string]memoryPATRecord
+	patByHash        map[string]string
+	patOrder         map[string][]string
 	settings         map[string]model.UserSettings
 	workspaces       map[string]model.Workspace
 	workspaceOrder   []string
@@ -50,6 +59,10 @@ type MemoryStore struct {
 func NewMemoryStore() *MemoryStore {
 	s := &MemoryStore{
 		users:            make(map[string]model.HumanSender),
+		credentials:      make(map[string]model.UserCredential),
+		pats:             make(map[string]memoryPATRecord),
+		patByHash:        make(map[string]string),
+		patOrder:         make(map[string][]string),
 		settings:         make(map[string]model.UserSettings),
 		workspaces:       make(map[string]model.Workspace),
 		workspaceMembers: make(map[string][]model.WorkspaceMember),

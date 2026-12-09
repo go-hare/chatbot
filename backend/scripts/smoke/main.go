@@ -116,6 +116,54 @@ type probe struct {
 	wrongToken string
 }
 
+func (p probe) requestWithCookie(method, path, body, cookie, workspaceID string, status, code int) (envelope, http.Header, error) {
+	req, err := http.NewRequestWithContext(p.ctx, method, p.base+path, strings.NewReader(body))
+	if err != nil {
+		return envelope{}, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("X-Request-ID", "forged-request-id")
+	req.Header.Set("X-User-ID", "forged-user")
+	if workspaceID != "" {
+		req.Header.Set("X-Workspace-ID", workspaceID)
+	}
+	if cookie != "" {
+		req.Header.Set("Cookie", cookie)
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return envelope{}, nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
+	if err != nil {
+		return envelope{}, nil, err
+	}
+	var result envelope
+	if err := json.Unmarshal(data, &result); err != nil {
+		return envelope{}, nil, fmt.Errorf("%s %s 不是 JSON: %q", method, path, data)
+	}
+	var reason string
+	switch code {
+	case http.StatusBadRequest:
+		reason = "INVALID_ARGUMENT"
+	case http.StatusUnauthorized:
+		reason = "UNAUTHORIZED"
+	case http.StatusForbidden:
+		reason = "FORBIDDEN"
+	case http.StatusNotFound:
+		reason = "NOT_FOUND"
+	case http.StatusMethodNotAllowed:
+		reason = "METHOD_NOT_ALLOWED"
+	case http.StatusServiceUnavailable:
+		reason = "SERVICE_UNAVAILABLE"
+	}
+	if resp.StatusCode != status || result.Code != code || result.Reason != reason || result.Msg == "" {
+		return result, resp.Header, fmt.Errorf("%s %s 返回 HTTP %d，正文 %s，期望 HTTP %d/code %d/reason %q", method, path, resp.StatusCode, data, status, code, reason)
+	}
+	return result, resp.Header, nil
+}
+
 func (p probe) request(method, path, body, token, workspaceID string, status, code int) (envelope, http.Header, error) {
 	req, err := http.NewRequestWithContext(p.ctx, method, p.base+path, strings.NewReader(body))
 	if err != nil {
@@ -307,26 +355,38 @@ func (p probe) check() (string, error) {
 	}
 	fmt.Println("PASS 无 token 与错误签名被拒绝（REST + SSE）")
 
-	// 3. Dev-session login for user-self & user-zhou (3 workspaces: ws-personal + ws-default + ws-lab)
-	type devSessionResp struct {
-		Token string `json:"token"`
-		User  struct {
-			ID   string `json:"id"`
-			Name string `json:"name"`
-		} `json:"user"`
+	// 3. Real email/username + password login (and confirm legacy dev-session is removed)
+	if _, _, err := p.request("POST", "/api/v1/auth/dev-session", `{"userId":"user-self"}`, "", "", http.StatusNotFound, http.StatusNotFound); err != nil {
+		return "", err
+	}
+	type authSessionResp struct {
+		Token   string `json:"token"`
+		Account struct {
+			UserID   string `json:"userId"`
+			Username string `json:"username"`
+			Email    string `json:"email"`
+			User     struct {
+				ID   string `json:"id"`
+				Name string `json:"name"`
+			} `json:"user"`
+		} `json:"account"`
 		Workspaces []struct {
 			ID          string `json:"id"`
 			Kind        string `json:"kind"`
 			IssuePrefix string `json:"issuePrefix"`
 		} `json:"workspaces"`
 	}
-	body, _, err = p.request("POST", "/api/v1/auth/dev-session", `{"userId":"user-self"}`, "", "", 200, 200)
+	body, loginHdr, err := p.request("POST", "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	var selfSession devSessionResp
-	if err := json.Unmarshal(body.Data, &selfSession); err != nil || selfSession.Token == "" || selfSession.User.ID != "user-self" || len(selfSession.Workspaces) != 3 {
-		return "", fmt.Errorf("dev-session (user-self) 期望 3 个工作空间: %s", body.Data)
+	setCookie := loginHdr.Get("Set-Cookie")
+	if !strings.Contains(setCookie, "pachat_session=") || !strings.Contains(strings.ToLower(setCookie), "httponly") {
+		return "", fmt.Errorf("login 未签发 HttpOnly pachat_session Cookie: %q", setCookie)
+	}
+	var selfSession authSessionResp
+	if err := json.Unmarshal(body.Data, &selfSession); err != nil || selfSession.Token == "" || selfSession.Account.UserID != "user-self" || len(selfSession.Workspaces) != 3 {
+		return "", fmt.Errorf("login (lin@pachat.local) 期望 3 个工作空间: %s", body.Data)
 	}
 	wsKinds := map[string]string{}
 	wsPrefixes := map[string]string{}
@@ -339,15 +399,55 @@ func (p probe) check() (string, error) {
 		wsKinds["ws-lab"] != "team" || wsPrefixes["ws-lab"] != "LAB" {
 		return "", fmt.Errorf("工作空间 kind/prefix 校验失败: kinds=%+v prefixes=%+v", wsKinds, wsPrefixes)
 	}
-	body, _, err = p.request("POST", "/api/v1/auth/dev-session", `{"userId":"user-zhou"}`, "", "", 200, 200)
+
+	// Verify /api/v1/auth/me works via HttpOnly Cookie
+	meBody, _, err := p.requestWithCookie("GET", "/api/v1/auth/me", "", "pachat_session="+selfSession.Token, "", 200, 200)
 	if err != nil {
 		return "", err
 	}
-	var zhouSession devSessionResp
-	if err := json.Unmarshal(body.Data, &zhouSession); err != nil || zhouSession.Token == "" || zhouSession.User.ID != "user-zhou" || len(zhouSession.Workspaces) != 2 {
-		return "", fmt.Errorf("dev-session (user-zhou) 异常: %s", body.Data)
+	if !bytes.Contains(meBody.Data, []byte(`"userId":"user-self"`)) {
+		return "", fmt.Errorf("Cookie 认证 /api/v1/auth/me 返回异常: %s", meBody.Data)
 	}
-	fmt.Println("PASS dev-session 登录（user-self 3空间含个人空间 / user-zhou 2团队空间）")
+
+	// Verify username login for user-zhou
+	body, _, err = p.request("POST", "/api/v1/auth/login", `{"identifier":"zhouyun","password":"password123"}`, "", "", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var zhouSession authSessionResp
+	if err := json.Unmarshal(body.Data, &zhouSession); err != nil || zhouSession.Token == "" || zhouSession.Account.UserID != "user-zhou" || len(zhouSession.Workspaces) != 2 {
+		return "", fmt.Errorf("login (zhouyun) 异常: %s", body.Data)
+	}
+
+	// Verify Personal Access Token (PAT) create, Bearer auth, list, revoke, and post-revoke 401
+	patBody, _, err := p.request("POST", "/api/v1/auth/tokens", `{"name":"smoke-daemon","expiresInDays":7}`, selfSession.Token, "", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	var patCreated struct {
+		Token struct {
+			ID          string `json:"id"`
+			TokenPrefix string `json:"tokenPrefix"`
+		} `json:"token"`
+		PlainToken string `json:"plainToken"`
+	}
+	if err := json.Unmarshal(patBody.Data, &patCreated); err != nil || !strings.HasPrefix(patCreated.PlainToken, "pat_") || patCreated.Token.ID == "" {
+		return "", fmt.Errorf("创建 PAT 返回异常: %s", patBody.Data)
+	}
+	meByPAT, _, err := p.request("GET", "/api/v1/auth/me", "", patCreated.PlainToken, "", 200, 200)
+	if err != nil {
+		return "", err
+	}
+	if !bytes.Contains(meByPAT.Data, []byte(`"userId":"user-self"`)) {
+		return "", fmt.Errorf("PAT 认证 /api/v1/auth/me 返回异常: %s", meByPAT.Data)
+	}
+	if _, _, err := p.request("DELETE", "/api/v1/auth/tokens/"+patCreated.Token.ID, "", selfSession.Token, "", 200, 200); err != nil {
+		return "", err
+	}
+	if _, _, err := p.request("GET", "/api/v1/auth/me", "", patCreated.PlainToken, "", http.StatusUnauthorized, http.StatusUnauthorized); err != nil {
+		return "", err
+	}
+	fmt.Println("PASS 真实账号密码登录（Cookie + Bearer JWT）、/auth/me 与 PAT 创建/鉴权/吊销")
 
 	// 4. Personal-rooted Agents + Org Mounting/Unmounting + Non-owner redaction/403
 	body, _, err = p.request("GET", "/api/v1/agents", "", selfSession.Token, "ws-default", 200, 200)

@@ -20,6 +20,62 @@ var serviceMethods = map[string]kitex.MethodInfo{
 		false,
 		kitex.WithStreamingMode(kitex.StreamingNone),
 	),
+	"RegisterUser": kitex.NewMethodInfo(
+		registerUserHandler,
+		newIMServiceRegisterUserArgs,
+		newIMServiceRegisterUserResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"AuthenticateUser": kitex.NewMethodInfo(
+		authenticateUserHandler,
+		newIMServiceAuthenticateUserArgs,
+		newIMServiceAuthenticateUserResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"GetAuthAccount": kitex.NewMethodInfo(
+		getAuthAccountHandler,
+		newIMServiceGetAuthAccountArgs,
+		newIMServiceGetAuthAccountResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"ChangePassword": kitex.NewMethodInfo(
+		changePasswordHandler,
+		newIMServiceChangePasswordArgs,
+		newIMServiceChangePasswordResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"CreatePersonalAccessToken": kitex.NewMethodInfo(
+		createPersonalAccessTokenHandler,
+		newIMServiceCreatePersonalAccessTokenArgs,
+		newIMServiceCreatePersonalAccessTokenResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"ListPersonalAccessTokens": kitex.NewMethodInfo(
+		listPersonalAccessTokensHandler,
+		newIMServiceListPersonalAccessTokensArgs,
+		newIMServiceListPersonalAccessTokensResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"RevokePersonalAccessToken": kitex.NewMethodInfo(
+		revokePersonalAccessTokenHandler,
+		newIMServiceRevokePersonalAccessTokenArgs,
+		newIMServiceRevokePersonalAccessTokenResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"ResolvePersonalAccessToken": kitex.NewMethodInfo(
+		resolvePersonalAccessTokenHandler,
+		newIMServiceResolvePersonalAccessTokenArgs,
+		newIMServiceResolvePersonalAccessTokenResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
 	"ListWorkspaces": kitex.NewMethodInfo(
 		listWorkspacesHandler,
 		newIMServiceListWorkspacesArgs,
@@ -480,6 +536,150 @@ func newIMServicePingArgs() interface{} {
 
 func newIMServicePingResult() interface{} {
 	return im.NewIMServicePingResult()
+}
+
+func registerUserHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceRegisterUserArgs)
+	realResult := result.(*im.IMServiceRegisterUserResult)
+	success, err := handler.(im.IMService).RegisterUser(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceRegisterUserArgs() interface{} {
+	return im.NewIMServiceRegisterUserArgs()
+}
+
+func newIMServiceRegisterUserResult() interface{} {
+	return im.NewIMServiceRegisterUserResult()
+}
+
+func authenticateUserHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceAuthenticateUserArgs)
+	realResult := result.(*im.IMServiceAuthenticateUserResult)
+	success, err := handler.(im.IMService).AuthenticateUser(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceAuthenticateUserArgs() interface{} {
+	return im.NewIMServiceAuthenticateUserArgs()
+}
+
+func newIMServiceAuthenticateUserResult() interface{} {
+	return im.NewIMServiceAuthenticateUserResult()
+}
+
+func getAuthAccountHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceGetAuthAccountArgs)
+	realResult := result.(*im.IMServiceGetAuthAccountResult)
+	success, err := handler.(im.IMService).GetAuthAccount(ctx, realArg.UserId)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceGetAuthAccountArgs() interface{} {
+	return im.NewIMServiceGetAuthAccountArgs()
+}
+
+func newIMServiceGetAuthAccountResult() interface{} {
+	return im.NewIMServiceGetAuthAccountResult()
+}
+
+func changePasswordHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceChangePasswordArgs)
+	realResult := result.(*im.IMServiceChangePasswordResult)
+	success, err := handler.(im.IMService).ChangePassword(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceChangePasswordArgs() interface{} {
+	return im.NewIMServiceChangePasswordArgs()
+}
+
+func newIMServiceChangePasswordResult() interface{} {
+	return im.NewIMServiceChangePasswordResult()
+}
+
+func createPersonalAccessTokenHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceCreatePersonalAccessTokenArgs)
+	realResult := result.(*im.IMServiceCreatePersonalAccessTokenResult)
+	success, err := handler.(im.IMService).CreatePersonalAccessToken(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceCreatePersonalAccessTokenArgs() interface{} {
+	return im.NewIMServiceCreatePersonalAccessTokenArgs()
+}
+
+func newIMServiceCreatePersonalAccessTokenResult() interface{} {
+	return im.NewIMServiceCreatePersonalAccessTokenResult()
+}
+
+func listPersonalAccessTokensHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	_ = arg.(*im.IMServiceListPersonalAccessTokensArgs)
+	realResult := result.(*im.IMServiceListPersonalAccessTokensResult)
+	success, err := handler.(im.IMService).ListPersonalAccessTokens(ctx)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceListPersonalAccessTokensArgs() interface{} {
+	return im.NewIMServiceListPersonalAccessTokensArgs()
+}
+
+func newIMServiceListPersonalAccessTokensResult() interface{} {
+	return im.NewIMServiceListPersonalAccessTokensResult()
+}
+
+func revokePersonalAccessTokenHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceRevokePersonalAccessTokenArgs)
+	realResult := result.(*im.IMServiceRevokePersonalAccessTokenResult)
+	success, err := handler.(im.IMService).RevokePersonalAccessToken(ctx, realArg.TokenId)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceRevokePersonalAccessTokenArgs() interface{} {
+	return im.NewIMServiceRevokePersonalAccessTokenArgs()
+}
+
+func newIMServiceRevokePersonalAccessTokenResult() interface{} {
+	return im.NewIMServiceRevokePersonalAccessTokenResult()
+}
+
+func resolvePersonalAccessTokenHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceResolvePersonalAccessTokenArgs)
+	realResult := result.(*im.IMServiceResolvePersonalAccessTokenResult)
+	success, err := handler.(im.IMService).ResolvePersonalAccessToken(ctx, realArg.TokenHash)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceResolvePersonalAccessTokenArgs() interface{} {
+	return im.NewIMServiceResolvePersonalAccessTokenArgs()
+}
+
+func newIMServiceResolvePersonalAccessTokenResult() interface{} {
+	return im.NewIMServiceResolvePersonalAccessTokenResult()
 }
 
 func listWorkspacesHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
@@ -1468,6 +1668,85 @@ func (p *kClient) Ping(ctx context.Context) (r *im.PingResponse, err error) {
 	var _args im.IMServicePingArgs
 	var _result im.IMServicePingResult
 	if err = p.c.Call(ctx, "Ping", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) RegisterUser(ctx context.Context, req *im.RegisterUserReq) (r *im.AuthAccount, err error) {
+	var _args im.IMServiceRegisterUserArgs
+	_args.Req = req
+	var _result im.IMServiceRegisterUserResult
+	if err = p.c.Call(ctx, "RegisterUser", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) AuthenticateUser(ctx context.Context, req *im.AuthenticateUserReq) (r *im.AuthAccount, err error) {
+	var _args im.IMServiceAuthenticateUserArgs
+	_args.Req = req
+	var _result im.IMServiceAuthenticateUserResult
+	if err = p.c.Call(ctx, "AuthenticateUser", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) GetAuthAccount(ctx context.Context, userId string) (r *im.AuthAccount, err error) {
+	var _args im.IMServiceGetAuthAccountArgs
+	_args.UserId = userId
+	var _result im.IMServiceGetAuthAccountResult
+	if err = p.c.Call(ctx, "GetAuthAccount", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) ChangePassword(ctx context.Context, req *im.ChangePasswordReq) (r *im.EmptyResp, err error) {
+	var _args im.IMServiceChangePasswordArgs
+	_args.Req = req
+	var _result im.IMServiceChangePasswordResult
+	if err = p.c.Call(ctx, "ChangePassword", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) CreatePersonalAccessToken(ctx context.Context, req *im.CreatePATReq) (r *im.CreatePATResp, err error) {
+	var _args im.IMServiceCreatePersonalAccessTokenArgs
+	_args.Req = req
+	var _result im.IMServiceCreatePersonalAccessTokenResult
+	if err = p.c.Call(ctx, "CreatePersonalAccessToken", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) ListPersonalAccessTokens(ctx context.Context) (r *im.ListPATsResp, err error) {
+	var _args im.IMServiceListPersonalAccessTokensArgs
+	var _result im.IMServiceListPersonalAccessTokensResult
+	if err = p.c.Call(ctx, "ListPersonalAccessTokens", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) RevokePersonalAccessToken(ctx context.Context, tokenId string) (r *im.EmptyResp, err error) {
+	var _args im.IMServiceRevokePersonalAccessTokenArgs
+	_args.TokenId = tokenId
+	var _result im.IMServiceRevokePersonalAccessTokenResult
+	if err = p.c.Call(ctx, "RevokePersonalAccessToken", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) ResolvePersonalAccessToken(ctx context.Context, tokenHash string) (r *im.AuthAccount, err error) {
+	var _args im.IMServiceResolvePersonalAccessTokenArgs
+	_args.TokenHash = tokenHash
+	var _result im.IMServiceResolvePersonalAccessTokenResult
+	if err = p.c.Call(ctx, "ResolvePersonalAccessToken", &_args, &_result); err != nil {
 		return
 	}
 	return _result.GetSuccess(), nil

@@ -2,13 +2,14 @@ package router
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"net/http"
 	"strings"
 
 	imhandler "chatbot/backend/gateway/handlers/im"
 	"chatbot/backend/pkg/errno"
 	applog "chatbot/backend/pkg/log"
-	"chatbot/backend/pkg/middleware"
 	"chatbot/backend/pkg/response"
 	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -39,8 +40,21 @@ func corsMiddleware() app.HandlerFunc {
 	}
 }
 
-// sseJWTMiddleware accepts Authorization: Bearer <jwt> OR ?token=<jwt> for browser EventSource.
-func sseJWTMiddleware(secret []byte) app.HandlerFunc {
+type patResolver func(ctx context.Context, tokenHash string) (string, error)
+
+func sha256Hex(raw string) string {
+	sum := sha256.Sum256([]byte(raw))
+	return hex.EncodeToString(sum[:])
+}
+
+// gatewayAuthMiddleware resolves credentials in order:
+//  1. Authorization: Bearer <token>
+//  2. Cookie pachat_session
+//  3. Query ?token=<token> (only when allowQueryToken is true, e.g. SSE EventSource)
+//
+// Tokens starting with "pat_" are validated via IMService.ResolvePersonalAccessToken;
+// all other tokens are parsed as HS256 JWTs.
+func gatewayAuthMiddleware(secret []byte, resolvePAT patResolver, allowQueryToken bool) app.HandlerFunc {
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	return func(ctx context.Context, c *app.RequestContext) {
 		rawToken := ""
@@ -48,6 +62,9 @@ func sseJWTMiddleware(secret []byte) app.HandlerFunc {
 			rawToken = parts[1]
 		}
 		if rawToken == "" {
+			rawToken = strings.TrimSpace(string(c.Cookie(imhandler.SessionCookieName)))
+		}
+		if rawToken == "" && allowQueryToken {
 			rawToken = strings.TrimSpace(c.Query("token"))
 		}
 		if rawToken == "" {
@@ -55,16 +72,42 @@ func sseJWTMiddleware(secret []byte) app.HandlerFunc {
 			response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
 			return
 		}
-		claims := new(jwt.RegisteredClaims)
-		token, err := parser.ParseWithClaims(rawToken, claims, func(*jwt.Token) (any, error) { return secret, nil })
-		if err != nil || !token.Valid || strings.TrimSpace(claims.Subject) == "" {
-			c.Header("WWW-Authenticate", "Bearer")
-			response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
-			return
+
+		var uid string
+		if strings.HasPrefix(rawToken, "pat_") {
+			if resolvePAT == nil {
+				c.Header("WWW-Authenticate", "Bearer")
+				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
+				return
+			}
+			resolved, err := resolvePAT(ctx, sha256Hex(rawToken))
+			if err != nil {
+				if errno.Code(err) == http.StatusUnauthorized {
+					c.Header("WWW-Authenticate", "Bearer")
+				}
+				response.Abort(c, err)
+				return
+			}
+			uid = strings.TrimSpace(resolved)
+			if uid == "" {
+				c.Header("WWW-Authenticate", "Bearer")
+				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
+				return
+			}
+		} else {
+			claims := new(jwt.RegisteredClaims)
+			token, err := parser.ParseWithClaims(rawToken, claims, func(*jwt.Token) (any, error) { return secret, nil })
+			if err != nil || !token.Valid || strings.TrimSpace(claims.Subject) == "" {
+				c.Header("WWW-Authenticate", "Bearer")
+				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
+				return
+			}
+			uid = strings.TrimSpace(claims.Subject)
 		}
-		c.Set("authenticated_subject", claims.Subject)
-		ctx = applog.With(ctx, applog.KeyUserID, claims.Subject)
-		ctx = metainfo.WithPersistentValue(ctx, "user_id", claims.Subject)
+
+		c.Set("authenticated_subject", uid)
+		ctx = applog.With(ctx, applog.KeyUserID, uid)
+		ctx = metainfo.WithPersistentValue(ctx, "user_id", uid)
 		c.Next(ctx)
 	}
 }
@@ -74,13 +117,22 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 
 	// Public routes
 	h.GET("/api/v1/ping", handler.Ping)
-	h.POST("/api/v1/auth/dev-session", handler.DevSession)
+	h.POST("/api/v1/auth/register", handler.Register)
+	h.POST("/api/v1/auth/login", handler.Login)
+	h.POST("/api/v1/auth/logout", handler.Logout)
 
-	// SSE real-time stream (supports Bearer header or ?token=<jwt>)
-	h.GET("/api/v1/events/stream", sseJWTMiddleware(secret), handler.StreamEvents)
+	// SSE real-time stream (supports Bearer header, pachat_session cookie, or ?token=<token>)
+	h.GET("/api/v1/events/stream", gatewayAuthMiddleware(secret, handler.ResolvePAT, true), handler.StreamEvents)
 
-	// Authenticated REST API
-	api := h.Group("/api/v1", middleware.JWT(secret))
+	// Authenticated REST API (supports Bearer JWT/PAT or pachat_session cookie)
+	api := h.Group("/api/v1", gatewayAuthMiddleware(secret, handler.ResolvePAT, false))
+
+	// Auth & Personal Access Tokens
+	api.GET("/auth/me", handler.GetAuthMe)
+	api.POST("/auth/password", handler.ChangePassword)
+	api.GET("/auth/tokens", handler.ListPersonalAccessTokens)
+	api.POST("/auth/tokens", handler.CreatePersonalAccessToken)
+	api.DELETE("/auth/tokens/:id", handler.RevokePersonalAccessToken)
 
 	// Workspaces
 	api.GET("/workspaces", handler.ListWorkspaces)

@@ -106,6 +106,55 @@ func (r userRow) settings() model.UserSettings {
 	return st
 }
 
+type userCredentialRow struct {
+	UserID       string `gorm:"column:user_id;primaryKey"`
+	Username     string `gorm:"column:username"`
+	Email        string `gorm:"column:email"`
+	PasswordHash string `gorm:"column:password_hash"`
+	CreatedAt    string `gorm:"column:created_at"`
+	UpdatedAt    string `gorm:"column:updated_at"`
+}
+
+func (userCredentialRow) TableName() string { return "user_credentials" }
+
+func (r userCredentialRow) toModel() model.UserCredential {
+	return model.UserCredential{
+		UserID:       r.UserID,
+		Username:     r.Username,
+		Email:        r.Email,
+		PasswordHash: r.PasswordHash,
+		CreatedAt:    r.CreatedAt,
+		UpdatedAt:    r.UpdatedAt,
+	}
+}
+
+type personalAccessTokenRow struct {
+	ID          string `gorm:"column:id;primaryKey"`
+	UserID      string `gorm:"column:user_id"`
+	Name        string `gorm:"column:name"`
+	TokenPrefix string `gorm:"column:token_prefix"`
+	TokenHash   string `gorm:"column:token_hash"`
+	LastUsedAt  string `gorm:"column:last_used_at"`
+	ExpiresAt   string `gorm:"column:expires_at"`
+	RevokedAt   string `gorm:"column:revoked_at"`
+	CreatedAt   string `gorm:"column:created_at"`
+}
+
+func (personalAccessTokenRow) TableName() string { return "personal_access_tokens" }
+
+func (r personalAccessTokenRow) toModel() model.PersonalAccessToken {
+	return model.PersonalAccessToken{
+		ID:          r.ID,
+		UserID:      r.UserID,
+		Name:        r.Name,
+		TokenPrefix: r.TokenPrefix,
+		LastUsedAt:  r.LastUsedAt,
+		ExpiresAt:   r.ExpiresAt,
+		RevokedAt:   r.RevokedAt,
+		CreatedAt:   r.CreatedAt,
+	}
+}
+
 type agentRow struct {
 	ID                       string `gorm:"column:id;primaryKey"`
 	WorkspaceID              string `gorm:"column:workspace_id"`

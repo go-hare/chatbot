@@ -48,7 +48,7 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 			return fmt.Errorf("检查 workspaces 表失败，请确认已应用 services/im/model/sql/im.sql: %w", err)
 		}
 		if count > 0 {
-			return nil
+			return s.ensureSeedCredentials(tx)
 		}
 
 		ds := buildSeedDataset()
@@ -190,8 +190,29 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 			}
 		}
 
-		return nil
+		return s.ensureSeedCredentials(tx)
 	})
+}
+
+func (s *PostgresStore) ensureSeedCredentials(tx *gorm.DB) error {
+	creds, err := seededCredentials()
+	if err != nil {
+		return err
+	}
+	for _, c := range creds {
+		row := userCredentialRow{
+			UserID:       c.UserID,
+			Username:     c.Username,
+			Email:        c.Email,
+			PasswordHash: c.PasswordHash,
+			CreatedAt:    c.CreatedAt,
+			UpdatedAt:    c.UpdatedAt,
+		}
+		if err := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&row).Error; err != nil {
+			return fmt.Errorf("初始化 user_credentials 失败，请确认已应用 services/im/model/sql/im.sql: %w", err)
+		}
+	}
+	return nil
 }
 
 // ============================================================================

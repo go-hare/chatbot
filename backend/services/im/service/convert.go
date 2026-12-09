@@ -42,6 +42,36 @@ func toThriftHuman(u model.HumanSender) *im.HumanSender {
 	}
 }
 
+func toThriftAuthAccount(a model.AuthAccount) *im.AuthAccount {
+	return &im.AuthAccount{
+		UserId:   a.UserID,
+		Username: a.Username,
+		Email:    a.Email,
+		User:     toThriftHuman(a.User),
+	}
+}
+
+func toThriftPAT(t model.PersonalAccessToken) *im.PersonalAccessToken {
+	return &im.PersonalAccessToken{
+		Id:          t.ID,
+		UserId:      t.UserID,
+		Name:        t.Name,
+		TokenPrefix: t.TokenPrefix,
+		LastUsedAt:  t.LastUsedAt,
+		ExpiresAt:   t.ExpiresAt,
+		RevokedAt:   t.RevokedAt,
+		CreatedAt:   t.CreatedAt,
+	}
+}
+
+func toThriftPATs(list []model.PersonalAccessToken) []*im.PersonalAccessToken {
+	out := make([]*im.PersonalAccessToken, len(list))
+	for i, t := range list {
+		out[i] = toThriftPAT(t)
+	}
+	return out
+}
+
 func toThriftUserSettings(s model.UserSettings) *im.UserSettings {
 	return &im.UserSettings{
 		NotificationsEnabled:      s.NotificationsEnabled,

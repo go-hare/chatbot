@@ -49,6 +49,7 @@ func resetAndApplySchema(t *testing.T, db boot.Database) {
 	}
 	truncate := `TRUNCATE TABLE
 		workspaces, workspace_members, workspace_invites, users,
+		user_credentials, personal_access_tokens,
 		agents, workspace_agent_bindings, pairing_codes,
 		groups, messages, issue_statuses, issues,
 		user_contacts, knowledge_files, workspace_skills;`
@@ -453,5 +454,131 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	agentsAfterRestart, err := stores2.IM.ListAgents(ctx, "all", "user-self")
 	if err != nil || len(agentsAfterRestart) != 6 {
 		t.Fatalf("paired agent did not survive restart: len=%d err=%v", len(agentsAfterRestart), err)
+	}
+}
+
+func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
+	db := openTestPostgres(t)
+	resetAndApplySchema(t, db)
+	t.Cleanup(func() {
+		resetAndApplySchema(t, db)
+		_, _ = dao.NewPostgresStore(db)
+	})
+
+	ctx := context.Background()
+	stores, err := dao.Init("postgres", db)
+	if err != nil {
+		t.Fatalf("dao.Init(postgres) failed: %v", err)
+	}
+	store := stores.IM
+
+	// 1. Seeded credentials exist on fresh DB
+	selfAcct, err := store.AuthenticateUser(ctx, "lin@pachat.local", "password123")
+	if err != nil || selfAcct.UserID != "user-self" || selfAcct.Username != "linshen" {
+		t.Fatalf("seeded user-self login failed: %+v err=%v", selfAcct, err)
+	}
+	zhouAcct, err := store.AuthenticateUser(ctx, "zhouyun", "password123")
+	if err != nil || zhouAcct.UserID != "user-zhou" || zhouAcct.Email != "zhou@pachat.local" {
+		t.Fatalf("seeded user-zhou login failed: %+v err=%v", zhouAcct, err)
+	}
+
+	// 2. Idempotent credential backfill when workspaces is ALREADY populated (upgrade path)
+	if err := db.GORM().Exec("DELETE FROM user_credentials").Error; err != nil {
+		t.Fatalf("delete user_credentials failed: %v", err)
+	}
+	if _, err := dao.NewPostgresStore(db); err != nil {
+		t.Fatalf("re-init PostgresStore on populated workspaces failed: %v", err)
+	}
+	if _, err := store.AuthenticateUser(ctx, "linshen", "password123"); err != nil {
+		t.Fatalf("backfilled user-self credential login failed: %v", err)
+	}
+	if _, err := store.AuthenticateUser(ctx, "zhou@pachat.local", "password123"); err != nil {
+		t.Fatalf("backfilled user-zhou credential login failed: %v", err)
+	}
+
+	// 3. Register new user atomically (user + credentials + personal workspace + 6 statuses + 个人备忘录)
+	reg, err := store.RegisterUser(ctx, dao.RegisterUserInput{
+		Username:    "pg.tester",
+		Email:       "pg@example.com",
+		Password:    "pgsecret123",
+		DisplayName: "PG 测试员",
+	})
+	if err != nil {
+		t.Fatalf("RegisterUser failed: %v", err)
+	}
+	if reg.Username != "pg.tester" || reg.User.Name != "PG 测试员" {
+		t.Fatalf("unexpected registered account: %+v", reg)
+	}
+	// Duplicate username / email rejected with 409 ALREADY_EXISTS
+	if _, err := store.RegisterUser(ctx, dao.RegisterUserInput{Username: "pg.tester", Email: "other@example.com", Password: "password123"}); errno.Code(err) != http.StatusConflict || errno.Reason(err) != "ALREADY_EXISTS" {
+		t.Fatalf("duplicate username should return 409 ALREADY_EXISTS, got %v", err)
+	}
+	if _, err := store.RegisterUser(ctx, dao.RegisterUserInput{Username: "otheruser", Email: "pg@example.com", Password: "password123"}); errno.Code(err) != http.StatusConflict || errno.Reason(err) != "ALREADY_EXISTS" {
+		t.Fatalf("duplicate email should return 409 ALREADY_EXISTS, got %v", err)
+	}
+	regWS, err := store.ListWorkspaces(ctx, reg.UserID)
+	if err != nil || len(regWS) != 1 || regWS[0].ID != "ws-personal-"+reg.UserID || regWS[0].Kind != "personal" {
+		t.Fatalf("registered personal workspace invalid: %+v err=%v", regWS, err)
+	}
+	regStatuses, err := store.ListIssueStatuses(ctx, regWS[0].ID, false)
+	if err != nil || len(regStatuses) != 6 {
+		t.Fatalf("registered personal workspace should have 6 statuses, got %d (%v)", len(regStatuses), err)
+	}
+	regGroups, err := store.ListGroups(ctx, regWS[0].ID, reg.UserID)
+	if err != nil || len(regGroups) != 1 || regGroups[0].Name != "个人备忘录" {
+		t.Fatalf("registered personal memo group invalid: %+v err=%v", regGroups, err)
+	}
+
+	// 4. Change password on seeded user-self + verify reopen does NOT overwrite changed password
+	if err := store.ChangePassword(ctx, "user-self", "wrong", "newpass456"); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("ChangePassword with wrong old password should fail 401, got %v", err)
+	}
+	if err := store.ChangePassword(ctx, "user-self", "password123", "newpass456"); err != nil {
+		t.Fatalf("ChangePassword failed: %v", err)
+	}
+
+	// 5. PAT create, resolve, ownership check, revoke
+	days := int32(7)
+	patRes, err := store.CreatePersonalAccessToken(ctx, reg.UserID, "Daemon PAT", &days)
+	if err != nil || !strings.HasPrefix(patRes.PlainToken, "pat_") {
+		t.Fatalf("CreatePersonalAccessToken failed: %+v err=%v", patRes, err)
+	}
+	resolved, err := store.ResolvePersonalAccessToken(ctx, dao.HashPAT(patRes.PlainToken))
+	if err != nil || resolved.UserID != reg.UserID {
+		t.Fatalf("ResolvePersonalAccessToken failed: %+v err=%v", resolved, err)
+	}
+	if err := store.RevokePersonalAccessToken(ctx, "user-self", patRes.Token.ID); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("non-owner revoke should fail 403, got %v", err)
+	}
+
+	// 6. Reopen brand-new DB connection + PostgresStore and verify full persistence
+	db2 := openTestPostgres(t)
+	stores2, err := dao.Init("postgres", db2)
+	if err != nil {
+		t.Fatalf("reopen dao.Init(postgres) failed: %v", err)
+	}
+	store2 := stores2.IM
+
+	if _, err := store2.AuthenticateUser(ctx, "lin@pachat.local", "password123"); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("old password should remain invalid after reopen, got %v", err)
+	}
+	if _, err := store2.AuthenticateUser(ctx, "lin@pachat.local", "newpass456"); err != nil {
+		t.Fatalf("changed password did not survive reopen: %v", err)
+	}
+	if _, err := store2.AuthenticateUser(ctx, "pg.tester", "pgsecret123"); err != nil {
+		t.Fatalf("registered user login did not survive reopen: %v", err)
+	}
+	patsAfter, err := store2.ListPersonalAccessTokens(ctx, reg.UserID)
+	if err != nil || len(patsAfter) != 1 || patsAfter[0].LastUsedAt == "" {
+		t.Fatalf("PAT did not survive reopen: %+v err=%v", patsAfter, err)
+	}
+	if _, err := store2.ResolvePersonalAccessToken(ctx, dao.HashPAT(patRes.PlainToken)); err != nil {
+		t.Fatalf("PAT resolve failed after reopen: %v", err)
+	}
+	if err := store2.RevokePersonalAccessToken(ctx, reg.UserID, patRes.Token.ID); err != nil {
+		t.Fatalf("PAT revoke failed: %v", err)
+	}
+	if _, err := store2.ResolvePersonalAccessToken(ctx, dao.HashPAT(patRes.PlainToken)); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("revoked PAT should fail with 401, got %v", err)
 	}
 }

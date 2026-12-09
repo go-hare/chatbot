@@ -9,6 +9,61 @@ struct PingResponse {
     2: string request_id
 }
 
+struct EmptyResp {}
+
+// ============================================================================
+// Authentication & Personal Access Tokens
+// ============================================================================
+
+struct AuthAccount {
+    1: required string user_id
+    2: required string username
+    3: required string email
+    4: required HumanSender user
+}
+
+struct PersonalAccessToken {
+    1: required string id
+    2: required string user_id
+    3: required string name
+    4: required string token_prefix
+    5: required string last_used_at
+    6: required string expires_at
+    7: required string revoked_at
+    8: required string created_at
+}
+
+struct RegisterUserReq {
+    1: required string username
+    2: required string email
+    3: required string password
+    4: optional string display_name
+}
+
+struct AuthenticateUserReq {
+    1: required string identifier
+    2: required string password
+}
+
+struct ChangePasswordReq {
+    1: required string old_password
+    2: required string new_password
+}
+
+struct CreatePATReq {
+    1: required string name
+    2: optional i32 expires_in_days
+}
+
+struct CreatePATResp {
+    1: required PersonalAccessToken token
+    2: required string plain_token
+}
+
+struct ListPATsResp {
+    1: required list<PersonalAccessToken> tokens
+}
+
 // ============================================================================
 // Workspace (Organization)
 // ============================================================================
@@ -725,6 +780,16 @@ struct DeleteKnowledgeFileRequest {
 service IMService {
     // Health / Probe
     PingResponse Ping()
+
+    // Authentication & Personal Access Tokens
+    AuthAccount RegisterUser(1: RegisterUserReq req)
+    AuthAccount AuthenticateUser(1: AuthenticateUserReq req)
+    AuthAccount GetAuthAccount(1: string user_id)
+    EmptyResp ChangePassword(1: ChangePasswordReq req)
+    CreatePATResp CreatePersonalAccessToken(1: CreatePATReq req)
+    ListPATsResp ListPersonalAccessTokens()
+    EmptyResp RevokePersonalAccessToken(1: string token_id)
+    AuthAccount ResolvePersonalAccessToken(1: string token_hash)
 
     // Workspace
     ListWorkspacesResponse ListWorkspaces()

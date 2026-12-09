@@ -1098,4 +1098,9 @@ func (s *MemoryStore) seedLocked() {
 	for grpID, files := range ds.knowledgeFiles {
 		s.knowledgeFiles[grpID] = files
 	}
+	if creds, err := seededCredentials(); err == nil {
+		for _, c := range creds {
+			s.credentials[c.UserID] = c
+		}
+	}
 }

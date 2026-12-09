@@ -12,6 +12,14 @@ import (
 // Client is designed to provide IDL-compatible methods with call-option parameter for kitex framework.
 type Client interface {
 	Ping(ctx context.Context, callOptions ...callopt.Option) (r *im.PingResponse, err error)
+	RegisterUser(ctx context.Context, req *im.RegisterUserReq, callOptions ...callopt.Option) (r *im.AuthAccount, err error)
+	AuthenticateUser(ctx context.Context, req *im.AuthenticateUserReq, callOptions ...callopt.Option) (r *im.AuthAccount, err error)
+	GetAuthAccount(ctx context.Context, userId string, callOptions ...callopt.Option) (r *im.AuthAccount, err error)
+	ChangePassword(ctx context.Context, req *im.ChangePasswordReq, callOptions ...callopt.Option) (r *im.EmptyResp, err error)
+	CreatePersonalAccessToken(ctx context.Context, req *im.CreatePATReq, callOptions ...callopt.Option) (r *im.CreatePATResp, err error)
+	ListPersonalAccessTokens(ctx context.Context, callOptions ...callopt.Option) (r *im.ListPATsResp, err error)
+	RevokePersonalAccessToken(ctx context.Context, tokenId string, callOptions ...callopt.Option) (r *im.EmptyResp, err error)
+	ResolvePersonalAccessToken(ctx context.Context, tokenHash string, callOptions ...callopt.Option) (r *im.AuthAccount, err error)
 	ListWorkspaces(ctx context.Context, callOptions ...callopt.Option) (r *im.ListWorkspacesResponse, err error)
 	CreateWorkspace(ctx context.Context, req *im.CreateWorkspaceRequest, callOptions ...callopt.Option) (r *im.Workspace, err error)
 	UpdateWorkspace(ctx context.Context, req *im.UpdateWorkspaceRequest, callOptions ...callopt.Option) (r *im.Workspace, err error)
@@ -100,6 +108,46 @@ type kIMServiceClient struct {
 func (p *kIMServiceClient) Ping(ctx context.Context, callOptions ...callopt.Option) (r *im.PingResponse, err error) {
 	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
 	return p.kClient.Ping(ctx)
+}
+
+func (p *kIMServiceClient) RegisterUser(ctx context.Context, req *im.RegisterUserReq, callOptions ...callopt.Option) (r *im.AuthAccount, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.RegisterUser(ctx, req)
+}
+
+func (p *kIMServiceClient) AuthenticateUser(ctx context.Context, req *im.AuthenticateUserReq, callOptions ...callopt.Option) (r *im.AuthAccount, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.AuthenticateUser(ctx, req)
+}
+
+func (p *kIMServiceClient) GetAuthAccount(ctx context.Context, userId string, callOptions ...callopt.Option) (r *im.AuthAccount, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.GetAuthAccount(ctx, userId)
+}
+
+func (p *kIMServiceClient) ChangePassword(ctx context.Context, req *im.ChangePasswordReq, callOptions ...callopt.Option) (r *im.EmptyResp, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.ChangePassword(ctx, req)
+}
+
+func (p *kIMServiceClient) CreatePersonalAccessToken(ctx context.Context, req *im.CreatePATReq, callOptions ...callopt.Option) (r *im.CreatePATResp, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.CreatePersonalAccessToken(ctx, req)
+}
+
+func (p *kIMServiceClient) ListPersonalAccessTokens(ctx context.Context, callOptions ...callopt.Option) (r *im.ListPATsResp, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.ListPersonalAccessTokens(ctx)
+}
+
+func (p *kIMServiceClient) RevokePersonalAccessToken(ctx context.Context, tokenId string, callOptions ...callopt.Option) (r *im.EmptyResp, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.RevokePersonalAccessToken(ctx, tokenId)
+}
+
+func (p *kIMServiceClient) ResolvePersonalAccessToken(ctx context.Context, tokenHash string, callOptions ...callopt.Option) (r *im.AuthAccount, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.ResolvePersonalAccessToken(ctx, tokenHash)
 }
 
 func (p *kIMServiceClient) ListWorkspaces(ctx context.Context, callOptions ...callopt.Option) (r *im.ListWorkspacesResponse, err error) {

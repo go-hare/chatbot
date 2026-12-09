@@ -13,9 +13,7 @@ import (
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/pkg/request"
 	"chatbot/backend/pkg/response"
-	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/hertz/pkg/app"
-	"github.com/golang-jwt/jwt/v5"
 )
 
 type Handler struct {
@@ -94,51 +92,6 @@ func (h *Handler) Ping(ctx context.Context, c *app.RequestContext) {
 	response.Success(c, dto.PingResponse{
 		Message:   resp.Message,
 		RequestID: resp.RequestId,
-	})
-}
-
-type devSessionRequest struct {
-	UserID string `json:"userId"`
-}
-
-func (h *Handler) DevSession(ctx context.Context, c *app.RequestContext) {
-	var req devSessionRequest
-	if err := bindOptionalJSON(c, &req); err != nil {
-		response.Reply(c, nil, err)
-		return
-	}
-	uid := strings.TrimSpace(req.UserID)
-	if uid == "" {
-		uid = "user-self"
-	}
-	if uid != "user-self" && uid != "user-zhou" {
-		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "开发会话仅支持 user-self 或 user-zhou"))
-		return
-	}
-	token, err := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.RegisteredClaims{
-		Subject:   uid,
-		IssuedAt:  jwt.NewNumericDate(time.Now()),
-		ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
-	}).SignedString(h.jwtSecret)
-	if err != nil {
-		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "签发会话令牌失败").WithCause(err))
-		return
-	}
-	rpcCtx := metainfo.WithPersistentValue(ctx, "user_id", uid)
-	userResp, err := h.client.GetCurrentUser(rpcCtx)
-	if err != nil {
-		response.Reply(c, nil, err)
-		return
-	}
-	wsResp, err := h.client.ListWorkspaces(rpcCtx)
-	if err != nil {
-		response.Reply(c, nil, err)
-		return
-	}
-	response.Success(c, map[string]any{
-		"token":      token,
-		"user":       dto.FromHuman(userResp),
-		"workspaces": dto.FromWorkspaces(wsResp.GetWorkspaces()),
 	})
 }
 

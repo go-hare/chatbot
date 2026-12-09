@@ -45,6 +45,446 @@ var fieldIDToName_PingResponse = map[int16]string{
 	2: "request_id",
 }
 
+type EmptyResp struct {
+}
+
+func NewEmptyResp() *EmptyResp {
+	return &EmptyResp{}
+}
+
+func (p *EmptyResp) InitDefault() {
+}
+
+func (p *EmptyResp) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("EmptyResp(%+v)", *p)
+}
+
+var fieldIDToName_EmptyResp = map[int16]string{}
+
+type AuthAccount struct {
+	UserId   string       `thrift:"user_id,1,required" frugal:"1,required,string" json:"user_id"`
+	Username string       `thrift:"username,2,required" frugal:"2,required,string" json:"username"`
+	Email    string       `thrift:"email,3,required" frugal:"3,required,string" json:"email"`
+	User     *HumanSender `thrift:"user,4,required" frugal:"4,required,HumanSender" json:"user"`
+}
+
+func NewAuthAccount() *AuthAccount {
+	return &AuthAccount{}
+}
+
+func (p *AuthAccount) InitDefault() {
+}
+
+func (p *AuthAccount) GetUserId() (v string) {
+	return p.UserId
+}
+
+func (p *AuthAccount) GetUsername() (v string) {
+	return p.Username
+}
+
+func (p *AuthAccount) GetEmail() (v string) {
+	return p.Email
+}
+
+var AuthAccount_User_DEFAULT *HumanSender
+
+func (p *AuthAccount) GetUser() (v *HumanSender) {
+	if !p.IsSetUser() {
+		return AuthAccount_User_DEFAULT
+	}
+	return p.User
+}
+func (p *AuthAccount) SetUserId(val string) {
+	p.UserId = val
+}
+func (p *AuthAccount) SetUsername(val string) {
+	p.Username = val
+}
+func (p *AuthAccount) SetEmail(val string) {
+	p.Email = val
+}
+func (p *AuthAccount) SetUser(val *HumanSender) {
+	p.User = val
+}
+
+func (p *AuthAccount) IsSetUser() bool {
+	return p.User != nil
+}
+
+func (p *AuthAccount) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("AuthAccount(%+v)", *p)
+}
+
+var fieldIDToName_AuthAccount = map[int16]string{
+	1: "user_id",
+	2: "username",
+	3: "email",
+	4: "user",
+}
+
+type PersonalAccessToken struct {
+	Id          string `thrift:"id,1,required" frugal:"1,required,string" json:"id"`
+	UserId      string `thrift:"user_id,2,required" frugal:"2,required,string" json:"user_id"`
+	Name        string `thrift:"name,3,required" frugal:"3,required,string" json:"name"`
+	TokenPrefix string `thrift:"token_prefix,4,required" frugal:"4,required,string" json:"token_prefix"`
+	LastUsedAt  string `thrift:"last_used_at,5,required" frugal:"5,required,string" json:"last_used_at"`
+	ExpiresAt   string `thrift:"expires_at,6,required" frugal:"6,required,string" json:"expires_at"`
+	RevokedAt   string `thrift:"revoked_at,7,required" frugal:"7,required,string" json:"revoked_at"`
+	CreatedAt   string `thrift:"created_at,8,required" frugal:"8,required,string" json:"created_at"`
+}
+
+func NewPersonalAccessToken() *PersonalAccessToken {
+	return &PersonalAccessToken{}
+}
+
+func (p *PersonalAccessToken) InitDefault() {
+}
+
+func (p *PersonalAccessToken) GetId() (v string) {
+	return p.Id
+}
+
+func (p *PersonalAccessToken) GetUserId() (v string) {
+	return p.UserId
+}
+
+func (p *PersonalAccessToken) GetName() (v string) {
+	return p.Name
+}
+
+func (p *PersonalAccessToken) GetTokenPrefix() (v string) {
+	return p.TokenPrefix
+}
+
+func (p *PersonalAccessToken) GetLastUsedAt() (v string) {
+	return p.LastUsedAt
+}
+
+func (p *PersonalAccessToken) GetExpiresAt() (v string) {
+	return p.ExpiresAt
+}
+
+func (p *PersonalAccessToken) GetRevokedAt() (v string) {
+	return p.RevokedAt
+}
+
+func (p *PersonalAccessToken) GetCreatedAt() (v string) {
+	return p.CreatedAt
+}
+func (p *PersonalAccessToken) SetId(val string) {
+	p.Id = val
+}
+func (p *PersonalAccessToken) SetUserId(val string) {
+	p.UserId = val
+}
+func (p *PersonalAccessToken) SetName(val string) {
+	p.Name = val
+}
+func (p *PersonalAccessToken) SetTokenPrefix(val string) {
+	p.TokenPrefix = val
+}
+func (p *PersonalAccessToken) SetLastUsedAt(val string) {
+	p.LastUsedAt = val
+}
+func (p *PersonalAccessToken) SetExpiresAt(val string) {
+	p.ExpiresAt = val
+}
+func (p *PersonalAccessToken) SetRevokedAt(val string) {
+	p.RevokedAt = val
+}
+func (p *PersonalAccessToken) SetCreatedAt(val string) {
+	p.CreatedAt = val
+}
+
+func (p *PersonalAccessToken) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("PersonalAccessToken(%+v)", *p)
+}
+
+var fieldIDToName_PersonalAccessToken = map[int16]string{
+	1: "id",
+	2: "user_id",
+	3: "name",
+	4: "token_prefix",
+	5: "last_used_at",
+	6: "expires_at",
+	7: "revoked_at",
+	8: "created_at",
+}
+
+type RegisterUserReq struct {
+	Username    string  `thrift:"username,1,required" frugal:"1,required,string" json:"username"`
+	Email       string  `thrift:"email,2,required" frugal:"2,required,string" json:"email"`
+	Password    string  `thrift:"password,3,required" frugal:"3,required,string" json:"password"`
+	DisplayName *string `thrift:"display_name,4,optional" frugal:"4,optional,string" json:"display_name,omitempty"`
+}
+
+func NewRegisterUserReq() *RegisterUserReq {
+	return &RegisterUserReq{}
+}
+
+func (p *RegisterUserReq) InitDefault() {
+}
+
+func (p *RegisterUserReq) GetUsername() (v string) {
+	return p.Username
+}
+
+func (p *RegisterUserReq) GetEmail() (v string) {
+	return p.Email
+}
+
+func (p *RegisterUserReq) GetPassword() (v string) {
+	return p.Password
+}
+
+var RegisterUserReq_DisplayName_DEFAULT string
+
+func (p *RegisterUserReq) GetDisplayName() (v string) {
+	if !p.IsSetDisplayName() {
+		return RegisterUserReq_DisplayName_DEFAULT
+	}
+	return *p.DisplayName
+}
+func (p *RegisterUserReq) SetUsername(val string) {
+	p.Username = val
+}
+func (p *RegisterUserReq) SetEmail(val string) {
+	p.Email = val
+}
+func (p *RegisterUserReq) SetPassword(val string) {
+	p.Password = val
+}
+func (p *RegisterUserReq) SetDisplayName(val *string) {
+	p.DisplayName = val
+}
+
+func (p *RegisterUserReq) IsSetDisplayName() bool {
+	return p.DisplayName != nil
+}
+
+func (p *RegisterUserReq) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("RegisterUserReq(%+v)", *p)
+}
+
+var fieldIDToName_RegisterUserReq = map[int16]string{
+	1: "username",
+	2: "email",
+	3: "password",
+	4: "display_name",
+}
+
+type AuthenticateUserReq struct {
+	Identifier string `thrift:"identifier,1,required" frugal:"1,required,string" json:"identifier"`
+	Password   string `thrift:"password,2,required" frugal:"2,required,string" json:"password"`
+}
+
+func NewAuthenticateUserReq() *AuthenticateUserReq {
+	return &AuthenticateUserReq{}
+}
+
+func (p *AuthenticateUserReq) InitDefault() {
+}
+
+func (p *AuthenticateUserReq) GetIdentifier() (v string) {
+	return p.Identifier
+}
+
+func (p *AuthenticateUserReq) GetPassword() (v string) {
+	return p.Password
+}
+func (p *AuthenticateUserReq) SetIdentifier(val string) {
+	p.Identifier = val
+}
+func (p *AuthenticateUserReq) SetPassword(val string) {
+	p.Password = val
+}
+
+func (p *AuthenticateUserReq) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("AuthenticateUserReq(%+v)", *p)
+}
+
+var fieldIDToName_AuthenticateUserReq = map[int16]string{
+	1: "identifier",
+	2: "password",
+}
+
+type ChangePasswordReq struct {
+	OldPassword  string `thrift:"old_password,1,required" frugal:"1,required,string" json:"old_password"`
+	NewPassword_ string `thrift:"new_password,2,required" frugal:"2,required,string" json:"new_password"`
+}
+
+func NewChangePasswordReq() *ChangePasswordReq {
+	return &ChangePasswordReq{}
+}
+
+func (p *ChangePasswordReq) InitDefault() {
+}
+
+func (p *ChangePasswordReq) GetOldPassword() (v string) {
+	return p.OldPassword
+}
+
+func (p *ChangePasswordReq) GetNewPassword_() (v string) {
+	return p.NewPassword_
+}
+func (p *ChangePasswordReq) SetOldPassword(val string) {
+	p.OldPassword = val
+}
+func (p *ChangePasswordReq) SetNewPassword_(val string) {
+	p.NewPassword_ = val
+}
+
+func (p *ChangePasswordReq) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("ChangePasswordReq(%+v)", *p)
+}
+
+var fieldIDToName_ChangePasswordReq = map[int16]string{
+	1: "old_password",
+	2: "new_password",
+}
+
+type CreatePATReq struct {
+	Name          string `thrift:"name,1,required" frugal:"1,required,string" json:"name"`
+	ExpiresInDays *int32 `thrift:"expires_in_days,2,optional" frugal:"2,optional,i32" json:"expires_in_days,omitempty"`
+}
+
+func NewCreatePATReq() *CreatePATReq {
+	return &CreatePATReq{}
+}
+
+func (p *CreatePATReq) InitDefault() {
+}
+
+func (p *CreatePATReq) GetName() (v string) {
+	return p.Name
+}
+
+var CreatePATReq_ExpiresInDays_DEFAULT int32
+
+func (p *CreatePATReq) GetExpiresInDays() (v int32) {
+	if !p.IsSetExpiresInDays() {
+		return CreatePATReq_ExpiresInDays_DEFAULT
+	}
+	return *p.ExpiresInDays
+}
+func (p *CreatePATReq) SetName(val string) {
+	p.Name = val
+}
+func (p *CreatePATReq) SetExpiresInDays(val *int32) {
+	p.ExpiresInDays = val
+}
+
+func (p *CreatePATReq) IsSetExpiresInDays() bool {
+	return p.ExpiresInDays != nil
+}
+
+func (p *CreatePATReq) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("CreatePATReq(%+v)", *p)
+}
+
+var fieldIDToName_CreatePATReq = map[int16]string{
+	1: "name",
+	2: "expires_in_days",
+}
+
+type CreatePATResp struct {
+	Token      *PersonalAccessToken `thrift:"token,1,required" frugal:"1,required,PersonalAccessToken" json:"token"`
+	PlainToken string               `thrift:"plain_token,2,required" frugal:"2,required,string" json:"plain_token"`
+}
+
+func NewCreatePATResp() *CreatePATResp {
+	return &CreatePATResp{}
+}
+
+func (p *CreatePATResp) InitDefault() {
+}
+
+var CreatePATResp_Token_DEFAULT *PersonalAccessToken
+
+func (p *CreatePATResp) GetToken() (v *PersonalAccessToken) {
+	if !p.IsSetToken() {
+		return CreatePATResp_Token_DEFAULT
+	}
+	return p.Token
+}
+
+func (p *CreatePATResp) GetPlainToken() (v string) {
+	return p.PlainToken
+}
+func (p *CreatePATResp) SetToken(val *PersonalAccessToken) {
+	p.Token = val
+}
+func (p *CreatePATResp) SetPlainToken(val string) {
+	p.PlainToken = val
+}
+
+func (p *CreatePATResp) IsSetToken() bool {
+	return p.Token != nil
+}
+
+func (p *CreatePATResp) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("CreatePATResp(%+v)", *p)
+}
+
+var fieldIDToName_CreatePATResp = map[int16]string{
+	1: "token",
+	2: "plain_token",
+}
+
+type ListPATsResp struct {
+	Tokens []*PersonalAccessToken `thrift:"tokens,1,required" frugal:"1,required,list<PersonalAccessToken>" json:"tokens"`
+}
+
+func NewListPATsResp() *ListPATsResp {
+	return &ListPATsResp{}
+}
+
+func (p *ListPATsResp) InitDefault() {
+}
+
+func (p *ListPATsResp) GetTokens() (v []*PersonalAccessToken) {
+	return p.Tokens
+}
+func (p *ListPATsResp) SetTokens(val []*PersonalAccessToken) {
+	p.Tokens = val
+}
+
+func (p *ListPATsResp) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("ListPATsResp(%+v)", *p)
+}
+
+var fieldIDToName_ListPATsResp = map[int16]string{
+	1: "tokens",
+}
+
 type Workspace struct {
 	Id          string `thrift:"id,1" frugal:"1,default,string" json:"id"`
 	Name        string `thrift:"name,2" frugal:"2,default,string" json:"name"`
@@ -6191,6 +6631,22 @@ var fieldIDToName_DeleteKnowledgeFileRequest = map[int16]string{
 type IMService interface {
 	Ping(ctx context.Context) (r *PingResponse, err error)
 
+	RegisterUser(ctx context.Context, req *RegisterUserReq) (r *AuthAccount, err error)
+
+	AuthenticateUser(ctx context.Context, req *AuthenticateUserReq) (r *AuthAccount, err error)
+
+	GetAuthAccount(ctx context.Context, userId string) (r *AuthAccount, err error)
+
+	ChangePassword(ctx context.Context, req *ChangePasswordReq) (r *EmptyResp, err error)
+
+	CreatePersonalAccessToken(ctx context.Context, req *CreatePATReq) (r *CreatePATResp, err error)
+
+	ListPersonalAccessTokens(ctx context.Context) (r *ListPATsResp, err error)
+
+	RevokePersonalAccessToken(ctx context.Context, tokenId string) (r *EmptyResp, err error)
+
+	ResolvePersonalAccessToken(ctx context.Context, tokenHash string) (r *AuthAccount, err error)
+
 	ListWorkspaces(ctx context.Context) (r *ListWorkspacesResponse, err error)
 
 	CreateWorkspace(ctx context.Context, req *CreateWorkspaceRequest) (r *Workspace, err error)
@@ -6354,6 +6810,568 @@ func (p *IMServicePingResult) String() string {
 }
 
 var fieldIDToName_IMServicePingResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceRegisterUserArgs struct {
+	Req *RegisterUserReq `thrift:"req,1" frugal:"1,default,RegisterUserReq" json:"req"`
+}
+
+func NewIMServiceRegisterUserArgs() *IMServiceRegisterUserArgs {
+	return &IMServiceRegisterUserArgs{}
+}
+
+func (p *IMServiceRegisterUserArgs) InitDefault() {
+}
+
+var IMServiceRegisterUserArgs_Req_DEFAULT *RegisterUserReq
+
+func (p *IMServiceRegisterUserArgs) GetReq() (v *RegisterUserReq) {
+	if !p.IsSetReq() {
+		return IMServiceRegisterUserArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceRegisterUserArgs) SetReq(val *RegisterUserReq) {
+	p.Req = val
+}
+
+func (p *IMServiceRegisterUserArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceRegisterUserArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceRegisterUserArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceRegisterUserArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceRegisterUserResult struct {
+	Success *AuthAccount `thrift:"success,0,optional" frugal:"0,optional,AuthAccount" json:"success,omitempty"`
+}
+
+func NewIMServiceRegisterUserResult() *IMServiceRegisterUserResult {
+	return &IMServiceRegisterUserResult{}
+}
+
+func (p *IMServiceRegisterUserResult) InitDefault() {
+}
+
+var IMServiceRegisterUserResult_Success_DEFAULT *AuthAccount
+
+func (p *IMServiceRegisterUserResult) GetSuccess() (v *AuthAccount) {
+	if !p.IsSetSuccess() {
+		return IMServiceRegisterUserResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceRegisterUserResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AuthAccount)
+}
+
+func (p *IMServiceRegisterUserResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceRegisterUserResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceRegisterUserResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceRegisterUserResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceAuthenticateUserArgs struct {
+	Req *AuthenticateUserReq `thrift:"req,1" frugal:"1,default,AuthenticateUserReq" json:"req"`
+}
+
+func NewIMServiceAuthenticateUserArgs() *IMServiceAuthenticateUserArgs {
+	return &IMServiceAuthenticateUserArgs{}
+}
+
+func (p *IMServiceAuthenticateUserArgs) InitDefault() {
+}
+
+var IMServiceAuthenticateUserArgs_Req_DEFAULT *AuthenticateUserReq
+
+func (p *IMServiceAuthenticateUserArgs) GetReq() (v *AuthenticateUserReq) {
+	if !p.IsSetReq() {
+		return IMServiceAuthenticateUserArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceAuthenticateUserArgs) SetReq(val *AuthenticateUserReq) {
+	p.Req = val
+}
+
+func (p *IMServiceAuthenticateUserArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceAuthenticateUserArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceAuthenticateUserArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceAuthenticateUserArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceAuthenticateUserResult struct {
+	Success *AuthAccount `thrift:"success,0,optional" frugal:"0,optional,AuthAccount" json:"success,omitempty"`
+}
+
+func NewIMServiceAuthenticateUserResult() *IMServiceAuthenticateUserResult {
+	return &IMServiceAuthenticateUserResult{}
+}
+
+func (p *IMServiceAuthenticateUserResult) InitDefault() {
+}
+
+var IMServiceAuthenticateUserResult_Success_DEFAULT *AuthAccount
+
+func (p *IMServiceAuthenticateUserResult) GetSuccess() (v *AuthAccount) {
+	if !p.IsSetSuccess() {
+		return IMServiceAuthenticateUserResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceAuthenticateUserResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AuthAccount)
+}
+
+func (p *IMServiceAuthenticateUserResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceAuthenticateUserResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceAuthenticateUserResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceAuthenticateUserResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceGetAuthAccountArgs struct {
+	UserId string `thrift:"user_id,1" frugal:"1,default,string" json:"user_id"`
+}
+
+func NewIMServiceGetAuthAccountArgs() *IMServiceGetAuthAccountArgs {
+	return &IMServiceGetAuthAccountArgs{}
+}
+
+func (p *IMServiceGetAuthAccountArgs) InitDefault() {
+}
+
+func (p *IMServiceGetAuthAccountArgs) GetUserId() (v string) {
+	return p.UserId
+}
+func (p *IMServiceGetAuthAccountArgs) SetUserId(val string) {
+	p.UserId = val
+}
+
+func (p *IMServiceGetAuthAccountArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceGetAuthAccountArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceGetAuthAccountArgs = map[int16]string{
+	1: "user_id",
+}
+
+type IMServiceGetAuthAccountResult struct {
+	Success *AuthAccount `thrift:"success,0,optional" frugal:"0,optional,AuthAccount" json:"success,omitempty"`
+}
+
+func NewIMServiceGetAuthAccountResult() *IMServiceGetAuthAccountResult {
+	return &IMServiceGetAuthAccountResult{}
+}
+
+func (p *IMServiceGetAuthAccountResult) InitDefault() {
+}
+
+var IMServiceGetAuthAccountResult_Success_DEFAULT *AuthAccount
+
+func (p *IMServiceGetAuthAccountResult) GetSuccess() (v *AuthAccount) {
+	if !p.IsSetSuccess() {
+		return IMServiceGetAuthAccountResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceGetAuthAccountResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AuthAccount)
+}
+
+func (p *IMServiceGetAuthAccountResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceGetAuthAccountResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceGetAuthAccountResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceGetAuthAccountResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceChangePasswordArgs struct {
+	Req *ChangePasswordReq `thrift:"req,1" frugal:"1,default,ChangePasswordReq" json:"req"`
+}
+
+func NewIMServiceChangePasswordArgs() *IMServiceChangePasswordArgs {
+	return &IMServiceChangePasswordArgs{}
+}
+
+func (p *IMServiceChangePasswordArgs) InitDefault() {
+}
+
+var IMServiceChangePasswordArgs_Req_DEFAULT *ChangePasswordReq
+
+func (p *IMServiceChangePasswordArgs) GetReq() (v *ChangePasswordReq) {
+	if !p.IsSetReq() {
+		return IMServiceChangePasswordArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceChangePasswordArgs) SetReq(val *ChangePasswordReq) {
+	p.Req = val
+}
+
+func (p *IMServiceChangePasswordArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceChangePasswordArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceChangePasswordArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceChangePasswordArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceChangePasswordResult struct {
+	Success *EmptyResp `thrift:"success,0,optional" frugal:"0,optional,EmptyResp" json:"success,omitempty"`
+}
+
+func NewIMServiceChangePasswordResult() *IMServiceChangePasswordResult {
+	return &IMServiceChangePasswordResult{}
+}
+
+func (p *IMServiceChangePasswordResult) InitDefault() {
+}
+
+var IMServiceChangePasswordResult_Success_DEFAULT *EmptyResp
+
+func (p *IMServiceChangePasswordResult) GetSuccess() (v *EmptyResp) {
+	if !p.IsSetSuccess() {
+		return IMServiceChangePasswordResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceChangePasswordResult) SetSuccess(x interface{}) {
+	p.Success = x.(*EmptyResp)
+}
+
+func (p *IMServiceChangePasswordResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceChangePasswordResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceChangePasswordResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceChangePasswordResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceCreatePersonalAccessTokenArgs struct {
+	Req *CreatePATReq `thrift:"req,1" frugal:"1,default,CreatePATReq" json:"req"`
+}
+
+func NewIMServiceCreatePersonalAccessTokenArgs() *IMServiceCreatePersonalAccessTokenArgs {
+	return &IMServiceCreatePersonalAccessTokenArgs{}
+}
+
+func (p *IMServiceCreatePersonalAccessTokenArgs) InitDefault() {
+}
+
+var IMServiceCreatePersonalAccessTokenArgs_Req_DEFAULT *CreatePATReq
+
+func (p *IMServiceCreatePersonalAccessTokenArgs) GetReq() (v *CreatePATReq) {
+	if !p.IsSetReq() {
+		return IMServiceCreatePersonalAccessTokenArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceCreatePersonalAccessTokenArgs) SetReq(val *CreatePATReq) {
+	p.Req = val
+}
+
+func (p *IMServiceCreatePersonalAccessTokenArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceCreatePersonalAccessTokenArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceCreatePersonalAccessTokenArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceCreatePersonalAccessTokenArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceCreatePersonalAccessTokenResult struct {
+	Success *CreatePATResp `thrift:"success,0,optional" frugal:"0,optional,CreatePATResp" json:"success,omitempty"`
+}
+
+func NewIMServiceCreatePersonalAccessTokenResult() *IMServiceCreatePersonalAccessTokenResult {
+	return &IMServiceCreatePersonalAccessTokenResult{}
+}
+
+func (p *IMServiceCreatePersonalAccessTokenResult) InitDefault() {
+}
+
+var IMServiceCreatePersonalAccessTokenResult_Success_DEFAULT *CreatePATResp
+
+func (p *IMServiceCreatePersonalAccessTokenResult) GetSuccess() (v *CreatePATResp) {
+	if !p.IsSetSuccess() {
+		return IMServiceCreatePersonalAccessTokenResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceCreatePersonalAccessTokenResult) SetSuccess(x interface{}) {
+	p.Success = x.(*CreatePATResp)
+}
+
+func (p *IMServiceCreatePersonalAccessTokenResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceCreatePersonalAccessTokenResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceCreatePersonalAccessTokenResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceCreatePersonalAccessTokenResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceListPersonalAccessTokensArgs struct {
+}
+
+func NewIMServiceListPersonalAccessTokensArgs() *IMServiceListPersonalAccessTokensArgs {
+	return &IMServiceListPersonalAccessTokensArgs{}
+}
+
+func (p *IMServiceListPersonalAccessTokensArgs) InitDefault() {
+}
+
+func (p *IMServiceListPersonalAccessTokensArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceListPersonalAccessTokensArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceListPersonalAccessTokensArgs = map[int16]string{}
+
+type IMServiceListPersonalAccessTokensResult struct {
+	Success *ListPATsResp `thrift:"success,0,optional" frugal:"0,optional,ListPATsResp" json:"success,omitempty"`
+}
+
+func NewIMServiceListPersonalAccessTokensResult() *IMServiceListPersonalAccessTokensResult {
+	return &IMServiceListPersonalAccessTokensResult{}
+}
+
+func (p *IMServiceListPersonalAccessTokensResult) InitDefault() {
+}
+
+var IMServiceListPersonalAccessTokensResult_Success_DEFAULT *ListPATsResp
+
+func (p *IMServiceListPersonalAccessTokensResult) GetSuccess() (v *ListPATsResp) {
+	if !p.IsSetSuccess() {
+		return IMServiceListPersonalAccessTokensResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceListPersonalAccessTokensResult) SetSuccess(x interface{}) {
+	p.Success = x.(*ListPATsResp)
+}
+
+func (p *IMServiceListPersonalAccessTokensResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceListPersonalAccessTokensResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceListPersonalAccessTokensResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceListPersonalAccessTokensResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceRevokePersonalAccessTokenArgs struct {
+	TokenId string `thrift:"token_id,1" frugal:"1,default,string" json:"token_id"`
+}
+
+func NewIMServiceRevokePersonalAccessTokenArgs() *IMServiceRevokePersonalAccessTokenArgs {
+	return &IMServiceRevokePersonalAccessTokenArgs{}
+}
+
+func (p *IMServiceRevokePersonalAccessTokenArgs) InitDefault() {
+}
+
+func (p *IMServiceRevokePersonalAccessTokenArgs) GetTokenId() (v string) {
+	return p.TokenId
+}
+func (p *IMServiceRevokePersonalAccessTokenArgs) SetTokenId(val string) {
+	p.TokenId = val
+}
+
+func (p *IMServiceRevokePersonalAccessTokenArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceRevokePersonalAccessTokenArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceRevokePersonalAccessTokenArgs = map[int16]string{
+	1: "token_id",
+}
+
+type IMServiceRevokePersonalAccessTokenResult struct {
+	Success *EmptyResp `thrift:"success,0,optional" frugal:"0,optional,EmptyResp" json:"success,omitempty"`
+}
+
+func NewIMServiceRevokePersonalAccessTokenResult() *IMServiceRevokePersonalAccessTokenResult {
+	return &IMServiceRevokePersonalAccessTokenResult{}
+}
+
+func (p *IMServiceRevokePersonalAccessTokenResult) InitDefault() {
+}
+
+var IMServiceRevokePersonalAccessTokenResult_Success_DEFAULT *EmptyResp
+
+func (p *IMServiceRevokePersonalAccessTokenResult) GetSuccess() (v *EmptyResp) {
+	if !p.IsSetSuccess() {
+		return IMServiceRevokePersonalAccessTokenResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceRevokePersonalAccessTokenResult) SetSuccess(x interface{}) {
+	p.Success = x.(*EmptyResp)
+}
+
+func (p *IMServiceRevokePersonalAccessTokenResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceRevokePersonalAccessTokenResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceRevokePersonalAccessTokenResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceRevokePersonalAccessTokenResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceResolvePersonalAccessTokenArgs struct {
+	TokenHash string `thrift:"token_hash,1" frugal:"1,default,string" json:"token_hash"`
+}
+
+func NewIMServiceResolvePersonalAccessTokenArgs() *IMServiceResolvePersonalAccessTokenArgs {
+	return &IMServiceResolvePersonalAccessTokenArgs{}
+}
+
+func (p *IMServiceResolvePersonalAccessTokenArgs) InitDefault() {
+}
+
+func (p *IMServiceResolvePersonalAccessTokenArgs) GetTokenHash() (v string) {
+	return p.TokenHash
+}
+func (p *IMServiceResolvePersonalAccessTokenArgs) SetTokenHash(val string) {
+	p.TokenHash = val
+}
+
+func (p *IMServiceResolvePersonalAccessTokenArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceResolvePersonalAccessTokenArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceResolvePersonalAccessTokenArgs = map[int16]string{
+	1: "token_hash",
+}
+
+type IMServiceResolvePersonalAccessTokenResult struct {
+	Success *AuthAccount `thrift:"success,0,optional" frugal:"0,optional,AuthAccount" json:"success,omitempty"`
+}
+
+func NewIMServiceResolvePersonalAccessTokenResult() *IMServiceResolvePersonalAccessTokenResult {
+	return &IMServiceResolvePersonalAccessTokenResult{}
+}
+
+func (p *IMServiceResolvePersonalAccessTokenResult) InitDefault() {
+}
+
+var IMServiceResolvePersonalAccessTokenResult_Success_DEFAULT *AuthAccount
+
+func (p *IMServiceResolvePersonalAccessTokenResult) GetSuccess() (v *AuthAccount) {
+	if !p.IsSetSuccess() {
+		return IMServiceResolvePersonalAccessTokenResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceResolvePersonalAccessTokenResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AuthAccount)
+}
+
+func (p *IMServiceResolvePersonalAccessTokenResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceResolvePersonalAccessTokenResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceResolvePersonalAccessTokenResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceResolvePersonalAccessTokenResult = map[int16]string{
 	0: "success",
 }
 

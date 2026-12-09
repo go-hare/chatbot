@@ -55,6 +55,24 @@ type HumanSender struct {
 	CardCode             string `json:"cardCode,omitempty"`
 }
 
+type AuthAccount struct {
+	UserID   string      `json:"userId"`
+	Username string      `json:"username"`
+	Email    string      `json:"email"`
+	User     HumanSender `json:"user"`
+}
+
+type PersonalAccessToken struct {
+	ID          string `json:"id"`
+	UserID      string `json:"userId"`
+	Name        string `json:"name"`
+	TokenPrefix string `json:"tokenPrefix"`
+	LastUsedAt  string `json:"lastUsedAt,omitempty"`
+	ExpiresAt   string `json:"expiresAt,omitempty"`
+	RevokedAt   string `json:"revokedAt,omitempty"`
+	CreatedAt   string `json:"createdAt"`
+}
+
 type UserSettings struct {
 	NotificationsEnabled      bool   `json:"notificationsEnabled"`
 	SoundEnabled              bool   `json:"soundEnabled"`
@@ -362,6 +380,42 @@ func FromHuman(u *im.HumanSender) HumanSender {
 		AcceptFriendRequests: u.AcceptFriendRequests,
 		CardCode:             u.CardCode,
 	}
+}
+
+func FromAuthAccount(a *im.AuthAccount) AuthAccount {
+	if a == nil {
+		return AuthAccount{User: HumanSender{Kind: "human"}}
+	}
+	return AuthAccount{
+		UserID:   a.UserId,
+		Username: a.Username,
+		Email:    a.Email,
+		User:     FromHuman(a.User),
+	}
+}
+
+func FromPAT(t *im.PersonalAccessToken) PersonalAccessToken {
+	if t == nil {
+		return PersonalAccessToken{}
+	}
+	return PersonalAccessToken{
+		ID:          t.Id,
+		UserID:      t.UserId,
+		Name:        t.Name,
+		TokenPrefix: t.TokenPrefix,
+		LastUsedAt:  t.LastUsedAt,
+		ExpiresAt:   t.ExpiresAt,
+		RevokedAt:   t.RevokedAt,
+		CreatedAt:   t.CreatedAt,
+	}
+}
+
+func FromPATs(list []*im.PersonalAccessToken) []PersonalAccessToken {
+	out := make([]PersonalAccessToken, len(list))
+	for i, t := range list {
+		out[i] = FromPAT(t)
+	}
+	return out
 }
 
 func FromUserSettings(s *im.UserSettings) UserSettings {

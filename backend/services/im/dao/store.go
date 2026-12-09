@@ -6,6 +6,13 @@ import (
 	"chatbot/backend/services/im/model"
 )
 
+type RegisterUserInput struct {
+	Username    string
+	Email       string
+	Password    string
+	DisplayName string
+}
+
 type UpdateWorkspacePatch struct {
 	Name        *string
 	Description *string
@@ -137,6 +144,16 @@ type UpdateAgentConfigPatch struct {
 }
 
 type Store interface {
+	// Authentication & Personal Access Tokens
+	RegisterUser(ctx context.Context, in RegisterUserInput) (model.AuthAccount, error)
+	AuthenticateUser(ctx context.Context, identifier, password string) (model.AuthAccount, error)
+	GetAuthAccount(ctx context.Context, userID string) (model.AuthAccount, error)
+	ChangePassword(ctx context.Context, actorID, oldPassword, newPassword string) error
+	CreatePersonalAccessToken(ctx context.Context, actorID, name string, expiresInDays *int32) (model.CreatePATResult, error)
+	ListPersonalAccessTokens(ctx context.Context, actorID string) ([]model.PersonalAccessToken, error)
+	RevokePersonalAccessToken(ctx context.Context, actorID, tokenID string) error
+	ResolvePersonalAccessToken(ctx context.Context, tokenHash string) (model.AuthAccount, error)
+
 	// Workspaces
 	ListWorkspaces(ctx context.Context, actorID string) ([]model.Workspace, error)
 	CreateWorkspace(ctx context.Context, actorID, name, description, issuePrefix string) (model.Workspace, error)

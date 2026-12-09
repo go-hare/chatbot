@@ -432,3 +432,140 @@ func TestGlobalInboxGroupsAndPersonalContacts(t *testing.T) {
 			len(cPersonal.FriendRequests), len(cLab.FriendRequests), len(cAll.GroupInvitations))
 	}
 }
+
+func TestAuthRegisterLoginAndPassword(t *testing.T) {
+	ctx := context.Background()
+	svc := logic.New(dao.NewMemoryStore())
+
+	// Seeded users can authenticate by email or username
+	acctEmail, err := svc.AuthenticateUser(ctx, "LIN@PACHAT.LOCAL", "password123")
+	if err != nil || acctEmail.UserID != "user-self" || acctEmail.Username != "linshen" {
+		t.Fatalf("seeded email login failed: acct=%+v err=%v", acctEmail, err)
+	}
+	acctUser, err := svc.AuthenticateUser(ctx, " zhouyun ", "password123")
+	if err != nil || acctUser.UserID != "user-zhou" || acctUser.Email != "zhou@pachat.local" {
+		t.Fatalf("seeded username login failed: acct=%+v err=%v", acctUser, err)
+	}
+	// Wrong password & unknown user -> 401
+	if _, err := svc.AuthenticateUser(ctx, "lin@pachat.local", "wrongpass"); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("wrong password should return 401, got %v", err)
+	}
+	if _, err := svc.AuthenticateUser(ctx, "nobody@pachat.local", "password123"); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("missing user should return 401, got %v", err)
+	}
+
+	// Input validation
+	if _, err := svc.RegisterUser(ctx, dao.RegisterUserInput{Username: "ab", Email: "a@b.com", Password: "password123"}); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("short username should return 400, got %v", err)
+	}
+	if _, err := svc.RegisterUser(ctx, dao.RegisterUserInput{Username: "bad user!", Email: "a@b.com", Password: "password123"}); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("invalid username chars should return 400, got %v", err)
+	}
+	if _, err := svc.RegisterUser(ctx, dao.RegisterUserInput{Username: "alice", Email: "not-an-email", Password: "password123"}); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("invalid email should return 400, got %v", err)
+	}
+	if _, err := svc.RegisterUser(ctx, dao.RegisterUserInput{Username: "alice", Email: "alice@example.com", Password: "123"}); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("short password should return 400, got %v", err)
+	}
+
+	// Valid registration (displayName omitted -> falls back to username; >72 char password supported up to 128)
+	longPassword := strings.Repeat("p", 90)
+	reg, err := svc.RegisterUser(ctx, dao.RegisterUserInput{
+		Username: "Alice.Dev",
+		Email:    "Alice@Example.COM",
+		Password: longPassword,
+	})
+	if err != nil {
+		t.Fatalf("RegisterUser failed: %v", err)
+	}
+	if reg.Username != "alice.dev" || reg.Email != "alice@example.com" || reg.User.Name != "alice.dev" || !reg.User.IsSelf {
+		t.Fatalf("unexpected registered account: %+v", reg)
+	}
+
+	// Personal workspace, 6 default statuses, and initial 个人备忘录 chat created atomically
+	workspaces, err := svc.ListWorkspaces(ctx, reg.UserID)
+	if err != nil || len(workspaces) != 1 || workspaces[0].ID != "ws-personal-"+reg.UserID || workspaces[0].Kind != "personal" || workspaces[0].IssuePrefix != "MY" {
+		t.Fatalf("registered user personal workspace invalid: %+v err=%v", workspaces, err)
+	}
+	statuses, err := svc.ListIssueStatuses(ctx, workspaces[0].ID, false)
+	if err != nil || len(statuses) != 6 {
+		t.Fatalf("registered personal workspace should have 6 default statuses, got %d (%v)", len(statuses), err)
+	}
+	wantKeys := []string{"backlog", "todo", "in_progress", "in_review", "done", "cancelled"}
+	for i, k := range wantKeys {
+		if statuses[i].Key != k {
+			t.Fatalf("status[%d].Key = %q, want %q", i, statuses[i].Key, k)
+		}
+	}
+	groups, err := svc.ListGroups(ctx, workspaces[0].ID, reg.UserID)
+	if err != nil || len(groups) != 1 || groups[0].Name != "个人备忘录" || !groups[0].IsDirect {
+		t.Fatalf("registered user initial memo group invalid: %+v err=%v", groups, err)
+	}
+
+	// Duplicate username / email -> 409 ALREADY_EXISTS
+	if _, err := svc.RegisterUser(ctx, dao.RegisterUserInput{Username: "alice.dev", Email: "other@example.com", Password: "password123"}); errno.Code(err) != http.StatusConflict || errno.Reason(err) != "ALREADY_EXISTS" {
+		t.Fatalf("duplicate username should return 409 ALREADY_EXISTS, got %v", err)
+	}
+	if _, err := svc.RegisterUser(ctx, dao.RegisterUserInput{Username: "alice2", Email: "alice@example.com", Password: "password123"}); errno.Code(err) != http.StatusConflict || errno.Reason(err) != "ALREADY_EXISTS" {
+		t.Fatalf("duplicate email should return 409 ALREADY_EXISTS, got %v", err)
+	}
+
+	// Login with registered user (long password) + change password
+	if _, err := svc.AuthenticateUser(ctx, "alice.dev", longPassword); err != nil {
+		t.Fatalf("login with newly registered long password failed: %v", err)
+	}
+	if err := svc.ChangePassword(ctx, reg.UserID, "wrong-old", "newpass123"); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("ChangePassword with wrong old password should return 401, got %v", err)
+	}
+	if err := svc.ChangePassword(ctx, reg.UserID, longPassword, "newpass123"); err != nil {
+		t.Fatalf("ChangePassword failed: %v", err)
+	}
+	if _, err := svc.AuthenticateUser(ctx, "alice@example.com", longPassword); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("old password should fail after ChangePassword, got %v", err)
+	}
+	if _, err := svc.AuthenticateUser(ctx, "alice@example.com", "newpass123"); err != nil {
+		t.Fatalf("new password login failed: %v", err)
+	}
+}
+
+func TestPersonalAccessTokenLifecycle(t *testing.T) {
+	ctx := context.Background()
+	svc := logic.New(dao.NewMemoryStore())
+
+	days := int32(30)
+	created, err := svc.CreatePersonalAccessToken(ctx, "user-self", "本地 Agent Daemon", &days)
+	if err != nil {
+		t.Fatalf("CreatePersonalAccessToken failed: %v", err)
+	}
+	if !strings.HasPrefix(created.PlainToken, "pat_") || len(created.PlainToken) != 68 {
+		t.Fatalf("unexpected plain token format: %q", created.PlainToken)
+	}
+	if created.Token.TokenPrefix != created.PlainToken[:12] || created.Token.ExpiresAt == "" {
+		t.Fatalf("unexpected PAT metadata: %+v", created.Token)
+	}
+
+	// Resolve PAT updates last_used_at and returns AuthAccount
+	acct, err := svc.ResolvePersonalAccessToken(ctx, dao.HashPAT(created.PlainToken))
+	if err != nil || acct.UserID != "user-self" || acct.Username != "linshen" {
+		t.Fatalf("ResolvePersonalAccessToken failed: acct=%+v err=%v", acct, err)
+	}
+	list, err := svc.ListPersonalAccessTokens(ctx, "user-self")
+	if err != nil || len(list) != 1 || list[0].LastUsedAt == "" {
+		t.Fatalf("ListPersonalAccessTokens missing lastUsedAt: %+v err=%v", list, err)
+	}
+
+	// Non-owner cannot revoke
+	if err := svc.RevokePersonalAccessToken(ctx, "user-zhou", created.Token.ID); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("non-owner revoke should return 403, got %v", err)
+	}
+	// Owner revokes -> subsequent resolve fails with 401
+	if err := svc.RevokePersonalAccessToken(ctx, "user-self", created.Token.ID); err != nil {
+		t.Fatalf("owner revoke failed: %v", err)
+	}
+	if _, err := svc.ResolvePersonalAccessToken(ctx, dao.HashPAT(created.PlainToken)); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("revoked PAT should return 401, got %v", err)
+	}
+	if _, err := svc.ResolvePersonalAccessToken(ctx, dao.HashPAT("pat_nonexistent")); errno.Code(err) != http.StatusUnauthorized {
+		t.Fatalf("unknown PAT should return 401, got %v", err)
+	}
+}
