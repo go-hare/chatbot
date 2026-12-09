@@ -135,6 +135,7 @@ export interface PairingCode {
 export type DensityPreference = 'comfortable' | 'compact';
 export type ThemePreference = 'light' | 'system';
 export type AvatarTheme = 'crosspet' | 'minimal';
+export type LocalePreference = 'zh-CN' | 'en' | 'ja';
 
 export interface UserSettings {
   readonly notificationsEnabled: boolean;
@@ -144,6 +145,8 @@ export interface UserSettings {
   readonly theme: ThemePreference;
   readonly avatarTheme: AvatarTheme;
   readonly localAgentFallbackConsent: boolean;
+  readonly locale?: LocalePreference;
+  readonly expandLongMessages?: boolean;
 }
 
 export const DEFAULT_USER_SETTINGS: UserSettings = {
@@ -154,4 +157,6 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   theme: 'light',
   avatarTheme: 'crosspet',
   localAgentFallbackConsent: false,
+  locale: 'zh-CN',
+  expandLongMessages: true,
 };

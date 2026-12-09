@@ -43,9 +43,10 @@ const sampleGroups: ChatGroup[] = [
 ];
 
 describe('GroupSidebar', () => {
-  it('renders IM conversation rows, handles group selection, and switches to contacts tab', () => {
+  it('renders IM conversation rows, handles group selection, settings triggers, and switches to contacts tab', () => {
     const onSelectGroup = vi.fn();
     const onOpenCreateGroup = vi.fn();
+    const onOpenSettings = vi.fn();
     const onContactAgent = vi.fn();
 
     render(
@@ -56,7 +57,7 @@ describe('GroupSidebar', () => {
         activeGroupId="grp-1"
         onSelectGroup={onSelectGroup}
         onOpenCreateGroup={onOpenCreateGroup}
-        onOpenSettings={vi.fn()}
+        onOpenSettings={onOpenSettings}
         onContactAgent={onContactAgent}
       />
     );
@@ -65,6 +66,10 @@ describe('GroupSidebar', () => {
     expect(screen.getByText('3')).toBeTruthy();
     expect(screen.getByText('示例')).toBeTruthy();
     expect(screen.getByText('Claude: @林深 请检查最新边界规则')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '打开偏好设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '偏好设置' }));
+    expect(onOpenSettings).toHaveBeenCalledTimes(2);
 
     fireEvent.click(screen.getByText('日常随记'));
     expect(onSelectGroup).toHaveBeenCalledWith('grp-2');
@@ -75,5 +80,36 @@ describe('GroupSidebar', () => {
     fireEvent.click(screen.getByRole('tab', { name: '通讯录' }));
     fireEvent.click(screen.getByText('Claude 架构师'));
     expect(onContactAgent).toHaveBeenCalledWith(claudeAgent);
+  });
+
+  it('renders clean agent header and opens AgentSettingsModal when an agent identity is selected', () => {
+    const onOpenSettings = vi.fn();
+    const onOpenAgentSettings = vi.fn();
+
+    render(
+      <GroupSidebar
+        currentUser={{ kind: 'human', id: 'u1', name: '林深', isSelf: true }}
+        selectedAgent={claudeAgent}
+        availableAgents={[claudeAgent]}
+        groups={sampleGroups}
+        activeGroupId="grp-1"
+        onSelectGroup={vi.fn()}
+        onOpenCreateGroup={vi.fn()}
+        onOpenSettings={onOpenSettings}
+        onOpenAgentSettings={onOpenAgentSettings}
+      />
+    );
+
+    expect(screen.getByText('Claude 架构师')).toBeTruthy();
+    expect(screen.getByText('Claude · 在 1 个群中')).toBeTruthy();
+    expect(
+      screen.queryByRole('button', { name: /设置 .* 的唤醒模式/ })
+    ).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '打开 Claude 架构师 设置' })
+    );
+    expect(onOpenAgentSettings).toHaveBeenCalledWith(claudeAgent);
+    expect(onOpenSettings).not.toHaveBeenCalled();
   });
 });

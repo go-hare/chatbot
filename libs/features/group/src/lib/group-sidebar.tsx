@@ -1,9 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
   doesMessageMentionHuman,
-  formatWakeModeLabel,
   isAgentSender,
-  resolveAgentWakeMode,
   type AgentSender,
   type ChatGroup,
   type HumanSender,
@@ -13,11 +11,10 @@ import {
   AppTooltip,
   GroupMosaicAvatar,
   UnreadBadge,
-  WAKE_STATE_META,
   WakeStateBadge,
   cn,
 } from '@chatbot/ui';
-import { AtSign, ChevronDown, Plus, Settings } from 'lucide-react';
+import { AtSign, Plus, Settings } from 'lucide-react';
 
 export interface GroupSidebarProps {
   readonly currentUser: HumanSender | null;
@@ -28,8 +25,8 @@ export interface GroupSidebarProps {
   readonly onSelectGroup: (groupId: string) => void;
   readonly onOpenCreateGroup: () => void;
   readonly onOpenSettings: () => void;
+  readonly onOpenAgentSettings?: (agent: AgentSender) => void;
   readonly onContactAgent?: (agent: AgentSender) => void;
-  readonly onOpenWakeSettings?: (agent: AgentSender) => void;
 }
 
 type SidebarTab = 'chats' | 'contacts';
@@ -55,8 +52,8 @@ export function GroupSidebar({
   onSelectGroup,
   onOpenCreateGroup,
   onOpenSettings,
+  onOpenAgentSettings,
   onContactAgent,
-  onOpenWakeSettings,
 }: GroupSidebarProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
 
@@ -115,12 +112,11 @@ export function GroupSidebar({
     return Array.from(map.values());
   }, [availableAgents, groups]);
 
-  const headerSender = selectedAgent ?? currentUser;
   const headerName = selectedAgent
-    ? selectedAgent.badge
+    ? selectedAgent.name
     : (currentUser?.name ?? '我的群聊');
   const headerSubtitle = selectedAgent
-    ? `${selectedAgent.badge} 参与的群`
+    ? `${selectedAgent.badge} · 在 ${sortedGroups.length} 个群中`
     : '你的全部群';
 
   const renderGroupRow = (group: ChatGroup, isPinnedSection: boolean) => {
@@ -207,58 +203,50 @@ export function GroupSidebar({
       <div className="sticky top-[-16px] z-[2] -mx-4 -mt-4 bg-[linear-gradient(#fff7f1_0,#fcfafb_150px)] px-4 pt-4 pb-2">
         <div className="mx-0.5 mt-0.5 mb-3.5 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-[10px]">
-            {headerSender ? (
+            {selectedAgent ? (
               <AgentAvatar
-                sender={headerSender}
+                sender={selectedAgent}
                 size="sm"
                 showStatusDot={false}
               />
+            ) : currentUser ? (
+              <button
+                type="button"
+                aria-label="打开偏好设置"
+                onClick={onOpenSettings}
+                className="shrink-0 cursor-pointer rounded-full transition-opacity hover:opacity-85"
+              >
+                <AgentAvatar
+                  sender={currentUser}
+                  size="sm"
+                  showStatusDot={false}
+                />
+              </button>
             ) : null}
             <div className="min-w-0">
               <div className="truncate text-[15px] leading-tight font-bold tracking-[-0.015em] text-[#141414]">
                 {headerName}
               </div>
-              {selectedAgent ? (
-                <div className="mt-1 flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    aria-label={`设置 ${selectedAgent.name} 的唤醒模式`}
-                    onClick={() => onOpenWakeSettings?.(selectedAgent)}
-                    className={cn(
-                      'inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium transition-opacity hover:opacity-80',
-                      WAKE_STATE_META[selectedAgent.wakeState].pillClass
-                    )}
-                  >
-                    <span
-                      className={cn(
-                        'h-1.5 w-1.5 rounded-full',
-                        WAKE_STATE_META[selectedAgent.wakeState].dotClass
-                      )}
-                    />
-                    <span>
-                      {selectedAgent.wakeState === 'thinking'
-                        ? '思考中'
-                        : formatWakeModeLabel(
-                            resolveAgentWakeMode(selectedAgent)
-                          )}
-                    </span>
-                    <ChevronDown className="h-3 w-3 opacity-70" />
-                  </button>
-                </div>
-              ) : (
-                <div className="mt-0.5 truncate text-[12px] text-[#6e6e73]">
-                  {headerSubtitle}
-                </div>
-              )}
+              <div className="mt-0.5 truncate text-[12px] text-[#6e6e73]">
+                {headerSubtitle}
+              </div>
             </div>
           </div>
 
-          <AppTooltip label="偏好设置">
+          <AppTooltip
+            label={selectedAgent ? `${selectedAgent.name} 设置` : '偏好设置'}
+          >
             <button
               type="button"
-              aria-label="偏好设置"
-              onClick={onOpenSettings}
-              className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-[#6e6e73] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
+              aria-label={
+                selectedAgent ? `打开 ${selectedAgent.name} 设置` : '偏好设置'
+              }
+              onClick={
+                selectedAgent
+                  ? () => onOpenAgentSettings?.(selectedAgent)
+                  : onOpenSettings
+              }
+              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-[#6e6e73] transition-colors hover:bg-black/[0.06] hover:text-[#141414]"
             >
               <Settings className="h-4 w-4" />
             </button>

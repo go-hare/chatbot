@@ -95,5 +95,20 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
     expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
+
+    // Selecting an Agent in IdentityRail shows the Agent gear and transitions from AgentSettingsModal to AgentWakeModal
+    fireEvent.click(
+      screen.getByRole('button', { name: '查看 Claude 参与的群' })
+    );
+    fireEvent.click(
+      screen.getByRole('button', { name: '打开 Claude 架构师 设置' })
+    );
+    expect(
+      screen.getByRole('button', { name: /唤醒与在线设置/ })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /唤醒与在线设置/ }));
+    expect(
+      screen.getByRole('radiogroup', { name: '选择唤醒模式' })
+    ).toBeInTheDocument();
   });
 });

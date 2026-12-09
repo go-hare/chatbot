@@ -60,6 +60,33 @@ export const CUSTOM_PLATFORM: AgentPlatformOption = {
   badge: 'CLI',
 };
 
+const ALL_PLATFORMS: readonly AgentPlatformOption[] = [
+  ...PRIMARY_PLATFORMS,
+  ...MORE_PLATFORMS,
+  CUSTOM_PLATFORM,
+];
+
+function findPlatformOption(
+  platformKey: string | null | undefined
+): AgentPlatformOption | null {
+  if (!platformKey) {
+    return null;
+  }
+  const normalized = platformKey.trim().toLowerCase();
+  if (!normalized) {
+    return null;
+  }
+  return (
+    ALL_PLATFORMS.find(
+      (option) =>
+        option.id.toLowerCase() === normalized ||
+        option.platform.toLowerCase() === normalized ||
+        option.badge.toLowerCase() === normalized ||
+        normalized.includes(option.id.toLowerCase())
+    ) ?? null
+  );
+}
+
 function toPlatformSender(option: AgentPlatformOption): AgentSender {
   return {
     kind: 'agent',
@@ -87,6 +114,7 @@ export interface AgentPairingModalProps {
   readonly groupId: string | null;
   readonly groupName: string;
   readonly initialMode?: 'own-list' | 'pick';
+  readonly initialPlatformId?: string | null;
   readonly ownAgentsNotInGroup?: readonly AgentSender[];
   readonly onAddOwnAgent?: (agent: AgentSender) => Promise<void>;
   readonly onGenerateCode: (groupId: string) => Promise<PairingCode>;
@@ -99,16 +127,21 @@ export function AgentPairingModal({
   groupId,
   groupName,
   initialMode = 'pick',
+  initialPlatformId = null,
   ownAgentsNotInGroup = [],
   onAddOwnAgent,
   onGenerateCode,
   onMockConnected,
 }: AgentPairingModalProps) {
-  const [step, setStep] = useState<ConnectStep>(() =>
-    initialMode === 'own-list' && ownAgentsNotInGroup.length > 0
+  const [step, setStep] = useState<ConnectStep>(() => {
+    const initialPlatform = findPlatformOption(initialPlatformId);
+    if (initialPlatform) {
+      return { kind: 'picked', platform: initialPlatform };
+    }
+    return initialMode === 'own-list' && ownAgentsNotInGroup.length > 0
       ? { kind: 'list' }
-      : { kind: 'pick' }
-  );
+      : { kind: 'pick' };
+  });
   const [listSnapshot, setListSnapshot] = useState<readonly AgentSender[]>(
     () => (initialMode === 'own-list' ? ownAgentsNotInGroup : [])
   );
@@ -152,13 +185,16 @@ export function AgentPairingModal({
   useEffect(() => {
     const snapshot =
       initialMode === 'own-list' ? [...ownAgentsRef.current] : [];
+    const initialPlatform = findPlatformOption(initialPlatformId);
     setListSnapshot(snapshot);
     setJoinedIds(new Set());
     setJoiningId(null);
     setStep(
-      initialMode === 'own-list' && snapshot.length > 0
-        ? { kind: 'list' }
-        : { kind: 'pick' }
+      initialPlatform
+        ? { kind: 'picked', platform: initialPlatform }
+        : initialMode === 'own-list' && snapshot.length > 0
+          ? { kind: 'list' }
+          : { kind: 'pick' }
     );
     setMoreExpanded(false);
     setPromptExpanded(false);
@@ -186,7 +222,14 @@ export function AgentPairingModal({
     return () => {
       cancelled = true;
     };
-  }, [isOpen, groupId, initialMode, onGenerateCode, clearCopyState]);
+  }, [
+    isOpen,
+    groupId,
+    initialMode,
+    initialPlatformId,
+    onGenerateCode,
+    clearCopyState,
+  ]);
 
   useEffect(() => {
     return () => {

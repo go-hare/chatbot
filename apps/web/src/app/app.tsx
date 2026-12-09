@@ -6,6 +6,7 @@ import {
 } from '@chatbot/feature-chat';
 import {
   AgentPairingModal,
+  AgentSettingsModal,
   AgentWakeModal,
   CreateGroupModal,
   FindPeopleView,
@@ -82,8 +83,12 @@ export function App() {
   const [pairingModal, setPairingModal] = useState<{
     readonly isOpen: boolean;
     readonly initialMode: 'own-list' | 'pick';
-  }>({ isOpen: false, initialMode: 'pick' });
+    readonly initialPlatformId: string | null;
+  }>({ isOpen: false, initialMode: 'pick', initialPlatformId: null });
   const [inviteOthersOpen, setInviteOthersOpen] = useState(false);
+  const [agentSettingsModalId, setAgentSettingsModalId] = useState<
+    string | null
+  >(null);
   const [wakeModalAgentId, setWakeModalAgentId] = useState<string | null>(null);
   const [settingsModalOpen, setSettingsModalOpen] = useState(false);
   const [pendingMentionRequest, setPendingMentionRequest] = useState<{
@@ -156,6 +161,26 @@ export function App() {
     return allCandidates.filter((candidate) => !memberIds.has(candidate.id));
   }, [activeGroup, availableAgents]);
 
+  const agentSettingsAgent = useMemo(() => {
+    if (!agentSettingsModalId) {
+      return null;
+    }
+    return (
+      railAgents.find((agent) => agent.id === agentSettingsModalId) ??
+      activeAgents.find((agent) => agent.id === agentSettingsModalId) ??
+      null
+    );
+  }, [agentSettingsModalId, railAgents, activeAgents]);
+
+  const agentSettingsGroupCount = useMemo(() => {
+    if (!agentSettingsAgent) {
+      return 0;
+    }
+    return groups.filter((group) =>
+      group.members.some((member) => member.id === agentSettingsAgent.id)
+    ).length;
+  }, [agentSettingsAgent, groups]);
+
   const wakeModalAgent = useMemo(() => {
     if (!wakeModalAgentId) {
       return null;
@@ -168,11 +193,27 @@ export function App() {
   }, [wakeModalAgentId, railAgents, activeAgents]);
 
   const openPairingPick = useCallback(() => {
-    setPairingModal({ isOpen: true, initialMode: 'pick' });
+    setPairingModal({
+      isOpen: true,
+      initialMode: 'pick',
+      initialPlatformId: null,
+    });
   }, []);
 
   const openPairingOwnList = useCallback(() => {
-    setPairingModal({ isOpen: true, initialMode: 'own-list' });
+    setPairingModal({
+      isOpen: true,
+      initialMode: 'own-list',
+      initialPlatformId: null,
+    });
+  }, []);
+
+  const openPairingForAgent = useCallback((agent: AgentSender) => {
+    setPairingModal({
+      isOpen: true,
+      initialMode: 'pick',
+      initialPlatformId: agent.platform,
+    });
   }, []);
 
   const handleAddMemberToActiveGroup = useCallback(
@@ -359,8 +400,8 @@ export function App() {
               onSelectGroup={handleSelectGroup}
               onOpenCreateGroup={() => setCreateGroupOpen(true)}
               onOpenSettings={() => setSettingsModalOpen(true)}
+              onOpenAgentSettings={(agent) => setAgentSettingsModalId(agent.id)}
               onContactAgent={handleContactAgent}
-              onOpenWakeSettings={(agent) => setWakeModalAgentId(agent.id)}
             />
 
             <main className="flex min-w-0 flex-1 flex-col bg-white select-text">
@@ -560,6 +601,7 @@ export function App() {
         groupId={activeGroup?.id ?? null}
         groupName={activeGroup?.name ?? ''}
         initialMode={pairingModal.initialMode}
+        initialPlatformId={pairingModal.initialPlatformId}
         ownAgentsNotInGroup={ownAgentsNotInGroup}
         onAddOwnAgent={handleAddMemberToActiveGroup}
         onGenerateCode={createPairingCode}
@@ -572,6 +614,25 @@ export function App() {
         groupName={activeGroup?.name ?? ''}
         candidates={inviteCandidates}
         onAddMember={handleAddMemberToActiveGroup}
+      />
+
+      <AgentSettingsModal
+        isOpen={agentSettingsAgent !== null}
+        onOpenChange={(isOpen) => {
+          if (!isOpen) {
+            setAgentSettingsModalId(null);
+          }
+        }}
+        agent={agentSettingsAgent}
+        groupCount={agentSettingsGroupCount}
+        onOpenWakeModal={(agent) => {
+          setAgentSettingsModalId(null);
+          setWakeModalAgentId(agent.id);
+        }}
+        onReconnectAgent={(agent) => {
+          setAgentSettingsModalId(null);
+          openPairingForAgent(agent);
+        }}
       />
 
       <AgentWakeModal
@@ -590,6 +651,7 @@ export function App() {
         onOpenChange={setSettingsModalOpen}
         settings={settings}
         onUpdateSettings={updateSettings}
+        currentUser={currentUser}
       />
       </div>
     </AvatarThemeProvider>
