@@ -1,0 +1,869 @@
+package daemon
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"os"
+	"runtime"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"chatbot/daemon/pkg/agent"
+	"chatbot/daemon/pkg/awakeclock"
+	"chatbot/daemon/pkg/protocol"
+	"chatbot/daemon/pkg/redact"
+	"chatbot/daemon/pkg/taskfailure"
+)
+
+type runtimeBinding struct {
+	runtimeID string
+	agentID   string
+	platform  string
+	name      string
+	path      string
+	version   string
+	skills    []protocol.SkillEntry
+}
+
+// Daemon coordinates CLI probing, registration, WebSocket wakeups/RPC,
+// task claiming, execution via pkg/agent, event streaming, and graceful shutdown.
+type Daemon struct {
+	cfg      Config
+	client   *Client
+	logger   *slog.Logger
+	warmPool *agent.WarmSessionPool
+	wsRPC    *wsRPCClient
+
+	slots      chan int
+	pollWakeup chan struct{}
+
+	mu             sync.RWMutex
+	runtimes       map[string]runtimeBinding // runtimeID -> binding
+	activeTasks    map[string]*activeTaskHandle
+	sessions       map[string]string // runtimeID + ":" + sessionKey -> backend sessionID
+	inFlightWG     sync.WaitGroup
+	probeFn        func(ctx context.Context, filter []string) []ProbedAgent
+	scanSkillsFn   func(platform string) ([]protocol.SkillEntry, error)
+	backendFactory func(provider string, cfg agent.Config) (agent.Backend, error)
+}
+
+type activeTaskHandle struct {
+	cancel    context.CancelFunc
+	cancelled atomic.Bool
+}
+
+// New creates a Daemon configured with cfg and logger.
+func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
+	if strings.TrimSpace(cfg.ServerURL) == "" {
+		return nil, errors.New("server URL is required (run `pachat-daemon login` or pass --server)")
+	}
+	if strings.TrimSpace(cfg.Token) == "" {
+		return nil, errors.New("access token is required (run `pachat-daemon login` or pass --token)")
+	}
+	if strings.TrimSpace(cfg.DaemonID) == "" {
+		cfg.DaemonID = GenerateDaemonID()
+	}
+	if cfg.MaxConcurrency <= 0 {
+		cfg.MaxConcurrency = DefaultMaxConcurrency
+	}
+	if cfg.PollInterval <= 0 {
+		cfg.PollInterval = DefaultPollInterval
+	}
+	if cfg.HeartbeatInterval <= 0 {
+		cfg.HeartbeatInterval = DefaultHeartbeatInterval
+	}
+	if cfg.EventFlushInterval <= 0 {
+		cfg.EventFlushInterval = DefaultEventFlushInterval
+	}
+	if cfg.DaemonVersion == "" {
+		cfg.DaemonVersion = DefaultDaemonVersion
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	slots := make(chan int, cfg.MaxConcurrency)
+	for i := 0; i < cfg.MaxConcurrency; i++ {
+		slots <- i
+	}
+
+	return &Daemon{
+		cfg:            cfg,
+		client:         NewClient(cfg.ServerURL, cfg.Token),
+		logger:         logger,
+		warmPool:       agent.NewWarmSessionPool(agent.WarmSessionPoolConfig{Logger: logger}),
+		wsRPC:          newWSRPCClient(wsRPCResponseGrace),
+		slots:          slots,
+		pollWakeup:     make(chan struct{}, 1),
+		runtimes:       make(map[string]runtimeBinding),
+		activeTasks:    make(map[string]*activeTaskHandle),
+		sessions:       make(map[string]string),
+		probeFn:        ProbeAgents,
+		scanSkillsFn:   ScanLocalSkills,
+		backendFactory: agent.ResolveBackend,
+	}, nil
+}
+
+// Run probes local CLIs, registers with the gateway, connects WebSocket, and
+// runs the claim/execution loops until ctx is cancelled.
+func (d *Daemon) Run(ctx context.Context) error {
+	defer func() {
+		d.waitInFlight(15 * time.Second)
+		if d.warmPool != nil {
+			d.warmPool.Close()
+		}
+	}()
+
+	if err := d.registerAndSyncSkills(ctx); err != nil {
+		return err
+	}
+
+	wsDone := make(chan struct{})
+	go func() {
+		defer close(wsDone)
+		d.runWSLoop(ctx)
+	}()
+
+	d.pollLoop(ctx)
+	<-wsDone
+	return nil
+}
+
+func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
+	probed := d.probeFn(ctx, d.cfg.Agents)
+	if len(probed) == 0 {
+		return errors.New("no supported local agent CLIs detected (check PATH or --agents filter)")
+	}
+
+	skillsByPlatform := make(map[string][]protocol.SkillEntry, len(probed))
+	entries := make([]protocol.RegisterAgentEntry, 0, len(probed))
+	probedByPlatform := make(map[string]ProbedAgent, len(probed))
+
+	for _, p := range probed {
+		probedByPlatform[p.Platform] = p
+		skills, err := d.scanSkillsFn(p.Platform)
+		if err != nil {
+			d.logger.Warn("failed scanning local skills", "platform", p.Platform, "error", err)
+		}
+		skillsByPlatform[p.Platform] = skills
+		entries = append(entries, protocol.RegisterAgentEntry{
+			Platform:       p.Platform,
+			Name:           p.Name,
+			Version:        p.Version,
+			ExecutablePath: p.Path,
+			Skills:         skills,
+		})
+	}
+
+	hostname, _ := os.Hostname()
+	resp, err := d.client.Register(ctx, protocol.RegisterRequest{
+		DaemonID:      d.cfg.DaemonID,
+		Hostname:      hostname,
+		OS:            runtime.GOOS,
+		Arch:          runtime.GOARCH,
+		DaemonVersion: d.cfg.DaemonVersion,
+		Workdir:       d.cfg.Workdir,
+		Agents:        entries,
+	})
+	if err != nil {
+		return fmt.Errorf("register daemon: %w", err)
+	}
+	if resp.DaemonID != "" {
+		d.cfg.DaemonID = resp.DaemonID
+	}
+
+	d.mu.Lock()
+	d.runtimes = make(map[string]runtimeBinding, len(resp.Runtimes))
+	for _, rt := range resp.Runtimes {
+		p := probedByPlatform[rt.Platform]
+		name := rt.Name
+		if name == "" {
+			name = p.Name
+		}
+		d.runtimes[rt.RuntimeID] = runtimeBinding{
+			runtimeID: rt.RuntimeID,
+			agentID:   rt.AgentID,
+			platform:  rt.Platform,
+			name:      name,
+			path:      p.Path,
+			version:   p.Version,
+			skills:    skillsByPlatform[rt.Platform],
+		}
+	}
+	d.mu.Unlock()
+
+	d.logger.Info("daemon registered", "daemon_id", d.cfg.DaemonID, "runtimes", len(resp.Runtimes))
+
+	// Sync local 3-root skills for each registered agent.
+	for _, rt := range resp.Runtimes {
+		if rt.AgentID == "" {
+			continue
+		}
+		skills := skillsByPlatform[rt.Platform]
+		if len(skills) == 0 {
+			continue
+		}
+		syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+		if err := d.client.SyncAgentSkills(syncCtx, rt.AgentID, skills); err != nil {
+			d.logger.Warn("failed syncing agent skills", "agent_id", rt.AgentID, "platform", rt.Platform, "error", err)
+		} else {
+			d.logger.Info("synced local skills", "agent_id", rt.AgentID, "platform", rt.Platform, "count", len(skills))
+		}
+		cancel()
+	}
+
+	return nil
+}
+
+func (d *Daemon) runtimeIDs() []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	ids := make([]string, 0, len(d.runtimes))
+	for id := range d.runtimes {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (d *Daemon) pollLoop(ctx context.Context) {
+	ticker := time.NewTicker(d.cfg.PollInterval)
+	defer ticker.Stop()
+
+	d.claimAndDispatch(ctx)
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-d.pollWakeup:
+			d.claimAndDispatch(ctx)
+		case <-ticker.C:
+			d.claimAndDispatch(ctx)
+		}
+	}
+}
+
+func (d *Daemon) acquireFreeSlots(max int) []*taskSlotLease {
+	var leases []*taskSlotLease
+	for len(leases) < max {
+		select {
+		case idx := <-d.slots:
+			leases = append(leases, newTaskSlotLease(d.slots, idx, d.pollWakeup))
+		default:
+			return leases
+		}
+	}
+	return leases
+}
+
+func (d *Daemon) claimAndDispatch(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	runtimeIDs := d.runtimeIDs()
+	if len(runtimeIDs) == 0 {
+		return
+	}
+
+	leases := d.acquireFreeSlots(d.cfg.MaxConcurrency)
+	if len(leases) == 0 {
+		return
+	}
+
+	tasks, err := d.claimTasksWSFirst(ctx, runtimeIDs, len(leases))
+	if err != nil {
+		for _, l := range leases {
+			l.release()
+		}
+		if ctx.Err() == nil {
+			d.logger.Debug("task claim failed", "error", err)
+		}
+		return
+	}
+
+	if len(tasks) == 0 {
+		for _, l := range leases {
+			l.release()
+		}
+		return
+	}
+
+	used := 0
+	for _, task := range tasks {
+		if used >= len(leases) {
+			break
+		}
+		lease := leases[used]
+		used++
+		t := task
+		d.inFlightWG.Add(1)
+		go func() {
+			defer d.inFlightWG.Done()
+			defer lease.release()
+			d.executeTask(ctx, t)
+		}()
+	}
+	for i := used; i < len(leases); i++ {
+		leases[i].release()
+	}
+}
+
+func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, maxTasks int) ([]protocol.DaemonTask, error) {
+	req := protocol.ClaimTasksRequest{
+		DaemonID:   d.cfg.DaemonID,
+		RuntimeIDs: runtimeIDs,
+		MaxTasks:   maxTasks,
+	}
+
+	if d.wsRPC.connected() {
+		var resp protocol.ClaimTasksResponse
+		status, err := d.wsRPC.Call(ctx, "tasks.claim", 8*time.Second, req, &resp)
+		if err == nil {
+			return resp.Tasks, nil
+		}
+		// Never HTTP-fallback after a sent frame lost its connection, to avoid double-claiming.
+		if errors.Is(err, errWSRPCUncertain) {
+			return nil, err
+		}
+		if status >= 400 && status < 500 && status != 404 {
+			return nil, err
+		}
+		d.logger.Debug("ws tasks.claim unavailable; falling back to HTTP", "status", status, "error", err)
+	}
+
+	claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	return d.client.ClaimTasks(claimCtx, req)
+}
+
+func (d *Daemon) registerActiveTask(taskID string, cancel context.CancelFunc) *activeTaskHandle {
+	h := &activeTaskHandle{cancel: cancel}
+	d.mu.Lock()
+	d.activeTasks[taskID] = h
+	d.mu.Unlock()
+	return h
+}
+
+func (d *Daemon) unregisterActiveTask(taskID string) {
+	d.mu.Lock()
+	delete(d.activeTasks, taskID)
+	d.mu.Unlock()
+}
+
+func (d *Daemon) cancelTask(taskID string) {
+	d.mu.RLock()
+	h, ok := d.activeTasks[taskID]
+	d.mu.RUnlock()
+	if !ok {
+		d.logger.Debug("received task_cancel for non-active task", "task_id", taskID)
+		return
+	}
+	d.logger.Info("cancelling active task", "task_id", taskID)
+	h.cancelled.Store(true)
+	h.cancel()
+}
+
+func sessionMapKey(runtimeID, sessionKey string) string {
+	if strings.TrimSpace(sessionKey) == "" {
+		return ""
+	}
+	return runtimeID + ":" + sessionKey
+}
+
+func (d *Daemon) getSavedSessionID(runtimeID, sessionKey string) string {
+	k := sessionMapKey(runtimeID, sessionKey)
+	if k == "" {
+		return ""
+	}
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.sessions[k]
+}
+
+func (d *Daemon) saveSessionID(runtimeID, sessionKey, sessionID string) {
+	k := sessionMapKey(runtimeID, sessionKey)
+	if k == "" || strings.TrimSpace(sessionID) == "" {
+		return
+	}
+	d.mu.Lock()
+	d.sessions[k] = sessionID
+	d.mu.Unlock()
+}
+
+func (d *Daemon) deleteSessionID(runtimeID, sessionKey string) {
+	k := sessionMapKey(runtimeID, sessionKey)
+	if k == "" {
+		return
+	}
+	d.mu.Lock()
+	delete(d.sessions, k)
+	d.mu.Unlock()
+}
+
+func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask) {
+	startedAt := time.Now()
+	taskLog := d.logger.With("task_id", task.TaskID, "runtime_id", task.RuntimeID, "platform", task.Platform)
+
+	taskCtx, taskCancel := context.WithCancel(parentCtx)
+	handle := d.registerActiveTask(task.TaskID, taskCancel)
+	defer func() {
+		taskCancel()
+		d.unregisterActiveTask(task.TaskID)
+	}()
+
+	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)
+	if err := d.client.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
+		DaemonID:  d.cfg.DaemonID,
+		RuntimeID: task.RuntimeID,
+	}); err != nil {
+		taskLog.Warn("failed reporting task start", "error", err)
+	}
+	startCancel()
+
+	d.mu.RLock()
+	binding, hasBinding := d.runtimes[task.RuntimeID]
+	d.mu.RUnlock()
+
+	platform := task.Platform
+	if platform == "" && hasBinding {
+		platform = binding.platform
+	}
+
+	env := make(map[string]string)
+	// Security boundary: only apply CustomEnv when the task owner triggered the turn.
+	if task.IsOwnerTurn && len(task.AgentConfig.CustomEnv) > 0 {
+		for k, v := range task.AgentConfig.CustomEnv {
+			env[k] = v
+		}
+	}
+
+	agentCfg := agent.Config{
+		ExecutablePath: binding.path,
+		CLIVersion:     binding.version,
+		Env:            env,
+		Logger:         taskLog,
+		TaskID:         task.TaskID,
+		RuntimeID:      task.RuntimeID,
+		DaemonVersion:  d.cfg.DaemonVersion,
+		BuiltinRuntime: hasBinding,
+		WarmPool:       d.warmPool,
+	}
+
+	backend, err := d.backendFactory(platform, agentCfg)
+	if err != nil {
+		d.reportFail(task.TaskID, fmt.Sprintf("resolve backend %q: %v", platform, err), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+		return
+	}
+
+	priorSessionID := d.getSavedSessionID(task.RuntimeID, task.SessionKey)
+	opts := agent.ExecOptions{
+		Cwd:             d.cfg.Workdir,
+		Model:           strings.TrimSpace(task.AgentConfig.Model),
+		ThinkingLevel:   strings.TrimSpace(task.AgentConfig.ThinkingLevel),
+		CustomArgs:      append([]string(nil), task.AgentConfig.CustomArgs...),
+		ResumeSessionID: priorSessionID,
+		ResumeExpected:  priorSessionID != "",
+	}
+	if rawMCP := strings.TrimSpace(task.AgentConfig.MCPConfigJSON); rawMCP != "" {
+		opts.McpConfig = json.RawMessage(rawMCP)
+	}
+
+	prompt := BuildChatPrompt(task)
+	observer := &taskOutputObserver{}
+	observer.begin()
+
+	session, err := backend.Execute(withTaskOutputObserver(taskCtx, observer), prompt, opts)
+	if err != nil {
+		cancelled := handle.cancelled.Load() || errors.Is(taskCtx.Err(), context.Canceled)
+		reason := string(taskfailure.Classify(err.Error()))
+		d.reportFail(task.TaskID, err.Error(), reason, cancelled, priorSessionID, time.Since(startedAt))
+		return
+	}
+
+	// Idle / silent-output watchdog measured on awakeclock so laptop sleep never fires it.
+	var lastActivityAt atomic.Int64
+	lastActivityAt.Store(int64(awakeclock.Now()))
+	var inFlightTools atomic.Int32
+	var watchdogFired atomic.Bool
+
+	watchdogCtx, watchdogCancel := context.WithCancel(taskCtx)
+	defer watchdogCancel()
+	if d.cfg.IdleWatchdog > 0 {
+		go d.runIdleWatchdog(watchdogCtx, &lastActivityAt, &inFlightTools, &watchdogFired, taskCancel, session.InterruptBackgroundTools, taskLog)
+	}
+
+	// Drain session.Messages using team's coalescing batcher: flush the first
+	// visible event immediately, then coalesce & flush every 150ms.
+	drainDone := make(chan struct{})
+	var reasoningBuf strings.Builder
+	var fallbackTextBuf strings.Builder
+	var textMu sync.Mutex
+
+	go func() {
+		defer close(drainDone)
+		d.drainTaskMessages(task.TaskID, session.Messages, observer, &lastActivityAt, &inFlightTools, &textMu, &reasoningBuf, &fallbackTextBuf, taskLog)
+	}()
+
+	var res agent.Result
+	select {
+	case r, ok := <-session.Result:
+		if ok {
+			res = r
+		}
+	case <-taskCtx.Done():
+		// Wait briefly for backend to deliver its post-cancel result.
+		select {
+		case r, ok := <-session.Result:
+			if ok {
+				res = r
+			}
+		case <-time.After(10 * time.Second):
+			res = agent.Result{
+				Status:     "cancelled",
+				Error:      "task cancelled",
+				DurationMs: time.Since(startedAt).Milliseconds(),
+			}
+		}
+	}
+
+	watchdogCancel()
+	select {
+	case <-drainDone:
+	case <-time.After(10 * time.Second):
+		taskLog.Warn("message drain timed out before terminal report")
+	}
+
+	elapsed := time.Since(startedAt)
+	if res.DurationMs <= 0 {
+		res.DurationMs = elapsed.Milliseconds()
+	}
+
+	// Retire stale/rejected sessions so future turns start fresh cleanly.
+	silentFor, wasSilent := observer.silentFor()
+	if res.ResumeRejected || shouldRetireSilentResume(res.Status, priorSessionID, silentFor, wasSilent) {
+		d.deleteSessionID(task.RuntimeID, task.SessionKey)
+	}
+
+	if handle.cancelled.Load() || res.Status == "cancelled" || res.Status == "aborted" {
+		errMsg := res.Error
+		if errMsg == "" {
+			errMsg = "task cancelled"
+		}
+		d.reportFail(task.TaskID, errMsg, "", true, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		return
+	}
+
+	if watchdogFired.Load() {
+		d.reportFail(task.TaskID, "agent produced no output within idle watchdog window", string(taskfailure.ReasonTimeout), false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		return
+	}
+
+	if res.Status != "completed" {
+		errMsg := res.Error
+		if errMsg == "" {
+			errMsg = fmt.Sprintf("agent finished with status %q", res.Status)
+		}
+		reason := string(taskfailure.Classify(errMsg))
+		d.reportFail(task.TaskID, errMsg, reason, false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		return
+	}
+
+	if res.SessionID != "" {
+		d.saveSessionID(task.RuntimeID, task.SessionKey, res.SessionID)
+	}
+
+	textMu.Lock()
+	reasoning := sanitizeText(reasoningBuf.String())
+	fallbackText := sanitizeText(fallbackTextBuf.String())
+	textMu.Unlock()
+
+	finalOutput := sanitizeText(res.Output)
+	if finalOutput == "" {
+		finalOutput = fallbackText
+	}
+
+	var usage map[string]protocol.TokenUsageEntry
+	if len(res.Usage) > 0 {
+		usage = make(map[string]protocol.TokenUsageEntry, len(res.Usage))
+		for model, u := range res.Usage {
+			usage[model] = protocol.TokenUsageEntry{
+				InputTokens:      u.InputTokens,
+				OutputTokens:     u.OutputTokens,
+				CacheReadTokens:  u.CacheReadTokens,
+				CacheWriteTokens: u.CacheWriteTokens,
+			}
+		}
+	}
+
+	completeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := d.client.CompleteTask(completeCtx, task.TaskID, protocol.TaskCompleteRequest{
+		Output:     finalOutput,
+		Reasoning:  reasoning,
+		SessionID:  res.SessionID,
+		DurationMs: res.DurationMs,
+		Usage:      usage,
+	}); err != nil {
+		taskLog.Error("failed reporting task completion", "error", err)
+	}
+}
+
+func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool, sessionID string, elapsed time.Duration) {
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	if err := d.client.FailTask(ctx, taskID, protocol.TaskFailRequest{
+		Error:         sanitizeText(redact.Text(errMsg)),
+		FailureReason: failureReason,
+		Cancelled:     cancelled,
+		SessionID:     sessionID,
+		DurationMs:    elapsed.Milliseconds(),
+	}); err != nil {
+		d.logger.Error("failed reporting task failure", "task_id", taskID, "cancelled", cancelled, "error", err)
+	}
+}
+
+func (d *Daemon) drainTaskMessages(
+	taskID string,
+	messages <-chan agent.Message,
+	observer *taskOutputObserver,
+	lastActivityAt *atomic.Int64,
+	inFlightTools *atomic.Int32,
+	textMu *sync.Mutex,
+	reasoningBuf *strings.Builder,
+	fallbackTextBuf *strings.Builder,
+	taskLog *slog.Logger,
+) {
+	var (
+		mu             sync.Mutex
+		batch          []protocol.TaskEvent
+		pendingType    string
+		pendingContent strings.Builder
+		callIDToTool   = make(map[string]string)
+		msgSeq         atomic.Int64
+	)
+
+	sealPendingLocked := func() {
+		if pendingContent.Len() == 0 {
+			return
+		}
+		seq := int(msgSeq.Add(1))
+		batch = append(batch, protocol.TaskEvent{
+			Seq:     seq,
+			Type:    pendingType,
+			Content: sanitizeText(pendingContent.String()),
+		})
+		pendingContent.Reset()
+		pendingType = ""
+	}
+
+	appendPending := func(eventType, content string) {
+		if content == "" {
+			return
+		}
+		mu.Lock()
+		defer mu.Unlock()
+		if pendingType != "" && pendingType != eventType {
+			sealPendingLocked()
+		}
+		if pendingContent.Len() == 0 {
+			pendingType = eventType
+		}
+		pendingContent.WriteString(content)
+	}
+
+	flush := func() {
+		mu.Lock()
+		sealPendingLocked()
+		toSend := batch
+		batch = nil
+		mu.Unlock()
+
+		if len(toSend) == 0 {
+			return
+		}
+		sendCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		if err := d.client.PostTaskEvents(sendCtx, taskID, toSend); err != nil {
+			taskLog.Debug("failed posting task events", "count", len(toSend), "error", err)
+		}
+		cancel()
+	}
+
+	flushInterval := d.cfg.EventFlushInterval
+	if flushInterval <= 0 {
+		flushInterval = DefaultEventFlushInterval
+	}
+	ticker := time.NewTicker(flushInterval)
+	defer ticker.Stop()
+
+	done := make(chan struct{})
+	flusherDone := make(chan struct{})
+	firstVisible := make(chan struct{}, 1)
+	go func() {
+		defer close(flusherDone)
+		for {
+			select {
+			case <-ticker.C:
+				flush()
+			case <-firstVisible:
+				flush()
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	var firstVisibleOnce sync.Once
+	triggerFirstVisible := func() {
+		firstVisibleOnce.Do(func() {
+			firstVisible <- struct{}{}
+		})
+	}
+
+	for msg := range messages {
+		lastActivityAt.Store(int64(awakeclock.Now()))
+		switch msg.Type {
+		case agent.MessageThinking:
+			if msg.Content != "" {
+				observer.markOutput()
+				textMu.Lock()
+				reasoningBuf.WriteString(msg.Content)
+				textMu.Unlock()
+				appendPending(protocol.TaskEventThinking, msg.Content)
+				triggerFirstVisible()
+			}
+		case agent.MessageText:
+			if msg.Content != "" {
+				observer.markOutput()
+				textMu.Lock()
+				fallbackTextBuf.WriteString(msg.Content)
+				textMu.Unlock()
+				appendPending(protocol.TaskEventText, msg.Content)
+				triggerFirstVisible()
+			}
+		case agent.MessageToolUse:
+			observer.markOutput()
+			inFlightTools.Add(1)
+			mu.Lock()
+			sealPendingLocked()
+			if msg.CallID != "" {
+				callIDToTool[msg.CallID] = msg.Tool
+			}
+			seq := int(msgSeq.Add(1))
+			batch = append(batch, protocol.TaskEvent{
+				Seq:    seq,
+				Type:   protocol.TaskEventToolUse,
+				CallID: msg.CallID,
+				Tool:   msg.Tool,
+				Input:  redact.InputMap(msg.Input),
+			})
+			mu.Unlock()
+			triggerFirstVisible()
+		case agent.MessageToolResult:
+			observer.markOutput()
+			for {
+				cur := inFlightTools.Load()
+				if cur <= 0 || inFlightTools.CompareAndSwap(cur, cur-1) {
+					break
+				}
+			}
+			preview, _ := toolOutputPreview(msg.Output)
+			mu.Lock()
+			sealPendingLocked()
+			toolName := msg.Tool
+			if toolName == "" && msg.CallID != "" {
+				toolName = callIDToTool[msg.CallID]
+			}
+			seq := int(msgSeq.Add(1))
+			batch = append(batch, protocol.TaskEvent{
+				Seq:     seq,
+				Type:    protocol.TaskEventToolResult,
+				CallID:  msg.CallID,
+				Tool:    toolName,
+				Output:  preview,
+				IsError: strings.EqualFold(msg.Status, "error") || strings.EqualFold(msg.Status, "failed"),
+			})
+			mu.Unlock()
+			triggerFirstVisible()
+		case agent.MessageError:
+			observer.markOutput()
+			mu.Lock()
+			sealPendingLocked()
+			seq := int(msgSeq.Add(1))
+			batch = append(batch, protocol.TaskEvent{
+				Seq:     seq,
+				Type:    protocol.TaskEventError,
+				Content: sanitizeText(redact.Text(msg.Content)),
+				IsError: true,
+			})
+			mu.Unlock()
+			triggerFirstVisible()
+		}
+	}
+
+	close(done)
+	<-flusherDone
+	flush()
+}
+
+func (d *Daemon) runIdleWatchdog(
+	ctx context.Context,
+	lastActivityAt *atomic.Int64,
+	inFlightTools *atomic.Int32,
+	fired *atomic.Bool,
+	cancelTask context.CancelFunc,
+	interruptTools func() bool,
+	taskLog *slog.Logger,
+) {
+	checkEvery := 5 * time.Second
+	if d.cfg.IdleWatchdog < checkEvery {
+		checkEvery = d.cfg.IdleWatchdog / 2
+		if checkEvery <= 0 {
+			checkEvery = 100 * time.Millisecond
+		}
+	}
+	ticker := time.NewTicker(checkEvery)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			silent := awakeclock.Now() - time.Duration(lastActivityAt.Load())
+			limit := d.cfg.IdleWatchdog
+			if inFlightTools.Load() > 0 && d.cfg.ToolWatchdog > limit {
+				limit = d.cfg.ToolWatchdog
+			}
+			if silent < limit {
+				continue
+			}
+			if inFlightTools.Load() > 0 && interruptTools != nil && interruptTools() {
+				lastActivityAt.Store(int64(awakeclock.Now()))
+				taskLog.Warn("interrupted long-running background tools; extending watchdog window")
+				continue
+			}
+			taskLog.Warn("idle watchdog triggered; cancelling silent task", "silent_for", silent, "limit", limit)
+			fired.Store(true)
+			cancelTask()
+			return
+		}
+	}
+}
+
+func (d *Daemon) waitInFlight(timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		d.inFlightWG.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+		d.logger.Warn("shutdown timeout waiting for in-flight tasks")
+	}
+}

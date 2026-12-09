@@ -50,7 +50,8 @@ test-output
 .nx/migrate-runs
 .vitest
 
-# Go build outputs under backend/
+# Go build outputs under backend/ and daemon/
 backend/gateway/bin/
 backend/services/*/bin/
 backend/cmd/*/bin/
+daemon/bin/
