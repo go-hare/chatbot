@@ -67,7 +67,7 @@ function MosaicMemberTile({
           alt={member.name}
           data-crosspet-character={crossPetArt.characterId}
           onError={() => setFailedSrc(crossPetArt.avatarUrl)}
-          className="h-full w-full scale-[1.08] object-cover object-bottom select-none"
+          className="h-full w-full object-cover object-center select-none"
         />
       ) : isAgent && resolvedPlatform ? (
         <AgentPlatformIcon
