@@ -569,3 +569,49 @@ func TestPersonalAccessTokenLifecycle(t *testing.T) {
 		t.Fatalf("unknown PAT should return 401, got %v", err)
 	}
 }
+
+func TestRegisterDaemonAgentAndRuntimeSkills(t *testing.T) {
+	ctx := context.Background()
+	svc := logic.New(dao.NewMemoryStore())
+
+	// 1. Existing agent matched case-insensitively by platform for owner
+	updated, err := svc.RegisterDaemonAgent(ctx, "user-self", dao.RegisterDaemonAgentInput{
+		Platform:  "CLAUDE",
+		Name:      "Claude Local",
+		RuntimeID: "mbp-1:claude",
+		HasSkills: true,
+		RuntimeSkills: []model.SkillEntry{
+			{ID: "rsk-1", Key: "local-test", Name: "Local Test", Root: "provider", Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemonAgent (existing) failed: %v", err)
+	}
+	if updated.ID != "agent-claude" || updated.RuntimeID != "mbp-1:claude" || updated.WakeState != "online" || len(updated.RuntimeSkills) != 1 {
+		t.Fatalf("unexpected updated daemon agent: %+v", updated)
+	}
+
+	// 2. New platform creates personal agent mounted into personal workspace
+	created, err := svc.RegisterDaemonAgent(ctx, "user-self", dao.RegisterDaemonAgentInput{
+		Platform:  "opencode",
+		Name:      "OpenCode CLI",
+		RuntimeID: "mbp-1:opencode",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemonAgent (new) failed: %v", err)
+	}
+	if created.OwnerID != "user-self" || created.Platform != "opencode" || created.WorkspaceID != "ws-personal" || len(created.MountedWorkspaceIDs) != 1 || created.MountedWorkspaceIDs[0] != "ws-personal" {
+		t.Fatalf("unexpected created daemon agent: %+v", created)
+	}
+
+	// 3. UpdateAgentRuntimeSkills enforces ownership
+	if _, err := svc.UpdateAgentRuntimeSkills(ctx, created.ID, "user-zhou", []model.SkillEntry{{Key: "hijack"}}); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("non-owner UpdateAgentRuntimeSkills should return 403, got %v", err)
+	}
+	withSkills, err := svc.UpdateAgentRuntimeSkills(ctx, created.ID, "user-self", []model.SkillEntry{
+		{ID: "rsk-2", Key: "pstack", Name: "PStack", Root: "plugin", Plugin: "pstack", Enabled: true},
+	})
+	if err != nil || len(withSkills.RuntimeSkills) != 1 || withSkills.RuntimeSkills[0].Key != "pstack" {
+		t.Fatalf("owner UpdateAgentRuntimeSkills failed: %+v err=%v", withSkills, err)
+	}
+}

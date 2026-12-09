@@ -473,6 +473,43 @@ func (s *Service) UnmountAgentFromWorkspace(ctx context.Context, workspaceID, ag
 	return s.store.UnmountAgentFromWorkspace(ctx, wsID, agID)
 }
 
+func (s *Service) RegisterDaemonAgent(ctx context.Context, actorID string, in dao.RegisterDaemonAgentInput) (model.AgentSender, error) {
+	cleanPlatform, err := requireNonEmpty(in.Platform, "Agent 平台", 60)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	cleanName, err := requireNonEmpty(in.Name, "Agent 名称", 60)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	cleanRuntimeID, err := requireNonEmpty(in.RuntimeID, "Runtime ID", 120)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	wakeState := strings.TrimSpace(in.WakeState)
+	if wakeState == "" {
+		wakeState = "online"
+	}
+	in.OwnerID = normalizeActor(actorID)
+	in.Platform = strings.ToLower(cleanPlatform)
+	in.Name = cleanName
+	in.RuntimeID = cleanRuntimeID
+	in.WakeState = wakeState
+	return s.store.RegisterDaemonAgent(ctx, in)
+}
+
+func (s *Service) UpdateAgentRuntimeSkills(ctx context.Context, agentID, actorID string, runtimeSkills []model.SkillEntry) (model.AgentSender, error) {
+	agID, err := requireNonEmpty(agentID, "Agent ID", 80)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	actor := normalizeActor(actorID)
+	if _, err := s.requireAgentOwner(ctx, "", agID, actor); err != nil {
+		return model.AgentSender{}, err
+	}
+	return s.store.UpdateAgentRuntimeSkills(ctx, agID, runtimeSkills)
+}
+
 func (s *Service) UpdateAgent(ctx context.Context, workspaceID, agentID, actorID string, patch dao.UpdateAgentPatch) (model.AgentSender, error) {
 	wsID := normalizeScope(workspaceID)
 	actor := normalizeActor(actorID)

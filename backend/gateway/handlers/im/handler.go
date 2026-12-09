@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im/imservice"
@@ -20,16 +21,44 @@ type Handler struct {
 	client    imservice.Client
 	hub       *sse.EventHub
 	responder *sse.AgentResponder
+	daemonHub *daemonws.Hub
 	jwtSecret []byte
 }
 
 func New(client imservice.Client, hub *sse.EventHub, responder *sse.AgentResponder, jwtSecret []byte) *Handler {
-	return &Handler{
+	h := &Handler{
 		client:    client,
 		hub:       hub,
 		responder: responder,
 		jwtSecret: jwtSecret,
 	}
+	dh := daemonws.NewHub()
+	h.SetDaemonHub(dh)
+	if responder != nil {
+		responder.SetDaemonHub(dh)
+	}
+	return h
+}
+
+func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
+	if h == nil {
+		return
+	}
+	h.daemonHub = dh
+	if h.responder != nil {
+		h.responder.SetDaemonHub(dh)
+	}
+	if dh != nil {
+		dh.SetOnDisconnect(h.handleDaemonDisconnect)
+		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
+	}
+}
+
+func (h *Handler) DaemonHub() *daemonws.Hub {
+	if h == nil {
+		return nil
+	}
+	return h.daemonHub
 }
 
 func workspaceID(c *app.RequestContext) string {

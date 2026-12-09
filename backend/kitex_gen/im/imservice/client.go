@@ -68,6 +68,8 @@ type Client interface {
 	ImportAgentSkill(ctx context.Context, req *im.ImportAgentSkillRequest, callOptions ...callopt.Option) (r *im.ListSkillsResponse, err error)
 	MountAgentToWorkspace(ctx context.Context, req *im.MountAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
 	UnmountAgentFromWorkspace(ctx context.Context, req *im.UnmountAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
+	RegisterDaemonAgent(ctx context.Context, req *im.RegisterDaemonAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
+	UpdateAgentRuntimeSkills(ctx context.Context, req *im.UpdateAgentRuntimeSkillsRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
 	ListContacts(ctx context.Context, req *im.ListContactsRequest, callOptions ...callopt.Option) (r *im.ContactsBundle, err error)
 	RespondFriendRequest(ctx context.Context, req *im.RespondFriendRequestRequest, callOptions ...callopt.Option) (err error)
 	RespondGroupInvitation(ctx context.Context, req *im.RespondGroupInvitationRequest, callOptions ...callopt.Option) (r *im.RespondGroupInvitationResponse, err error)
@@ -388,6 +390,16 @@ func (p *kIMServiceClient) MountAgentToWorkspace(ctx context.Context, req *im.Mo
 func (p *kIMServiceClient) UnmountAgentFromWorkspace(ctx context.Context, req *im.UnmountAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error) {
 	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
 	return p.kClient.UnmountAgentFromWorkspace(ctx, req)
+}
+
+func (p *kIMServiceClient) RegisterDaemonAgent(ctx context.Context, req *im.RegisterDaemonAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.RegisterDaemonAgent(ctx, req)
+}
+
+func (p *kIMServiceClient) UpdateAgentRuntimeSkills(ctx context.Context, req *im.UpdateAgentRuntimeSkillsRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.UpdateAgentRuntimeSkills(ctx, req)
 }
 
 func (p *kIMServiceClient) ListContacts(ctx context.Context, req *im.ListContactsRequest, callOptions ...callopt.Option) (r *im.ContactsBundle, err error) {

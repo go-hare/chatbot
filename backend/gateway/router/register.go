@@ -113,6 +113,8 @@ func gatewayAuthMiddleware(secret []byte, resolvePAT patResolver, allowQueryToke
 }
 
 func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
+	// Prevent Hertz from returning hijacked WebSocket connections to its connection pool.
+	h.NoHijackConnPool = true
 	h.Use(corsMiddleware())
 
 	// Public routes
@@ -123,6 +125,9 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 
 	// SSE real-time stream (supports Bearer header, pachat_session cookie, or ?token=<token>)
 	h.GET("/api/v1/events/stream", gatewayAuthMiddleware(secret, handler.ResolvePAT, true), handler.StreamEvents)
+
+	// Local Agent Daemon WebSocket (supports Bearer header, pachat_session cookie, or ?token=<token>)
+	h.GET("/api/v1/daemon/ws", gatewayAuthMiddleware(secret, handler.ResolvePAT, true), handler.DaemonWebSocket)
 
 	// Authenticated REST API (supports Bearer JWT/PAT or pachat_session cookie)
 	api := h.Group("/api/v1", gatewayAuthMiddleware(secret, handler.ResolvePAT, false))
@@ -198,6 +203,15 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.GET("/groups/:id/knowledge", handler.ListKnowledgeFiles)
 	api.POST("/groups/:id/knowledge", handler.AddKnowledgeFile)
 	api.DELETE("/groups/:id/knowledge/:fileId", handler.DeleteKnowledgeFile)
+
+	// Local Agent Daemon control plane
+	api.POST("/daemon/register", handler.RegisterDaemon)
+	api.POST("/daemon/tasks/claim", handler.ClaimDaemonTask)
+	api.POST("/daemon/tasks/:id/start", handler.StartDaemonTask)
+	api.POST("/daemon/tasks/:id/events", handler.PushDaemonTaskEvents)
+	api.POST("/daemon/tasks/:id/complete", handler.CompleteDaemonTask)
+	api.POST("/daemon/tasks/:id/fail", handler.FailDaemonTask)
+	api.POST("/daemon/agents/:id/skills", handler.UpdateDaemonAgentSkills)
 
 	h.NoRoute(func(_ context.Context, c *app.RequestContext) {
 		response.Write(c, http.StatusNotFound, response.Envelope{Code: http.StatusNotFound, Reason: "NOT_FOUND", Msg: "路由不存在"})

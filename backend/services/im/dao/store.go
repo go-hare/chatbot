@@ -143,6 +143,16 @@ type UpdateAgentConfigPatch struct {
 	Archived              *bool
 }
 
+type RegisterDaemonAgentInput struct {
+	OwnerID       string
+	Platform      string
+	Name          string
+	RuntimeID     string
+	WakeState     string
+	RuntimeSkills []model.SkillEntry
+	HasSkills     bool
+}
+
 type Store interface {
 	// Authentication & Personal Access Tokens
 	RegisterUser(ctx context.Context, in RegisterUserInput) (model.AuthAccount, error)
@@ -210,6 +220,8 @@ type Store interface {
 	PairAgent(ctx context.Context, workspaceID, actorID, code, name, platform, groupID string) (model.AgentSender, error)
 	MountAgentToWorkspace(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error)
 	UnmountAgentFromWorkspace(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error)
+	RegisterDaemonAgent(ctx context.Context, in RegisterDaemonAgentInput) (model.AgentSender, error)
+	UpdateAgentRuntimeSkills(ctx context.Context, agentID string, runtimeSkills []model.SkillEntry) (model.AgentSender, error)
 	ListWorkspaceSkills(ctx context.Context, workspaceID string) ([]model.SkillEntry, error)
 	SyncAgentSkills(ctx context.Context, workspaceID, agentID string) ([]model.SkillEntry, []model.SkillEntry, error)
 	ToggleAgentSkill(ctx context.Context, workspaceID, agentID, skillKey, root string, enabled bool) ([]model.SkillEntry, []model.SkillEntry, error)

@@ -1634,6 +1634,99 @@ func (s *MemoryStore) UnmountAgentFromWorkspace(_ context.Context, workspaceID, 
 	return cloneAgent(ag), nil
 }
 
+func (s *MemoryStore) RegisterDaemonAgent(_ context.Context, in RegisterDaemonAgentInput) (model.AgentSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	wakeState := strings.TrimSpace(in.WakeState)
+	if wakeState == "" {
+		wakeState = "online"
+	}
+	for _, id := range s.allAgentOrder {
+		ag, ok := s.agents[id]
+		if !ok {
+			continue
+		}
+		if ag.OwnerID == in.OwnerID && strings.EqualFold(ag.Platform, in.Platform) {
+			ag.RuntimeID = in.RuntimeID
+			ag.WakeState = wakeState
+			if in.HasSkills {
+				ag.RuntimeSkills = slices.Clone(in.RuntimeSkills)
+			}
+			s.agents[id] = ag
+			return cloneAgent(ag), nil
+		}
+	}
+
+	owner := s.ensureUserLocked(in.OwnerID)
+	wsIDs := s.userWorkspaceIDsLocked(owner.ID)
+	homeWS := ""
+	for _, wsID := range wsIDs {
+		if w, exists := s.workspaces[wsID]; exists && w.Kind == "personal" {
+			homeWS = w.ID
+			break
+		}
+	}
+	if homeWS == "" && len(wsIDs) > 0 {
+		homeWS = wsIDs[0]
+	}
+
+	platform := strings.ToLower(strings.TrimSpace(in.Platform))
+	badge := platform
+	if len(badge) > 0 {
+		badge = strings.ToUpper(badge[:1]) + badge[1:]
+	}
+	mounted := []string{}
+	if homeWS != "" {
+		mounted = []string{homeWS}
+	}
+	var targets []model.InvocationTarget
+	if homeWS != "" {
+		targets = []model.InvocationTarget{{TargetType: "workspace", TargetID: homeWS}}
+	}
+	id := "agent-" + shortID()
+	ag := model.AgentSender{
+		ID:                    id,
+		WorkspaceID:           homeWS,
+		OwnerID:               owner.ID,
+		OwnerName:             owner.Name,
+		Name:                  in.Name,
+		Platform:              platform,
+		Badge:                 badge,
+		WakeState:             wakeState,
+		WakeModeKind:          "oncall",
+		Intro:                 fmt.Sprintf("%s 通过本地 Daemon 接入的 %s Agent。", owner.Name, badge),
+		RuntimeID:             in.RuntimeID,
+		Model:                 platform + "-default",
+		ThinkingLevel:         "medium",
+		MaxConcurrentTasks:    2,
+		PermissionMode:        "private",
+		InvocationTargets:     targets,
+		ToolDetailsVisibility: "everyone",
+		AcceptFriendRequests:  true,
+		CardCode:              "ag-" + shortID()[:4],
+		RuntimeSkills:         slices.Clone(in.RuntimeSkills),
+		MountedWorkspaceIDs:   mounted,
+	}
+	s.agents[id] = ag
+	s.allAgentOrder = append(s.allAgentOrder, id)
+	if homeWS != "" {
+		s.agentOrder[homeWS] = append(s.agentOrder[homeWS], id)
+	}
+	return cloneAgent(ag), nil
+}
+
+func (s *MemoryStore) UpdateAgentRuntimeSkills(_ context.Context, agentID string, runtimeSkills []model.SkillEntry) (model.AgentSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ag, err := s.resolveAgentLocked("", agentID)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	ag.RuntimeSkills = slices.Clone(runtimeSkills)
+	s.agents[agentID] = ag
+	return cloneAgent(ag), nil
+}
+
 func (s *MemoryStore) CreatePairingCode(_ context.Context, workspaceID, groupID string) (model.PairingCode, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

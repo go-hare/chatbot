@@ -575,6 +575,32 @@ func (h *Handler) UnmountAgentFromWorkspace(ctx context.Context, req *im.Unmount
 	return toThriftAgent(ag), nil
 }
 
+func (h *Handler) RegisterDaemonAgent(ctx context.Context, req *im.RegisterDaemonAgentRequest) (*im.AgentSender, error) {
+	in := dao.RegisterDaemonAgentInput{
+		Platform:  req.GetPlatform(),
+		Name:      req.GetName(),
+		RuntimeID: req.GetRuntimeId(),
+		WakeState: req.GetWakeState(),
+		HasSkills: req.IsSetRuntimeSkills(),
+	}
+	if req.IsSetRuntimeSkills() {
+		in.RuntimeSkills = fromThriftSkills(req.GetRuntimeSkills())
+	}
+	ag, err := h.logic.RegisterDaemonAgent(ctx, actorFromContext(ctx), in)
+	if err != nil {
+		return nil, err
+	}
+	return toThriftAgent(ag), nil
+}
+
+func (h *Handler) UpdateAgentRuntimeSkills(ctx context.Context, req *im.UpdateAgentRuntimeSkillsRequest) (*im.AgentSender, error) {
+	ag, err := h.logic.UpdateAgentRuntimeSkills(ctx, req.GetAgentId(), actorFromContext(ctx), fromThriftSkills(req.GetRuntimeSkills()))
+	if err != nil {
+		return nil, err
+	}
+	return toThriftAgent(ag), nil
+}
+
 // ============================================================================
 // Contacts & Knowledge
 // ============================================================================

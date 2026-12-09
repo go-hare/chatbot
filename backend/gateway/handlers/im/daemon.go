@@ -1,0 +1,612 @@
+package im
+
+import (
+	"context"
+	"encoding/json"
+	"log/slog"
+	"net/http"
+	"strings"
+	"time"
+
+	"chatbot/backend/gateway/daemonws"
+	"chatbot/backend/gateway/dto"
+	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/pkg/errno"
+	"chatbot/backend/pkg/response"
+	"github.com/bytedance/gopkg/cloud/metainfo"
+	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/google/uuid"
+	"github.com/hertz-contrib/websocket"
+)
+
+var daemonWSUpgrader = websocket.HertzUpgrader{
+	CheckOrigin: func(*app.RequestContext) bool { return true },
+}
+
+type registerDaemonAgentItem struct {
+	Platform   string            `json:"platform"`
+	Name       string            `json:"name"`
+	CLIPath    string            `json:"cliPath"`
+	CLIVersion string            `json:"cliVersion"`
+	Workdir    string            `json:"workdir"`
+	Skills     *[]dto.SkillEntry `json:"skills"`
+}
+
+type registerDaemonBody struct {
+	DaemonID string                    `json:"daemonId"`
+	Hostname string                    `json:"hostname"`
+	Version  string                    `json:"version"`
+	Agents   []registerDaemonAgentItem `json:"agents"`
+}
+
+type registeredDaemonRuntime struct {
+	RuntimeID string `json:"runtimeId"`
+	AgentID   string `json:"agentId"`
+	Platform  string `json:"platform"`
+	Name      string `json:"name"`
+}
+
+type registerDaemonResp struct {
+	DaemonID string                    `json:"daemonId"`
+	Runtimes []registeredDaemonRuntime `json:"runtimes"`
+}
+
+func toThriftSkillEntries(list []dto.SkillEntry) []*im.SkillEntry {
+	out := make([]*im.SkillEntry, 0, len(list))
+	for _, sk := range list {
+		id := strings.TrimSpace(sk.ID)
+		key := strings.TrimSpace(sk.Key)
+		name := strings.TrimSpace(sk.Name)
+		root := strings.TrimSpace(sk.Root)
+		if key == "" && name != "" {
+			key = name
+		}
+		if name == "" {
+			name = key
+		}
+		if id == "" {
+			id = "rsk-" + root + "-" + key
+		}
+		out = append(out, &im.SkillEntry{
+			Id:          id,
+			Key:         key,
+			Name:        name,
+			Description: sk.Description,
+			Root:        root,
+			Plugin:      sk.Plugin,
+			Enabled:     sk.Enabled,
+			SourcePath:  sk.SourcePath,
+		})
+	}
+	return out
+}
+
+func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
+	var body registerDaemonBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	daemonID := strings.TrimSpace(body.DaemonID)
+	if daemonID == "" {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "daemonId 不能为空"))
+		return
+	}
+	if len(body.Agents) == 0 {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "agents 不能为空"))
+		return
+	}
+
+	uid := actorID(c)
+	runtimes := make([]registeredDaemonRuntime, 0, len(body.Agents))
+	for _, item := range body.Agents {
+		platform := strings.ToLower(strings.TrimSpace(item.Platform))
+		if platform == "" {
+			response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "agent platform 不能为空"))
+			return
+		}
+		name := strings.TrimSpace(item.Name)
+		if name == "" {
+			name = strings.ToUpper(platform[:1]) + platform[1:]
+		}
+		runtimeID := daemonID + ":" + platform
+		wakeState := "online"
+		req := &im.RegisterDaemonAgentRequest{
+			Platform:  platform,
+			Name:      name,
+			RuntimeId: runtimeID,
+			WakeState: &wakeState,
+		}
+		if item.Skills != nil {
+			req.RuntimeSkills = toThriftSkillEntries(*item.Skills)
+		}
+		resp, err := h.client.RegisterDaemonAgent(ctx, req)
+		if err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		ag := dto.FromAgent(resp)
+		if h.daemonHub != nil {
+			h.daemonHub.BindAgentRuntime(ag.ID, uid, runtimeID, ag.Platform)
+		}
+		h.publishAgentUpdated(ag)
+		runtimes = append(runtimes, registeredDaemonRuntime{
+			RuntimeID: runtimeID,
+			AgentID:   ag.ID,
+			Platform:  ag.Platform,
+			Name:      ag.Name,
+		})
+	}
+	response.Success(c, registerDaemonResp{
+		DaemonID: daemonID,
+		Runtimes: runtimes,
+	})
+}
+
+func (h *Handler) DaemonWebSocket(_ context.Context, c *app.RequestContext) {
+	if h.daemonHub == nil {
+		response.Reply(c, nil, errno.New(http.StatusServiceUnavailable, "SERVICE_UNAVAILABLE", "Daemon Hub 未就绪"))
+		return
+	}
+	daemonID := strings.TrimSpace(c.Query("daemonId"))
+	rawRuntimes := strings.TrimSpace(c.Query("runtimeIds"))
+	var runtimeIDs []string
+	for _, part := range strings.Split(rawRuntimes, ",") {
+		if rt := strings.TrimSpace(part); rt != "" {
+			runtimeIDs = append(runtimeIDs, rt)
+		}
+	}
+	if daemonID == "" || len(runtimeIDs) == 0 {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "daemonId 与 runtimeIds 不能为空"))
+		return
+	}
+	uid := actorID(c)
+	if err := daemonWSUpgrader.Upgrade(c, func(conn *websocket.Conn) {
+		h.daemonHub.RegisterConn(uid, daemonID, runtimeIDs, conn)
+	}); err != nil {
+		slog.Debug("daemon websocket upgrade failed", "daemon_id", daemonID, "user_id", uid, "error", err)
+	}
+}
+
+type claimDaemonTaskBody struct {
+	RuntimeID string `json:"runtimeId"`
+}
+
+func (h *Handler) ClaimDaemonTask(_ context.Context, c *app.RequestContext) {
+	var body claimDaemonTaskBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	rt := strings.TrimSpace(body.RuntimeID)
+	if rt == "" {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "runtimeId 不能为空"))
+		return
+	}
+	var task *daemonws.DaemonTask
+	if h.daemonHub != nil {
+		task, _ = h.daemonHub.ClaimNextTask(actorID(c), rt)
+	}
+	response.Success(c, map[string]any{"task": task})
+}
+
+type startDaemonTaskBody struct {
+	SessionID string `json:"sessionId"`
+}
+
+func (h *Handler) StartDaemonTask(_ context.Context, c *app.RequestContext) {
+	var body startDaemonTaskBody
+	if err := bindOptionalJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	taskID := strings.TrimSpace(c.Param("id"))
+	active, err := h.requireOwnedRunningTask(taskID, actorID(c))
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	active.Mu.Lock()
+	active.Started = true
+	if sid := strings.TrimSpace(body.SessionID); sid != "" {
+		active.SessionID = sid
+	}
+	active.Mu.Unlock()
+	response.Success(c, map[string]any{"started": true, "taskId": taskID})
+}
+
+type daemonTaskEventsBody struct {
+	Events []daemonws.TaskEvent `json:"events"`
+}
+
+func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext) {
+	var body daemonTaskEventsBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	taskID := strings.TrimSpace(c.Param("id"))
+	active, err := h.requireOwnedRunningTask(taskID, actorID(c))
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+
+	ssePayloads := make([]map[string]any, 0, len(body.Events))
+	active.Mu.Lock()
+	if active.Done {
+		active.Mu.Unlock()
+		response.Success(c, map[string]any{"accepted": 0})
+		return
+	}
+	if active.ToolCalls == nil {
+		active.ToolCalls = make(map[string]*im.ContentPart)
+	}
+	for _, ev := range body.Events {
+		switch ev.Type {
+		case "thinking":
+			if ev.Content == "" {
+				continue
+			}
+			active.ReasoningBuf.WriteString(ev.Content)
+			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "reasoning" {
+				active.Parts[n-1].Text += ev.Content
+			} else {
+				active.Parts = append(active.Parts, &im.ContentPart{
+					Type: "reasoning",
+					Text: ev.Content,
+				})
+			}
+			ssePayloads = append(ssePayloads, map[string]any{
+				"type":      "message.part.delta",
+				"groupId":   active.Task.GroupID,
+				"messageId": active.Task.MessageID,
+				"partType":  "reasoning",
+				"textDelta": ev.Content,
+			})
+		case "text":
+			if ev.Content == "" {
+				continue
+			}
+			active.TextBuf.WriteString(ev.Content)
+			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" {
+				active.Parts[n-1].Text += ev.Content
+			} else {
+				active.Parts = append(active.Parts, &im.ContentPart{
+					Type: "text",
+					Text: ev.Content,
+				})
+			}
+			ssePayloads = append(ssePayloads, map[string]any{
+				"type":      "message.part.delta",
+				"groupId":   active.Task.GroupID,
+				"messageId": active.Task.MessageID,
+				"partType":  "text",
+				"textDelta": ev.Content,
+			})
+		case "tool_use":
+			callID := strings.TrimSpace(ev.CallID)
+			if callID == "" {
+				callID = "tc-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
+			}
+			argsText := "{}"
+			if len(ev.Input) > 0 {
+				if b, mErr := json.Marshal(ev.Input); mErr == nil {
+					argsText = string(b)
+				}
+			}
+			part := &im.ContentPart{
+				Type:       "tool-call",
+				ToolCallId: callID,
+				ToolName:   ev.Tool,
+				ArgsText:   argsText,
+			}
+			active.ToolCalls[callID] = part
+			active.Parts = append(active.Parts, part)
+			ssePayloads = append(ssePayloads, map[string]any{
+				"type":       "message.part.delta",
+				"groupId":    active.Task.GroupID,
+				"messageId":  active.Task.MessageID,
+				"partType":   "tool-call-start",
+				"toolCallId": callID,
+				"toolName":   ev.Tool,
+				"argsText":   argsText,
+			})
+		case "tool_result":
+			callID := strings.TrimSpace(ev.CallID)
+			toolName := ev.Tool
+			if part, exists := active.ToolCalls[callID]; exists {
+				part.Result_ = ev.Output
+				part.IsError = ev.IsError
+				if toolName == "" {
+					toolName = part.ToolName
+				}
+			} else {
+				part := &im.ContentPart{
+					Type:       "tool-call",
+					ToolCallId: callID,
+					ToolName:   toolName,
+					Result_:    ev.Output,
+					IsError:    ev.IsError,
+				}
+				if callID != "" {
+					active.ToolCalls[callID] = part
+				}
+				active.Parts = append(active.Parts, part)
+			}
+			ssePayloads = append(ssePayloads, map[string]any{
+				"type":       "message.part.delta",
+				"groupId":    active.Task.GroupID,
+				"messageId":  active.Task.MessageID,
+				"partType":   "tool-call-result",
+				"toolCallId": callID,
+				"toolName":   toolName,
+				"result":     ev.Output,
+				"isError":    ev.IsError,
+			})
+		case "error":
+			if ev.Content == "" {
+				continue
+			}
+			active.TextBuf.WriteString(ev.Content)
+			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" {
+				active.Parts[n-1].Text += ev.Content
+			} else {
+				active.Parts = append(active.Parts, &im.ContentPart{
+					Type: "text",
+					Text: ev.Content,
+				})
+			}
+			ssePayloads = append(ssePayloads, map[string]any{
+				"type":      "message.part.delta",
+				"groupId":   active.Task.GroupID,
+				"messageId": active.Task.MessageID,
+				"partType":  "text",
+				"textDelta": ev.Content,
+			})
+		}
+	}
+	wsID := active.Task.WorkspaceID
+	active.Mu.Unlock()
+
+	if h.hub != nil {
+		for _, payload := range ssePayloads {
+			h.hub.Publish(wsID, "message.part.delta", payload)
+		}
+	}
+	response.Success(c, map[string]any{"accepted": len(body.Events)})
+}
+
+type completeDaemonTaskBody struct {
+	Output    string         `json:"output"`
+	Reasoning string         `json:"reasoning"`
+	SessionID string         `json:"sessionId"`
+	Usage     map[string]any `json:"usage"`
+}
+
+func (h *Handler) CompleteDaemonTask(ctx context.Context, c *app.RequestContext) {
+	var body completeDaemonTaskBody
+	if err := bindOptionalJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	taskID := strings.TrimSpace(c.Param("id"))
+	if _, err := h.requireOwnedRunningTask(taskID, actorID(c)); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	active, ok := h.daemonHub.FinishTask(taskID)
+	if !ok {
+		response.Reply(c, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在或已结束"))
+		return
+	}
+
+	active.Mu.Lock()
+	if active.Done {
+		active.Mu.Unlock()
+		response.Success(c, map[string]any{"completed": true})
+		return
+	}
+	active.Done = true
+	if sid := strings.TrimSpace(body.SessionID); sid != "" {
+		active.SessionID = sid
+	}
+	reasoning := active.ReasoningBuf.String()
+	if reasoning == "" && body.Reasoning != "" {
+		reasoning = body.Reasoning
+		active.Parts = append([]*im.ContentPart{{Type: "reasoning", Text: reasoning}}, active.Parts...)
+	}
+	text := active.TextBuf.String()
+	if text == "" && body.Output != "" {
+		text = body.Output
+		active.Parts = append(active.Parts, &im.ContentPart{Type: "text", Text: text})
+	}
+	parts := cloneThriftParts(active.Parts)
+	active.Mu.Unlock()
+
+	finalMsg, err := h.finalizeDaemonMessage(ctx, active, text, reasoning, parts, "sent")
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, finalMsg)
+}
+
+type failDaemonTaskBody struct {
+	Error     string `json:"error"`
+	Cancelled bool   `json:"cancelled"`
+}
+
+func (h *Handler) FailDaemonTask(ctx context.Context, c *app.RequestContext) {
+	var body failDaemonTaskBody
+	if err := bindOptionalJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	taskID := strings.TrimSpace(c.Param("id"))
+	if _, err := h.requireOwnedRunningTask(taskID, actorID(c)); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	active, ok := h.daemonHub.FinishTask(taskID)
+	if !ok {
+		response.Reply(c, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在或已结束"))
+		return
+	}
+	finalMsg, err := h.finalizeDaemonTaskFailure(ctx, active, body.Cancelled, body.Error)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	response.Success(c, finalMsg)
+}
+
+type updateDaemonSkillsBody struct {
+	Skills []dto.SkillEntry `json:"skills"`
+}
+
+func (h *Handler) UpdateDaemonAgentSkills(ctx context.Context, c *app.RequestContext) {
+	var body updateDaemonSkillsBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	resp, err := h.client.UpdateAgentRuntimeSkills(ctx, &im.UpdateAgentRuntimeSkillsRequest{
+		AgentId:       c.Param("id"),
+		RuntimeSkills: toThriftSkillEntries(body.Skills),
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	ag := dto.FromAgent(resp)
+	h.publishAgentUpdated(ag)
+	response.Success(c, ag)
+}
+
+func (h *Handler) requireOwnedRunningTask(taskID, uid string) (*daemonws.ActiveTask, error) {
+	if h.daemonHub == nil || taskID == "" {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+	}
+	active, ok := h.daemonHub.GetRunningTask(taskID)
+	if !ok {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+	}
+	if active.OwnerUserID != "" && active.OwnerUserID != uid {
+		return nil, errno.New(http.StatusForbidden, "FORBIDDEN", "无权操作其他用户的 Daemon 任务")
+	}
+	return active, nil
+}
+
+func (h *Handler) handleDaemonDisconnect(orphaned []*daemonws.ActiveTask) {
+	for _, active := range orphaned {
+		if _, err := h.finalizeDaemonTaskFailure(context.Background(), active, false, "本地 Daemon 连接已断开"); err != nil {
+			slog.Warn("断开连接后终止 Daemon 任务失败", "task_id", active.Task.TaskID, "error", err)
+		}
+	}
+}
+
+func (h *Handler) handleDaemonPendingCancel(cancelled *daemonws.ActiveTask) {
+	if cancelled == nil {
+		return
+	}
+	if _, err := h.finalizeDaemonTaskFailure(context.Background(), cancelled, true, ""); err != nil {
+		slog.Warn("取消待执行 Daemon 任务失败", "task_id", cancelled.Task.TaskID, "error", err)
+	}
+}
+
+func (h *Handler) finalizeDaemonTaskFailure(ctx context.Context, active *daemonws.ActiveTask, cancelled bool, errMsg string) (dto.ChatMessage, error) {
+	active.Mu.Lock()
+	if active.Done {
+		active.Mu.Unlock()
+		return dto.ChatMessage{}, nil
+	}
+	active.Done = true
+	status := "error"
+	if cancelled {
+		status = "cancelled"
+	}
+	reasoning := active.ReasoningBuf.String()
+	text := active.TextBuf.String()
+	if strings.TrimSpace(text) == "" && !cancelled {
+		cleanErr := strings.TrimSpace(errMsg)
+		if cleanErr == "" {
+			cleanErr = "本地 Daemon 执行失败"
+		}
+		text = cleanErr
+		active.Parts = append(active.Parts, &im.ContentPart{Type: "text", Text: text})
+	}
+	parts := cloneThriftParts(active.Parts)
+	active.Mu.Unlock()
+
+	return h.finalizeDaemonMessage(ctx, active, text, reasoning, parts, status)
+}
+
+func (h *Handler) finalizeDaemonMessage(ctx context.Context, active *daemonws.ActiveTask, text, reasoning string, parts []*im.ContentPart, finalStatus string) (dto.ChatMessage, error) {
+	rpcCtx := ctx
+	if rpcCtx == nil {
+		rpcCtx = context.Background()
+	}
+	if active.ActorID != "" {
+		rpcCtx = metainfo.WithPersistentValue(rpcCtx, "user_id", active.ActorID)
+	}
+	if active.RequestID != "" {
+		rpcCtx = metainfo.WithPersistentValue(rpcCtx, "request_id", active.RequestID)
+	}
+	finCtx, cancel := context.WithTimeout(rpcCtx, 5*time.Second)
+	defer cancel()
+
+	var msgDTO dto.ChatMessage
+	if h.client != nil {
+		finalMsg, err := h.client.FinalizeStreamingMessage(finCtx, &im.FinalizeStreamingMessageRequest{
+			WorkspaceId: active.Task.WorkspaceID,
+			GroupId:     active.Task.GroupID,
+			MessageId:   active.Task.MessageID,
+			Text:        text,
+			Reasoning:   reasoning,
+			Parts:       parts,
+			Status:      finalStatus,
+		})
+		if err != nil {
+			if h.hub != nil {
+				h.hub.Publish(active.Task.WorkspaceID, "agent.thinking", map[string]any{
+					"type":     "agent.thinking",
+					"groupId":  active.Task.GroupID,
+					"agentId":  active.Task.AgentID,
+					"thinking": false,
+				})
+			}
+			return dto.ChatMessage{}, err
+		}
+		msgDTO = dto.FromMessage(finalMsg)
+	}
+
+	if h.hub != nil {
+		h.hub.Publish(active.Task.WorkspaceID, "message.completed", map[string]any{
+			"type":      "message.completed",
+			"groupId":   active.Task.GroupID,
+			"messageId": active.Task.MessageID,
+			"status":    finalStatus,
+			"message":   msgDTO,
+		})
+		h.hub.Publish(active.Task.WorkspaceID, "agent.thinking", map[string]any{
+			"type":     "agent.thinking",
+			"groupId":  active.Task.GroupID,
+			"agentId":  active.Task.AgentID,
+			"thinking": false,
+		})
+	}
+	return msgDTO, nil
+}
+
+func cloneThriftParts(parts []*im.ContentPart) []*im.ContentPart {
+	out := make([]*im.ContentPart, 0, len(parts))
+	for _, p := range parts {
+		if p == nil {
+			continue
+		}
+		cp := *p
+		out = append(out, &cp)
+	}
+	return out
+}

@@ -920,6 +920,135 @@ func (s *PostgresStore) UnmountAgentFromWorkspace(ctx context.Context, workspace
 	return out, err
 }
 
+func (s *PostgresStore) RegisterDaemonAgent(ctx context.Context, in RegisterDaemonAgentInput) (model.AgentSender, error) {
+	var out model.AgentSender
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		wakeState := strings.TrimSpace(in.WakeState)
+		if wakeState == "" {
+			wakeState = "online"
+		}
+		var existing agentRow
+		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("owner_id = ? AND LOWER(platform) = LOWER(?)", in.OwnerID, in.Platform).
+			Order("sort_order ASC, created_at ASC, id ASC").
+			First(&existing).Error
+		if err == nil {
+			existing.RuntimeID = in.RuntimeID
+			existing.WakeState = wakeState
+			if in.HasSkills {
+				existing.RuntimeSkillsJSON = mustJSON(in.RuntimeSkills, "[]")
+			}
+			if err := tx.Save(&existing).Error; err != nil {
+				return err
+			}
+			out, err = s.hydrateAgent(tx, existing)
+			return err
+		}
+		if !errors.Is(err, gorm.ErrRecordNotFound) {
+			return err
+		}
+
+		owner, err := s.ensureUser(tx, in.OwnerID)
+		if err != nil {
+			return err
+		}
+		wsIDs, err := s.userWorkspaceIDs(tx, owner.ID)
+		if err != nil {
+			return err
+		}
+		homeWS := ""
+		if len(wsIDs) > 0 {
+			var personal workspaceRow
+			err := tx.Where("id IN ? AND kind = 'personal'", wsIDs).Order("created_at ASC, id ASC").First(&personal).Error
+			if err == nil {
+				homeWS = personal.ID
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if homeWS == "" {
+				homeWS = wsIDs[0]
+			}
+		}
+
+		platform := strings.ToLower(strings.TrimSpace(in.Platform))
+		badge := platform
+		if len(badge) > 0 {
+			badge = strings.ToUpper(badge[:1]) + badge[1:]
+		}
+		var maxSort int32
+		if err := tx.Model(&agentRow{}).Select("COALESCE(MAX(sort_order), -1)").Scan(&maxSort).Error; err != nil {
+			return err
+		}
+		mounted := []string{}
+		var targets []model.InvocationTarget
+		if homeWS != "" {
+			mounted = []string{homeWS}
+			targets = []model.InvocationTarget{{TargetType: "workspace", TargetID: homeWS}}
+		}
+		now := nowISO()
+		ag := model.AgentSender{
+			ID:                    "agent-" + shortID(),
+			WorkspaceID:           homeWS,
+			OwnerID:               owner.ID,
+			OwnerName:             owner.Name,
+			Name:                  in.Name,
+			Platform:              platform,
+			Badge:                 badge,
+			WakeState:             wakeState,
+			WakeModeKind:          "oncall",
+			Intro:                 fmt.Sprintf("%s 通过本地 Daemon 接入的 %s Agent。", owner.Name, badge),
+			RuntimeID:             in.RuntimeID,
+			Model:                 platform + "-default",
+			ThinkingLevel:         "medium",
+			MaxConcurrentTasks:    2,
+			PermissionMode:        "private",
+			InvocationTargets:     targets,
+			ToolDetailsVisibility: "everyone",
+			AcceptFriendRequests:  true,
+			CardCode:              "ag-" + shortID()[:4],
+			RuntimeSkills:         slices.Clone(in.RuntimeSkills),
+			MountedWorkspaceIDs:   mounted,
+		}
+		arow := agentRowFromModel(ag, nil, maxSort+1, now)
+		if err := tx.Create(&arow).Error; err != nil {
+			return err
+		}
+		if homeWS != "" {
+			brow := workspaceAgentBindingRow{
+				WorkspaceID: homeWS,
+				AgentID:     ag.ID,
+				CreatedAt:   now,
+			}
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "agent_id"}},
+				DoNothing: true,
+			}).Create(&brow).Error; err != nil {
+				return err
+			}
+		}
+		out = cloneAgent(ag)
+		return nil
+	})
+	return out, err
+}
+
+func (s *PostgresStore) UpdateAgentRuntimeSkills(ctx context.Context, agentID string, runtimeSkills []model.SkillEntry) (model.AgentSender, error) {
+	var out model.AgentSender
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		row, err := s.resolveAgentRow(tx, "", agentID, true)
+		if err != nil {
+			return err
+		}
+		row.RuntimeSkillsJSON = mustJSON(runtimeSkills, "[]")
+		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		out, err = s.hydrateAgent(tx, row)
+		return err
+	})
+	return out, err
+}
+
 func (s *PostgresStore) CreatePairingCode(ctx context.Context, workspaceID, groupID string) (model.PairingCode, error) {
 	tx := s.db.WithContext(ctx)
 	ws, err := s.ensureWorkspace(tx, workspaceID)

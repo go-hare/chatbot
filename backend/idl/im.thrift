@@ -375,6 +375,19 @@ struct UnmountAgentRequest {
     2: string agent_id
 }
 
+struct RegisterDaemonAgentRequest {
+    1: required string platform
+    2: required string name
+    3: required string runtime_id
+    4: optional string wake_state
+    5: optional list<SkillEntry> runtime_skills
+}
+
+struct UpdateAgentRuntimeSkillsRequest {
+    1: required string agent_id
+    2: required list<SkillEntry> runtime_skills
+}
+
 // ============================================================================
 // Groups & Collaboration
 // ============================================================================
@@ -850,6 +863,8 @@ service IMService {
     ListSkillsResponse ImportAgentSkill(1: ImportAgentSkillRequest req)
     AgentSender MountAgentToWorkspace(1: MountAgentRequest req)
     AgentSender UnmountAgentFromWorkspace(1: UnmountAgentRequest req)
+    AgentSender RegisterDaemonAgent(1: RegisterDaemonAgentRequest req)
+    AgentSender UpdateAgentRuntimeSkills(1: UpdateAgentRuntimeSkillsRequest req)
 
     // Contacts & Knowledge
     ContactsBundle ListContacts(1: ListContactsRequest req)

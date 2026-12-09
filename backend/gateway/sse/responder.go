@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/kitex_gen/im/imservice"
@@ -20,6 +21,7 @@ import (
 type AgentResponder struct {
 	client    imservice.Client
 	hub       *EventHub
+	daemonHub *daemonws.Hub
 	stepDelay time.Duration
 
 	mu     sync.Mutex
@@ -36,8 +38,27 @@ func NewAgentResponder(client imservice.Client, hub *EventHub) *AgentResponder {
 	}
 }
 
+func (r *AgentResponder) SetDaemonHub(daemonHub *daemonws.Hub) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.daemonHub = daemonHub
+	r.mu.Unlock()
+}
+
+func (r *AgentResponder) getDaemonHub() *daemonws.Hub {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.daemonHub
+}
+
 // Cancel cancels any in-flight agent streaming generation for the group.
 func (r *AgentResponder) Cancel(groupID string) bool {
+	daemonCancelled := false
+	if dh := r.getDaemonHub(); dh != nil {
+		_, daemonCancelled = dh.CancelGroupTask(groupID)
+	}
 	r.mu.Lock()
 	cancel, ok := r.active[groupID]
 	if ok {
@@ -48,7 +69,7 @@ func (r *AgentResponder) Cancel(groupID string) bool {
 		cancel()
 		return true
 	}
-	return false
+	return daemonCancelled
 }
 
 // Shutdown cancels all active streaming goroutines on server exit.
@@ -106,7 +127,7 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 	if agent == nil {
 		return
 	}
-	r.startStream(workspaceID, actorID, requestID, group, *agent, userMsg.Text, &userMsg.Seq)
+	r.startStream(workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, &userMsg.Seq)
 }
 
 // TriggerForIssue starts an asynchronous streaming response for a newly created issue bound to agent(s).
@@ -119,10 +140,18 @@ func (r *AgentResponder) TriggerForIssue(workspaceID, actorID, requestID string,
 		return
 	}
 	prompt := fmt.Sprintf("任务 %s：%s。%s", issue.Identifier, issue.Title, issue.Description)
-	r.startStream(workspaceID, actorID, requestID, group, *agent, prompt, &openingMsg.Seq)
+	r.startStream(workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, &openingMsg.Seq)
 }
 
-func (r *AgentResponder) startStream(workspaceID, actorID, requestID string, group dto.ChatGroup, agent dto.Sender, prompt string, replyToSeq *int64) {
+func (r *AgentResponder) startStream(workspaceID, actorID, requestID string, group dto.ChatGroup, agent dto.Sender, senderName, prompt string, replyToSeq *int64) {
+	dh := r.getDaemonHub()
+	if dh != nil {
+		if runtimeID, online := dh.OnlineRuntimeForAgent(agent.ID); online {
+			r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, agent, senderName, prompt, replyToSeq)
+			return
+		}
+	}
+
 	r.mu.Lock()
 	if r.closed {
 		r.mu.Unlock()
@@ -345,6 +374,217 @@ func (r *AgentResponder) startStream(workspaceID, actorID, requestID string, gro
 			"status":    finalStatus,
 			"message":   dto.FromMessage(finalMsg),
 		})
+	}()
+}
+
+func (r *AgentResponder) startDaemonStream(
+	dh *daemonws.Hub,
+	runtimeID, workspaceID, actorID, requestID string,
+	group dto.ChatGroup,
+	agent dto.Sender,
+	senderName, prompt string,
+	replyToSeq *int64,
+) {
+	r.mu.Lock()
+	if r.closed {
+		r.mu.Unlock()
+		return
+	}
+	if prev, ok := r.active[group.ID]; ok {
+		prev()
+		delete(r.active, group.ID)
+	}
+	r.mu.Unlock()
+	dh.CancelGroupTask(group.ID)
+
+	go func() {
+		rpcBase := context.Background()
+		if actorID != "" {
+			rpcBase = metainfo.WithPersistentValue(rpcBase, "user_id", actorID)
+		}
+		if requestID != "" {
+			rpcBase = metainfo.WithPersistentValue(rpcBase, "request_id", requestID)
+		}
+
+		// 1. Broadcast agent.thinking = true
+		r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+			"type":     "agent.thinking",
+			"groupId":  group.ID,
+			"agentId":  agent.ID,
+			"thinking": true,
+		})
+
+		// 2. Create streaming message shell via IMService RPC
+		createCtx, createCancel := context.WithTimeout(rpcBase, 3*time.Second)
+		shell, err := r.client.CreateStreamingMessage(createCtx, &im.CreateStreamingMessageRequest{
+			WorkspaceId: workspaceID,
+			GroupId:     group.ID,
+			SenderId:    agent.ID,
+			ReplyToSeq:  replyToSeq,
+		})
+		createCancel()
+		if err != nil {
+			slog.Warn("创建 Daemon 流式消息占位失败", "group_id", group.ID, "agent_id", agent.ID, "error", err)
+			r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+				"type":     "agent.thinking",
+				"groupId":  group.ID,
+				"agentId":  agent.ID,
+				"thinking": false,
+			})
+			return
+		}
+		shellDTO := dto.FromMessage(shell)
+		r.hub.Publish(workspaceID, "message.created", map[string]any{
+			"type":    "message.created",
+			"groupId": group.ID,
+			"message": shellDTO,
+		})
+
+		// 3. Fetch recent group messages (last 10 non-empty messages) for history
+		var history []daemonws.HistoryMessage
+		listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
+		msgResp, msgErr := r.client.ListMessages(listCtx, &im.ListMessagesRequest{
+			WorkspaceId: workspaceID,
+			GroupId:     group.ID,
+		})
+		listCancel()
+		if msgErr == nil && msgResp != nil {
+			for _, m := range msgResp.GetMessages() {
+				if m == nil || m.Id == shell.Id || m.Status == "recalled" {
+					continue
+				}
+				text := strings.TrimSpace(m.Text)
+				if text == "" {
+					continue
+				}
+				sName := ""
+				sKind := ""
+				if m.Sender != nil {
+					sName = m.Sender.Name
+					sKind = m.Sender.Kind
+				}
+				history = append(history, daemonws.HistoryMessage{
+					SenderName: sName,
+					SenderKind: sKind,
+					Text:       text,
+				})
+			}
+			if len(history) > 10 {
+				history = history[len(history)-10:]
+			}
+		}
+
+		// 4. Fetch full agent details and owner-only custom env
+		ownerID := agent.OwnerID
+		agentCfg := daemonws.TaskAgentConfig{}
+		agentCtx, agentCancel := context.WithTimeout(rpcBase, 3*time.Second)
+		agResp, agErr := r.client.ListAgents(agentCtx, &im.ListAgentsRequest{WorkspaceId: "all"})
+		agentCancel()
+		if agErr == nil && agResp != nil {
+			for _, ag := range agResp.GetAgents() {
+				if ag != nil && ag.Id == agent.ID {
+					if ag.OwnerId != "" {
+						ownerID = ag.OwnerId
+					}
+					agentCfg = daemonws.TaskAgentConfig{
+						Instructions:  ag.Instructions,
+						Model:         ag.Model,
+						ThinkingLevel: ag.ThinkingLevel,
+						CustomArgs:    ag.CustomArgs_,
+						MCPConfigJSON: ag.McpConfigJson,
+					}
+					break
+				}
+			}
+		}
+
+		isOwnerTurn := ownerID != "" && ownerID == actorID
+		if isOwnerTurn {
+			envCtx, envCancel := context.WithTimeout(rpcBase, 3*time.Second)
+			envResp, envErr := r.client.GetAgentEnv(envCtx, &im.GetAgentEnvRequest{
+				WorkspaceId: workspaceID,
+				AgentId:     agent.ID,
+			})
+			envCancel()
+			if envErr == nil && envResp != nil && len(envResp.GetEnv()) > 0 {
+				agentCfg.CustomEnv = envResp.GetEnv()
+			}
+		} else {
+			agentCfg.CustomEnv = nil
+			agentCfg.MCPConfigJSON = ""
+		}
+
+		sessionKey := "sandbox:" + group.ID + ":" + agent.ID
+		if isOwnerTurn {
+			sessionKey = group.ID + ":" + agent.ID
+		}
+		if strings.TrimSpace(senderName) == "" {
+			senderName = actorID
+		}
+		ownerUserID := ownerID
+		if ownerUserID == "" {
+			ownerUserID = dh.RuntimeOwner(runtimeID)
+		}
+
+		// Re-check runtime liveness right before enqueueing so we fail cleanly if WS just dropped.
+		if currentRuntimeID, stillOnline := dh.OnlineRuntimeForAgent(agent.ID); !stillOnline {
+			errText := "本地 Daemon 已离线，无法执行任务"
+			finCtx, finCancel := context.WithTimeout(rpcBase, 3*time.Second)
+			finalMsg, fErr := r.client.FinalizeStreamingMessage(finCtx, &im.FinalizeStreamingMessageRequest{
+				WorkspaceId: workspaceID,
+				GroupId:     group.ID,
+				MessageId:   shell.Id,
+				Text:        errText,
+				Parts:       []*im.ContentPart{{Type: "text", Text: errText}},
+				Status:      "error",
+			})
+			finCancel()
+			if fErr == nil {
+				r.hub.Publish(workspaceID, "message.completed", map[string]any{
+					"type":      "message.completed",
+					"groupId":   group.ID,
+					"messageId": shell.Id,
+					"status":    "error",
+					"message":   dto.FromMessage(finalMsg),
+				})
+			}
+			r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+				"type":     "agent.thinking",
+				"groupId":  group.ID,
+				"agentId":  agent.ID,
+				"thinking": false,
+			})
+			return
+		} else {
+			runtimeID = currentRuntimeID
+		}
+
+		taskID := "task-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+		active := &daemonws.ActiveTask{
+			Task: daemonws.DaemonTask{
+				TaskID:      taskID,
+				RuntimeID:   runtimeID,
+				AgentID:     agent.ID,
+				Platform:    agent.Platform,
+				WorkspaceID: workspaceID,
+				GroupID:     group.ID,
+				GroupName:   group.Name,
+				GroupTopic:  group.Topic,
+				MessageID:   shell.Id,
+				Prompt:      prompt,
+				SessionKey:  sessionKey,
+				IsOwnerTurn: isOwnerTurn,
+				SenderName:  senderName,
+				History:     history,
+				AgentConfig: agentCfg,
+			},
+			OwnerUserID: ownerUserID,
+			ActorID:     actorID,
+			RequestID:   requestID,
+			AgentName:   agent.Name,
+			ToolCalls:   make(map[string]*im.ContentPart),
+		}
+		dh.EnqueueTask(active)
 	}()
 }
 

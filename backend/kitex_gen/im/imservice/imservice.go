@@ -412,6 +412,20 @@ var serviceMethods = map[string]kitex.MethodInfo{
 		false,
 		kitex.WithStreamingMode(kitex.StreamingNone),
 	),
+	"RegisterDaemonAgent": kitex.NewMethodInfo(
+		registerDaemonAgentHandler,
+		newIMServiceRegisterDaemonAgentArgs,
+		newIMServiceRegisterDaemonAgentResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
+	"UpdateAgentRuntimeSkills": kitex.NewMethodInfo(
+		updateAgentRuntimeSkillsHandler,
+		newIMServiceUpdateAgentRuntimeSkillsArgs,
+		newIMServiceUpdateAgentRuntimeSkillsResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
 	"ListContacts": kitex.NewMethodInfo(
 		listContactsHandler,
 		newIMServiceListContactsArgs,
@@ -1546,6 +1560,42 @@ func newIMServiceUnmountAgentFromWorkspaceResult() interface{} {
 	return im.NewIMServiceUnmountAgentFromWorkspaceResult()
 }
 
+func registerDaemonAgentHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceRegisterDaemonAgentArgs)
+	realResult := result.(*im.IMServiceRegisterDaemonAgentResult)
+	success, err := handler.(im.IMService).RegisterDaemonAgent(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceRegisterDaemonAgentArgs() interface{} {
+	return im.NewIMServiceRegisterDaemonAgentArgs()
+}
+
+func newIMServiceRegisterDaemonAgentResult() interface{} {
+	return im.NewIMServiceRegisterDaemonAgentResult()
+}
+
+func updateAgentRuntimeSkillsHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceUpdateAgentRuntimeSkillsArgs)
+	realResult := result.(*im.IMServiceUpdateAgentRuntimeSkillsResult)
+	success, err := handler.(im.IMService).UpdateAgentRuntimeSkills(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceUpdateAgentRuntimeSkillsArgs() interface{} {
+	return im.NewIMServiceUpdateAgentRuntimeSkillsArgs()
+}
+
+func newIMServiceUpdateAgentRuntimeSkillsResult() interface{} {
+	return im.NewIMServiceUpdateAgentRuntimeSkillsResult()
+}
+
 func listContactsHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
 	realArg := arg.(*im.IMServiceListContactsArgs)
 	realResult := result.(*im.IMServiceListContactsResult)
@@ -2224,6 +2274,26 @@ func (p *kClient) UnmountAgentFromWorkspace(ctx context.Context, req *im.Unmount
 	_args.Req = req
 	var _result im.IMServiceUnmountAgentFromWorkspaceResult
 	if err = p.c.Call(ctx, "UnmountAgentFromWorkspace", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) RegisterDaemonAgent(ctx context.Context, req *im.RegisterDaemonAgentRequest) (r *im.AgentSender, err error) {
+	var _args im.IMServiceRegisterDaemonAgentArgs
+	_args.Req = req
+	var _result im.IMServiceRegisterDaemonAgentResult
+	if err = p.c.Call(ctx, "RegisterDaemonAgent", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) UpdateAgentRuntimeSkills(ctx context.Context, req *im.UpdateAgentRuntimeSkillsRequest) (r *im.AgentSender, err error) {
+	var _args im.IMServiceUpdateAgentRuntimeSkillsArgs
+	_args.Req = req
+	var _result im.IMServiceUpdateAgentRuntimeSkillsResult
+	if err = p.c.Call(ctx, "UpdateAgentRuntimeSkills", &_args, &_result); err != nil {
 		return
 	}
 	return _result.GetSuccess(), nil

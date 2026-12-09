@@ -582,3 +582,70 @@ func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
 		t.Fatalf("revoked PAT should fail with 401, got %v", err)
 	}
 }
+
+func TestPostgresStoreDaemonAgentsAndRuntimeSkills(t *testing.T) {
+	db := openTestPostgres(t)
+	resetAndApplySchema(t, db)
+	t.Cleanup(func() {
+		resetAndApplySchema(t, db)
+		_, _ = dao.NewPostgresStore(db)
+	})
+
+	ctx := context.Background()
+	stores, err := dao.Init("postgres", db)
+	if err != nil {
+		t.Fatalf("dao.Init(postgres) failed: %v", err)
+	}
+	store := stores.IM
+
+	// 1. Update existing seeded agent owned by user-self by case-insensitive platform match
+	updated, err := store.RegisterDaemonAgent(ctx, dao.RegisterDaemonAgentInput{
+		OwnerID:   "user-self",
+		Platform:  "CLAUDE",
+		Name:      "Claude Local",
+		RuntimeID: "pg-daemon:claude",
+		WakeState: "online",
+		HasSkills: true,
+		RuntimeSkills: []model.SkillEntry{
+			{ID: "rsk-pg-1", Key: "pg-skill", Name: "PG Skill", Root: "provider", Enabled: true},
+		},
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemonAgent (update) failed: %v", err)
+	}
+	if updated.ID != "agent-claude" || updated.RuntimeID != "pg-daemon:claude" || len(updated.RuntimeSkills) != 1 {
+		t.Fatalf("unexpected updated daemon agent: %+v", updated)
+	}
+
+	// 2. Create brand-new personal agent mounted in user-self's personal workspace
+	created, err := store.RegisterDaemonAgent(ctx, dao.RegisterDaemonAgentInput{
+		OwnerID:   "user-self",
+		Platform:  "opencode",
+		Name:      "OpenCode Local",
+		RuntimeID: "pg-daemon:opencode",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemonAgent (create) failed: %v", err)
+	}
+	if created.OwnerID != "user-self" || created.WorkspaceID != "ws-personal" || !slices.Contains(created.MountedWorkspaceIDs, "ws-personal") {
+		t.Fatalf("unexpected created daemon agent: %+v", created)
+	}
+
+	// 3. Replace runtime skills and verify persistence across restart
+	replaced, err := store.UpdateAgentRuntimeSkills(ctx, created.ID, []model.SkillEntry{
+		{ID: "rsk-pg-2", Key: "pstack-verify", Name: "PStack Verify", Root: "plugin", Plugin: "pstack", Enabled: true},
+	})
+	if err != nil || len(replaced.RuntimeSkills) != 1 || replaced.RuntimeSkills[0].Key != "pstack-verify" {
+		t.Fatalf("UpdateAgentRuntimeSkills failed: %+v err=%v", replaced, err)
+	}
+
+	db2 := openTestPostgres(t)
+	stores2, err := dao.Init("postgres", db2)
+	if err != nil {
+		t.Fatalf("reopen dao.Init(postgres) failed: %v", err)
+	}
+	reloaded, err := stores2.IM.GetAgent(ctx, "", created.ID)
+	if err != nil || reloaded.RuntimeID != "pg-daemon:opencode" || len(reloaded.RuntimeSkills) != 1 || reloaded.RuntimeSkills[0].Key != "pstack-verify" {
+		t.Fatalf("daemon agent did not survive restart: %+v err=%v", reloaded, err)
+	}
+}

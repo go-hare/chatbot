@@ -3209,6 +3209,127 @@ var fieldIDToName_UnmountAgentRequest = map[int16]string{
 	2: "agent_id",
 }
 
+type RegisterDaemonAgentRequest struct {
+	Platform      string        `thrift:"platform,1,required" frugal:"1,required,string" json:"platform"`
+	Name          string        `thrift:"name,2,required" frugal:"2,required,string" json:"name"`
+	RuntimeId     string        `thrift:"runtime_id,3,required" frugal:"3,required,string" json:"runtime_id"`
+	WakeState     *string       `thrift:"wake_state,4,optional" frugal:"4,optional,string" json:"wake_state,omitempty"`
+	RuntimeSkills []*SkillEntry `thrift:"runtime_skills,5,optional" frugal:"5,optional,list<SkillEntry>" json:"runtime_skills,omitempty"`
+}
+
+func NewRegisterDaemonAgentRequest() *RegisterDaemonAgentRequest {
+	return &RegisterDaemonAgentRequest{}
+}
+
+func (p *RegisterDaemonAgentRequest) InitDefault() {
+}
+
+func (p *RegisterDaemonAgentRequest) GetPlatform() (v string) {
+	return p.Platform
+}
+
+func (p *RegisterDaemonAgentRequest) GetName() (v string) {
+	return p.Name
+}
+
+func (p *RegisterDaemonAgentRequest) GetRuntimeId() (v string) {
+	return p.RuntimeId
+}
+
+var RegisterDaemonAgentRequest_WakeState_DEFAULT string
+
+func (p *RegisterDaemonAgentRequest) GetWakeState() (v string) {
+	if !p.IsSetWakeState() {
+		return RegisterDaemonAgentRequest_WakeState_DEFAULT
+	}
+	return *p.WakeState
+}
+
+var RegisterDaemonAgentRequest_RuntimeSkills_DEFAULT []*SkillEntry
+
+func (p *RegisterDaemonAgentRequest) GetRuntimeSkills() (v []*SkillEntry) {
+	if !p.IsSetRuntimeSkills() {
+		return RegisterDaemonAgentRequest_RuntimeSkills_DEFAULT
+	}
+	return p.RuntimeSkills
+}
+func (p *RegisterDaemonAgentRequest) SetPlatform(val string) {
+	p.Platform = val
+}
+func (p *RegisterDaemonAgentRequest) SetName(val string) {
+	p.Name = val
+}
+func (p *RegisterDaemonAgentRequest) SetRuntimeId(val string) {
+	p.RuntimeId = val
+}
+func (p *RegisterDaemonAgentRequest) SetWakeState(val *string) {
+	p.WakeState = val
+}
+func (p *RegisterDaemonAgentRequest) SetRuntimeSkills(val []*SkillEntry) {
+	p.RuntimeSkills = val
+}
+
+func (p *RegisterDaemonAgentRequest) IsSetWakeState() bool {
+	return p.WakeState != nil
+}
+
+func (p *RegisterDaemonAgentRequest) IsSetRuntimeSkills() bool {
+	return p.RuntimeSkills != nil
+}
+
+func (p *RegisterDaemonAgentRequest) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("RegisterDaemonAgentRequest(%+v)", *p)
+}
+
+var fieldIDToName_RegisterDaemonAgentRequest = map[int16]string{
+	1: "platform",
+	2: "name",
+	3: "runtime_id",
+	4: "wake_state",
+	5: "runtime_skills",
+}
+
+type UpdateAgentRuntimeSkillsRequest struct {
+	AgentId       string        `thrift:"agent_id,1,required" frugal:"1,required,string" json:"agent_id"`
+	RuntimeSkills []*SkillEntry `thrift:"runtime_skills,2,required" frugal:"2,required,list<SkillEntry>" json:"runtime_skills"`
+}
+
+func NewUpdateAgentRuntimeSkillsRequest() *UpdateAgentRuntimeSkillsRequest {
+	return &UpdateAgentRuntimeSkillsRequest{}
+}
+
+func (p *UpdateAgentRuntimeSkillsRequest) InitDefault() {
+}
+
+func (p *UpdateAgentRuntimeSkillsRequest) GetAgentId() (v string) {
+	return p.AgentId
+}
+
+func (p *UpdateAgentRuntimeSkillsRequest) GetRuntimeSkills() (v []*SkillEntry) {
+	return p.RuntimeSkills
+}
+func (p *UpdateAgentRuntimeSkillsRequest) SetAgentId(val string) {
+	p.AgentId = val
+}
+func (p *UpdateAgentRuntimeSkillsRequest) SetRuntimeSkills(val []*SkillEntry) {
+	p.RuntimeSkills = val
+}
+
+func (p *UpdateAgentRuntimeSkillsRequest) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("UpdateAgentRuntimeSkillsRequest(%+v)", *p)
+}
+
+var fieldIDToName_UpdateAgentRuntimeSkillsRequest = map[int16]string{
+	1: "agent_id",
+	2: "runtime_skills",
+}
+
 type GroupCollabConfig struct {
 	Mode           string `thrift:"mode,1" frugal:"1,default,string" json:"mode"`
 	LeadAgentId    string `thrift:"lead_agent_id,2" frugal:"2,default,string" json:"lead_agent_id"`
@@ -6742,6 +6863,10 @@ type IMService interface {
 	MountAgentToWorkspace(ctx context.Context, req *MountAgentRequest) (r *AgentSender, err error)
 
 	UnmountAgentFromWorkspace(ctx context.Context, req *UnmountAgentRequest) (r *AgentSender, err error)
+
+	RegisterDaemonAgent(ctx context.Context, req *RegisterDaemonAgentRequest) (r *AgentSender, err error)
+
+	UpdateAgentRuntimeSkills(ctx context.Context, req *UpdateAgentRuntimeSkillsRequest) (r *AgentSender, err error)
 
 	ListContacts(ctx context.Context, req *ListContactsRequest) (r *ContactsBundle, err error)
 
@@ -10906,6 +11031,158 @@ func (p *IMServiceUnmountAgentFromWorkspaceResult) String() string {
 }
 
 var fieldIDToName_IMServiceUnmountAgentFromWorkspaceResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceRegisterDaemonAgentArgs struct {
+	Req *RegisterDaemonAgentRequest `thrift:"req,1" frugal:"1,default,RegisterDaemonAgentRequest" json:"req"`
+}
+
+func NewIMServiceRegisterDaemonAgentArgs() *IMServiceRegisterDaemonAgentArgs {
+	return &IMServiceRegisterDaemonAgentArgs{}
+}
+
+func (p *IMServiceRegisterDaemonAgentArgs) InitDefault() {
+}
+
+var IMServiceRegisterDaemonAgentArgs_Req_DEFAULT *RegisterDaemonAgentRequest
+
+func (p *IMServiceRegisterDaemonAgentArgs) GetReq() (v *RegisterDaemonAgentRequest) {
+	if !p.IsSetReq() {
+		return IMServiceRegisterDaemonAgentArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceRegisterDaemonAgentArgs) SetReq(val *RegisterDaemonAgentRequest) {
+	p.Req = val
+}
+
+func (p *IMServiceRegisterDaemonAgentArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceRegisterDaemonAgentArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceRegisterDaemonAgentArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceRegisterDaemonAgentArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceRegisterDaemonAgentResult struct {
+	Success *AgentSender `thrift:"success,0,optional" frugal:"0,optional,AgentSender" json:"success,omitempty"`
+}
+
+func NewIMServiceRegisterDaemonAgentResult() *IMServiceRegisterDaemonAgentResult {
+	return &IMServiceRegisterDaemonAgentResult{}
+}
+
+func (p *IMServiceRegisterDaemonAgentResult) InitDefault() {
+}
+
+var IMServiceRegisterDaemonAgentResult_Success_DEFAULT *AgentSender
+
+func (p *IMServiceRegisterDaemonAgentResult) GetSuccess() (v *AgentSender) {
+	if !p.IsSetSuccess() {
+		return IMServiceRegisterDaemonAgentResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceRegisterDaemonAgentResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AgentSender)
+}
+
+func (p *IMServiceRegisterDaemonAgentResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceRegisterDaemonAgentResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceRegisterDaemonAgentResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceRegisterDaemonAgentResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceUpdateAgentRuntimeSkillsArgs struct {
+	Req *UpdateAgentRuntimeSkillsRequest `thrift:"req,1" frugal:"1,default,UpdateAgentRuntimeSkillsRequest" json:"req"`
+}
+
+func NewIMServiceUpdateAgentRuntimeSkillsArgs() *IMServiceUpdateAgentRuntimeSkillsArgs {
+	return &IMServiceUpdateAgentRuntimeSkillsArgs{}
+}
+
+func (p *IMServiceUpdateAgentRuntimeSkillsArgs) InitDefault() {
+}
+
+var IMServiceUpdateAgentRuntimeSkillsArgs_Req_DEFAULT *UpdateAgentRuntimeSkillsRequest
+
+func (p *IMServiceUpdateAgentRuntimeSkillsArgs) GetReq() (v *UpdateAgentRuntimeSkillsRequest) {
+	if !p.IsSetReq() {
+		return IMServiceUpdateAgentRuntimeSkillsArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceUpdateAgentRuntimeSkillsArgs) SetReq(val *UpdateAgentRuntimeSkillsRequest) {
+	p.Req = val
+}
+
+func (p *IMServiceUpdateAgentRuntimeSkillsArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceUpdateAgentRuntimeSkillsArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceUpdateAgentRuntimeSkillsArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceUpdateAgentRuntimeSkillsArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceUpdateAgentRuntimeSkillsResult struct {
+	Success *AgentSender `thrift:"success,0,optional" frugal:"0,optional,AgentSender" json:"success,omitempty"`
+}
+
+func NewIMServiceUpdateAgentRuntimeSkillsResult() *IMServiceUpdateAgentRuntimeSkillsResult {
+	return &IMServiceUpdateAgentRuntimeSkillsResult{}
+}
+
+func (p *IMServiceUpdateAgentRuntimeSkillsResult) InitDefault() {
+}
+
+var IMServiceUpdateAgentRuntimeSkillsResult_Success_DEFAULT *AgentSender
+
+func (p *IMServiceUpdateAgentRuntimeSkillsResult) GetSuccess() (v *AgentSender) {
+	if !p.IsSetSuccess() {
+		return IMServiceUpdateAgentRuntimeSkillsResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceUpdateAgentRuntimeSkillsResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AgentSender)
+}
+
+func (p *IMServiceUpdateAgentRuntimeSkillsResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceUpdateAgentRuntimeSkillsResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceUpdateAgentRuntimeSkillsResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceUpdateAgentRuntimeSkillsResult = map[int16]string{
 	0: "success",
 }
 

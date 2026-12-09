@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"chatbot/backend/gateway/config"
+	"chatbot/backend/gateway/daemonws"
 	imhandler "chatbot/backend/gateway/handlers/im"
 	"chatbot/backend/gateway/router"
 	"chatbot/backend/gateway/rpc"
@@ -42,16 +43,22 @@ func run() error {
 		return err
 	}
 	hub := sse.NewEventHub()
+	daemonHub := daemonws.NewHub()
 	responder := sse.NewAgentResponder(client, hub)
+	responder.SetDaemonHub(daemonHub)
+	handler := imhandler.New(client, hub, responder, c.JWTSecret)
+	handler.SetDaemonHub(daemonHub)
 	defer func() {
+		daemonHub.Close()
 		responder.Shutdown()
 		hub.Close()
 	}()
-	router.Register(h, imhandler.New(client, hub, responder, c.JWTSecret), c.JWTSecret)
+	router.Register(h, handler, c.JWTSecret)
 	ctx, stop := boot.SignalContext()
 	defer stop()
 	go func() {
 		<-ctx.Done()
+		daemonHub.Close()
 		responder.Shutdown()
 		hub.Close()
 	}()

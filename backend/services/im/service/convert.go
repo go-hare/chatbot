@@ -107,6 +107,26 @@ func toThriftSkills(list []model.SkillEntry) []*im.SkillEntry {
 	return out
 }
 
+func fromThriftSkills(list []*im.SkillEntry) []model.SkillEntry {
+	out := make([]model.SkillEntry, 0, len(list))
+	for _, sk := range list {
+		if sk == nil {
+			continue
+		}
+		out = append(out, model.SkillEntry{
+			ID:          sk.Id,
+			Key:         sk.Key,
+			Name:        sk.Name,
+			Description: sk.Description,
+			Root:        sk.Root,
+			Plugin:      sk.Plugin,
+			Enabled:     sk.Enabled,
+			SourcePath:  sk.SourcePath,
+		})
+	}
+	return out
+}
+
 func toThriftAgent(a model.AgentSender) *im.AgentSender {
 	starters := make([]*im.ConversationStarter, len(a.ConversationStarters))
 	for i, s := range a.ConversationStarters {
