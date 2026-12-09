@@ -100,6 +100,27 @@ export interface ChatMessage {
   readonly status: MessageStatus;
 }
 
+export type GroupCollabMode = 'open' | 'lead' | 'pair' | 'only' | 'own';
+
+export interface GroupCollabConfig {
+  readonly mode: GroupCollabMode;
+  readonly leadAgentId?: string;
+  readonly doerAgentId?: string;
+  readonly checkerAgentId?: string;
+  readonly rules?: string;
+}
+
+export interface GroupSettingsPatch {
+  readonly name?: string;
+  readonly topic?: string;
+  readonly rules?: string;
+  readonly category?: string;
+  readonly visibility?: 'private' | 'public';
+  readonly pinned?: boolean;
+  readonly muted?: boolean;
+  readonly collab?: GroupCollabConfig;
+}
+
 export interface ChatGroup {
   readonly id: string;
   readonly name: string;
@@ -110,6 +131,13 @@ export interface ChatGroup {
   readonly readSeq: number;
   readonly members: readonly Sender[];
   readonly pinned?: boolean;
+  readonly muted?: boolean;
+  readonly visibility?: 'private' | 'public';
+  readonly rules?: string;
+  readonly createdAt?: string;
+  readonly ownerId?: string;
+  readonly isDirect?: boolean;
+  readonly collab?: GroupCollabConfig;
   readonly isSample?: boolean;
   readonly lastMessagePreview?: string;
   readonly updatedAt: string;

@@ -238,71 +238,49 @@ export function InviteOthersModal({
             {step.kind === 'ways' ? (
             <div className="px-[28px] py-[26px]">
               <div className="px-9 text-center">
-                <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-[#141414]">
+                <Modal.Heading className="text-[21px] font-bold tracking-[-0.015em] text-[#141414]">
                   邀请其他人
                 </Modal.Heading>
-                <p className="mt-1.5 text-[14px] leading-relaxed text-[#5f5f64]">
-                  选择方式，邀请伙伴加入「{groupName || '当前群聊'}」一起协作。
-                </p>
               </div>
 
               <div className="mt-5 space-y-2.5">
                 <button
                   type="button"
-                  onClick={() => setStep({ kind: 'contacts' })}
-                  className="flex w-full cursor-pointer items-center gap-3.5 rounded-[18px] border border-[#00000010] bg-[#fafafa] px-4 py-3.5 text-left transition-all hover:border-[#00000022] hover:bg-[#f4f4f6] active:scale-[0.99]"
+                  onClick={() => setStep({ kind: 'link' })}
+                  className="flex min-h-[60px] w-full cursor-pointer items-center gap-3 rounded-[18px] bg-[#f5f5f7] py-2 pr-3.5 pl-2.5 text-left text-[16px] font-semibold text-[#141414] transition-shadow hover:shadow-[inset_0_0_0_1.5px_#00000024]"
                 >
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-[#fff1e6] text-[#ea580c]">
-                    <Users className="h-5 w-5" />
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[linear-gradient(135deg,#e2f8ec_0%,#d4f2e1_100%)] text-[#15803d]">
+                    <Link2 className="h-5 w-5" />
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold text-[#141414]">
-                      从通讯录拉人
-                    </span>
-                    <span className="mt-0.5 block text-[12.5px] text-[#6e6e73]">
-                      从已有联系人与未进群成员中直接邀请
-                    </span>
-                  </span>
+                  <span className="min-w-0 flex-1 truncate">通过邀请链接</span>
                   <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setStep({ kind: 'email' })}
-                  className="flex w-full cursor-pointer items-center gap-3.5 rounded-[18px] border border-[#00000010] bg-[#fafafa] px-4 py-3.5 text-left transition-all hover:border-[#00000022] hover:bg-[#f4f4f6] active:scale-[0.99]"
+                  className="flex min-h-[60px] w-full cursor-pointer items-center gap-3 rounded-[18px] bg-[#f5f5f7] py-2 pr-3.5 pl-2.5 text-left text-[16px] font-semibold text-[#141414] transition-shadow hover:shadow-[inset_0_0_0_1.5px_#00000024]"
                 >
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-[#edf2ff] text-[#4f46e5]">
+                  <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[linear-gradient(135deg,#ebefff_0%,#dde4ff_100%)] text-[#4f46e5]">
                     <Mail className="h-5 w-5" />
                   </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold text-[#141414]">
-                      通过邮箱查找邀请
-                    </span>
-                    <span className="mt-0.5 block text-[12.5px] text-[#6e6e73]">
-                      输入对方邮箱查找账号并发送入群邀请
-                    </span>
-                  </span>
+                  <span className="min-w-0 flex-1 truncate">通过邮箱添加</span>
                   <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => setStep({ kind: 'link' })}
-                  className="flex w-full cursor-pointer items-center gap-3.5 rounded-[18px] border border-[#00000010] bg-[#fafafa] px-4 py-3.5 text-left transition-all hover:border-[#00000022] hover:bg-[#f4f4f6] active:scale-[0.99]"
-                >
-                  <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-[14px] bg-[#e6f9ef] text-[#15803d]">
-                    <Link2 className="h-5 w-5" />
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block text-[15px] font-semibold text-[#141414]">
-                      复制群邀请链接
+                {candidateSnapshot.length > 0 ? (
+                  <button
+                    type="button"
+                    onClick={() => setStep({ kind: 'contacts' })}
+                    className="flex min-h-[60px] w-full cursor-pointer items-center gap-3 rounded-[18px] bg-[#f5f5f7] py-2 pr-3.5 pl-2.5 text-left text-[16px] font-semibold text-[#141414] transition-shadow hover:shadow-[inset_0_0_0_1.5px_#00000024]"
+                  >
+                    <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[linear-gradient(135deg,#fff3d6_0%,#ffe5cf_100%)] text-[#ea580c]">
+                      <Users className="h-5 w-5" />
                     </span>
-                    <span className="mt-0.5 block text-[12.5px] text-[#6e6e73]">
-                      生成专属群聊链接，发送给好友即可快速加入
-                    </span>
-                  </span>
-                  <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
-                </button>
+                    <span className="min-w-0 flex-1 truncate">从通讯录添加</span>
+                    <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
+                  </button>
+                ) : null}
               </div>
             </div>
           ) : null}

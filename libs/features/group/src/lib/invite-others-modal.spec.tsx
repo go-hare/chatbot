@@ -41,14 +41,17 @@ describe('InviteOthersModal', () => {
       />
     );
 
-    // 1. Ways landing step shows 3 invite methods
+    // 1. Ways landing step shows 3 invite methods in official Pachat order
     expect(screen.getByText('邀请其他人')).toBeTruthy();
-    expect(screen.getByRole('button', { name: /从通讯录拉人/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /通过邮箱查找邀请/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /复制群邀请链接/ })).toBeTruthy();
+    const linkBtn = screen.getByRole('button', { name: /通过邀请链接/ });
+    const emailBtn = screen.getByRole('button', { name: /通过邮箱添加/ });
+    const contactsBtn = screen.getByRole('button', { name: /从通讯录添加/ });
+    expect(linkBtn).toBeTruthy();
+    expect(emailBtn).toBeTruthy();
+    expect(contactsBtn).toBeTruthy();
 
     // 2. Contacts flow: search + invite
-    fireEvent.click(screen.getByRole('button', { name: /从通讯录拉人/ }));
+    fireEvent.click(contactsBtn);
     const searchInput = screen.getByLabelText('搜索联系人');
     fireEvent.change(searchInput, { target: { value: '苏杭' } });
     expect(screen.getAllByText('苏杭').length).toBeGreaterThan(0);
@@ -62,7 +65,7 @@ describe('InviteOthersModal', () => {
 
     // Back to ways -> Email flow
     fireEvent.click(screen.getByRole('button', { name: '返回邀请方式' }));
-    fireEvent.click(screen.getByRole('button', { name: /通过邮箱查找邀请/ }));
+    fireEvent.click(screen.getByRole('button', { name: /通过邮箱添加/ }));
 
     fireEvent.change(screen.getByLabelText('邮箱地址'), {
       target: { value: 'alex.chen@company.dev' },
@@ -82,7 +85,7 @@ describe('InviteOthersModal', () => {
 
     // Back to ways -> Link flow: copy + reset
     fireEvent.click(screen.getByRole('button', { name: '返回邀请方式' }));
-    fireEvent.click(screen.getByRole('button', { name: /复制群邀请链接/ }));
+    fireEvent.click(screen.getByRole('button', { name: /通过邀请链接/ }));
 
     const initialLink = screen.getByTestId('group-invite-link').textContent ?? '';
     expect(initialLink).toMatch(
@@ -99,5 +102,22 @@ describe('InviteOthersModal', () => {
     const resetLink = screen.getByTestId('group-invite-link').textContent ?? '';
     expect(resetLink).not.toBe(initialLink);
     expect(resetLink).toContain('https://chatbot.local/join/grp-arch?invite=');
+  });
+
+  it('hides the contacts option when no candidates remain', () => {
+    render(
+      <InviteOthersModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        groupId="grp-arch"
+        groupName="产品设计与架构评审"
+        candidates={[]}
+        onAddMember={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    expect(screen.getByRole('button', { name: /通过邀请链接/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /通过邮箱添加/ })).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /从通讯录添加/ })).toBeNull();
   });
 });

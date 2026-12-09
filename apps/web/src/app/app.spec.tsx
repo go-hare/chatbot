@@ -16,12 +16,12 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
 
-    // Identity rail & list column are present; right members panel is closed by default
+    // Identity rail & list column are present; right group info panel is closed by default
     expect(screen.getByRole('navigation', { name: '身份与 Agent 导航' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: /通讯录/ })).toBeInTheDocument();
     expect(screen.getByTestId('contacts-pending-badge')).toHaveTextContent('2');
-    expect(screen.queryByText('成员与 Agent 状态')).toBeNull();
+    expect(screen.queryByRole('heading', { name: '群信息' })).toBeNull();
 
     // Default CrossPet character avatars appear immediately on load
     const crossPetAvatarSrcs = Array.from(
@@ -37,23 +37,95 @@ describe('App', () => {
     fireEvent.click(screen.getByLabelText('关闭引导提示'));
     expect(screen.queryByText('再接入一个 agent')).toBeNull();
 
-    // Clicking the member count opens the on-demand members drawer with CrossPet full-body sprites
-    fireEvent.click(screen.getByRole('button', { name: '查看群成员与 Agent 状态' }));
-    expect(screen.getByText('成员与 Agent 状态')).toBeInTheDocument();
+    // Clicking "+ 添加成员" opens the anchored Pachat .am-menu popover
+    fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
+    expect(screen.getByRole('menu', { name: '添加成员' })).toBeInTheDocument();
     expect(
-      document.querySelector('img[data-crosspet-pose="idle"]')
-    ).not.toBeNull();
+      screen.getByRole('menuitem', { name: '拉自己的 agent' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: '邀请其他人' })
+    ).toBeInTheDocument();
 
-    // Clicking an Agent's wake settings button opens AgentWakeModal and saves a new wake mode
+    // Picking "拉自己的 agent" opens AgentPairingModal in own-list mode
+    fireEvent.click(screen.getByRole('menuitem', { name: '拉自己的 agent' }));
+    expect(screen.getByText('拉自己的 agent 进群')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Picking "邀请其他人" opens InviteOthersModal with Pachat cards
+    fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '邀请其他人' }));
+    expect(
+      screen.getByRole('heading', { name: '邀请其他人' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('button', { name: /通过邀请链接/ })
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Clicking "···" ("群信息") directly toggles the Group Info slide-over drawer (NOT a dropdown)
+    fireEvent.click(screen.getByRole('button', { name: '群信息' }));
+    expect(screen.getByRole('heading', { name: '群信息' })).toBeInTheDocument();
+
+    // Toggling "置顶聊天" works directly in the drawer
+    const pinSwitch = screen.getByRole('switch', { name: /置顶聊天/ });
+    expect(pinSwitch).toHaveAttribute('aria-checked', 'true');
+    fireEvent.click(pinSwitch);
+    expect(pinSwitch).toHaveAttribute('aria-checked', 'false');
+    fireEvent.click(pinSwitch);
+    expect(pinSwitch).toHaveAttribute('aria-checked', 'true');
+
+    // Opening "编辑" updates group name & topic immediately in header and drawer
+    fireEvent.click(screen.getByRole('button', { name: '编辑' }));
+    fireEvent.change(screen.getByLabelText('群名称'), {
+      target: { value: '产品设计与架构评审 · 终版' },
+    });
+    fireEvent.change(screen.getByLabelText('群议题'), {
+      target: { value: '对齐 Pachat 群信息抽屉与弹框交互' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审 · 终版' })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByText('对齐 Pachat 群信息抽屉与弹框交互')
+      ).toBeInTheDocument();
+    });
+
+    // Opening agent "···" menu -> "唤醒设置" opens AgentWakeModal and saves a new wake mode
     fireEvent.click(
-      screen.getByRole('button', { name: '设置 Claude 架构师 唤醒模式' })
+      screen.getByRole('button', { name: '更多操作 Claude 架构师' })
     );
+    fireEvent.click(screen.getByRole('menuitem', { name: '唤醒设置' }));
     expect(screen.getByRole('radiogroup', { name: '选择唤醒模式' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('radio', { name: /定时巡检/ }));
     fireEvent.click(screen.getByRole('button', { name: '30 分钟' }));
     fireEvent.click(screen.getByRole('button', { name: '保存唤醒设置' }));
     await waitFor(() => {
       expect(screen.getByText('每 30 分钟巡检')).toBeInTheDocument();
+    });
+
+    // Switching to DM "Claude" hides "+ 添加成员" and changes the right button to "聊天信息"
+    fireEvent.click(
+      screen.getByRole('button', { name: /好的，你可以直接拖入或选择附件文件/ })
+    );
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'Claude' })).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('button', { name: '添加成员' })).toBeNull();
+    expect(screen.getByRole('button', { name: '聊天信息' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: '聊天信息' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Switch back to the arch group for knowledge base assertions
+    fireEvent.click(
+      screen.getByRole('button', { name: /产品设计与架构评审 · 终版.*Gemini:/ })
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审 · 终版' })
+      ).toBeInTheDocument();
     });
 
     // Switching to "知识库" renders the group's Pachat knowledge base view

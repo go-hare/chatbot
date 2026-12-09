@@ -162,4 +162,81 @@ describe('useChatStore agent profile & direct chat actions', () => {
       useChatStore.getState().knowledgeFilesByGroup['grp-arch']
     ).toHaveLength(3);
   });
+
+  it('supports updating group settings, removing members, transferring owner, and leaving/dissolving groups', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+
+    // Seeded workbench DM has isDirect=true
+    const workbench = useChatStore
+      .getState()
+      .groups.find((g) => g.id === 'grp-workbench');
+    expect(workbench?.isDirect).toBe(true);
+
+    // Newly opened DM has isDirect=true and createdAt
+    await useChatStore.getState().openDirectChatWith(AGENT_CODEX);
+    const codexDm = useChatStore
+      .getState()
+      .groups.find((g) => g.id === useChatStore.getState().activeGroupId);
+    expect(codexDm?.isDirect).toBe(true);
+    expect(codexDm?.createdAt).toBeTruthy();
+
+    // Update group settings immutably
+    useChatStore.getState().updateGroupSettings('grp-arch', {
+      name: '架构与设计新版',
+      topic: '新议题',
+      rules: '先给结论再展开',
+      category: '工作协作',
+      visibility: 'public',
+      pinned: false,
+      muted: true,
+      collab: { mode: 'lead', leadAgentId: 'agent-claude' },
+    });
+
+    const updatedArch = useChatStore
+      .getState()
+      .groups.find((g) => g.id === 'grp-arch');
+    expect(updatedArch?.name).toBe('架构与设计新版');
+    expect(updatedArch?.topic).toBe('新议题');
+    expect(updatedArch?.rules).toBe('先给结论再展开');
+    expect(updatedArch?.category).toBe('工作协作');
+    expect(updatedArch?.visibility).toBe('public');
+    expect(updatedArch?.pinned).toBe(false);
+    expect(updatedArch?.muted).toBe(true);
+    expect(updatedArch?.collab).toEqual({
+      mode: 'lead',
+      leadAgentId: 'agent-claude',
+    });
+
+    // Transfer group owner to another member
+    useChatStore.getState().transferGroupOwner('grp-arch', 'human-yun');
+    expect(
+      useChatStore.getState().groups.find((g) => g.id === 'grp-arch')?.ownerId
+    ).toBe('human-yun');
+
+    // Remove member and clear stale leadAgentId
+    useChatStore.getState().removeMemberFromGroup('grp-arch', 'agent-claude');
+    const afterRemove = useChatStore
+      .getState()
+      .groups.find((g) => g.id === 'grp-arch');
+    expect(afterRemove?.members.some((m) => m.id === 'agent-claude')).toBe(
+      false
+    );
+    expect(afterRemove?.collab?.leadAgentId).toBeUndefined();
+
+    // Leave active group switches activeGroupId to first remaining group
+    await useChatStore.getState().selectGroup('grp-arch');
+    const countBeforeLeave = useChatStore.getState().groups.length;
+    useChatStore.getState().leaveGroup('grp-arch');
+    const afterLeave = useChatStore.getState();
+    expect(afterLeave.groups).toHaveLength(countBeforeLeave - 1);
+    expect(afterLeave.groups.some((g) => g.id === 'grp-arch')).toBe(false);
+    expect(afterLeave.activeGroupId).toBe(afterLeave.groups[0]?.id ?? null);
+
+    // Dissolve removes group as well
+    const targetToDissolve = afterLeave.groups[0]?.id ?? '';
+    useChatStore.getState().dissolveGroup(targetToDissolve);
+    expect(
+      useChatStore.getState().groups.some((g) => g.id === targetToDissolve)
+    ).toBe(false);
+  });
 });

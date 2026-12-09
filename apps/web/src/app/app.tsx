@@ -5,6 +5,7 @@ import {
   useChatStore,
 } from '@chatbot/feature-chat';
 import {
+  AddMembersPopover,
   AgentPairingModal,
   AgentProfileCardModal,
   AgentSettingsModal,
@@ -28,7 +29,6 @@ import {
 } from '@chatbot/shared-domain';
 import {
   AgentAvatar,
-  AppDropdown,
   AvatarThemeProvider,
   PACHAT_TOKENS,
   cn,
@@ -36,13 +36,8 @@ import {
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   BookOpen,
-  Bot,
-  KeyRound,
   MessageCircle,
-  MoreHorizontal,
   Plus,
-  Settings,
-  UserPlus,
   Users,
   X,
 } from 'lucide-react';
@@ -73,6 +68,11 @@ export function App() {
   const selectGroup = useChatStore((s) => s.selectGroup);
   const createGroup = useChatStore((s) => s.createGroup);
   const addMemberToGroup = useChatStore((s) => s.addMemberToGroup);
+  const updateGroupSettings = useChatStore((s) => s.updateGroupSettings);
+  const removeMemberFromGroup = useChatStore((s) => s.removeMemberFromGroup);
+  const transferGroupOwner = useChatStore((s) => s.transferGroupOwner);
+  const leaveGroup = useChatStore((s) => s.leaveGroup);
+  const dissolveGroup = useChatStore((s) => s.dissolveGroup);
   const uploadKnowledgeFiles = useChatStore((s) => s.uploadKnowledgeFiles);
   const deleteKnowledgeFile = useChatStore((s) => s.deleteKnowledgeFile);
   const updateAgentWakeMode = useChatStore((s) => s.updateAgentWakeMode);
@@ -92,6 +92,9 @@ export function App() {
   const [activePaneTab, setActivePaneTab] = useState<MainPaneTab>('messages');
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
+  const [addMembersAnchor, setAddMembersAnchor] = useState<DOMRect | null>(
+    null
+  );
   const [createGroupOpen, setCreateGroupOpen] = useState(false);
   const [pairingModal, setPairingModal] = useState<{
     readonly isOpen: boolean;
@@ -155,6 +158,28 @@ export function App() {
       (activeGroup?.members ?? []).filter((member) => member.kind === 'human'),
     [activeGroup]
   );
+
+  const directPartner = useMemo<Sender | null>(() => {
+    if (!activeGroup?.isDirect) {
+      return null;
+    }
+    return (
+      activeGroup.members.find(
+        (member) => !(member.kind === 'human' && member.isSelf)
+      ) ??
+      activeGroup.members[0] ??
+      null
+    );
+  }, [activeGroup]);
+
+  const ownAgentIds = useMemo(
+    () => availableAgents.map((agent) => agent.id),
+    [availableAgents]
+  );
+
+  useEffect(() => {
+    setAddMembersAnchor(null);
+  }, [activeGroupId, activeView]);
 
   const railAgents = useMemo(() => {
     const thinkingIds = new Set<string>();
@@ -515,15 +540,31 @@ export function App() {
           <div className="flex items-center justify-between gap-3">
             <div className="flex min-w-0 items-center gap-2.5">
               <h1 className="truncate text-[16px] font-semibold tracking-[-0.015em] text-[#141414]">
-                {activeGroup?.name ?? '多 Agent 协作空间'}
+                {activeGroup ? (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (activeGroup.isDirect && directPartner) {
+                        setViewingMember(directPartner);
+                      } else {
+                        setMembersDrawerOpen((prev) => !prev);
+                      }
+                    }}
+                    className="cursor-pointer truncate text-left transition-opacity hover:opacity-75"
+                  >
+                    {activeGroup.name}
+                  </button>
+                ) : (
+                  '多 Agent 协作空间'
+                )}
               </h1>
 
-              {activeGroup ? (
+              {activeGroup && !activeGroup.isDirect ? (
                 <button
                   type="button"
                   aria-label="查看群成员与 Agent 状态"
                   onClick={() => setMembersDrawerOpen((prev) => !prev)}
-                  className="inline-flex shrink-0 items-center gap-2.5 rounded-full px-2 py-0.5 text-[12.5px] text-[#6e6e73] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                  className="inline-flex shrink-0 cursor-pointer items-center gap-2.5 rounded-full px-2 py-0.5 text-[12.5px] text-[#6e6e73] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
                 >
                   <span className="inline-flex items-center gap-1 tabular-nums">
                     <Users className="h-3.5 w-3.5" />
@@ -538,62 +579,71 @@ export function App() {
             </div>
 
             <div className="flex shrink-0 items-center gap-2">
-              <AppDropdown
-                ariaLabel="添加成员"
-                triggerClassName="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-[#f3f4f6] px-3.5 py-1.5 text-[13px] font-medium text-[#141414] transition-colors hover:bg-[#e9ebef]"
-                trigger={
-                  <>
-                    <Plus className="h-3.5 w-3.5" />
-                    <span>添加成员</span>
-                  </>
-                }
-                items={[
-                  {
-                    id: 'add-own-agent',
-                    label: '拉自己的 Agent',
-                    icon: <Bot className="h-4 w-4" />,
-                    onAction: openPairingOwnList,
-                  },
-                  {
-                    id: 'invite-others',
-                    label: '邀请其他人',
-                    icon: <UserPlus className="h-4 w-4" />,
-                    onAction: () => setInviteOthersOpen(true),
-                  },
-                ]}
-              />
+              {activeGroup && !activeGroup.isDirect ? (
+                <button
+                  type="button"
+                  data-add-members-trigger="true"
+                  aria-haspopup="menu"
+                  aria-expanded={addMembersAnchor !== null}
+                  onClick={(event) => {
+                    const rect = event.currentTarget.getBoundingClientRect();
+                    setAddMembersAnchor((prev) => (prev ? null : rect));
+                  }}
+                  className="inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-full bg-[#0000000b] pr-4 pl-[13px] text-[14.5px] font-semibold whitespace-nowrap text-[#141414] transition-colors hover:bg-[#00000016] active:scale-[0.97]"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>添加成员</span>
+                </button>
+              ) : null}
 
-              <AppDropdown
-                ariaLabel="群聊更多操作"
-                triggerClassName="flex h-8 w-8 items-center justify-center rounded-full bg-[#f3f4f6] text-[#141414] hover:bg-[#e9ebef]"
-                trigger={<MoreHorizontal className="h-4 w-4" />}
-                items={[
-                  {
-                    id: 'members',
-                    label: membersDrawerOpen ? '收起群成员与信息' : '群成员与信息',
-                    icon: <Users className="h-3.5 w-3.5" />,
-                    onAction: () => setMembersDrawerOpen((prev) => !prev),
-                  },
-                  {
-                    id: 'pairing',
-                    label: '生成 Agent 配对码',
-                    icon: <KeyRound className="h-3.5 w-3.5" />,
-                    onAction: openPairingPick,
-                  },
-                  {
-                    id: 'new-group',
-                    label: '新建多 Agent 群聊',
-                    icon: <Plus className="h-3.5 w-3.5" />,
-                    onAction: () => setCreateGroupOpen(true),
-                  },
-                  {
-                    id: 'settings',
-                    label: '偏好设置',
-                    icon: <Settings className="h-3.5 w-3.5" />,
-                    onAction: () => setSettingsModalOpen(true),
-                  },
-                ]}
-              />
+              {activeGroup ? (
+                <button
+                  type="button"
+                  aria-label={activeGroup.isDirect ? '聊天信息' : '群信息'}
+                  aria-expanded={membersDrawerOpen}
+                  onClick={() => {
+                    setAddMembersAnchor(null);
+                    setMembersDrawerOpen((prev) => !prev);
+                  }}
+                  className="inline-flex h-[38px] w-[38px] flex-none cursor-pointer items-center justify-center rounded-full bg-[#0000000b] text-[#141414] transition-colors hover:bg-[#00000016] aria-expanded:bg-[#00000016]"
+                >
+                  {activeGroup.isDirect ? (
+                    <svg
+                      width="18"
+                      height="18"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="2"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                    >
+                      <circle cx="12" cy="12" r="9.5" />
+                      <path d="M12 16v-4.5" />
+                      <circle
+                        cx="12"
+                        cy="8.2"
+                        r="0.8"
+                        fill="currentColor"
+                        stroke="none"
+                      />
+                    </svg>
+                  ) : (
+                    <svg
+                      width="18"
+                      height="18"
+                      viewBox="0 0 24 24"
+                      fill="currentColor"
+                      aria-hidden="true"
+                    >
+                      <circle cx="5.5" cy="12" r="1.9" />
+                      <circle cx="12" cy="12" r="1.9" />
+                      <circle cx="18.5" cy="12" r="1.9" />
+                    </svg>
+                  )}
+                </button>
+              ) : null}
             </div>
           </div>
 
@@ -662,14 +712,11 @@ export function App() {
           <AnimatePresence initial={false}>
             {membersDrawerOpen && activeGroup ? (
               <>
-                <motion.div
+                <div
                   key="members-backdrop"
-                  initial={{ opacity: 0 }}
-                  animate={{ opacity: 1 }}
-                  exit={{ opacity: 0 }}
-                  transition={{ duration: 0.18 }}
+                  onPointerDown={() => setMembersDrawerOpen(false)}
                   onClick={() => setMembersDrawerOpen(false)}
-                  className="absolute inset-0 z-20 bg-black/[0.06]"
+                  className="absolute inset-0 z-20 bg-transparent"
                 />
                 <motion.div
                   key="members-drawer"
@@ -681,14 +728,31 @@ export function App() {
                 >
                   <GroupMembersPanel
                     group={activeGroup}
+                    ownAgentIds={ownAgentIds}
                     onClose={() => setMembersDrawerOpen(false)}
                     onMentionAgent={handleMentionAgent}
-                    onOpenPairingModal={() => {
-                      setMembersDrawerOpen(false);
-                      openPairingPick();
-                    }}
+                    onOpenAddMembers={(rect) => setAddMembersAnchor(rect)}
                     onOpenWakeSettings={(agent) => setWakeModalAgentId(agent.id)}
                     onSelectSender={handleSelectSender}
+                    onUpdateGroupSettings={(patch) =>
+                      updateGroupSettings(activeGroup.id, patch)
+                    }
+                    onRemoveMember={(memberId) =>
+                      removeMemberFromGroup(activeGroup.id, memberId)
+                    }
+                    onTransferOwner={(memberId) =>
+                      transferGroupOwner(activeGroup.id, memberId)
+                    }
+                    onLeaveGroup={() => {
+                      setMembersDrawerOpen(false);
+                      setAddMembersAnchor(null);
+                      leaveGroup(activeGroup.id);
+                    }}
+                    onDissolveGroup={() => {
+                      setMembersDrawerOpen(false);
+                      setAddMembersAnchor(null);
+                      dissolveGroup(activeGroup.id);
+                    }}
                   />
                 </motion.div>
               </>
@@ -698,6 +762,14 @@ export function App() {
             </main>
           </>
         )}
+
+      <AddMembersPopover
+        isOpen={addMembersAnchor !== null}
+        anchorRect={addMembersAnchor}
+        onClose={() => setAddMembersAnchor(null)}
+        onPickOwn={openPairingOwnList}
+        onPickOther={() => setInviteOthersOpen(true)}
+      />
 
       <CreateGroupModal
         isOpen={createGroupOpen}

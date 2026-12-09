@@ -22,7 +22,9 @@ import {
   type ChatMessage,
   type CreateGroupInput,
   type FriendRequest,
+  type GroupCollabConfig,
   type GroupInvitation,
+  type GroupSettingsPatch,
   type HumanSender,
   type KnowledgeFile,
   type MessageAttachment,
@@ -72,6 +74,14 @@ export interface ChatStoreState {
     groupId: string,
     member: Sender
   ) => Promise<void>;
+  readonly updateGroupSettings: (
+    groupId: string,
+    patch: GroupSettingsPatch
+  ) => void;
+  readonly removeMemberFromGroup: (groupId: string, memberId: string) => void;
+  readonly transferGroupOwner: (groupId: string, memberId: string) => void;
+  readonly leaveGroup: (groupId: string) => void;
+  readonly dissolveGroup: (groupId: string) => void;
   readonly updateAgentWakeMode: (
     agentId: string,
     mode: WakeMode
@@ -336,11 +346,16 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         event.message.groupId !== state.activeGroupId &&
         state.settings.notificationsEnabled
       ) {
-        void bridge.showNotification({
-          title: event.message.sender.name,
-          body: event.message.text || '发送了一条新消息',
-          groupId: event.message.groupId,
-        });
+        const targetGroup = nextGroups.find(
+          (group) => group.id === event.message.groupId
+        );
+        if (!targetGroup?.muted) {
+          void bridge.showNotification({
+            title: event.message.sender.name,
+            body: event.message.text || '发送了一条新消息',
+            groupId: event.message.groupId,
+          });
+        }
       }
     });
 
@@ -455,6 +470,8 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       );
       const syncedGroup: ChatGroup = {
         ...created,
+        isDirect: input.directPeer ? true : created.isDirect,
+        createdAt: created.createdAt ?? new Date().toISOString(),
         members: created.members.map((member) => {
           if (currentUser && isMatchingSelfSender(member, currentUser)) {
             return currentUser;
@@ -483,21 +500,154 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   },
 
   async addMemberToGroup(groupId: string, member: Sender) {
-    const updatedGroup = await get().transport.addMemberToGroup(
-      groupId,
-      member
-    );
+    await get().transport.addMemberToGroup(groupId, member);
 
     set((state) => ({
-      groups: state.groups.map((group) =>
-        group.id === groupId ? updatedGroup : group
-      ),
+      groups: state.groups.map((group) => {
+        if (group.id !== groupId) {
+          return group;
+        }
+        const alreadyInGroup = group.members.some(
+          (existing) => existing.id === member.id
+        );
+        return alreadyInGroup
+          ? group
+          : {
+              ...group,
+              members: [...group.members, member],
+            };
+      }),
       availableAgents:
         member.kind === 'agent' &&
         !state.availableAgents.some((existing) => existing.id === member.id)
           ? [...state.availableAgents, member]
           : state.availableAgents,
     }));
+  },
+
+  updateGroupSettings(groupId: string, patch: GroupSettingsPatch) {
+    set((state) => ({
+      groups: state.groups.map((group) => {
+        if (group.id !== groupId) {
+          return group;
+        }
+        const trimmedName =
+          patch.name !== undefined ? patch.name.trim() : undefined;
+        return {
+          ...group,
+          name:
+            trimmedName && trimmedName.length > 0 ? trimmedName : group.name,
+          topic:
+            patch.topic !== undefined ? patch.topic.trim() : group.topic,
+          rules:
+            patch.rules !== undefined ? patch.rules.trim() : group.rules,
+          category:
+            patch.category !== undefined
+              ? patch.category.trim() || undefined
+              : group.category,
+          visibility:
+            patch.visibility !== undefined
+              ? patch.visibility
+              : group.visibility,
+          pinned: patch.pinned !== undefined ? patch.pinned : group.pinned,
+          muted: patch.muted !== undefined ? patch.muted : group.muted,
+          collab: patch.collab !== undefined ? patch.collab : group.collab,
+        };
+      }),
+    }));
+  },
+
+  removeMemberFromGroup(groupId: string, memberId: string) {
+    set((state) => ({
+      groups: state.groups.map((group) => {
+        if (group.id !== groupId) {
+          return group;
+        }
+        const nextMembers = group.members.filter(
+          (member) => member.id !== memberId
+        );
+        let nextCollab: GroupCollabConfig | undefined = group.collab;
+        if (nextCollab) {
+          const clearedLead =
+            nextCollab.leadAgentId === memberId
+              ? undefined
+              : nextCollab.leadAgentId;
+          const clearedDoer =
+            nextCollab.doerAgentId === memberId
+              ? undefined
+              : nextCollab.doerAgentId;
+          const clearedChecker =
+            nextCollab.checkerAgentId === memberId
+              ? undefined
+              : nextCollab.checkerAgentId;
+          if (
+            clearedLead !== nextCollab.leadAgentId ||
+            clearedDoer !== nextCollab.doerAgentId ||
+            clearedChecker !== nextCollab.checkerAgentId
+          ) {
+            nextCollab = {
+              ...nextCollab,
+              leadAgentId: clearedLead,
+              doerAgentId: clearedDoer,
+              checkerAgentId: clearedChecker,
+            };
+          }
+        }
+        return {
+          ...group,
+          members: nextMembers,
+          collab: nextCollab,
+        };
+      }),
+    }));
+  },
+
+  transferGroupOwner(groupId: string, memberId: string) {
+    set((state) => ({
+      groups: state.groups.map((group) => {
+        if (group.id !== groupId) {
+          return group;
+        }
+        const isMember = group.members.some((member) => member.id === memberId);
+        if (!isMember) {
+          return group;
+        }
+        return {
+          ...group,
+          ownerId: memberId,
+        };
+      }),
+    }));
+  },
+
+  leaveGroup(groupId: string) {
+    let nextActiveToLoad: string | null = null;
+    set((state) => {
+      const nextGroups = state.groups.filter((group) => group.id !== groupId);
+      const nextActiveGroupId =
+        state.activeGroupId === groupId
+          ? (nextGroups[0]?.id ?? null)
+          : state.activeGroupId;
+      if (
+        nextActiveGroupId &&
+        nextActiveGroupId !== state.activeGroupId &&
+        !state.messagesByGroup[nextActiveGroupId]
+      ) {
+        nextActiveToLoad = nextActiveGroupId;
+      }
+      return {
+        groups: nextGroups,
+        activeGroupId: nextActiveGroupId,
+      };
+    });
+    void getDesktopBridge().setBadgeCount(computeTotalUnread(get().groups));
+    if (nextActiveToLoad) {
+      void get().selectGroup(nextActiveToLoad);
+    }
+  },
+
+  dissolveGroup(groupId: string) {
+    get().leaveGroup(groupId);
   },
 
   async updateAgentWakeMode(agentId: string, mode: WakeMode) {

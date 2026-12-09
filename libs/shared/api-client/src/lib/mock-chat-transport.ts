@@ -248,6 +248,10 @@ export class MockChatTransport implements ChatTransport {
         readSeq: 1,
         members,
         pinned: false,
+        isDirect: true,
+        visibility: 'private',
+        createdAt: now,
+        ownerId: SELF_USER.id,
         lastMessagePreview: `${previewAuthor}: ${welcomeText}`,
         updatedAt: now,
       };
@@ -320,6 +324,10 @@ export class MockChatTransport implements ChatTransport {
       readSeq: 1,
       members,
       pinned: false,
+      visibility: 'private',
+      createdAt: now,
+      ownerId: SELF_USER.id,
+      collab: { mode: 'open' },
       lastMessagePreview: `${previewAuthor}: ${welcomeMessage.text}`,
       updatedAt: now,
     };
