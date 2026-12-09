@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
-	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -152,23 +151,21 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 		}
 		skillsByPlatform[p.Platform] = skills
 		entries = append(entries, protocol.RegisterAgentEntry{
-			Platform:       p.Platform,
-			Name:           p.Name,
-			Version:        p.Version,
-			ExecutablePath: p.Path,
-			Skills:         skills,
+			Platform:   p.Platform,
+			Name:       p.Name,
+			CLIPath:    p.Path,
+			CLIVersion: p.Version,
+			Workdir:    d.cfg.Workdir,
+			Skills:     skills,
 		})
 	}
 
 	hostname, _ := os.Hostname()
 	resp, err := d.client.Register(ctx, protocol.RegisterRequest{
-		DaemonID:      d.cfg.DaemonID,
-		Hostname:      hostname,
-		OS:            runtime.GOOS,
-		Arch:          runtime.GOARCH,
-		DaemonVersion: d.cfg.DaemonVersion,
-		Workdir:       d.cfg.Workdir,
-		Agents:        entries,
+		DaemonID: d.cfg.DaemonID,
+		Hostname: hostname,
+		Version:  d.cfg.DaemonVersion,
+		Agents:   entries,
 	})
 	if err != nil {
 		return fmt.Errorf("register daemon: %w", err)
@@ -314,17 +311,39 @@ func (d *Daemon) claimAndDispatch(ctx context.Context) {
 }
 
 func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, maxTasks int) ([]protocol.DaemonTask, error) {
-	req := protocol.ClaimTasksRequest{
-		DaemonID:   d.cfg.DaemonID,
-		RuntimeIDs: runtimeIDs,
-		MaxTasks:   maxTasks,
+	if maxTasks <= 0 || len(runtimeIDs) == 0 {
+		return nil, nil
 	}
+	var claimed []protocol.DaemonTask
+	for _, rt := range runtimeIDs {
+		for len(claimed) < maxTasks {
+			task, err := d.claimOneTaskWSFirst(ctx, rt)
+			if err != nil {
+				if len(claimed) > 0 {
+					return claimed, nil
+				}
+				return nil, err
+			}
+			if task == nil {
+				break
+			}
+			claimed = append(claimed, *task)
+		}
+		if len(claimed) >= maxTasks {
+			break
+		}
+	}
+	return claimed, nil
+}
+
+func (d *Daemon) claimOneTaskWSFirst(ctx context.Context, runtimeID string) (*protocol.DaemonTask, error) {
+	req := protocol.ClaimTaskRequest{RuntimeID: runtimeID}
 
 	if d.wsRPC.connected() {
-		var resp protocol.ClaimTasksResponse
+		var resp protocol.ClaimTaskResponse
 		status, err := d.wsRPC.Call(ctx, "tasks.claim", 8*time.Second, req, &resp)
 		if err == nil {
-			return resp.Tasks, nil
+			return resp.Task, nil
 		}
 		// Never HTTP-fallback after a sent frame lost its connection, to avoid double-claiming.
 		if errors.Is(err, errWSRPCUncertain) {
@@ -333,12 +352,12 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, max
 		if status >= 400 && status < 500 && status != 404 {
 			return nil, err
 		}
-		d.logger.Debug("ws tasks.claim unavailable; falling back to HTTP", "status", status, "error", err)
+		d.logger.Debug("ws tasks.claim unavailable; falling back to HTTP", "runtime_id", runtimeID, "status", status, "error", err)
 	}
 
 	claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return d.client.ClaimTasks(claimCtx, req)
+	return d.client.ClaimTask(claimCtx, runtimeID)
 }
 
 func (d *Daemon) registerActiveTask(taskID string, cancel context.CancelFunc) *activeTaskHandle {
@@ -416,10 +435,10 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		d.unregisterActiveTask(task.TaskID)
 	}()
 
+	priorSessionID := d.getSavedSessionID(task.RuntimeID, task.SessionKey)
 	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)
 	if err := d.client.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
-		DaemonID:  d.cfg.DaemonID,
-		RuntimeID: task.RuntimeID,
+		SessionID: priorSessionID,
 	}); err != nil {
 		taskLog.Warn("failed reporting task start", "error", err)
 	}
@@ -460,7 +479,6 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		return
 	}
 
-	priorSessionID := d.getSavedSessionID(task.RuntimeID, task.SessionKey)
 	opts := agent.ExecOptions{
 		Cwd:             d.cfg.Workdir,
 		Model:           strings.TrimSpace(task.AgentConfig.Model),
@@ -603,25 +621,25 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	completeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	if err := d.client.CompleteTask(completeCtx, task.TaskID, protocol.TaskCompleteRequest{
-		Output:     finalOutput,
-		Reasoning:  reasoning,
-		SessionID:  res.SessionID,
-		DurationMs: res.DurationMs,
-		Usage:      usage,
+		Output:    finalOutput,
+		Reasoning: reasoning,
+		SessionID: res.SessionID,
+		Usage:     usage,
 	}); err != nil {
 		taskLog.Error("failed reporting task completion", "error", err)
 	}
 }
 
-func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool, sessionID string, elapsed time.Duration) {
+func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool, _ string, _ time.Duration) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
+	msg := sanitizeText(redact.Text(errMsg))
+	if msg == "" && failureReason != "" {
+		msg = failureReason
+	}
 	if err := d.client.FailTask(ctx, taskID, protocol.TaskFailRequest{
-		Error:         sanitizeText(redact.Text(errMsg)),
-		FailureReason: failureReason,
-		Cancelled:     cancelled,
-		SessionID:     sessionID,
-		DurationMs:    elapsed.Milliseconds(),
+		Error:     msg,
+		Cancelled: cancelled,
 	}); err != nil {
 		d.logger.Error("failed reporting task failure", "task_id", taskID, "cancelled", cancelled, "error", err)
 	}

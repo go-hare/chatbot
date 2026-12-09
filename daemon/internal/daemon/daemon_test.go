@@ -136,28 +136,27 @@ func (m *mockGateway) handleAgentSkills(w http.ResponseWriter, r *http.Request) 
 	writeEnvelope(w, map[string]any{"ok": true})
 }
 
-func (m *mockGateway) popTasks(max int) []protocol.DaemonTask {
+func (m *mockGateway) popTaskForRuntime(runtimeID string) *protocol.DaemonTask {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if len(m.pendingTasks) == 0 {
-		return nil
+	for i, task := range m.pendingTasks {
+		if runtimeID == "" || task.RuntimeID == "" || task.RuntimeID == runtimeID {
+			out := task
+			m.pendingTasks = append(m.pendingTasks[:i], m.pendingTasks[i+1:]...)
+			return &out
+		}
 	}
-	if max <= 0 || max > len(m.pendingTasks) {
-		max = len(m.pendingTasks)
-	}
-	out := append([]protocol.DaemonTask(nil), m.pendingTasks[:max]...)
-	m.pendingTasks = m.pendingTasks[max:]
-	return out
+	return nil
 }
 
 func (m *mockGateway) handleHTTPClaim(w http.ResponseWriter, r *http.Request) {
-	var req protocol.ClaimTasksRequest
+	var req protocol.ClaimTaskRequest
 	_ = json.NewDecoder(r.Body).Decode(&req)
 	m.mu.Lock()
 	m.httpClaimCount++
 	m.mu.Unlock()
-	tasks := m.popTasks(req.MaxTasks)
-	writeEnvelope(w, protocol.ClaimTasksResponse{Tasks: tasks})
+	task := m.popTaskForRuntime(req.RuntimeID)
+	writeEnvelope(w, protocol.ClaimTaskResponse{Task: task})
 }
 
 func (m *mockGateway) handleTaskAction(w http.ResponseWriter, r *http.Request) {
@@ -247,18 +246,18 @@ func (m *mockGateway) handleWS(w http.ResponseWriter, r *http.Request) {
 			var rpcReq protocol.RPCRequestPayload
 			_ = json.Unmarshal(msg.Payload, &rpcReq)
 			if rpcReq.Method == "tasks.claim" {
-				var claimReq protocol.ClaimTasksRequest
+				var claimReq protocol.ClaimTaskRequest
 				_ = json.Unmarshal(rpcReq.Body, &claimReq)
 				m.mu.Lock()
 				m.wsClaimCount++
 				m.mu.Unlock()
-				tasks := m.popTasks(claimReq.MaxTasks)
+				task := m.popTaskForRuntime(claimReq.RuntimeID)
 				_ = sendJSON(protocol.WSMessage{
 					Type: protocol.EventDaemonRPCResponse,
 					Payload: marshalRaw(protocol.RPCResponsePayload{
 						RequestID: rpcReq.RequestID,
 						Status:    200,
-						Body:      marshalRaw(protocol.ClaimTasksResponse{Tasks: tasks}),
+						Body:      marshalRaw(protocol.ClaimTaskResponse{Task: task}),
 					}),
 				})
 			}

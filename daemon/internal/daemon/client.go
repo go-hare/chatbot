@@ -78,13 +78,13 @@ func (c *Client) Register(ctx context.Context, req protocol.RegisterRequest) (*p
 	return &out, nil
 }
 
-// ClaimTasks calls POST /api/v1/daemon/tasks/claim (HTTP fallback for WS RPC).
-func (c *Client) ClaimTasks(ctx context.Context, req protocol.ClaimTasksRequest) ([]protocol.DaemonTask, error) {
-	var out protocol.ClaimTasksResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/daemon/tasks/claim", req, &out); err != nil {
+// ClaimTask calls POST /api/v1/daemon/tasks/claim (HTTP fallback for WS RPC).
+func (c *Client) ClaimTask(ctx context.Context, runtimeID string) (*protocol.DaemonTask, error) {
+	var out protocol.ClaimTaskResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/daemon/tasks/claim", protocol.ClaimTaskRequest{RuntimeID: runtimeID}, &out); err != nil {
 		return nil, err
 	}
-	return out.Tasks, nil
+	return out.Task, nil
 }
 
 // StartTask calls POST /api/v1/daemon/tasks/:id/start.

@@ -80,22 +80,20 @@ type SkillEntry struct {
 
 // RegisterAgentEntry describes a locally probed CLI agent to register with the server.
 type RegisterAgentEntry struct {
-	Platform       string       `json:"platform"`
-	Name           string       `json:"name,omitempty"`
-	Version        string       `json:"version,omitempty"`
-	ExecutablePath string       `json:"executablePath,omitempty"`
-	Skills         []SkillEntry `json:"skills,omitempty"`
+	Platform   string       `json:"platform"`
+	Name       string       `json:"name,omitempty"`
+	CLIPath    string       `json:"cliPath,omitempty"`
+	CLIVersion string       `json:"cliVersion,omitempty"`
+	Workdir    string       `json:"workdir,omitempty"`
+	Skills     []SkillEntry `json:"skills,omitempty"`
 }
 
 // RegisterRequest is posted to POST /api/v1/daemon/register.
 type RegisterRequest struct {
-	DaemonID      string               `json:"daemonId"`
-	Hostname      string               `json:"hostname,omitempty"`
-	OS            string               `json:"os,omitempty"`
-	Arch          string               `json:"arch,omitempty"`
-	DaemonVersion string               `json:"daemonVersion,omitempty"`
-	Workdir       string               `json:"workdir,omitempty"`
-	Agents        []RegisterAgentEntry `json:"agents"`
+	DaemonID string               `json:"daemonId"`
+	Hostname string               `json:"hostname,omitempty"`
+	Version  string               `json:"version,omitempty"`
+	Agents   []RegisterAgentEntry `json:"agents"`
 }
 
 // RegisteredRuntime maps a locally probed platform to server-assigned runtime and agent IDs.
@@ -160,22 +158,19 @@ type TaskEvent struct {
 	IsError bool           `json:"isError,omitempty"`
 }
 
-// ClaimTasksRequest is sent via WS RPC ("tasks.claim") or POST /api/v1/daemon/tasks/claim.
-type ClaimTasksRequest struct {
-	DaemonID   string   `json:"daemonId"`
-	RuntimeIDs []string `json:"runtimeIds"`
-	MaxTasks   int      `json:"maxTasks,omitempty"`
+// ClaimTaskRequest is sent via WS RPC ("tasks.claim") or POST /api/v1/daemon/tasks/claim.
+type ClaimTaskRequest struct {
+	RuntimeID string `json:"runtimeId"`
 }
 
-// ClaimTasksResponse carries the batch of tasks assigned to the daemon.
-type ClaimTasksResponse struct {
-	Tasks []DaemonTask `json:"tasks"`
+// ClaimTaskResponse carries a single claimed task (or null when queue is empty).
+type ClaimTaskResponse struct {
+	Task *DaemonTask `json:"task"`
 }
 
 // TaskStartRequest is posted to POST /api/v1/daemon/tasks/:id/start.
 type TaskStartRequest struct {
-	DaemonID  string `json:"daemonId"`
-	RuntimeID string `json:"runtimeId,omitempty"`
+	SessionID string `json:"sessionId,omitempty"`
 }
 
 // TaskEventsRequest is posted to POST /api/v1/daemon/tasks/:id/events.
@@ -193,20 +188,16 @@ type TokenUsageEntry struct {
 
 // TaskCompleteRequest is posted to POST /api/v1/daemon/tasks/:id/complete.
 type TaskCompleteRequest struct {
-	Output     string                     `json:"output"`
-	Reasoning  string                     `json:"reasoning,omitempty"`
-	SessionID  string                     `json:"sessionId,omitempty"`
-	DurationMs int64                      `json:"durationMs,omitempty"`
-	Usage      map[string]TokenUsageEntry `json:"usage,omitempty"`
+	Output    string                     `json:"output"`
+	Reasoning string                     `json:"reasoning,omitempty"`
+	SessionID string                     `json:"sessionId,omitempty"`
+	Usage     map[string]TokenUsageEntry `json:"usage,omitempty"`
 }
 
 // TaskFailRequest is posted to POST /api/v1/daemon/tasks/:id/fail.
 type TaskFailRequest struct {
-	Error         string `json:"error"`
-	FailureReason string `json:"failureReason,omitempty"`
-	Cancelled     bool   `json:"cancelled,omitempty"`
-	SessionID     string `json:"sessionId,omitempty"`
-	DurationMs    int64  `json:"durationMs,omitempty"`
+	Error     string `json:"error"`
+	Cancelled bool   `json:"cancelled,omitempty"`
 }
 
 // SyncAgentSkillsRequest is posted to POST /api/v1/daemon/agents/:id/skills.
