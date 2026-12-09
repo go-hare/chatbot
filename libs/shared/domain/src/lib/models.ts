@@ -100,7 +100,7 @@ export interface ChatMessage {
   readonly status: MessageStatus;
 }
 
-export type GroupCollabMode = 'open' | 'lead' | 'pair' | 'only' | 'own';
+export type GroupCollabMode = 'none' | 'lead' | 'pair' | 'only' | 'own';
 
 export interface GroupCollabConfig {
   readonly mode: GroupCollabMode;
@@ -118,6 +118,7 @@ export interface GroupSettingsPatch {
   readonly visibility?: 'private' | 'public';
   readonly pinned?: boolean;
   readonly muted?: boolean;
+  readonly joinEmails?: boolean;
   readonly collab?: GroupCollabConfig;
 }
 
@@ -132,6 +133,7 @@ export interface ChatGroup {
   readonly members: readonly Sender[];
   readonly pinned?: boolean;
   readonly muted?: boolean;
+  readonly joinEmails?: boolean;
   readonly visibility?: 'private' | 'public';
   readonly rules?: string;
   readonly createdAt?: string;

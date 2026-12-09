@@ -327,7 +327,7 @@ export class MockChatTransport implements ChatTransport {
       visibility: 'private',
       createdAt: now,
       ownerId: SELF_USER.id,
-      collab: { mode: 'open' },
+      collab: { mode: 'none' },
       lastMessagePreview: `${previewAuthor}: ${welcomeMessage.text}`,
       updatedAt: now,
     };

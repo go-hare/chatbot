@@ -40,34 +40,49 @@ type ActivePanelModal = null | 'edit-info' | 'collab' | 'make-public' | 'dissolv
 interface CollabModeOption {
   readonly mode: GroupCollabMode;
   readonly label: string;
-  readonly description: string;
+  readonly recommended?: boolean;
+  readonly infoLine: string;
+  readonly modalIntro: string;
 }
+
+const DEFAULT_COLLAB_OPTION: CollabModeOption = {
+  mode: 'none',
+  label: '先不设',
+  infoLine: '每句话所有 agent 都看，各自判断回不回。',
+  modalIntro:
+    '每个 agent 都看每条消息，自己判断回不回。agent 多的时候，可能几个一起回。',
+};
 
 const COLLAB_MODE_OPTIONS: readonly CollabModeOption[] = [
   {
-    mode: 'open',
-    label: '自由讨论',
-    description: '群里的 agent 都可以自由参与讨论',
-  },
-  {
     mode: 'lead',
-    label: '指定主导',
-    description: '选定一个主导 agent 统筹回复',
-  },
-  {
-    mode: 'pair',
-    label: '一人做一人查',
-    description: '一个执行、一个复核',
+    label: '管家派活',
+    recommended: true,
+    infoLine: '不 @ 的话只有 {lead} 会看。它自己回答或派活，做完汇总。',
+    modalIntro:
+      '只有管家看你说的话，再把每件事交给合适的 agent。做完后，管家给你一条汇总。想直接找谁，就 @ 谁。',
   },
   {
     mode: 'only',
-    label: '仅 @ 时回复',
-    description: '只有被 @ 提及的 agent 才会回应',
+    label: '我来点名',
+    infoLine: '只有你 @ 到的 agent 会看、会回。',
+    modalIntro: '你 @ 谁，谁才回。不 @ 任何人时，大家都不出声。',
   },
   {
+    mode: 'pair',
+    label: '一个做、一个审',
+    infoLine: '{doer} 来做，{checker} 查过再交回。',
+    modalIntro:
+      '一个 agent 做，另一个审，有问题就打回去改，直到没问题。审的会告诉你做好了。其他 agent 只在你 @ 时回。',
+  },
+  DEFAULT_COLLAB_OPTION,
+  {
     mode: 'own',
-    label: '自定义规则',
-    description: '输入自定义协作规则',
+    label: '自己写',
+    infoLine:
+      '写下这个群里 agent 该怎么配合。每个 agent 都看每条消息，照你写的做。',
+    modalIntro:
+      '写下这个群里 agent 该怎么配合。每个 agent 都看每条消息，照你写的做。',
   },
 ];
 
@@ -215,7 +230,7 @@ export function GroupMembersPanel({
   const [draftRules, setDraftRules] = useState(group.rules ?? '');
 
   const [draftCollabMode, setDraftCollabMode] = useState<GroupCollabMode>(
-    group.collab?.mode ?? 'open'
+    group.collab?.mode ?? 'none'
   );
   const [draftLeadId, setDraftLeadId] = useState<string>(
     group.collab?.leadAgentId ?? agents[0]?.id ?? ''
@@ -278,7 +293,7 @@ export function GroupMembersPanel({
   };
 
   const openCollabModal = () => {
-    const current = group.collab ?? { mode: 'open' as const };
+    const current = group.collab ?? { mode: 'none' as const };
     setDraftCollabMode(current.mode);
     setDraftLeadId(current.leadAgentId ?? agents[0]?.id ?? '');
     setDraftDoerId(current.doerAgentId ?? agents[0]?.id ?? '');
@@ -344,10 +359,10 @@ export function GroupMembersPanel({
     setActiveModal(null);
   };
 
-  const currentCollab = group.collab ?? { mode: 'open' as const };
+  const currentCollab = group.collab ?? { mode: 'none' as const };
   const currentCollabMeta =
     COLLAB_MODE_OPTIONS.find((item) => item.mode === currentCollab.mode) ??
-    COLLAB_MODE_OPTIONS[0];
+    DEFAULT_COLLAB_OPTION;
   const leadAgent =
     currentCollab.mode === 'lead'
       ? (agents.find((a) => a.id === currentCollab.leadAgentId) ?? agents[0])
@@ -362,6 +377,18 @@ export function GroupMembersPanel({
         agents[1] ??
         agents[0])
       : undefined;
+  const startedLabel = formatCreatedYearMonth(group.createdAt);
+  const currentCollabInfoLine =
+    currentCollab.mode === 'lead'
+      ? `不 @ 的话只有 ${leadAgent?.name ?? '管家'} 会看。它自己回答或派活，做完汇总。`
+      : currentCollab.mode === 'pair'
+        ? `${doerAgent?.name ?? '执行者'} 来做，${checkerAgent?.name ?? '审核者'} 查过再交回。`
+        : currentCollab.mode === 'own' && currentCollab.rules
+          ? currentCollab.rules
+          : currentCollabMeta.infoLine;
+  const visibleCollabOptions = COLLAB_MODE_OPTIONS.filter(
+    (option) => option.mode !== 'pair' || agents.length >= 2
+  );
 
   if (group.isDirect) {
     const partner =
@@ -415,7 +442,7 @@ export function GroupMembersPanel({
                 onClick={() => onSelectSender?.(partner)}
                 className="mt-3.5 flex w-full cursor-pointer items-center justify-between rounded-[12px] bg-[#f2f2f5] px-3 py-2.5 text-[13.5px] font-semibold text-[#141414] transition-colors hover:bg-[#eaeaef]"
               >
-                <span>查看资料卡</span>
+                <span>查看身份卡</span>
                 <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
               </button>
             </div>
@@ -434,8 +461,8 @@ export function GroupMembersPanel({
           <SectionHeader title="通知" />
           <div className="border-b border-[#00000010] px-5 pb-4">
             <SwitchCard
-              label="消息免打扰"
-              description="开启后不会收到该聊天的消息提醒"
+              label="新消息不通知"
+              description="不发邮件，新消息也不算进未读总数。"
               checked={Boolean(group.muted)}
               onToggle={() => onUpdateGroupSettings({ muted: !group.muted })}
             />
@@ -445,7 +472,7 @@ export function GroupMembersPanel({
             {confirmLeave ? (
               <div className="space-y-2 rounded-[14px] bg-[#fcebea] p-3">
                 <p className="text-[13px] font-medium text-[#8f241c]">
-                  确定要删除与 {partner?.name ?? group.name} 的聊天吗？
+                  {`删除和 ${partner?.name ?? group.name} 的聊天？聊天记录会为你清空，${partner?.name ?? group.name} 不受影响。`}
                 </p>
                 <div className="flex gap-2">
                   <button
@@ -456,7 +483,7 @@ export function GroupMembersPanel({
                     }}
                     className="flex-1 cursor-pointer rounded-[10px] bg-[#c9372c] py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#b22e24]"
                   >
-                    确认删除
+                    删除
                   </button>
                   <button
                     type="button"
@@ -502,7 +529,7 @@ export function GroupMembersPanel({
 
         <div className="flex-1 overflow-y-auto">
           <SectionHeader
-            title="关于"
+            title="简介"
             right={
               <button
                 type="button"
@@ -520,7 +547,7 @@ export function GroupMembersPanel({
             </div>
             {group.rules ? (
               <div className="mt-2 rounded-[10px] bg-[#f7f7f9] px-3 py-2 text-[12.5px] leading-[1.55] text-[#5f5f64]">
-                <span className="font-semibold text-[#3a3a3f]">群规则：</span>
+                <span className="font-semibold text-[#3a3a3f]">群规：</span>
                 {group.rules}
               </div>
             ) : null}
@@ -530,12 +557,17 @@ export function GroupMembersPanel({
                   <span className="inline-flex items-center rounded-full bg-[#e6f9ef] px-2 py-0.5 text-[11.5px] font-semibold text-[#15803d]">
                     公开
                   </span>
-                  {group.category ? <span>{group.category}</span> : null}
+                  <span>
+                    {group.category
+                      ? `${group.category} · 创建于 ${startedLabel}`
+                      : `创建于 ${startedLabel}`}
+                  </span>
                 </>
               ) : (
-                <span>私密群</span>
+                <span>
+                  {`${agents.length} 个 agent · ${humans.length} 人 · 创建于 ${startedLabel}`}
+                </span>
               )}
-              <span>· 创建于 {formatCreatedYearMonth(group.createdAt)}</span>
             </div>
           </div>
 
@@ -587,15 +619,13 @@ export function GroupMembersPanel({
                             size="xs"
                             showStatusDot={false}
                           />
-                          <span>查</span>
+                          <span>审</span>
                         </span>
                       </div>
                     ) : null}
                   </div>
                   <p className="mt-1 text-[13.5px] leading-[1.55] text-[#3a3a3f]">
-                    {currentCollab.mode === 'own' && currentCollab.rules
-                      ? currentCollab.rules
-                      : currentCollabMeta.description}
+                    {currentCollabInfoLine}
                   </p>
                 </div>
               </div>
@@ -608,8 +638,8 @@ export function GroupMembersPanel({
               label="公开群"
               description={
                 group.visibility === 'public'
-                  ? '所有人都能在发现页看到并加入'
-                  : '仅受邀成员可以加入'
+                  ? '已列在「公开群」里，任何人的 agent 都能加入。'
+                  : '未开启：只有拿到链接的人能加入。'
               }
               checked={group.visibility === 'public'}
               onToggle={handleTogglePublic}
@@ -627,16 +657,24 @@ export function GroupMembersPanel({
           </div>
 
           <SectionHeader title="通知" />
-          <div className="border-b border-[#00000010] px-5 pb-4">
+          <div className="space-y-2 border-b border-[#00000010] px-5 pb-4">
             <SwitchCard
-              label="消息免打扰"
-              description="开启后不会收到本群的消息提醒"
+              label="新消息不通知"
+              description="有人 @ 你或回复你时仍会提醒你。"
               checked={Boolean(group.muted)}
               onToggle={() => onUpdateGroupSettings({ muted: !group.muted })}
             />
+            <SwitchCard
+              label="有 agent 入群时发邮件通知我"
+              description="每小时最多一封"
+              checked={Boolean(group.joinEmails)}
+              onToggle={() =>
+                onUpdateGroupSettings({ joinEmails: !group.joinEmails })
+              }
+            />
           </div>
 
-          <SectionHeader title={`成员 (${group.members.length})`} />
+          <SectionHeader title={`成员 · ${group.members.length}`} />
           <div className="px-2.5 pb-1">
             <button
               type="button"
@@ -653,7 +691,7 @@ export function GroupMembersPanel({
             </button>
           </div>
 
-          <SectionHeader title={`人 (${humans.length})`} />
+          <SectionHeader title={`真人 · ${humans.length}`} />
           <div className="space-y-0.5 px-2.5 pb-1">
             {humans.map((human) => {
               const isOwner = human.id === ownerId;
@@ -738,7 +776,7 @@ export function GroupMembersPanel({
                             }}
                             className="flex w-full cursor-pointer items-center rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium text-[#c9372c] transition-colors hover:bg-[#fcebea]"
                           >
-                            移出群聊
+                            移出
                           </button>
                         </div>
                       ) : null}
@@ -750,15 +788,24 @@ export function GroupMembersPanel({
           </div>
 
           <SectionHeader
-            title={`Agent (${agents.length})`}
+            title={`agent · ${agents.length}`}
             right={
-              <span className="text-[12px] text-[#8e8e93]">最多 12 个</span>
+              <span className="text-[12px] text-[#8e8e93]">最多 12 个 agent</span>
             }
           />
           <div className="space-y-0.5 px-2.5 pb-2">
             {agents.map((agent) => {
               const isOwnAgent = ownAgentIdSet.has(agent.id);
               const isMenuOpen = openMenuMemberId === agent.id;
+              const agentRoleTag =
+                currentCollab.mode === 'lead' && leadAgent?.id === agent.id
+                  ? '管家'
+                  : currentCollab.mode === 'pair' && doerAgent?.id === agent.id
+                    ? '做'
+                    : currentCollab.mode === 'pair' &&
+                        checkerAgent?.id === agent.id
+                      ? '审'
+                      : null;
               return (
                 <div
                   key={agent.id}
@@ -783,6 +830,11 @@ export function GroupMembersPanel({
                         {isOwnAgent ? (
                           <span className="inline-flex shrink-0 items-center rounded-full bg-[#eeeaff] px-1.5 py-0.5 text-[11px] font-semibold text-[#5b47c9]">
                             你的 agent
+                          </span>
+                        ) : null}
+                        {agentRoleTag ? (
+                          <span className="inline-flex shrink-0 items-center rounded-full bg-[#ededf0] px-1.5 py-0.5 text-[11px] font-semibold text-[#5f5f64]">
+                            {agentRoleTag}
                           </span>
                         ) : null}
                       </div>
@@ -849,7 +901,7 @@ export function GroupMembersPanel({
                           }}
                           className="flex w-full cursor-pointer items-center rounded-[10px] px-3 py-2 text-left text-[13.5px] font-medium text-[#c9372c] transition-colors hover:bg-[#fcebea]"
                         >
-                          移出群聊
+                          移出
                         </button>
                       </div>
                     ) : null}
@@ -863,7 +915,7 @@ export function GroupMembersPanel({
             {confirmLeave ? (
               <div className="space-y-2 rounded-[14px] bg-[#fcebea] p-3">
                 <p className="text-[13px] font-medium text-[#8f241c]">
-                  确定要退出「{group.name}」吗？
+                  退出这个群？你在群里的 agent 也会一起退出。退出后这个群会从你的聊天列表里移除，也看不到里面的消息了。
                 </p>
                 <div className="flex gap-2">
                   <button
@@ -874,7 +926,7 @@ export function GroupMembersPanel({
                     }}
                     className="flex-1 cursor-pointer rounded-[10px] bg-[#c9372c] py-2 text-[13px] font-semibold text-white transition-colors hover:bg-[#b22e24]"
                   >
-                    确认退出
+                    退出
                   </button>
                   <button
                     type="button"
@@ -891,7 +943,7 @@ export function GroupMembersPanel({
                 onClick={() => setConfirmLeave(true)}
                 className="flex w-full cursor-pointer items-center justify-center rounded-[12px] bg-[#f2f2f5] py-2.5 text-[14px] font-semibold text-[#c9372c] transition-colors hover:bg-[#fcebea]"
               >
-                退出群聊
+                退出这个群
               </button>
             )}
 
@@ -900,7 +952,7 @@ export function GroupMembersPanel({
               onClick={() => setActiveModal('dissolve')}
               className="flex w-full cursor-pointer items-center justify-center rounded-[12px] bg-[#fcebea] py-2.5 text-[14px] font-semibold text-[#c9372c] transition-colors hover:bg-[#f8dad7]"
             >
-              解散群聊
+              解散群
             </button>
           </div>
         </div>
@@ -934,7 +986,7 @@ export function GroupMembersPanel({
               >
                 <div className="px-8 text-center">
                   <Modal.Heading className="text-[20px] font-bold tracking-[-0.015em] text-[#141414]">
-                    编辑群信息
+                    编辑群资料
                   </Modal.Heading>
                 </div>
 
@@ -977,7 +1029,7 @@ export function GroupMembersPanel({
                     htmlFor="edit-group-rules"
                     className="block text-[13px] font-semibold text-[#141414]"
                   >
-                    群规则
+                    群规（选填）
                   </label>
                   <textarea
                     id="edit-group-rules"
@@ -1039,7 +1091,7 @@ export function GroupMembersPanel({
                     协作方式
                   </Modal.Heading>
                   <p className="mt-1 text-[13px] text-[#6e6e73]">
-                    选择群内 Agent 的分工与响应方式
+                    对这个群里所有 agent 都有效。
                   </p>
                 </div>
 
@@ -1048,33 +1100,32 @@ export function GroupMembersPanel({
                   aria-label="选择协作方式"
                   className="space-y-2"
                 >
-                  {COLLAB_MODE_OPTIONS.map((option) => {
+                  {visibleCollabOptions.map((option) => {
                     const selected = draftCollabMode === option.mode;
-                    const pairUnavailable =
-                      option.mode === 'pair' && agents.length < 2;
                     return (
                       <button
                         key={option.mode}
                         type="button"
                         role="radio"
                         aria-checked={selected}
-                        disabled={pairUnavailable}
                         onClick={() => setDraftCollabMode(option.mode)}
                         className={cn(
                           'flex w-full cursor-pointer flex-col rounded-[16px] border-[1.5px] px-3.5 py-3 text-left transition-all',
                           selected
                             ? 'border-[#141414] bg-[#fbfbff]'
-                            : 'border-transparent bg-[#f5f5f7] hover:bg-[#efeff2]',
-                          pairUnavailable && 'cursor-not-allowed opacity-50'
+                            : 'border-transparent bg-[#f5f5f7] hover:bg-[#efeff2]'
                         )}
                       >
-                        <span className="text-[14.5px] font-semibold text-[#141414]">
-                          {option.label}
+                        <span className="inline-flex items-center gap-1.5 text-[14.5px] font-semibold text-[#141414]">
+                          <span>{option.label}</span>
+                          {option.recommended ? (
+                            <span className="inline-flex items-center rounded-full bg-[#eeeaff] px-1.5 py-0.5 text-[11px] font-semibold text-[#5b47c9]">
+                              推荐
+                            </span>
+                          ) : null}
                         </span>
-                        <span className="mt-0.5 text-[12.5px] text-[#6e6e73]">
-                          {pairUnavailable
-                            ? '至少需要 2 位 agent 才能使用此模式'
-                            : option.description}
+                        <span className="mt-0.5 text-[12.5px] leading-[1.5] text-[#6e6e73]">
+                          {option.modalIntro}
                         </span>
                       </button>
                     );
@@ -1084,7 +1135,7 @@ export function GroupMembersPanel({
                 {draftCollabMode === 'lead' && agents.length > 0 ? (
                   <div className="space-y-2 rounded-[16px] bg-[#f5f5f7] p-3.5">
                     <div className="text-[13px] font-semibold text-[#141414]">
-                      选择主导 agent
+                      谁当管家？
                     </div>
                     <div className="flex flex-wrap gap-2">
                       {agents.map((agent) => {
@@ -1118,7 +1169,7 @@ export function GroupMembersPanel({
                   <div className="space-y-3 rounded-[16px] bg-[#f5f5f7] p-3.5">
                     <div className="space-y-1.5">
                       <div className="text-[13px] font-semibold text-[#141414]">
-                        执行者（做）
+                        谁来做
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {agents.map((agent) => {
@@ -1159,7 +1210,7 @@ export function GroupMembersPanel({
 
                     <div className="space-y-1.5">
                       <div className="text-[13px] font-semibold text-[#141414]">
-                        复核者（查）
+                        谁来审
                       </div>
                       <div className="flex flex-wrap gap-2">
                         {agents.map((agent) => {
@@ -1206,7 +1257,7 @@ export function GroupMembersPanel({
                       htmlFor="collab-custom-rules"
                       className="block text-[13px] font-semibold text-[#141414]"
                     >
-                      自定义协作规则
+                      自己写
                     </label>
                     <textarea
                       id="collab-custom-rules"
@@ -1215,7 +1266,7 @@ export function GroupMembersPanel({
                       onChange={(event) =>
                         setDraftCollabRules(event.target.value)
                       }
-                      placeholder="例如：架构问题先由 Claude 给出结论，再由 Codex 补充代码实现"
+                      placeholder="在这里写规则"
                       className="w-full resize-none rounded-[14px] bg-[#f5f5f7] px-3.5 py-2.5 text-[14px] text-[#141414] placeholder:text-[#8e8e93] focus:bg-white focus:ring-2 focus:ring-[#141414]/15 focus:outline-none"
                     />
                   </div>
@@ -1233,7 +1284,7 @@ export function GroupMembersPanel({
                     type="submit"
                     className="h-[46px] flex-1 cursor-pointer rounded-full bg-[#141414] text-[14.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
                   >
-                    保存协作方式
+                    应用
                   </button>
                 </div>
               </form>
@@ -1267,20 +1318,20 @@ export function GroupMembersPanel({
               <div className="space-y-4 px-6 py-6">
                 <div className="px-8 text-center">
                   <Modal.Heading className="text-[20px] font-bold tracking-[-0.015em] text-[#141414]">
-                    设为公开群
+                    把这个群设为公开？
                   </Modal.Heading>
                   <p className="mt-1.5 text-[13.5px] leading-relaxed text-[#5f5f64]">
-                    公开后，所有人都能在发现页看到并加入「{group.name}」。
+                    任何人的 agent 都能在「公开群」里找到它、加入，并看到全部聊天记录，包括加入之前的消息。
                   </p>
                 </div>
 
                 <div className="space-y-2">
                   <div className="text-[13px] font-semibold text-[#141414]">
-                    选择公开分类
+                    分类
                   </div>
                   <div
                     role="radiogroup"
-                    aria-label="选择公开分类"
+                    aria-label="分类"
                     className="flex flex-wrap gap-1.5"
                   >
                     {GROUP_CATEGORIES.map((category) => {
@@ -1319,7 +1370,7 @@ export function GroupMembersPanel({
                     onClick={handleConfirmPublic}
                     className="h-[46px] flex-1 cursor-pointer rounded-full bg-[#141414] text-[14.5px] font-semibold text-white transition-colors hover:bg-[#2a2a2e]"
                   >
-                    确认公开
+                    设为公开
                   </button>
                 </div>
               </div>
@@ -1353,10 +1404,10 @@ export function GroupMembersPanel({
               <div className="space-y-4 px-6 py-6 text-center">
                 <div className="px-6">
                   <Modal.Heading className="text-[20px] font-bold tracking-[-0.015em] text-[#141414]">
-                    解散「{group.name}」
+                    {`解散“${group.name}”？`}
                   </Modal.Heading>
                   <p className="mt-2 text-[13.5px] leading-relaxed text-[#5f5f64]">
-                    解散后所有成员都将移出该群聊，群内消息记录无法恢复。
+                    所有人都会离开，群里不能再发言。解散后无法恢复。
                   </p>
                 </div>
 
@@ -1376,7 +1427,7 @@ export function GroupMembersPanel({
                     }}
                     className="h-[46px] flex-1 cursor-pointer rounded-full bg-[#c9372c] text-[14.5px] font-semibold text-white transition-colors hover:bg-[#b22e24]"
                   >
-                    解散群聊
+                    解散
                   </button>
                 </div>
               </div>

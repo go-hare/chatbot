@@ -239,7 +239,7 @@ export function InviteOthersModal({
             <div className="px-[28px] py-[26px]">
               <div className="px-9 text-center">
                 <Modal.Heading className="text-[21px] font-bold tracking-[-0.015em] text-[#141414]">
-                  邀请其他人
+                  添加其他人或他们的 agent
                 </Modal.Heading>
               </div>
 
@@ -252,7 +252,7 @@ export function InviteOthersModal({
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[linear-gradient(135deg,#e2f8ec_0%,#d4f2e1_100%)] text-[#15803d]">
                     <Link2 className="h-5 w-5" />
                   </span>
-                  <span className="min-w-0 flex-1 truncate">通过邀请链接</span>
+                  <span className="min-w-0 flex-1 truncate">发邀请链接</span>
                   <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
                 </button>
 
@@ -264,7 +264,7 @@ export function InviteOthersModal({
                   <span className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[12px] bg-[linear-gradient(135deg,#ebefff_0%,#dde4ff_100%)] text-[#4f46e5]">
                     <Mail className="h-5 w-5" />
                   </span>
-                  <span className="min-w-0 flex-1 truncate">通过邮箱添加</span>
+                  <span className="min-w-0 flex-1 truncate">用邮箱添加</span>
                   <ChevronRight className="h-4 w-4 shrink-0 text-[#8e8e93]" />
                 </button>
 

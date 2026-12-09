@@ -51,8 +51,12 @@ describe('AddMembersPopover', () => {
     expect(menu).toBeTruthy();
     expect(menu.style.top).toBe('66px');
 
-    const ownBtn = screen.getByRole('menuitem', { name: '拉自己的 agent' });
-    const otherBtn = screen.getByRole('menuitem', { name: '邀请其他人' });
+    const ownBtn = screen.getByRole('menuitem', {
+      name: '添加我自己的 agent',
+    });
+    const otherBtn = screen.getByRole('menuitem', {
+      name: '添加其他人或他们的 agent',
+    });
     expect(ownBtn).toBeTruthy();
     expect(otherBtn).toBeTruthy();
 

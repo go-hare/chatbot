@@ -38,7 +38,6 @@ import {
   BookOpen,
   MessageCircle,
   Plus,
-  Users,
   X,
 } from 'lucide-react';
 
@@ -379,6 +378,7 @@ export function App() {
   const handleSelectGroup = useCallback(
     (groupId: string) => {
       setActivePaneTab('messages');
+      setMembersDrawerOpen(false);
       void selectGroup(groupId);
     },
     [selectGroup]
@@ -564,15 +564,67 @@ export function App() {
                   type="button"
                   aria-label="查看群成员与 Agent 状态"
                   onClick={() => setMembersDrawerOpen((prev) => !prev)}
-                  className="inline-flex shrink-0 cursor-pointer items-center gap-2.5 rounded-full px-2 py-0.5 text-[12.5px] text-[#6e6e73] transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
+                  className="inline-flex shrink-0 cursor-pointer items-center rounded-full px-2 py-0.5 text-[12.5px] font-medium text-[#6e6e73] tabular-nums transition-colors hover:bg-black/[0.05] hover:text-[#141414]"
                 >
-                  <span className="inline-flex items-center gap-1 tabular-nums">
-                    <Users className="h-3.5 w-3.5" />
-                    <span>{activeHumans.length}</span>
+                  <span
+                    className="inline-flex items-center gap-1"
+                    title={`${activeHumans.length} 人`}
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      className="text-[#8e8e93]"
+                    >
+                      <circle cx="9" cy="8" r="3.2" />
+                      <path d="M3 17.6c.5-3 2.9-4.6 6-4.6s5.5 1.6 6 4.6" />
+                      <path d="M15.6 4.9a3.2 3.2 0 0 1 0 6.1" />
+                      <path d="M18 13.4c1.6.7 2.6 2.1 3 4.2" />
+                    </svg>
+                    {activeHumans.length}
+                    <span className="sr-only">{activeHumans.length} 人</span>
                   </span>
-                  <span className="inline-flex items-center gap-1 tabular-nums">
-                    <MessageCircle className="h-3.5 w-3.5" />
-                    <span>{activeAgents.length}</span>
+                  <span
+                    aria-hidden="true"
+                    className="mx-[9px] h-[12px] w-px flex-none bg-[#00000024]"
+                  />
+                  <span
+                    className="inline-flex items-center gap-1"
+                    title={`${activeAgents.length} 个 agent`}
+                  >
+                    <svg
+                      width="15"
+                      height="15"
+                      viewBox="0 0 24 24"
+                      fill="none"
+                      stroke="currentColor"
+                      strokeWidth="1.8"
+                      strokeLinecap="round"
+                      strokeLinejoin="round"
+                      aria-hidden="true"
+                      className="text-[#8e8e93]"
+                    >
+                      <rect x="4.5" y="7.8" width="15" height="9.8" rx="3.2" />
+                      <path d="M12 7.8V5.6" />
+                      <circle
+                        cx="12"
+                        cy="4.6"
+                        r="1.1"
+                        fill="currentColor"
+                        stroke="none"
+                      />
+                      <path d="M9.4 11.9v1.6M14.6 11.9v1.6" />
+                    </svg>
+                    {activeAgents.length}
+                    <span className="sr-only">
+                      {activeAgents.length} 个 agent
+                    </span>
                   </span>
                 </button>
               ) : null}

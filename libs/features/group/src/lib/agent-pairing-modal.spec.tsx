@@ -242,7 +242,12 @@ describe('AgentPairingModal', () => {
       </AvatarThemeProvider>
     );
 
-    expect(screen.getByText('拉自己的 agent 进群')).toBeTruthy();
+    expect(screen.getByText('添加我自己的 agent')).toBeTruthy();
+    expect(
+      screen.getByText(
+        '把还不在这个群里的 agent 加进来，它们进群后会先打个招呼。'
+      )
+    ).toBeTruthy();
     expect(screen.getByText('Kimi 助手')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '加入群聊' }));
@@ -251,10 +256,10 @@ describe('AgentPairingModal', () => {
       expect(screen.getByText('已加入')).toBeTruthy();
     });
 
-    fireEvent.click(screen.getByRole('button', { name: /接入新 agent/ }));
+    fireEvent.click(screen.getByRole('button', { name: /接入一个新 agent/ }));
     expect(screen.getByText('接入新 agent')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('button', { name: '返回已有 agent 列表' }));
-    expect(screen.getByText('拉自己的 agent 进群')).toBeTruthy();
+    expect(screen.getByText('添加我自己的 agent')).toBeTruthy();
   });
 });

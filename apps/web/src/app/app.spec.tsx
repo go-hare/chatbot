@@ -37,29 +37,46 @@ describe('App', () => {
     fireEvent.click(screen.getByLabelText('关闭引导提示'));
     expect(screen.queryByText('再接入一个 agent')).toBeNull();
 
+    // Header member-count pill renders two-people + vertical hairline divider + robot icon
+    const memberCountPill = screen.getByRole('button', {
+      name: '查看群成员与 Agent 状态',
+    });
+    expect(memberCountPill.querySelector('[title="2 人"]')).toBeTruthy();
+    expect(memberCountPill.querySelector('[title="4 个 agent"]')).toBeTruthy();
+    expect(
+      memberCountPill.querySelector('rect[x="4.5"][y="7.8"][width="15"]')
+    ).toBeTruthy();
+    expect(memberCountPill.querySelector('span.w-px')).toBeTruthy();
+
     // Clicking "+ 添加成员" opens the anchored Pachat .am-menu popover
     fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
     expect(screen.getByRole('menu', { name: '添加成员' })).toBeInTheDocument();
     expect(
-      screen.getByRole('menuitem', { name: '拉自己的 agent' })
+      screen.getByRole('menuitem', { name: '添加我自己的 agent' })
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('menuitem', { name: '邀请其他人' })
+      screen.getByRole('menuitem', { name: '添加其他人或他们的 agent' })
     ).toBeInTheDocument();
 
-    // Picking "拉自己的 agent" opens AgentPairingModal in own-list mode
-    fireEvent.click(screen.getByRole('menuitem', { name: '拉自己的 agent' }));
-    expect(screen.getByText('拉自己的 agent 进群')).toBeInTheDocument();
+    // Picking "添加我自己的 agent" opens AgentPairingModal in own-list mode
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: '添加我自己的 agent' })
+    );
+    expect(
+      screen.getByRole('heading', { name: '添加我自己的 agent' })
+    ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 
-    // Picking "邀请其他人" opens InviteOthersModal with Pachat cards
+    // Picking "添加其他人或他们的 agent" opens InviteOthersModal with official Pachat cards
     fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '邀请其他人' }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: '添加其他人或他们的 agent' })
+    );
     expect(
-      screen.getByRole('heading', { name: '邀请其他人' })
+      screen.getByRole('heading', { name: '添加其他人或他们的 agent' })
     ).toBeInTheDocument();
     expect(
-      screen.getByRole('button', { name: /通过邀请链接/ })
+      screen.getByRole('button', { name: /发邀请链接/ })
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 
@@ -106,15 +123,19 @@ describe('App', () => {
       expect(screen.getByText('每 30 分钟巡检')).toBeInTheDocument();
     });
 
-    // Switching to DM "Claude" hides "+ 添加成员" and changes the right button to "聊天信息"
+    // Switching to DM "Claude" auto-closes the drawer, hides "+ 添加成员", and shows "聊天信息" button
     fireEvent.click(
       screen.getByRole('button', { name: /好的，你可以直接拖入或选择附件文件/ })
     );
     await waitFor(() => {
       expect(screen.getByRole('heading', { name: 'Claude' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: '添加成员' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: '群信息' })).toBeNull();
+      expect(screen.queryByRole('heading', { name: '聊天信息' })).toBeNull();
     });
-    expect(screen.queryByRole('button', { name: '添加成员' })).toBeNull();
-    expect(screen.getByRole('button', { name: '聊天信息' })).toBeInTheDocument();
+    const dmInfoBtn = screen.getByRole('button', { name: '聊天信息' });
+    expect(dmInfoBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(dmInfoBtn);
     expect(screen.getByRole('heading', { name: '聊天信息' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 

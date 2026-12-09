@@ -42,9 +42,9 @@ describe('InviteOthersModal', () => {
     );
 
     // 1. Ways landing step shows 3 invite methods in official Pachat order
-    expect(screen.getByText('邀请其他人')).toBeTruthy();
-    const linkBtn = screen.getByRole('button', { name: /通过邀请链接/ });
-    const emailBtn = screen.getByRole('button', { name: /通过邮箱添加/ });
+    expect(screen.getByText('添加其他人或他们的 agent')).toBeTruthy();
+    const linkBtn = screen.getByRole('button', { name: /发邀请链接/ });
+    const emailBtn = screen.getByRole('button', { name: /用邮箱添加/ });
     const contactsBtn = screen.getByRole('button', { name: /从通讯录添加/ });
     expect(linkBtn).toBeTruthy();
     expect(emailBtn).toBeTruthy();
@@ -65,7 +65,7 @@ describe('InviteOthersModal', () => {
 
     // Back to ways -> Email flow
     fireEvent.click(screen.getByRole('button', { name: '返回邀请方式' }));
-    fireEvent.click(screen.getByRole('button', { name: /通过邮箱添加/ }));
+    fireEvent.click(screen.getByRole('button', { name: /用邮箱添加/ }));
 
     fireEvent.change(screen.getByLabelText('邮箱地址'), {
       target: { value: 'alex.chen@company.dev' },
@@ -85,7 +85,7 @@ describe('InviteOthersModal', () => {
 
     // Back to ways -> Link flow: copy + reset
     fireEvent.click(screen.getByRole('button', { name: '返回邀请方式' }));
-    fireEvent.click(screen.getByRole('button', { name: /通过邀请链接/ }));
+    fireEvent.click(screen.getByRole('button', { name: /发邀请链接/ }));
 
     const initialLink = screen.getByTestId('group-invite-link').textContent ?? '';
     expect(initialLink).toMatch(
@@ -116,8 +116,8 @@ describe('InviteOthersModal', () => {
       />
     );
 
-    expect(screen.getByRole('button', { name: /通过邀请链接/ })).toBeTruthy();
-    expect(screen.getByRole('button', { name: /通过邮箱添加/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /发邀请链接/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /用邮箱添加/ })).toBeTruthy();
     expect(screen.queryByRole('button', { name: /从通讯录添加/ })).toBeNull();
   });
 });

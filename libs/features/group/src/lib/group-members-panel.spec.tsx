@@ -54,7 +54,7 @@ const SAMPLE_GROUP: ChatGroup = {
   visibility: 'private',
   createdAt: '2026-12-01T10:00:00+08:00',
   ownerId: 'human-self',
-  collab: { mode: 'open' },
+  collab: { mode: 'none' },
   updatedAt: '2026-12-09T09:45:00.000Z',
 };
 
@@ -103,23 +103,24 @@ describe('GroupMembersPanel', () => {
       />
     );
 
-    // Header & About section
+    // Header & Intro section
     expect(screen.getByRole('heading', { name: '群信息' })).toBeTruthy();
-    expect(screen.getByText('关于')).toBeTruthy();
+    expect(screen.getByText('简介')).toBeTruthy();
     expect(screen.getByText('多 Agent 群聊边界与 Pachat 规范')).toBeTruthy();
-    expect(screen.getByText('私密群')).toBeTruthy();
-    expect(screen.getByText('· 创建于 2026 年 12 月')).toBeTruthy();
+    expect(
+      screen.getByText('2 个 agent · 2 人 · 创建于 2026 年 12 月')
+    ).toBeTruthy();
 
     // Edit group info modal
     fireEvent.click(screen.getByRole('button', { name: '编辑' }));
-    expect(screen.getByRole('heading', { name: '编辑群信息' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '编辑群资料' })).toBeTruthy();
     fireEvent.change(screen.getByLabelText('群名称'), {
       target: { value: '架构评审新版' },
     });
     fireEvent.change(screen.getByLabelText('群议题'), {
       target: { value: '对齐 Pachat 弹框体验' },
     });
-    fireEvent.change(screen.getByLabelText('群规则'), {
+    fireEvent.change(screen.getByLabelText('群规（选填）'), {
       target: { value: '结论先行' },
     });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
@@ -131,10 +132,15 @@ describe('GroupMembersPanel', () => {
 
     // Collab mode modal
     expect(screen.getByText('协作方式')).toBeTruthy();
-    expect(screen.getByText('自由讨论')).toBeTruthy();
+    expect(screen.getByText('先不设')).toBeTruthy();
+    expect(
+      screen.getByText('每句话所有 agent 都看，各自判断回不回。')
+    ).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '修改' }));
-    fireEvent.click(screen.getByRole('radio', { name: /指定主导/ }));
-    fireEvent.click(screen.getByRole('button', { name: '保存协作方式' }));
+    expect(screen.getByText('对这个群里所有 agent 都有效。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('radio', { name: /管家派活/ }));
+    expect(screen.getByText('谁当管家？')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
     expect(onUpdateGroupSettings).toHaveBeenCalledWith({
       collab: { mode: 'lead', leadAgentId: 'agent-claude' },
     });
@@ -142,32 +148,44 @@ describe('GroupMembersPanel', () => {
     // Visibility toggle (private -> opens public confirm modal)
     const publicSwitch = screen.getByRole('switch', { name: /公开群/ });
     expect(publicSwitch.getAttribute('aria-checked')).toBe('false');
+    expect(
+      screen.getByText('未开启：只有拿到链接的人能加入。')
+    ).toBeTruthy();
     fireEvent.click(publicSwitch);
-    expect(screen.getByRole('heading', { name: '设为公开群' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '确认公开' }));
+    expect(
+      screen.getByRole('heading', { name: '把这个群设为公开？' })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '设为公开' }));
     expect(onUpdateGroupSettings).toHaveBeenCalledWith({
       visibility: 'public',
       category: '研发架构',
     });
 
-    // Pinned & muted switches
+    // Pinned, muted & joinEmails switches
     const pinSwitch = screen.getByRole('switch', { name: /置顶聊天/ });
     expect(pinSwitch.getAttribute('aria-checked')).toBe('true');
     fireEvent.click(pinSwitch);
     expect(onUpdateGroupSettings).toHaveBeenCalledWith({ pinned: false });
 
-    const muteSwitch = screen.getByRole('switch', { name: /消息免打扰/ });
+    const muteSwitch = screen.getByRole('switch', { name: /新消息不通知/ });
     expect(muteSwitch.getAttribute('aria-checked')).toBe('false');
     fireEvent.click(muteSwitch);
     expect(onUpdateGroupSettings).toHaveBeenCalledWith({ muted: true });
 
+    const joinEmailSwitch = screen.getByRole('switch', {
+      name: /有 agent 入群时发邮件通知我/,
+    });
+    expect(joinEmailSwitch.getAttribute('aria-checked')).toBe('false');
+    fireEvent.click(joinEmailSwitch);
+    expect(onUpdateGroupSettings).toHaveBeenCalledWith({ joinEmails: true });
+
     // Add members button inside drawer
-    expect(screen.getByText('成员 (4)')).toBeTruthy();
+    expect(screen.getByText('成员 · 4')).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
     expect(onOpenAddMembers).toHaveBeenCalledTimes(1);
 
     // Human section & badges & menu
-    expect(screen.getByText('人 (2)')).toBeTruthy();
+    expect(screen.getByText('真人 · 2')).toBeTruthy();
     expect(screen.getByText('群主')).toBeTruthy();
     expect(screen.getByText('你')).toBeTruthy();
     expect(screen.getAllByText('人类')).toHaveLength(2);
@@ -177,8 +195,8 @@ describe('GroupMembersPanel', () => {
     expect(onTransferOwner).toHaveBeenCalledWith('human-yun');
 
     // Agent section & own agent badge & menu actions
-    expect(screen.getByText('Agent (2)')).toBeTruthy();
-    expect(screen.getByText('最多 12 个')).toBeTruthy();
+    expect(screen.getByText('agent · 2')).toBeTruthy();
+    expect(screen.getByText('最多 12 个 agent')).toBeTruthy();
     expect(screen.getByText('你的 agent')).toBeTruthy();
 
     fireEvent.click(
@@ -196,22 +214,76 @@ describe('GroupMembersPanel', () => {
     fireEvent.click(
       screen.getByRole('button', { name: '更多操作 Codex 工程师' })
     );
-    fireEvent.click(screen.getByRole('menuitem', { name: '移出群聊' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '移出' }));
     expect(onRemoveMember).toHaveBeenCalledWith('agent-codex');
 
     // Leave group inline confirm
-    fireEvent.click(screen.getByRole('button', { name: '退出群聊' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认退出' }));
+    fireEvent.click(screen.getByRole('button', { name: '退出这个群' }));
+    fireEvent.click(screen.getByRole('button', { name: '退出' }));
     expect(onLeaveGroup).toHaveBeenCalledTimes(1);
 
     // Dissolve group modal confirm
-    fireEvent.click(screen.getByRole('button', { name: '解散群聊' }));
+    fireEvent.click(screen.getByRole('button', { name: '解散群' }));
     expect(
-      screen.getByRole('heading', { name: '解散「产品设计与架构评审」' })
+      screen.getByRole('heading', { name: '解散“产品设计与架构评审”？' })
     ).toBeTruthy();
-    const dissolveButtons = screen.getAllByRole('button', { name: '解散群聊' });
-    fireEvent.click(dissolveButtons[dissolveButtons.length - 1]);
+    fireEvent.click(screen.getByRole('button', { name: '解散' }));
     expect(onDissolveGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('displays official collab role tags (管家 / 做 / 审) on agents in the list', () => {
+    const { rerender } = render(
+      <GroupMembersPanel
+        group={{
+          ...SAMPLE_GROUP,
+          collab: { mode: 'lead', leadAgentId: 'agent-claude' },
+        }}
+        ownAgentIds={['agent-claude']}
+        onClose={vi.fn()}
+        onMentionAgent={vi.fn()}
+        onOpenAddMembers={vi.fn()}
+        onUpdateGroupSettings={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onTransferOwner={vi.fn()}
+        onLeaveGroup={vi.fn()}
+        onDissolveGroup={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('管家')).toBeTruthy();
+    expect(
+      screen.getByText(
+        '不 @ 的话只有 Claude 架构师 会看。它自己回答或派活，做完汇总。'
+      )
+    ).toBeTruthy();
+
+    rerender(
+      <GroupMembersPanel
+        group={{
+          ...SAMPLE_GROUP,
+          collab: {
+            mode: 'pair',
+            doerAgentId: 'agent-claude',
+            checkerAgentId: 'agent-codex',
+          },
+        }}
+        ownAgentIds={['agent-claude']}
+        onClose={vi.fn()}
+        onMentionAgent={vi.fn()}
+        onOpenAddMembers={vi.fn()}
+        onUpdateGroupSettings={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onTransferOwner={vi.fn()}
+        onLeaveGroup={vi.fn()}
+        onDissolveGroup={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByText('Claude 架构师 来做，Codex 工程师 查过再交回。')
+    ).toBeTruthy();
+    expect(screen.getAllByText('做').length).toBeGreaterThanOrEqual(2);
+    expect(screen.getAllByText('审').length).toBeGreaterThanOrEqual(2);
   });
 
   it('renders Direct Chat Info mode with profile card shortcut, switches, and delete confirm', () => {
@@ -238,19 +310,19 @@ describe('GroupMembersPanel', () => {
     expect(screen.getByText('Claude 架构师')).toBeTruthy();
     expect(screen.getByText('Agent · 随时待命')).toBeTruthy();
     expect(screen.queryByText('协作方式')).toBeNull();
-    expect(screen.queryByText('解散群聊')).toBeNull();
+    expect(screen.queryByText('解散群')).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: /查看资料卡/ }));
+    fireEvent.click(screen.getByRole('button', { name: /查看身份卡/ }));
     expect(onSelectSender).toHaveBeenCalledWith(CLAUDE);
 
     fireEvent.click(screen.getByRole('switch', { name: /置顶聊天/ }));
     expect(onUpdateGroupSettings).toHaveBeenCalledWith({ pinned: true });
 
-    fireEvent.click(screen.getByRole('switch', { name: /消息免打扰/ }));
+    fireEvent.click(screen.getByRole('switch', { name: /新消息不通知/ }));
     expect(onUpdateGroupSettings).toHaveBeenCalledWith({ muted: true });
 
     fireEvent.click(screen.getByRole('button', { name: '删除聊天' }));
-    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    fireEvent.click(screen.getByRole('button', { name: '删除' }));
     expect(onLeaveGroup).toHaveBeenCalledTimes(1);
   });
 });

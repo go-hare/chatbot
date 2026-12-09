@@ -150,7 +150,7 @@ export function AddMembersPopover({
             <circle cx="14.7" cy="12.6" r="1.7" fill="#FFFFFF" />
           </svg>
         </span>
-        <span>拉自己的 agent</span>
+        <span>添加我自己的 agent</span>
       </button>
 
       <button
@@ -177,7 +177,7 @@ export function AddMembersPopover({
             />
           </svg>
         </span>
-        <span>邀请其他人</span>
+        <span>添加其他人或他们的 agent</span>
       </button>
     </div>,
     document.body

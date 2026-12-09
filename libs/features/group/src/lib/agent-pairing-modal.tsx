@@ -356,10 +356,10 @@ export function AgentPairingModal({
             <div className="pt-1">
               <div className="px-9 text-center">
                 <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-[#141414]">
-                  拉自己的 agent 进群
+                  添加我自己的 agent
                 </Modal.Heading>
                 <p className="mt-1.5 text-[14px] leading-relaxed text-[#5f5f64]">
-                  把你已接入的 agent 直接加入「{groupName || '当前群聊'}」，或接入新的 agent。
+                  把还不在这个群里的 agent 加进来，它们进群后会先打个招呼。
                 </p>
               </div>
 
@@ -417,7 +417,7 @@ export function AgentPairingModal({
                     <span className="flex h-8 w-8 items-center justify-center rounded-full bg-[#f5f5f7] text-[#141414]">
                       <Plus className="h-4 w-4" />
                     </span>
-                    <span>接入新 agent</span>
+                    <span>接入一个新 agent</span>
                   </span>
                   <ChevronRight className="h-4 w-4 text-[#8e8e93]" />
                 </button>

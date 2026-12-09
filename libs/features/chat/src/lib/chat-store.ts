@@ -551,6 +551,10 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
               : group.visibility,
           pinned: patch.pinned !== undefined ? patch.pinned : group.pinned,
           muted: patch.muted !== undefined ? patch.muted : group.muted,
+          joinEmails:
+            patch.joinEmails !== undefined
+              ? patch.joinEmails
+              : group.joinEmails,
           collab: patch.collab !== undefined ? patch.collab : group.collab,
         };
       }),

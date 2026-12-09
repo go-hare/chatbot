@@ -189,6 +189,7 @@ describe('useChatStore agent profile & direct chat actions', () => {
       visibility: 'public',
       pinned: false,
       muted: true,
+      joinEmails: true,
       collab: { mode: 'lead', leadAgentId: 'agent-claude' },
     });
 
@@ -202,6 +203,7 @@ describe('useChatStore agent profile & direct chat actions', () => {
     expect(updatedArch?.visibility).toBe('public');
     expect(updatedArch?.pinned).toBe(false);
     expect(updatedArch?.muted).toBe(true);
+    expect(updatedArch?.joinEmails).toBe(true);
     expect(updatedArch?.collab).toEqual({
       mode: 'lead',
       leadAgentId: 'agent-claude',
