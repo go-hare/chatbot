@@ -314,6 +314,13 @@ var serviceMethods = map[string]kitex.MethodInfo{
 		false,
 		kitex.WithStreamingMode(kitex.StreamingNone),
 	),
+	"CreateAgent": kitex.NewMethodInfo(
+		createAgentHandler,
+		newIMServiceCreateAgentArgs,
+		newIMServiceCreateAgentResult,
+		false,
+		kitex.WithStreamingMode(kitex.StreamingNone),
+	),
 	"UpdateAgent": kitex.NewMethodInfo(
 		updateAgentHandler,
 		newIMServiceUpdateAgentArgs,
@@ -1308,6 +1315,24 @@ func newIMServiceListAgentsResult() interface{} {
 	return im.NewIMServiceListAgentsResult()
 }
 
+func createAgentHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
+	realArg := arg.(*im.IMServiceCreateAgentArgs)
+	realResult := result.(*im.IMServiceCreateAgentResult)
+	success, err := handler.(im.IMService).CreateAgent(ctx, realArg.Req)
+	if err != nil {
+		return err
+	}
+	realResult.Success = success
+	return nil
+}
+func newIMServiceCreateAgentArgs() interface{} {
+	return im.NewIMServiceCreateAgentArgs()
+}
+
+func newIMServiceCreateAgentResult() interface{} {
+	return im.NewIMServiceCreateAgentResult()
+}
+
 func updateAgentHandler(ctx context.Context, handler interface{}, arg, result interface{}) error {
 	realArg := arg.(*im.IMServiceUpdateAgentArgs)
 	realResult := result.(*im.IMServiceUpdateAgentResult)
@@ -2134,6 +2159,16 @@ func (p *kClient) ListAgents(ctx context.Context, req *im.ListAgentsRequest) (r 
 	_args.Req = req
 	var _result im.IMServiceListAgentsResult
 	if err = p.c.Call(ctx, "ListAgents", &_args, &_result); err != nil {
+		return
+	}
+	return _result.GetSuccess(), nil
+}
+
+func (p *kClient) CreateAgent(ctx context.Context, req *im.CreateAgentRequest) (r *im.AgentSender, err error) {
+	var _args im.IMServiceCreateAgentArgs
+	_args.Req = req
+	var _result im.IMServiceCreateAgentResult
+	if err = p.c.Call(ctx, "CreateAgent", &_args, &_result); err != nil {
 		return
 	}
 	return _result.GetSuccess(), nil

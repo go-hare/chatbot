@@ -427,6 +427,29 @@ func (s *Service) ListAgents(ctx context.Context, workspaceID, actorID string) (
 	return agents, nil
 }
 
+func (s *Service) CreateAgent(ctx context.Context, actorID string, in dao.CreateAgentInput) (model.AgentSender, error) {
+	cleanName, err := requireNonEmpty(in.Name, "Agent 名称", 60)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	cleanPlatform, err := requireNonEmpty(in.Platform, "Agent 平台", 32)
+	if err != nil {
+		return model.AgentSender{}, err
+	}
+	if len(cleanPlatform) > 32 {
+		return model.AgentSender{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "Agent 平台超出长度限制")
+	}
+	in.OwnerID = normalizeActor(actorID)
+	in.Name = cleanName
+	in.Platform = strings.ToLower(cleanPlatform)
+	in.RuntimeID = strings.TrimSpace(in.RuntimeID)
+	in.Intro = strings.TrimSpace(in.Intro)
+	in.Instructions = strings.TrimSpace(in.Instructions)
+	in.Model = strings.TrimSpace(in.Model)
+	in.GroupID = strings.TrimSpace(in.GroupID)
+	return s.store.CreateAgent(ctx, in)
+}
+
 func (s *Service) MountAgentToWorkspace(ctx context.Context, workspaceID, agentID, actorID string) (model.AgentSender, error) {
 	wsID, err := requireNonEmpty(workspaceID, "工作空间 ID", 80)
 	if err != nil {

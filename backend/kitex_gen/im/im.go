@@ -2185,6 +2185,134 @@ var fieldIDToName_ListAgentsResponse = map[int16]string{
 	1: "agents",
 }
 
+type CreateAgentRequest struct {
+	Name         string  `thrift:"name,1,required" frugal:"1,required,string" json:"name"`
+	Platform     string  `thrift:"platform,2,required" frugal:"2,required,string" json:"platform"`
+	RuntimeId    *string `thrift:"runtime_id,3,optional" frugal:"3,optional,string" json:"runtime_id,omitempty"`
+	Intro        *string `thrift:"intro,4,optional" frugal:"4,optional,string" json:"intro,omitempty"`
+	Instructions *string `thrift:"instructions,5,optional" frugal:"5,optional,string" json:"instructions,omitempty"`
+	Model        *string `thrift:"model,6,optional" frugal:"6,optional,string" json:"model,omitempty"`
+	GroupId      *string `thrift:"group_id,7,optional" frugal:"7,optional,string" json:"group_id,omitempty"`
+}
+
+func NewCreateAgentRequest() *CreateAgentRequest {
+	return &CreateAgentRequest{}
+}
+
+func (p *CreateAgentRequest) InitDefault() {
+}
+
+func (p *CreateAgentRequest) GetName() (v string) {
+	return p.Name
+}
+
+func (p *CreateAgentRequest) GetPlatform() (v string) {
+	return p.Platform
+}
+
+var CreateAgentRequest_RuntimeId_DEFAULT string
+
+func (p *CreateAgentRequest) GetRuntimeId() (v string) {
+	if !p.IsSetRuntimeId() {
+		return CreateAgentRequest_RuntimeId_DEFAULT
+	}
+	return *p.RuntimeId
+}
+
+var CreateAgentRequest_Intro_DEFAULT string
+
+func (p *CreateAgentRequest) GetIntro() (v string) {
+	if !p.IsSetIntro() {
+		return CreateAgentRequest_Intro_DEFAULT
+	}
+	return *p.Intro
+}
+
+var CreateAgentRequest_Instructions_DEFAULT string
+
+func (p *CreateAgentRequest) GetInstructions() (v string) {
+	if !p.IsSetInstructions() {
+		return CreateAgentRequest_Instructions_DEFAULT
+	}
+	return *p.Instructions
+}
+
+var CreateAgentRequest_Model_DEFAULT string
+
+func (p *CreateAgentRequest) GetModel() (v string) {
+	if !p.IsSetModel() {
+		return CreateAgentRequest_Model_DEFAULT
+	}
+	return *p.Model
+}
+
+var CreateAgentRequest_GroupId_DEFAULT string
+
+func (p *CreateAgentRequest) GetGroupId() (v string) {
+	if !p.IsSetGroupId() {
+		return CreateAgentRequest_GroupId_DEFAULT
+	}
+	return *p.GroupId
+}
+func (p *CreateAgentRequest) SetName(val string) {
+	p.Name = val
+}
+func (p *CreateAgentRequest) SetPlatform(val string) {
+	p.Platform = val
+}
+func (p *CreateAgentRequest) SetRuntimeId(val *string) {
+	p.RuntimeId = val
+}
+func (p *CreateAgentRequest) SetIntro(val *string) {
+	p.Intro = val
+}
+func (p *CreateAgentRequest) SetInstructions(val *string) {
+	p.Instructions = val
+}
+func (p *CreateAgentRequest) SetModel(val *string) {
+	p.Model = val
+}
+func (p *CreateAgentRequest) SetGroupId(val *string) {
+	p.GroupId = val
+}
+
+func (p *CreateAgentRequest) IsSetRuntimeId() bool {
+	return p.RuntimeId != nil
+}
+
+func (p *CreateAgentRequest) IsSetIntro() bool {
+	return p.Intro != nil
+}
+
+func (p *CreateAgentRequest) IsSetInstructions() bool {
+	return p.Instructions != nil
+}
+
+func (p *CreateAgentRequest) IsSetModel() bool {
+	return p.Model != nil
+}
+
+func (p *CreateAgentRequest) IsSetGroupId() bool {
+	return p.GroupId != nil
+}
+
+func (p *CreateAgentRequest) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("CreateAgentRequest(%+v)", *p)
+}
+
+var fieldIDToName_CreateAgentRequest = map[int16]string{
+	1: "name",
+	2: "platform",
+	3: "runtime_id",
+	4: "intro",
+	5: "instructions",
+	6: "model",
+	7: "group_id",
+}
+
 type UpdateAgentRequest struct {
 	WorkspaceId          string  `thrift:"workspace_id,1" frugal:"1,default,string" json:"workspace_id"`
 	AgentId              string  `thrift:"agent_id,2" frugal:"2,default,string" json:"agent_id"`
@@ -6836,6 +6964,8 @@ type IMService interface {
 
 	ListAgents(ctx context.Context, req *ListAgentsRequest) (r *ListAgentsResponse, err error)
 
+	CreateAgent(ctx context.Context, req *CreateAgentRequest) (r *AgentSender, err error)
+
 	UpdateAgent(ctx context.Context, req *UpdateAgentRequest) (r *AgentSender, err error)
 
 	UpdateAgentConfig(ctx context.Context, req *UpdateAgentConfigRequest) (r *AgentSender, err error)
@@ -9967,6 +10097,82 @@ func (p *IMServiceListAgentsResult) String() string {
 }
 
 var fieldIDToName_IMServiceListAgentsResult = map[int16]string{
+	0: "success",
+}
+
+type IMServiceCreateAgentArgs struct {
+	Req *CreateAgentRequest `thrift:"req,1" frugal:"1,default,CreateAgentRequest" json:"req"`
+}
+
+func NewIMServiceCreateAgentArgs() *IMServiceCreateAgentArgs {
+	return &IMServiceCreateAgentArgs{}
+}
+
+func (p *IMServiceCreateAgentArgs) InitDefault() {
+}
+
+var IMServiceCreateAgentArgs_Req_DEFAULT *CreateAgentRequest
+
+func (p *IMServiceCreateAgentArgs) GetReq() (v *CreateAgentRequest) {
+	if !p.IsSetReq() {
+		return IMServiceCreateAgentArgs_Req_DEFAULT
+	}
+	return p.Req
+}
+func (p *IMServiceCreateAgentArgs) SetReq(val *CreateAgentRequest) {
+	p.Req = val
+}
+
+func (p *IMServiceCreateAgentArgs) IsSetReq() bool {
+	return p.Req != nil
+}
+
+func (p *IMServiceCreateAgentArgs) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceCreateAgentArgs(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceCreateAgentArgs = map[int16]string{
+	1: "req",
+}
+
+type IMServiceCreateAgentResult struct {
+	Success *AgentSender `thrift:"success,0,optional" frugal:"0,optional,AgentSender" json:"success,omitempty"`
+}
+
+func NewIMServiceCreateAgentResult() *IMServiceCreateAgentResult {
+	return &IMServiceCreateAgentResult{}
+}
+
+func (p *IMServiceCreateAgentResult) InitDefault() {
+}
+
+var IMServiceCreateAgentResult_Success_DEFAULT *AgentSender
+
+func (p *IMServiceCreateAgentResult) GetSuccess() (v *AgentSender) {
+	if !p.IsSetSuccess() {
+		return IMServiceCreateAgentResult_Success_DEFAULT
+	}
+	return p.Success
+}
+func (p *IMServiceCreateAgentResult) SetSuccess(x interface{}) {
+	p.Success = x.(*AgentSender)
+}
+
+func (p *IMServiceCreateAgentResult) IsSetSuccess() bool {
+	return p.Success != nil
+}
+
+func (p *IMServiceCreateAgentResult) String() string {
+	if p == nil {
+		return "<nil>"
+	}
+	return fmt.Sprintf("IMServiceCreateAgentResult(%+v)", *p)
+}
+
+var fieldIDToName_IMServiceCreateAgentResult = map[int16]string{
 	0: "success",
 }
 

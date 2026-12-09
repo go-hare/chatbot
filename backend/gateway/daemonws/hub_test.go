@@ -422,3 +422,58 @@ func TestHubListOnlineRuntimesForUserAndOfflineCallback(t *testing.T) {
 		t.Fatalf("expected 0 online runtimes after closing all conns, got %+v", rem)
 	}
 }
+
+func TestHubFindOnlineRuntimeForPlatformAndRuntimeOwner(t *testing.T) {
+	hub := daemonws.NewHub()
+	addr := startTestWSServer(t, hub)
+
+	if owner, ok := hub.RuntimeOwner("d1:claude"); ok || owner != "" {
+		t.Fatalf("expected unregistered runtime to have no owner, got (%q, %v)", owner, ok)
+	}
+	if rt, ok := hub.FindOnlineRuntimeForPlatform("user-self", "claude"); ok || rt != "" {
+		t.Fatalf("expected no online runtime before connect, got (%q, %v)", rt, ok)
+	}
+
+	hub.BindAgentRuntime("agent-claude", "user-self", "d1:claude", "claude")
+	if owner, ok := hub.RuntimeOwner("d1:claude"); !ok || owner != "user-self" {
+		t.Fatalf("RuntimeOwner(d1:claude) = (%q, %v), want (user-self, true)", owner, ok)
+	}
+	// Still offline before WS connect
+	if rt, ok := hub.FindOnlineRuntimeForPlatform("user-self", "claude"); ok || rt != "" {
+		t.Fatalf("expected offline runtime not returned by FindOnlineRuntimeForPlatform, got (%q, %v)", rt, ok)
+	}
+
+	conn := dialTestWS(t, "http://"+addr+"/ws?userId=user-self&daemonId=d1&runtimeIds=d1:claude,d1:codex")
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(hub.ListOnlineRuntimesForUser("user-self")) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	if rt, ok := hub.FindOnlineRuntimeForPlatform("user-self", "CLAUDE"); !ok || rt != "d1:claude" {
+		t.Fatalf("FindOnlineRuntimeForPlatform(user-self, CLAUDE) = (%q, %v), want (d1:claude, true)", rt, ok)
+	}
+	if rt, ok := hub.FindOnlineRuntimeForPlatform("user-self", "codex"); !ok || rt != "d1:codex" {
+		t.Fatalf("FindOnlineRuntimeForPlatform(user-self, codex) = (%q, %v), want (d1:codex, true)", rt, ok)
+	}
+	if rt, ok := hub.FindOnlineRuntimeForPlatform("user-other", "claude"); ok || rt != "" {
+		t.Fatalf("other user must not see user-self runtime, got (%q, %v)", rt, ok)
+	}
+	if owner, ok := hub.RuntimeOwner("d1:codex"); !ok || owner != "user-self" {
+		t.Fatalf("RuntimeOwner(d1:codex) = (%q, %v), want (user-self, true)", owner, ok)
+	}
+
+	_ = conn.Close()
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, ok := hub.FindOnlineRuntimeForPlatform("user-self", "claude"); !ok {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if rt, ok := hub.FindOnlineRuntimeForPlatform("user-self", "claude"); ok || rt != "" {
+		t.Fatalf("expected offline after WS close, got (%q, %v)", rt, ok)
+	}
+}

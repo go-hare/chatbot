@@ -99,6 +99,9 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 
 	uid := actorID(c)
 	runtimes := make([]registeredDaemonRuntime, 0, len(body.Agents))
+	platformRuntime := make(map[string]string, len(body.Agents))
+	runtimeSet := make(map[string]bool, len(body.Agents))
+	primaryBound := make(map[string]bool, len(body.Agents))
 	for _, item := range body.Agents {
 		platform := strings.ToLower(strings.TrimSpace(item.Platform))
 		if platform == "" {
@@ -129,6 +132,9 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 		if h.daemonHub != nil {
 			h.daemonHub.BindAgentRuntime(ag.ID, uid, runtimeID, ag.Platform)
 		}
+		platformRuntime[platform] = runtimeID
+		runtimeSet[runtimeID] = true
+		primaryBound[ag.ID] = true
 		h.applyLivePresenceToAgent(&ag)
 		h.publishAgentUpdated(ag)
 		runtimes = append(runtimes, registeredDaemonRuntime{
@@ -137,6 +143,28 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 			Platform:  ag.Platform,
 			Name:      ag.Name,
 		})
+	}
+	if h.daemonHub != nil && h.client != nil {
+		if listResp, listErr := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: "all"}); listErr == nil {
+			for _, a := range listResp.GetAgents() {
+				if a == nil || a.OwnerId != uid || primaryBound[a.Id] {
+					continue
+				}
+				matchedRuntime := ""
+				if rt := strings.TrimSpace(a.RuntimeId); rt != "" && runtimeSet[rt] {
+					matchedRuntime = rt
+				} else if rt, ok := platformRuntime[strings.ToLower(strings.TrimSpace(a.Platform))]; ok {
+					matchedRuntime = rt
+				}
+				if matchedRuntime == "" {
+					continue
+				}
+				h.daemonHub.BindAgentRuntime(a.Id, uid, matchedRuntime, a.Platform)
+				extraAg := dto.FromAgent(a)
+				h.applyLivePresenceToAgent(&extraAg)
+				h.publishAgentUpdated(extraAg)
+			}
+		}
 	}
 	response.Success(c, registerDaemonResp{
 		DaemonID: daemonID,

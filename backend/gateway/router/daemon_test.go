@@ -36,6 +36,9 @@ func (c *localIMClient) UpdateAgentRuntimeSkills(ctx context.Context, req *im.Up
 func (c *localIMClient) ListAgents(ctx context.Context, req *im.ListAgentsRequest, _ ...callopt.Option) (*im.ListAgentsResponse, error) {
 	return c.srv.ListAgents(ctx, req)
 }
+func (c *localIMClient) CreateAgent(ctx context.Context, req *im.CreateAgentRequest, _ ...callopt.Option) (*im.AgentSender, error) {
+	return c.srv.CreateAgent(ctx, req)
+}
 func (c *localIMClient) UpdateAgentWakeMode(ctx context.Context, req *im.UpdateAgentWakeModeRequest, _ ...callopt.Option) (*im.AgentSender, error) {
 	return c.srv.UpdateAgentWakeMode(ctx, req)
 }
@@ -991,5 +994,354 @@ doneQuietCheck:
 	if atts[1].ID != "att-log-2" || atts[1].Name != "error.log" || atts[1].MimeType != "text/plain" ||
 		atts[1].Size != 512 || atts[1].URL != "/api/v1/uploads/u2/error.log" {
 		t.Fatalf("second attachment mismatch: %+v", atts[1])
+	}
+}
+
+func TestCreateAgentMultiRuntimeBindingAndReconnect(t *testing.T) {
+	addr, sseHub, daemonHub := startGatewayForDaemonTest(t)
+	base := "http://" + addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	type apiEnv struct {
+		Code   int             `json:"code"`
+		Reason string          `json:"reason"`
+		Msg    string          `json:"msg"`
+		Data   json.RawMessage `json:"data"`
+	}
+	doReq := func(method, path, body, token, wsID string) (int, apiEnv) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequest(method, base+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if wsID != "" {
+			req.Header.Set("X-Workspace-ID", wsID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out apiEnv
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("%s %s non-json response (%d): %s", method, path, resp.StatusCode, raw)
+		}
+		return resp.StatusCode, out
+	}
+
+	// 1. Login as user-self and user-zhou.
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login self failed: %d %+v", code, envSelf)
+	}
+	var selfLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envSelf.Data, &selfLogin)
+
+	code, envZhou := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"zhouyun","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login zhou failed: %d %+v", code, envZhou)
+	}
+	var zhouLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envZhou.Data, &zhouLogin)
+
+	// Legacy fake pairing routes must be deleted (405 due to PATCH /api/v1/agents/:id, or 404).
+	for _, legacy := range []string{"/api/v1/agents/pairing-codes", "/api/v1/agents/pair"} {
+		code, _ = doReq(http.MethodPost, legacy, `{}`, selfLogin.Token, "ws-default")
+		if code != http.StatusNotFound && code != http.StatusMethodNotAllowed {
+			t.Fatalf("legacy %s = %d, want 404 or 405", legacy, code)
+		}
+	}
+
+	// 2. Register + connect daemon runtime multi-mbp:claude for user-self.
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"multi-mbp","agents":[{"platform":"claude","name":"Claude Local"}]}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon register failed: %d", code)
+	}
+	wsConn1, wsStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=multi-mbp&runtimeIds=multi-mbp:claude&token="+selfLogin.Token, "")
+	if wsStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("daemon ws upgrade failed: %d", wsStatus)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, online := daemonHub.OnlineRuntimeForAgent("agent-claude"); online {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, online := daemonHub.OnlineRuntimeForAgent("agent-claude"); !online {
+		t.Fatal("agent-claude should be online after WS connect")
+	}
+
+	// 3. Validation + ownership + group membership guards on POST /api/v1/agents.
+	code, _ = doReq(http.MethodPost, "/api/v1/agents", `{"name":"  ","platform":"claude"}`, selfLogin.Token, "")
+	if code != http.StatusBadRequest {
+		t.Fatalf("blank name should return 400, got %d", code)
+	}
+	code, _ = doReq(http.MethodPost, "/api/v1/agents", `{"name":"Valid","platform":""}`, selfLogin.Token, "")
+	if code != http.StatusBadRequest {
+		t.Fatalf("blank platform should return 400, got %d", code)
+	}
+	// Another user trying to bind user-self's runtime -> 403.
+	code, _ = doReq(http.MethodPost, "/api/v1/agents", `{"name":"Hijack","platform":"claude","runtimeId":"multi-mbp:claude"}`, zhouLogin.Token, "")
+	if code != http.StatusForbidden {
+		t.Fatalf("binding another user's runtime should return 403, got %d", code)
+	}
+	// Another user trying to add an agent into user-self's personal group -> 403.
+	code, _ = doReq(http.MethodPost, "/api/v1/agents", `{"name":"Uninvited","platform":"claude","groupId":"grp-dm-claude"}`, zhouLogin.Token, "")
+	if code != http.StatusForbidden {
+		t.Fatalf("non-member groupId should return 403, got %d", code)
+	}
+
+	// 4. Create a second Claude agent with empty runtimeId (auto-resolves multi-mbp:claude) + groupId=grp-arch.
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-personal", "ws-default"})
+	defer unsubscribe()
+
+	createBody := `{
+		"name": "Claude 前端评审",
+		"platform": "Claude",
+		"runtimeId": "",
+		"intro": "专注前端架构与性能审查",
+		"instructions": "优先审查状态流与渲染性能。",
+		"model": "",
+		"groupId": "grp-arch"
+	}`
+	code, createEnv := doReq(http.MethodPost, "/api/v1/agents", createBody, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/v1/agents failed: %d %+v", code, createEnv)
+	}
+	var created struct {
+		ID                  string   `json:"id"`
+		OwnerID             string   `json:"ownerId"`
+		WorkspaceID         string   `json:"workspaceId"`
+		Name                string   `json:"name"`
+		Platform            string   `json:"platform"`
+		Badge               string   `json:"badge"`
+		WakeState           string   `json:"wakeState"`
+		RuntimeID           string   `json:"runtimeId"`
+		Intro               string   `json:"intro"`
+		Instructions        string   `json:"instructions"`
+		Model               string   `json:"model"`
+		MountedWorkspaceIDs []string `json:"mountedWorkspaceIds"`
+	}
+	if err := json.Unmarshal(createEnv.Data, &created); err != nil {
+		t.Fatalf("unmarshal created agent failed: %v (%s)", err, createEnv.Data)
+	}
+	if !strings.HasPrefix(created.ID, "agent-") ||
+		created.OwnerID != "user-self" ||
+		created.WorkspaceID != "ws-personal" ||
+		created.Name != "Claude 前端评审" ||
+		created.Platform != "claude" ||
+		created.Badge != "Claude" ||
+		created.WakeState != "online" ||
+		created.RuntimeID != "multi-mbp:claude" ||
+		created.Intro != "专注前端架构与性能审查" ||
+		created.Instructions != "优先审查状态流与渲染性能。" ||
+		created.Model != "" {
+		t.Fatalf("created agent fields mismatch: %+v", created)
+	}
+	hasPersonal, hasDefault := false, false
+	for _, ws := range created.MountedWorkspaceIDs {
+		if ws == "ws-personal" {
+			hasPersonal = true
+		}
+		if ws == "ws-default" {
+			hasDefault = true
+		}
+	}
+	if !hasPersonal || !hasDefault {
+		t.Fatalf("expected agent mounted in both ws-personal and ws-default, got %v", created.MountedWorkspaceIDs)
+	}
+
+	// Verify SSE broadcasted both agent.updated and group.updated containing the new online agent.
+	var gotAgentCreatedSSE, gotGroupUpdatedSSE bool
+	sseDeadline := time.After(3 * time.Second)
+	for !(gotAgentCreatedSSE && gotGroupUpdatedSSE) {
+		select {
+		case ev := <-sseCh:
+			switch ev.Type {
+			case "agent.updated":
+				var p struct {
+					Agent struct {
+						ID        string `json:"id"`
+						WakeState string `json:"wakeState"`
+					} `json:"agent"`
+				}
+				_ = json.Unmarshal(ev.Data, &p)
+				if p.Agent.ID == created.ID && p.Agent.WakeState == "online" {
+					gotAgentCreatedSSE = true
+				}
+			case "group.updated":
+				var p struct {
+					Group struct {
+						ID      string `json:"id"`
+						Members []struct {
+							ID        string `json:"id"`
+							WakeState string `json:"wakeState"`
+						} `json:"members"`
+					} `json:"group"`
+				}
+				_ = json.Unmarshal(ev.Data, &p)
+				if p.Group.ID == "grp-arch" {
+					for _, m := range p.Group.Members {
+						if m.ID == created.ID && m.WakeState == "online" {
+							gotGroupUpdatedSSE = true
+						}
+					}
+				}
+			}
+		case <-sseDeadline:
+			t.Fatalf("missing SSE events after POST /api/v1/agents: agent.updated=%v group.updated=%v", gotAgentCreatedSSE, gotGroupUpdatedSSE)
+		}
+	}
+
+	// Verify GET /api/v1/groups/grp-arch has both Claude agents online.
+	code, grpEnv := doReq(http.MethodGet, "/api/v1/groups/grp-arch", "", selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("GET grp-arch failed: %d", code)
+	}
+	var grpData struct {
+		Members []struct {
+			ID        string `json:"id"`
+			WakeState string `json:"wakeState"`
+		} `json:"members"`
+	}
+	_ = json.Unmarshal(grpEnv.Data, &grpData)
+	seenPrimary, seenSecond := false, false
+	for _, m := range grpData.Members {
+		if m.ID == "agent-claude" && m.WakeState == "online" {
+			seenPrimary = true
+		}
+		if m.ID == created.ID && m.WakeState == "online" {
+			seenSecond = true
+		}
+	}
+	if !seenPrimary || !seenSecond {
+		t.Fatalf("expected both Claude agents online in grp-arch: primary=%v second=%v members=%+v", seenPrimary, seenSecond, grpData.Members)
+	}
+
+	// 5. Dispatch BOTH Claude agents in grp-arch to the same real daemon and verify each receives its own instructions!
+	claimAndComplete := func(ws *websocket.Conn, runtimeID string) *daemonws.DaemonTask {
+		t.Helper()
+		avail := readDaemonWS(t, ws)
+		if avail.Type != daemonws.EventDaemonTaskAvailable {
+			t.Fatalf("expected task_available, got %s", avail.Type)
+		}
+		code, claimEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"`+runtimeID+`"}`, selfLogin.Token, "")
+		if code != http.StatusOK {
+			t.Fatalf("claim failed: %d %+v", code, claimEnv)
+		}
+		var claimed struct {
+			Task *daemonws.DaemonTask `json:"task"`
+		}
+		if err := json.Unmarshal(claimEnv.Data, &claimed); err != nil || claimed.Task == nil {
+			t.Fatalf("unexpected claim response: %s", claimEnv.Data)
+		}
+		code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimed.Task.TaskID+"/complete", `{"output":"done"}`, selfLogin.Token, "")
+		if code != http.StatusOK {
+			t.Fatalf("complete failed: %d", code)
+		}
+		return claimed.Task
+	}
+
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 前端评审 请审查虚拟列表渲染性能","opKey":"multi-claude-1"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send to second claude failed: %d", code)
+	}
+	taskFE := claimAndComplete(wsConn1, "multi-mbp:claude")
+	if taskFE.AgentID != created.ID || taskFE.AgentConfig.Instructions != "优先审查状态流与渲染性能。" {
+		t.Fatalf("second Claude task mismatch: agentId=%q instructions=%q", taskFE.AgentID, taskFE.AgentConfig.Instructions)
+	}
+
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 架构师 请审查后端状态机","opKey":"multi-claude-2"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send to primary claude failed: %d", code)
+	}
+	taskArch := claimAndComplete(wsConn1, "multi-mbp:claude")
+	if taskArch.AgentID != "agent-claude" || taskArch.AgentConfig.Instructions == "优先审查状态流与渲染性能。" {
+		t.Fatalf("primary Claude task mismatch: agentId=%q instructions=%q", taskArch.AgentID, taskArch.AgentConfig.Instructions)
+	}
+
+	// 6. Disconnect WS -> both agents go offline; re-register with a NEW daemonId and reconnect -> BOTH re-bind and come back online!
+	_ = wsConn1.Close()
+	offlineDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(offlineDeadline) {
+		_, on1 := daemonHub.OnlineRuntimeForAgent("agent-claude")
+		_, on2 := daemonHub.OnlineRuntimeForAgent(created.ID)
+		if !on1 && !on2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, on2 := daemonHub.OnlineRuntimeForAgent(created.ID); on2 {
+		t.Fatal("second Claude agent should be offline after WS disconnect")
+	}
+
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"multi-mbp-v2","agents":[{"platform":"claude","name":"Claude Local"}]}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon re-register failed: %d", code)
+	}
+	wsConn2, wsStatus2 := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=multi-mbp-v2&runtimeIds=multi-mbp-v2:claude&token="+selfLogin.Token, "")
+	if wsStatus2 != http.StatusSwitchingProtocols {
+		t.Fatalf("daemon reconnect ws upgrade failed: %d", wsStatus2)
+	}
+
+	reconnectDeadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(reconnectDeadline) {
+		rt1, on1 := daemonHub.OnlineRuntimeForAgent("agent-claude")
+		rt2, on2 := daemonHub.OnlineRuntimeForAgent(created.ID)
+		if on1 && on2 && rt1 == "multi-mbp-v2:claude" && rt2 == "multi-mbp-v2:claude" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	rt1, on1 := daemonHub.OnlineRuntimeForAgent("agent-claude")
+	rt2, on2 := daemonHub.OnlineRuntimeForAgent(created.ID)
+	if !on1 || !on2 || rt1 != "multi-mbp-v2:claude" || rt2 != "multi-mbp-v2:claude" {
+		t.Fatalf("expected BOTH Claude agents re-bound to multi-mbp-v2:claude after reconnect, got primary=(%q,%v) second=(%q,%v)", rt1, on1, rt2, on2)
+	}
+
+	// Verify GET /api/v1/agents?scope=all shows both online and second agent dispatches on the new runtime.
+	code, listEnv := doReq(http.MethodGet, "/api/v1/agents?scope=all", "", selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("GET /api/v1/agents?scope=all failed: %d", code)
+	}
+	var allAgents []struct {
+		ID        string `json:"id"`
+		WakeState string `json:"wakeState"`
+	}
+	_ = json.Unmarshal(listEnv.Data, &allAgents)
+	onlinePrimary, onlineSecond := false, false
+	for _, a := range allAgents {
+		if a.ID == "agent-claude" && a.WakeState == "online" {
+			onlinePrimary = true
+		}
+		if a.ID == created.ID && a.WakeState == "online" {
+			onlineSecond = true
+		}
+	}
+	if !onlinePrimary || !onlineSecond {
+		t.Fatalf("expected both Claude agents online in ListAgents after reconnect: primary=%v second=%v", onlinePrimary, onlineSecond)
+	}
+
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 前端评审 重连后再次检查","opKey":"multi-claude-3"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send after reconnect failed: %d", code)
+	}
+	taskAfterReconnect := claimAndComplete(wsConn2, "multi-mbp-v2:claude")
+	if taskAfterReconnect.AgentID != created.ID || taskAfterReconnect.RuntimeID != "multi-mbp-v2:claude" || taskAfterReconnect.AgentConfig.Instructions != "优先审查状态流与渲染性能。" {
+		t.Fatalf("task after reconnect mismatch: %+v", taskAfterReconnect)
 	}
 }

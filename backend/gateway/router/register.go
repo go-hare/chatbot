@@ -183,13 +183,12 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 
 	// Agents, Config & Three-Root Skills
 	api.GET("/agents", handler.ListAgents)
+	api.POST("/agents", handler.CreateAgent)
 	api.PATCH("/agents/:id", handler.UpdateAgent)
 	api.PATCH("/agents/:id/config", handler.UpdateAgentConfig)
 	api.GET("/agents/:id/env", handler.GetAgentEnv)
 	api.PUT("/agents/:id/env", handler.PutAgentEnv)
 	api.PATCH("/agents/:id/wake-mode", handler.UpdateAgentWakeMode)
-	api.POST("/agents/pairing-codes", handler.CreatePairingCode)
-	api.POST("/agents/pair", handler.PairAgent)
 	api.GET("/skills", handler.ListWorkspaceSkills)
 	api.GET("/agents/:id/skills", handler.ListAgentSkills)
 	api.POST("/agents/:id/skills/sync", handler.SyncAgentSkills)

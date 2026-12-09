@@ -143,6 +143,17 @@ type UpdateAgentConfigPatch struct {
 	Archived              *bool
 }
 
+type CreateAgentInput struct {
+	OwnerID      string
+	Name         string
+	Platform     string
+	RuntimeID    string
+	Intro        string
+	Instructions string
+	Model        string
+	GroupID      string
+}
+
 type RegisterDaemonAgentInput struct {
 	OwnerID       string
 	Platform      string
@@ -210,6 +221,7 @@ type Store interface {
 
 	// Agents & Skills
 	ListAgents(ctx context.Context, workspaceID, actorID string) ([]model.AgentSender, error)
+	CreateAgent(ctx context.Context, in CreateAgentInput) (model.AgentSender, error)
 	GetAgent(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error)
 	UpdateAgent(ctx context.Context, workspaceID, agentID string, patch UpdateAgentPatch) (model.AgentSender, error)
 	UpdateAgentConfig(ctx context.Context, workspaceID, agentID string, patch UpdateAgentConfigPatch) (model.AgentSender, error)

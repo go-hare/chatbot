@@ -2,10 +2,12 @@ package im
 
 import (
 	"context"
+	"net/http"
 	"strings"
 
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/pkg/errno"
 	applog "chatbot/backend/pkg/log"
 	"chatbot/backend/pkg/response"
 	"github.com/cloudwego/hertz/pkg/app"
@@ -512,59 +514,87 @@ func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext
 	response.Success(c, ag)
 }
 
-type createPairingCodeBody struct {
-	GroupID string `json:"groupId"`
+type createAgentBody struct {
+	Name         string `json:"name"`
+	Platform     string `json:"platform"`
+	RuntimeID    string `json:"runtimeId"`
+	Intro        string `json:"intro"`
+	Instructions string `json:"instructions"`
+	Model        string `json:"model"`
+	GroupID      string `json:"groupId"`
 }
 
-func (h *Handler) CreatePairingCode(ctx context.Context, c *app.RequestContext) {
-	var body createPairingCodeBody
-	if err := bindOptionalJSON(c, &body); err != nil {
-		response.Reply(c, nil, err)
-		return
-	}
-	resp, err := h.client.CreatePairingCode(ctx, &im.CreatePairingCodeRequest{
-		WorkspaceId: workspaceID(c),
-		GroupId:     body.GroupID,
-	})
-	if err != nil {
-		response.Reply(c, nil, err)
-		return
-	}
-	response.Success(c, dto.PairingCode{
-		Code:        resp.Code,
-		ExpiresAt:   resp.ExpiresAt,
-		CommandHint: resp.CommandHint,
-	})
-}
-
-type pairAgentBody struct {
-	Code     string `json:"code"`
-	Name     string `json:"name"`
-	Platform string `json:"platform"`
-	GroupID  string `json:"groupId"`
-}
-
-func (h *Handler) PairAgent(ctx context.Context, c *app.RequestContext) {
-	var body pairAgentBody
+func (h *Handler) CreateAgent(ctx context.Context, c *app.RequestContext) {
+	var body createAgentBody
 	if err := bindJSON(c, &body); err != nil {
 		response.Reply(c, nil, err)
 		return
 	}
-	wsID := workspaceID(c)
-	resp, err := h.client.PairAgent(ctx, &im.PairAgentRequest{
-		WorkspaceId: wsID,
-		Code:        body.Code,
-		Name:        body.Name,
-		Platform:    body.Platform,
-		GroupId:     body.GroupID,
-	})
+	name := strings.TrimSpace(body.Name)
+	if name == "" || len([]rune(name)) > 60 {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "Agent 名称不能为空且不能超过 60 个字符"))
+		return
+	}
+	platform := strings.ToLower(strings.TrimSpace(body.Platform))
+	if platform == "" || len(platform) > 32 || len([]rune(platform)) > 32 {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "Agent 平台不能为空且不能超过 32 个字符"))
+		return
+	}
+
+	uid := actorID(c)
+	effectiveRuntimeID := strings.TrimSpace(body.RuntimeID)
+	if effectiveRuntimeID == "" {
+		if h.daemonHub != nil {
+			if rt, ok := h.daemonHub.FindOnlineRuntimeForPlatform(uid, platform); ok {
+				effectiveRuntimeID = rt
+			}
+		}
+	} else if h.daemonHub != nil {
+		if owner, ok := h.daemonHub.RuntimeOwner(effectiveRuntimeID); ok && owner != uid {
+			response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "无权绑定其他用户的本地 Runtime"))
+			return
+		}
+	}
+
+	intro := strings.TrimSpace(body.Intro)
+	instructions := strings.TrimSpace(body.Instructions)
+	modelName := strings.TrimSpace(body.Model)
+	groupID := strings.TrimSpace(body.GroupID)
+
+	req := &im.CreateAgentRequest{
+		Name:         name,
+		Platform:     platform,
+		RuntimeId:    &effectiveRuntimeID,
+		Intro:        &intro,
+		Instructions: &instructions,
+		Model:        &modelName,
+		GroupId:      &groupID,
+	}
+	resp, err := h.client.CreateAgent(ctx, req)
 	if err != nil {
 		response.Reply(c, nil, err)
 		return
 	}
+
 	ag := dto.FromAgent(resp)
+	if effectiveRuntimeID != "" && h.daemonHub != nil {
+		h.daemonHub.BindAgentRuntime(ag.ID, uid, effectiveRuntimeID, ag.Platform)
+	}
 	h.applyLivePresenceToAgent(&ag)
-	h.publishAgentUpdated(ag, wsID)
+	h.publishAgentUpdated(ag)
+
+	if groupID != "" && h.hub != nil {
+		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: "all", GroupId: groupID}); gErr == nil {
+			g := dto.FromGroup(groupResp)
+			h.applyLivePresenceToGroup(&g)
+			h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{
+				"type":        "group.updated",
+				"workspaceId": g.WorkspaceID,
+				"group":       g,
+			})
+		}
+	}
+
 	response.Success(c, ag)
 }
 

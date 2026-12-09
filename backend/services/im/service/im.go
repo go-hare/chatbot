@@ -425,6 +425,22 @@ func (h *Handler) ListAgents(ctx context.Context, req *im.ListAgentsRequest) (*i
 	return &im.ListAgentsResponse{Agents: out}, nil
 }
 
+func (h *Handler) CreateAgent(ctx context.Context, req *im.CreateAgentRequest) (*im.AgentSender, error) {
+	ag, err := h.logic.CreateAgent(ctx, actorFromContext(ctx), dao.CreateAgentInput{
+		Name:         req.GetName(),
+		Platform:     req.GetPlatform(),
+		RuntimeID:    req.GetRuntimeId(),
+		Intro:        req.GetIntro(),
+		Instructions: req.GetInstructions(),
+		Model:        req.GetModel(),
+		GroupID:      req.GetGroupId(),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return toThriftAgent(ag), nil
+}
+
 func (h *Handler) UpdateAgent(ctx context.Context, req *im.UpdateAgentRequest) (*im.AgentSender, error) {
 	ag, err := h.logic.UpdateAgent(ctx, req.GetWorkspaceId(), req.GetAgentId(), actorFromContext(ctx), dao.UpdateAgentPatch{
 		Name:                 req.Name,

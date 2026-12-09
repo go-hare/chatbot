@@ -264,6 +264,16 @@ struct ListAgentsResponse {
     1: list<AgentSender> agents
 }
 
+struct CreateAgentRequest {
+    1: required string name
+    2: required string platform
+    3: optional string runtime_id
+    4: optional string intro
+    5: optional string instructions
+    6: optional string model
+    7: optional string group_id
+}
+
 struct UpdateAgentRequest {
     1: string workspace_id
     2: string agent_id
@@ -849,6 +859,7 @@ service IMService {
 
     // Agents, Config & Skills
     ListAgentsResponse ListAgents(1: ListAgentsRequest req)
+    AgentSender CreateAgent(1: CreateAgentRequest req)
     AgentSender UpdateAgent(1: UpdateAgentRequest req)
     AgentSender UpdateAgentConfig(1: UpdateAgentConfigRequest req)
     AgentEnvResponse GetAgentEnv(1: GetAgentEnvRequest req)

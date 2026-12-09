@@ -198,13 +198,36 @@ func (h *Hub) BindAgentRuntime(agentID, ownerID, runtimeID, platform string) {
 	h.mu.Unlock()
 }
 
-func (h *Hub) RuntimeOwner(runtimeID string) string {
+func (h *Hub) RuntimeOwner(runtimeID string) (string, bool) {
 	if h == nil {
-		return ""
+		return "", false
+	}
+	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID == "" {
+		return "", false
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return h.runtimeOwner[strings.TrimSpace(runtimeID)]
+	owner, ok := h.runtimeOwner[runtimeID]
+	if !ok || owner == "" {
+		return "", false
+	}
+	return owner, true
+}
+
+// FindOnlineRuntimeForPlatform returns the first currently online runtime owned by userID
+// matching platform (case-insensitive), ordered deterministically by RuntimeID.
+func (h *Hub) FindOnlineRuntimeForPlatform(userID, platform string) (string, bool) {
+	platform = strings.ToLower(strings.TrimSpace(platform))
+	if h == nil || platform == "" {
+		return "", false
+	}
+	for _, rt := range h.ListOnlineRuntimesForUser(userID) {
+		if strings.EqualFold(rt.Platform, platform) && rt.Online && rt.RuntimeID != "" {
+			return rt.RuntimeID, true
+		}
+	}
+	return "", false
 }
 
 func (h *Hub) OnlineRuntimeForAgent(agentID string) (string, bool) {

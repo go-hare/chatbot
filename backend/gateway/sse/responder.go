@@ -88,12 +88,22 @@ func groupAgents(group dto.ChatGroup) []dto.Sender {
 
 func findMentionedAgent(agents []dto.Sender, prompt string) *dto.Sender {
 	lower := strings.ToLower(prompt)
+	var bestNameMatch *dto.Sender
+	bestNameLen := 0
 	for i := range agents {
 		nameLower := strings.ToLower(strings.TrimSpace(agents[i].Name))
+		if nameLower != "" && strings.Contains(lower, "@"+nameLower) && len(nameLower) > bestNameLen {
+			bestNameMatch = &agents[i]
+			bestNameLen = len(nameLower)
+		}
+	}
+	if bestNameMatch != nil {
+		return bestNameMatch
+	}
+	for i := range agents {
 		badgeLower := strings.ToLower(strings.TrimSpace(agents[i].Badge))
 		platformLower := strings.ToLower(strings.TrimSpace(agents[i].Platform))
-		if (nameLower != "" && strings.Contains(lower, "@"+nameLower)) ||
-			(badgeLower != "" && strings.Contains(lower, "@"+badgeLower)) ||
+		if (badgeLower != "" && strings.Contains(lower, "@"+badgeLower)) ||
 			(platformLower != "" && strings.Contains(lower, "@"+platformLower)) {
 			return &agents[i]
 		}
@@ -412,7 +422,7 @@ func (r *AgentResponder) startDaemonStream(
 		}
 		ownerUserID := ownerID
 		if ownerUserID == "" {
-			ownerUserID = dh.RuntimeOwner(runtimeID)
+			ownerUserID, _ = dh.RuntimeOwner(runtimeID)
 		}
 
 		// Re-check runtime liveness right before enqueueing so we fail cleanly if WS just dropped.

@@ -1454,6 +1454,122 @@ func (s *MemoryStore) ListAgents(_ context.Context, workspaceID, actorID string)
 	return out, nil
 }
 
+func platformBadge(platform string) string {
+	p := strings.ToLower(strings.TrimSpace(platform))
+	switch p {
+	case "claude":
+		return "Claude"
+	case "codex":
+		return "Codex"
+	case "antigravity":
+		return "Antigravity"
+	case "opencode":
+		return "OpenCode"
+	case "gemini":
+		return "Gemini"
+	case "kimi":
+		return "Kimi"
+	case "cursor":
+		return "Cursor"
+	case "":
+		return ""
+	default:
+		r := []rune(p)
+		return strings.ToUpper(string(r[0])) + string(r[1:])
+	}
+}
+
+func (s *MemoryStore) CreateAgent(_ context.Context, in CreateAgentInput) (model.AgentSender, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	owner := s.ensureUserLocked(in.OwnerID)
+	wsIDs := s.userWorkspaceIDsLocked(owner.ID)
+	homeWS := ""
+	for _, wsID := range wsIDs {
+		if w, exists := s.workspaces[wsID]; exists && w.Kind == "personal" {
+			homeWS = w.ID
+			break
+		}
+	}
+	if homeWS == "" && len(wsIDs) > 0 {
+		homeWS = wsIDs[0]
+	}
+
+	var targetGroup *model.ChatGroup
+	if in.GroupID != "" {
+		g, ok := s.groups[in.GroupID]
+		if !ok {
+			return model.AgentSender{}, errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+		}
+		if !slices.Contains(wsIDs, g.WorkspaceID) {
+			return model.AgentSender{}, errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该群聊")
+		}
+		isMember := false
+		for _, m := range g.Members {
+			if m.ID == owner.ID {
+				isMember = true
+				break
+			}
+		}
+		if !isMember {
+			return model.AgentSender{}, errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该群聊成员，无法将 Agent 加入此群聊")
+		}
+		targetGroup = &g
+	}
+
+	platform := strings.ToLower(strings.TrimSpace(in.Platform))
+	badge := platformBadge(platform)
+	mounted := make([]string, 0, 2)
+	var targets []model.InvocationTarget
+	if homeWS != "" {
+		mounted = append(mounted, homeWS)
+		targets = append(targets, model.InvocationTarget{TargetType: "workspace", TargetID: homeWS})
+	}
+	if targetGroup != nil && targetGroup.WorkspaceID != "" && !slices.Contains(mounted, targetGroup.WorkspaceID) {
+		mounted = append(mounted, targetGroup.WorkspaceID)
+		targets = append(targets, model.InvocationTarget{TargetType: "workspace", TargetID: targetGroup.WorkspaceID})
+	}
+
+	id := "agent-" + shortID()
+	ag := model.AgentSender{
+		ID:                    id,
+		WorkspaceID:           homeWS,
+		OwnerID:               owner.ID,
+		OwnerName:             owner.Name,
+		Name:                  in.Name,
+		Platform:              platform,
+		Badge:                 badge,
+		WakeState:             "offline",
+		WakeModeKind:          "oncall",
+		Intro:                 in.Intro,
+		Instructions:          in.Instructions,
+		RuntimeID:             in.RuntimeID,
+		Model:                 in.Model,
+		ThinkingLevel:         "medium",
+		MaxConcurrentTasks:    2,
+		PermissionMode:        "public_to",
+		InvocationTargets:     targets,
+		ToolDetailsVisibility: "everyone",
+		AcceptFriendRequests:  true,
+		CardCode:              "ag-" + shortID()[:4],
+		MountedWorkspaceIDs:   mounted,
+	}
+	s.agents[id] = ag
+	s.allAgentOrder = append(s.allAgentOrder, id)
+	for _, mws := range mounted {
+		if !slices.Contains(s.agentOrder[mws], id) {
+			s.agentOrder[mws] = append(s.agentOrder[mws], id)
+		}
+	}
+	if targetGroup != nil {
+		targetGroup.Members = append(targetGroup.Members, model.SenderFromAgent(ag))
+		targetGroup.UpdatedAt = nowISO()
+		s.groups[targetGroup.ID] = *targetGroup
+	}
+	return cloneAgent(ag), nil
+}
+
 func (s *MemoryStore) GetAgent(_ context.Context, workspaceID, agentID string) (model.AgentSender, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

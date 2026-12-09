@@ -721,6 +721,132 @@ func (s *PostgresStore) ListAgents(ctx context.Context, workspaceID, actorID str
 	return out, nil
 }
 
+func (s *PostgresStore) CreateAgent(ctx context.Context, in CreateAgentInput) (model.AgentSender, error) {
+	var out model.AgentSender
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		owner, err := s.ensureUser(tx, in.OwnerID)
+		if err != nil {
+			return err
+		}
+		wsIDs, err := s.userWorkspaceIDs(tx, owner.ID)
+		if err != nil {
+			return err
+		}
+		homeWS := ""
+		if len(wsIDs) > 0 {
+			var personal workspaceRow
+			err := tx.Where("id IN ? AND kind = 'personal'", wsIDs).Order("created_at ASC, id ASC").First(&personal).Error
+			if err == nil {
+				homeWS = personal.ID
+			} else if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+			if homeWS == "" {
+				homeWS = wsIDs[0]
+			}
+		}
+
+		var targetGroup *groupRow
+		if in.GroupID != "" {
+			var grp groupRow
+			if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", in.GroupID).First(&grp).Error; err != nil {
+				if errors.Is(err, gorm.ErrRecordNotFound) {
+					return errno.New(http.StatusNotFound, "NOT_FOUND", "群聊不存在")
+				}
+				return err
+			}
+			if !slices.Contains(wsIDs, grp.WorkspaceID) {
+				return errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该群聊")
+			}
+			memberIDs := unmarshalJSONSlice[string](grp.MemberIDsJSON)
+			if len(memberIDs) == 0 {
+				snaps := unmarshalJSONSlice[model.Sender](grp.MemberSnapshotsJSON)
+				memberIDs = make([]string, len(snaps))
+				for i, sn := range snaps {
+					memberIDs[i] = sn.ID
+				}
+			}
+			if !slices.Contains(memberIDs, owner.ID) {
+				return errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该群聊成员，无法将 Agent 加入此群聊")
+			}
+			targetGroup = &grp
+		}
+
+		platform := strings.ToLower(strings.TrimSpace(in.Platform))
+		badge := platformBadge(platform)
+		mounted := make([]string, 0, 2)
+		var targets []model.InvocationTarget
+		if homeWS != "" {
+			mounted = append(mounted, homeWS)
+			targets = append(targets, model.InvocationTarget{TargetType: "workspace", TargetID: homeWS})
+		}
+		if targetGroup != nil && targetGroup.WorkspaceID != "" && !slices.Contains(mounted, targetGroup.WorkspaceID) {
+			mounted = append(mounted, targetGroup.WorkspaceID)
+			targets = append(targets, model.InvocationTarget{TargetType: "workspace", TargetID: targetGroup.WorkspaceID})
+		}
+
+		var maxSort int32
+		if err := tx.Model(&agentRow{}).Select("COALESCE(MAX(sort_order), -1)").Scan(&maxSort).Error; err != nil {
+			return err
+		}
+
+		now := nowISO()
+		ag := model.AgentSender{
+			ID:                    "agent-" + shortID(),
+			WorkspaceID:           homeWS,
+			OwnerID:               owner.ID,
+			OwnerName:             owner.Name,
+			Name:                  in.Name,
+			Platform:              platform,
+			Badge:                 badge,
+			WakeState:             "offline",
+			WakeModeKind:          "oncall",
+			Intro:                 in.Intro,
+			Instructions:          in.Instructions,
+			RuntimeID:             in.RuntimeID,
+			Model:                 in.Model,
+			ThinkingLevel:         "medium",
+			MaxConcurrentTasks:    2,
+			PermissionMode:        "public_to",
+			InvocationTargets:     targets,
+			ToolDetailsVisibility: "everyone",
+			AcceptFriendRequests:  true,
+			CardCode:              "ag-" + shortID()[:4],
+			MountedWorkspaceIDs:   mounted,
+		}
+		arow := agentRowFromModel(ag, nil, maxSort+1, now)
+		if err := tx.Create(&arow).Error; err != nil {
+			return err
+		}
+		for i, mws := range mounted {
+			brow := workspaceAgentBindingRow{
+				WorkspaceID: mws,
+				AgentID:     ag.ID,
+				CreatedAt:   time.Now().UTC().Add(time.Duration(i) * time.Millisecond).Format(time.RFC3339Nano),
+			}
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "agent_id"}},
+				DoNothing: true,
+			}).Create(&brow).Error; err != nil {
+				return err
+			}
+		}
+
+		if targetGroup != nil {
+			if appendMemberToGroupRow(targetGroup, model.SenderFromAgent(ag)) {
+				targetGroup.UpdatedAt = now
+				if err := tx.Save(targetGroup).Error; err != nil {
+					return err
+				}
+			}
+		}
+
+		out, err = s.hydrateAgent(tx, arow)
+		return err
+	})
+	return out, err
+}
+
 func (s *PostgresStore) GetAgent(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error) {
 	tx := s.db.WithContext(ctx)
 	row, err := s.resolveAgentRow(tx, workspaceID, agentID, false)

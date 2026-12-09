@@ -649,3 +649,140 @@ func TestPostgresStoreDaemonAgentsAndRuntimeSkills(t *testing.T) {
 		t.Fatalf("daemon agent did not survive restart: %+v err=%v", reloaded, err)
 	}
 }
+
+func TestPostgresStoreCreateAgent(t *testing.T) {
+	db := openTestPostgres(t)
+	resetAndApplySchema(t, db)
+	t.Cleanup(func() {
+		resetAndApplySchema(t, db)
+		_, _ = dao.NewPostgresStore(db)
+	})
+
+	ctx := context.Background()
+	stores, err := dao.Init("postgres", db)
+	if err != nil {
+		t.Fatalf("dao.Init(postgres) failed: %v", err)
+	}
+	store := stores.IM
+
+	// 1. Create personal agent WITHOUT groupId -> mounted only in ws-personal, badge derived nicely, model preserved as "".
+	solo, err := store.CreateAgent(ctx, dao.CreateAgentInput{
+		OwnerID:      "user-self",
+		Name:         "OpenCode 个人助手",
+		Platform:     "opencode",
+		RuntimeID:    "pg-mbp:opencode",
+		Intro:        "负责自动化脚本与单测",
+		Instructions: "优先跑真实测试再汇报。",
+		Model:        "",
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent (without groupId) failed: %v", err)
+	}
+	if !strings.HasPrefix(solo.ID, "agent-") ||
+		solo.WorkspaceID != "ws-personal" ||
+		solo.OwnerID != "user-self" ||
+		solo.Platform != "opencode" ||
+		solo.Badge != "OpenCode" ||
+		solo.WakeState != "offline" ||
+		solo.WakeModeKind != "oncall" ||
+		solo.RuntimeID != "pg-mbp:opencode" ||
+		solo.Model != "" ||
+		solo.ThinkingLevel != "medium" ||
+		solo.MaxConcurrentTasks != 2 ||
+		solo.PermissionMode != "public_to" ||
+		solo.ToolDetailsVisibility != "everyone" ||
+		!slices.Equal(solo.MountedWorkspaceIDs, []string{"ws-personal"}) {
+		t.Fatalf("unexpected solo agent: %+v", solo)
+	}
+
+	// 2. Create personal agent WITH groupId in a team workspace (grp-arch in ws-default) ->
+	//    mounted in BOTH ws-personal and ws-default AND added to grp-arch.members!
+	withGroup, err := store.CreateAgent(ctx, dao.CreateAgentInput{
+		OwnerID:      "user-self",
+		Name:         "Claude 前端评审",
+		Platform:     "claude",
+		RuntimeID:    "pg-mbp:claude",
+		Intro:        "专注前端架构与性能审查",
+		Instructions: "优先审查状态流与渲染性能。",
+		Model:        "claude-sonnet-4-6",
+		GroupID:      "grp-arch",
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent (with groupId) failed: %v", err)
+	}
+	if withGroup.WorkspaceID != "ws-personal" ||
+		withGroup.Badge != "Claude" ||
+		withGroup.Instructions != "优先审查状态流与渲染性能。" ||
+		withGroup.Model != "claude-sonnet-4-6" ||
+		!slices.Contains(withGroup.MountedWorkspaceIDs, "ws-personal") ||
+		!slices.Contains(withGroup.MountedWorkspaceIDs, "ws-default") {
+		t.Fatalf("unexpected group-bound agent: %+v", withGroup)
+	}
+	grp, err := store.GetGroup(ctx, "ws-default", "grp-arch", "user-self")
+	if err != nil {
+		t.Fatalf("GetGroup(grp-arch) failed: %v", err)
+	}
+	foundInGroup := false
+	for _, m := range grp.Members {
+		if m.ID == withGroup.ID && m.Name == "Claude 前端评审" {
+			foundInGroup = true
+		}
+	}
+	if !foundInGroup {
+		t.Fatalf("created agent %s not found in grp-arch members: %+v", withGroup.ID, grp.Members)
+	}
+
+	// 3. Non-member / nonexistent groupId must fail and roll back cleanly (no orphan agent).
+	beforeAgents, err := store.ListAgents(ctx, "all", "user-zhou")
+	if err != nil {
+		t.Fatalf("ListAgents(user-zhou) failed: %v", err)
+	}
+	if _, err := store.CreateAgent(ctx, dao.CreateAgentInput{
+		OwnerID:  "user-zhou",
+		Name:     "越权 Agent",
+		Platform: "claude",
+		GroupID:  "grp-dm-claude",
+	}); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("non-member groupId should fail 403, got %v", err)
+	}
+	if _, err := store.CreateAgent(ctx, dao.CreateAgentInput{
+		OwnerID:  "user-zhou",
+		Name:     "不存在群聊 Agent",
+		Platform: "claude",
+		GroupID:  "grp-does-not-exist",
+	}); errno.Code(err) != http.StatusNotFound {
+		t.Fatalf("nonexistent groupId should fail 404, got %v", err)
+	}
+	afterAgents, err := store.ListAgents(ctx, "all", "user-zhou")
+	if err != nil || len(afterAgents) != len(beforeAgents) {
+		t.Fatalf("failed CreateAgent left orphan agent: before=%d after=%d err=%v", len(beforeAgents), len(afterAgents), err)
+	}
+
+	// 4. Verify persistence across fresh PostgresStore initialization.
+	db2 := openTestPostgres(t)
+	stores2, err := dao.Init("postgres", db2)
+	if err != nil {
+		t.Fatalf("reopen dao.Init(postgres) failed: %v", err)
+	}
+	reloadedSolo, err := stores2.IM.GetAgent(ctx, "", solo.ID)
+	if err != nil || reloadedSolo.Instructions != "优先跑真实测试再汇报。" || reloadedSolo.Badge != "OpenCode" {
+		t.Fatalf("solo agent did not survive restart: %+v err=%v", reloadedSolo, err)
+	}
+	reloadedWithGroup, err := stores2.IM.GetAgent(ctx, "", withGroup.ID)
+	if err != nil || !slices.Contains(reloadedWithGroup.MountedWorkspaceIDs, "ws-default") {
+		t.Fatalf("group-bound agent did not survive restart: %+v err=%v", reloadedWithGroup, err)
+	}
+	reloadedGrp, err := stores2.IM.GetGroup(ctx, "ws-default", "grp-arch", "user-self")
+	if err != nil {
+		t.Fatalf("reloaded GetGroup(grp-arch) failed: %v", err)
+	}
+	foundAfterRestart := false
+	for _, m := range reloadedGrp.Members {
+		if m.ID == withGroup.ID {
+			foundAfterRestart = true
+		}
+	}
+	if !foundAfterRestart {
+		t.Fatalf("group membership for %s did not survive restart", withGroup.ID)
+	}
+}

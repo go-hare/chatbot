@@ -93,10 +93,17 @@ func TestFallbackResponsesAndCORS(t *testing.T) {
 		t.Fatalf("CORS preflight failed: status=%d allow-origin=%q", w.Code, w.Header().Get("Access-Control-Allow-Origin"))
 	}
 
-	// Legacy dev-session route is removed
+	// Legacy dev-session route is removed (404)
 	wDev := ut.PerformRequest(h.Engine, http.MethodPost, "/api/v1/auth/dev-session", nil)
 	if wDev.Code != http.StatusNotFound {
 		t.Fatalf("legacy /api/v1/auth/dev-session should return 404, got %d %s", wDev.Code, wDev.Body.String())
+	}
+	// Legacy fake agent pairing POST routes are removed (405 due to PATCH /api/v1/agents/:id)
+	for _, legacyPath := range []string{"/api/v1/agents/pairing-codes", "/api/v1/agents/pair"} {
+		wLegacy := ut.PerformRequest(h.Engine, http.MethodPost, legacyPath, nil)
+		if wLegacy.Code != http.StatusMethodNotAllowed && wLegacy.Code != http.StatusNotFound {
+			t.Fatalf("legacy %s should be removed (404/405), got %d %s", legacyPath, wLegacy.Code, wLegacy.Body.String())
+		}
 	}
 }
 

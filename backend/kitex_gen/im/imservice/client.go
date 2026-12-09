@@ -54,6 +54,7 @@ type Client interface {
 	UpdateIssue(ctx context.Context, req *im.UpdateIssueRequest, callOptions ...callopt.Option) (r *im.UpdateIssueResponse, err error)
 	DeleteIssue(ctx context.Context, req *im.DeleteIssueRequest, callOptions ...callopt.Option) (err error)
 	ListAgents(ctx context.Context, req *im.ListAgentsRequest, callOptions ...callopt.Option) (r *im.ListAgentsResponse, err error)
+	CreateAgent(ctx context.Context, req *im.CreateAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
 	UpdateAgent(ctx context.Context, req *im.UpdateAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
 	UpdateAgentConfig(ctx context.Context, req *im.UpdateAgentConfigRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error)
 	GetAgentEnv(ctx context.Context, req *im.GetAgentEnvRequest, callOptions ...callopt.Option) (r *im.AgentEnvResponse, err error)
@@ -320,6 +321,11 @@ func (p *kIMServiceClient) DeleteIssue(ctx context.Context, req *im.DeleteIssueR
 func (p *kIMServiceClient) ListAgents(ctx context.Context, req *im.ListAgentsRequest, callOptions ...callopt.Option) (r *im.ListAgentsResponse, err error) {
 	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
 	return p.kClient.ListAgents(ctx, req)
+}
+
+func (p *kIMServiceClient) CreateAgent(ctx context.Context, req *im.CreateAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error) {
+	ctx = client.NewCtxWithCallOptions(ctx, callOptions)
+	return p.kClient.CreateAgent(ctx, req)
 }
 
 func (p *kIMServiceClient) UpdateAgent(ctx context.Context, req *im.UpdateAgentRequest, callOptions ...callopt.Option) (r *im.AgentSender, err error) {
