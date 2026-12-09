@@ -216,14 +216,14 @@ export function InviteOthersModal({
       variant="blur"
       className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
     >
-      <Modal.Container placement="center" size="lg">
-        <Modal.Dialog className="relative w-[min(480px,calc(100vw-32px))] max-w-none overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+      <Modal.Container placement="center" scroll="inside" size="lg" className="p-4">
+        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(480px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
           {step.kind !== 'ways' ? (
             <button
               type="button"
               aria-label="返回邀请方式"
               onClick={() => setStep({ kind: 'ways' })}
-              className="absolute top-[18px] left-[18px] z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-white/85 text-[#141414]/80 shadow-[0_1px_4px_#00000012] transition-colors hover:bg-white hover:text-[#141414]"
+              className="absolute top-[18px] left-[18px] z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-white/90 text-[#141414]/80 shadow-[0_1px_4px_#00000012] backdrop-blur-xs transition-colors hover:bg-white hover:text-[#141414]"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -231,10 +231,11 @@ export function InviteOthersModal({
 
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/85 text-[#141414]/80 shadow-[0_1px_4px_#00000012] transition-colors hover:bg-white hover:text-[#141414]"
+            className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-white/90 text-[#141414]/80 shadow-[0_1px_4px_#00000012] backdrop-blur-xs transition-colors hover:bg-white hover:text-[#141414]"
           />
 
-          {step.kind === 'ways' ? (
+          <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-0 text-inherit">
+            {step.kind === 'ways' ? (
             <div className="px-[28px] py-[26px]">
               <div className="px-9 text-center">
                 <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-[#141414]">
@@ -511,6 +512,7 @@ export function InviteOthersModal({
               </div>
             </div>
           ) : null}
+          </Modal.Body>
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>

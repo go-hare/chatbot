@@ -324,14 +324,14 @@ export function AgentPairingModal({
       variant="blur"
       className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
     >
-      <Modal.Container placement="center" size="lg">
-        <Modal.Dialog className="relative w-[min(480px,calc(100vw-32px))] max-w-none rounded-[28px] border border-[#00000010] bg-white px-[28px] py-[26px] text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+      <Modal.Container placement="center" scroll="inside" size="lg" className="p-4">
+        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(480px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
           {step.kind === 'picked' ? (
             <button
               type="button"
               aria-label="返回选择平台"
               onClick={handleBackToPick}
-              className="absolute top-[18px] left-[18px] z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+              className="absolute top-[18px] left-[18px] z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -340,7 +340,7 @@ export function AgentPairingModal({
               type="button"
               aria-label="返回已有 agent 列表"
               onClick={handleBackToList}
-              className="absolute top-[18px] left-[18px] z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+              className="absolute top-[18px] left-[18px] z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
             >
               <ArrowLeft className="h-4 w-4" />
             </button>
@@ -348,10 +348,11 @@ export function AgentPairingModal({
 
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+            className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
           />
 
-          {step.kind === 'list' ? (
+          <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain px-[28px] py-[26px] text-inherit">
+            {step.kind === 'list' ? (
             <div className="pt-1">
               <div className="px-9 text-center">
                 <Modal.Heading className="text-[22px] font-semibold tracking-[-0.015em] text-[#141414]">
@@ -662,6 +663,7 @@ export function AgentPairingModal({
               </button>
             </div>
           ) : null}
+          </Modal.Body>
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>

@@ -172,15 +172,15 @@ export function MemberProfileModal({
       variant="blur"
       className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
     >
-      <Modal.Container placement="center" size="md">
-        <Modal.Dialog className="relative w-[min(400px,calc(100vw-32px))] max-w-none rounded-[28px] border border-[#00000010] bg-white p-6 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+      <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
+        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(400px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-5 right-5 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+            className="top-5 right-5 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
           />
 
           {member && statusRing && role ? (
-            <div>
+            <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-6 text-inherit">
               <div
                 className={cn(
                   'flex flex-col items-center rounded-[22px] border border-[#00000010] bg-[#faf9fc] px-5 pt-7 pb-5 text-center',
@@ -380,7 +380,7 @@ export function MemberProfileModal({
                   </button>
                 </div>
               ) : null}
-            </div>
+            </Modal.Body>
           ) : null}
         </Modal.Dialog>
       </Modal.Container>

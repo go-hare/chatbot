@@ -82,15 +82,15 @@ export function AgentWakeModal({
       variant="blur"
       className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
     >
-      <Modal.Container placement="center" size="md">
-        <Modal.Dialog className="relative w-[min(440px,calc(100vw-32px))] max-w-none rounded-[28px] border border-[#00000010] bg-white px-6 pt-7 pb-6 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+      <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
+        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(440px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+            className="top-[18px] right-[18px] z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
           />
 
           {agent ? (
-            <div>
+            <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain px-6 pt-7 pb-6 text-inherit">
               <div className="text-center">
                 <div className="mx-auto flex h-[96px] w-[96px] items-center justify-center rounded-full bg-[radial-gradient(circle_at_30%_25%,#fff4ec,#f3effd_65%,#eaf2ff)] ring-1 ring-black/[0.06]">
                   <AgentPoseSprite
@@ -283,7 +283,7 @@ export function AgentWakeModal({
               >
                 {saving ? '保存中…' : '保存唤醒设置'}
               </button>
-            </div>
+            </Modal.Body>
           ) : null}
         </Modal.Dialog>
       </Modal.Container>

@@ -80,13 +80,15 @@ export function CreateGroupModal({
       variant="blur"
       className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
     >
-      <Modal.Container placement="center" size="md">
-        <Modal.Dialog className="relative w-[min(460px,calc(100vw-32px))] max-w-none overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
-          <div className="relative bg-[radial-gradient(70%_90%_at_0_0,#ffd5be99,transparent_70%),radial-gradient(70%_90%_at_100%_0,#c4daffa6,transparent_70%)] px-7 pt-7 pb-5 text-center">
-            <Modal.CloseTrigger
-              aria-label="关闭"
-              className="top-4 right-4 z-10 flex h-[34px] w-[34px] items-center justify-center rounded-full bg-white text-[#5f5f64] shadow-[0_1px_4px_#00000014] transition-colors hover:bg-white hover:text-[#141414]"
-            />
+      <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
+        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(460px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+          <Modal.CloseTrigger
+            aria-label="关闭"
+            className="top-4 right-4 z-10 flex h-[34px] w-[34px] items-center justify-center rounded-full bg-white/95 text-[#5f5f64] shadow-[0_1px_4px_#00000014] backdrop-blur-xs transition-colors hover:bg-white hover:text-[#141414]"
+          />
+
+          <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-0 text-inherit">
+            <div className="relative bg-[radial-gradient(70%_90%_at_0_0,#ffd5be99,transparent_70%),radial-gradient(70%_90%_at_100%_0,#c4daffa6,transparent_70%)] px-7 pt-7 pb-5 text-center">
 
             {heroAgents.length > 0 ? (
               <div className="flex items-center justify-center -space-x-2.5">
@@ -242,6 +244,7 @@ export function CreateGroupModal({
               {submitting ? '创建中…' : '创建群聊'}
             </button>
           </form>
+          </Modal.Body>
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>

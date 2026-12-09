@@ -183,14 +183,26 @@ export function AgentProfileCardModal({
       variant="blur"
       className="bg-[#181428]/26 backdrop-blur-[6px] transition-opacity duration-200"
     >
-      <Modal.Container placement="center" size="md">
-        <Modal.Dialog className="relative w-[min(400px,calc(100vw-32px))] max-w-none rounded-[28px] border border-[#00000010] bg-white p-6 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+      <Modal.Container placement="center" scroll="inside" size="md" className="p-4">
+        <Modal.Dialog className="relative flex max-h-[min(100%,calc(100dvh-32px))] w-[min(400px,calc(100vw-32px))] max-w-none flex-col overflow-hidden rounded-[28px] border border-[#00000010] bg-white p-0 text-[#141414] shadow-[0_40px_100px_#1e14461f]">
+          {agent && platformMeta && view === 'share' ? (
+            <button
+              type="button"
+              aria-label="返回 Agent 身份卡"
+              onClick={() => setView('edit')}
+              className="absolute top-6 left-6 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
+            >
+              <ArrowLeft className="h-4 w-4" />
+            </button>
+          ) : null}
+
           <Modal.CloseTrigger
             aria-label="关闭"
-            className="top-6 right-6 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
+            className="top-6 right-6 z-10 flex h-9 w-9 items-center justify-center rounded-full bg-[#f4f4f6]/90 text-[#141414]/80 backdrop-blur-xs transition-colors hover:bg-[#eaeaee] hover:text-[#141414]"
           />
 
-          {agent && platformMeta && view === 'edit' ? (
+          <Modal.Body className="m-0 min-h-0 flex-1 overflow-y-auto overscroll-contain p-6 text-inherit">
+            {agent && platformMeta && view === 'edit' ? (
             <div>
               <div className="pr-11">
                 <Modal.Heading className="text-[18px] font-bold tracking-[-0.015em] text-[#141414]">
@@ -374,15 +386,6 @@ export function AgentProfileCardModal({
 
           {agent && platformMeta && view === 'share' ? (
             <div>
-              <button
-                type="button"
-                aria-label="返回 Agent 身份卡"
-                onClick={() => setView('edit')}
-                className="absolute top-6 left-6 z-10 flex h-9 w-9 cursor-pointer items-center justify-center rounded-full bg-[#0000000b] text-[#141414]/80 transition-colors hover:bg-[#00000014] hover:text-[#141414]"
-              >
-                <ArrowLeft className="h-4 w-4" />
-              </button>
-
               <div className="mb-4 flex min-h-9 items-center justify-center px-11">
                 <Modal.Heading className="truncate text-center text-[18px] font-bold tracking-[-0.015em] text-[#141414]">
                   分享 Agent 名片
@@ -454,6 +457,7 @@ export function AgentProfileCardModal({
               </div>
             </div>
           ) : null}
+          </Modal.Body>
         </Modal.Dialog>
       </Modal.Container>
     </Modal.Backdrop>
