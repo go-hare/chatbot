@@ -115,17 +115,19 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 
-    // Selecting an Agent in IdentityRail shows the Agent gear and transitions from AgentSettingsModal to AgentWakeModal
+    // Selecting an Agent in IdentityRail shows the Agent gear, supports platform switching, and transitions to AgentWakeModal
     fireEvent.click(
       screen.getByRole('button', { name: '查看 Claude 参与的群' })
     );
     fireEvent.click(
       screen.getByRole('button', { name: '打开 Claude 架构师 设置' })
     );
-    expect(
-      screen.getByRole('button', { name: /唤醒与在线设置/ })
-    ).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: /唤醒与在线设置/ }));
+    expect(screen.getByText('克劳德·科德')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '修改' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Kimi' }));
+    expect(screen.getByText('月之暗面')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '状态' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '状态' }));
     expect(
       screen.getByRole('radiogroup', { name: '选择唤醒模式' })
     ).toBeInTheDocument();

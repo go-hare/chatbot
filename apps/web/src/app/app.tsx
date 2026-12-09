@@ -69,6 +69,7 @@ export function App() {
   const createGroup = useChatStore((s) => s.createGroup);
   const addMemberToGroup = useChatStore((s) => s.addMemberToGroup);
   const updateAgentWakeMode = useChatStore((s) => s.updateAgentWakeMode);
+  const updateAgentPlatform = useChatStore((s) => s.updateAgentPlatform);
   const createPairingCode = useChatStore((s) => s.createPairingCode);
   const updateSettings = useChatStore((s) => s.updateSettings);
   const updateUserProfile = useChatStore((s) => s.updateUserProfile);
@@ -652,6 +653,7 @@ export function App() {
           setAgentSettingsModalId(null);
           openPairingForAgent(agent);
         }}
+        onUpdateAgentPlatform={updateAgentPlatform}
       />
 
       <AgentWakeModal

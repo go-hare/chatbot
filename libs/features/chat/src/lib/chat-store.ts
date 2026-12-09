@@ -59,6 +59,11 @@ export interface ChatStoreState {
     agentId: string,
     mode: WakeMode
   ) => Promise<void>;
+  readonly updateAgentPlatform: (
+    agentId: string,
+    platform: string,
+    badge: string
+  ) => void;
   readonly createPairingCode: (groupId: string) => Promise<PairingCode>;
   readonly setReplyTarget: (
     groupId: string,
@@ -364,6 +369,30 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         members: group.members.map((member) =>
           member.kind === 'agent' && member.id === agentId
             ? updatedAgent
+            : member
+        ),
+      })),
+    }));
+  },
+
+  updateAgentPlatform(agentId: string, platform: string, badge: string) {
+    const nextPlatform = platform.trim();
+    const nextBadge = badge.trim();
+    if (!nextPlatform || !nextBadge) {
+      return;
+    }
+
+    set((state) => ({
+      availableAgents: state.availableAgents.map((agent) =>
+        agent.id === agentId
+          ? { ...agent, platform: nextPlatform, badge: nextBadge }
+          : agent
+      ),
+      groups: state.groups.map((group) => ({
+        ...group,
+        members: group.members.map((member) =>
+          member.kind === 'agent' && member.id === agentId
+            ? { ...member, platform: nextPlatform, badge: nextBadge }
             : member
         ),
       })),
