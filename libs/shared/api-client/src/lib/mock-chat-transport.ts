@@ -256,23 +256,59 @@ export class MockChatTransport implements ChatTransport {
       return { ...group, members: [...group.members] };
     }
 
+    const extraMembers = (input.extraMembers ?? []).filter(
+      (member) =>
+        !(
+          member.kind === 'human' &&
+          (member.id === SELF_USER.id || Boolean(member.isSelf))
+        )
+    );
     const selectedAgents = this.availableAgents.filter((agent) =>
       input.agentIds.includes(agent.id)
     );
-    const agents =
-      selectedAgents.length > 0 ? selectedAgents : [this.availableAgents[0]];
+
+    const memberMap = new Map<string, Sender>([[SELF_USER.id, SELF_USER]]);
+    for (const member of extraMembers) {
+      if (!memberMap.has(member.id)) {
+        memberMap.set(member.id, member);
+      }
+    }
+    for (const agent of selectedAgents) {
+      if (!memberMap.has(agent.id)) {
+        memberMap.set(agent.id, agent);
+      }
+    }
+
+    if (memberMap.size === 1 && this.availableAgents.length > 0) {
+      memberMap.set(this.availableAgents[0].id, this.availableAgents[0]);
+    }
+
+    const members = Array.from(memberMap.values());
+    const agents = members.filter(isAgentSender);
+    const welcomeSender =
+      agents[0] ??
+      members.find((member) => member.id !== SELF_USER.id) ??
+      this.availableAgents[0];
+
+    const welcomeText =
+      agents.length > 0
+        ? `欢迎来到「${input.name}」。群内共有 ${agents.length} 位 Agent 待命，输入 \`@\` 可指定发言人。`
+        : `欢迎来到「${input.name}」。现在可以直接在群里开始讨论。`;
 
     const welcomeMessage: ChatMessage = {
       id: `msg-${id}-1`,
       groupId: id,
       seq: 1,
       opKey: `welcome-${id}`,
-      sender: agents[0],
-      text: `欢迎来到「${input.name}」。群内共有 ${agents.length} 位 Agent 待命，输入 \`@\` 可指定发言人。`,
+      sender: welcomeSender,
+      text: welcomeText,
       attachments: [],
       createdAt: now,
       status: 'sent',
     };
+
+    const previewAuthor =
+      welcomeSender.kind === 'agent' ? welcomeSender.badge : welcomeSender.name;
 
     const group: ChatGroup = {
       id,
@@ -282,9 +318,9 @@ export class MockChatTransport implements ChatTransport {
       unreadCount: 0,
       lastSeq: 1,
       readSeq: 1,
-      members: [SELF_USER, ...agents],
+      members,
       pinned: false,
-      lastMessagePreview: `${agents[0].badge}: ${welcomeMessage.text}`,
+      lastMessagePreview: `${previewAuthor}: ${welcomeMessage.text}`,
       updatedAt: now,
     };
 

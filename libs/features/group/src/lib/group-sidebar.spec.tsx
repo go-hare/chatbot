@@ -1,7 +1,26 @@
 import { fireEvent, render, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import type { AgentSender, ChatGroup } from '@chatbot/shared-domain';
+import type {
+  AgentSender,
+  ChatGroup,
+  FriendRequest,
+  GroupInvitation,
+  HumanSender,
+} from '@chatbot/shared-domain';
 import { GroupSidebar } from './group-sidebar';
+
+const selfUser: HumanSender = {
+  kind: 'human',
+  id: 'u1',
+  name: '林深',
+  isSelf: true,
+};
+
+const humanYun: HumanSender = {
+  kind: 'human',
+  id: 'u2',
+  name: '周云',
+};
 
 const claudeAgent: AgentSender = {
   kind: 'agent',
@@ -21,10 +40,7 @@ const sampleGroups: ChatGroup[] = [
     unreadCount: 3,
     lastSeq: 5,
     readSeq: 2,
-    members: [
-      { kind: 'human', id: 'u1', name: '林深', isSelf: true },
-      claudeAgent,
-    ],
+    members: [selfUser, claudeAgent],
     pinned: true,
     updatedAt: '2026-12-09T09:30:00.000Z',
   },
@@ -42,23 +58,49 @@ const sampleGroups: ChatGroup[] = [
   },
 ];
 
+const sampleFriendRequests: FriendRequest[] = [
+  {
+    id: 'fr-1',
+    from: humanYun,
+    to: selfUser,
+    note: '一起协作',
+    createdAt: '2026-12-09T09:30:00.000Z',
+  },
+];
+
+const sampleGroupInvitations: GroupInvitation[] = [
+  {
+    id: 'gi-1',
+    inviters: [humanYun],
+    groupName: 'AI 产品增长讨论',
+    groupTopic: '增长讨论',
+    groupMembers: [humanYun, claudeAgent],
+    createdAt: '2026-12-09T09:20:00.000Z',
+  },
+];
+
 describe('GroupSidebar', () => {
-  it('renders IM conversation rows, handles group selection, profile triggers, and switches to contacts tab', () => {
+  it('renders IM conversation rows, pending contacts badge, and delegates contacts tab interactions', () => {
     const onSelectGroup = vi.fn();
     const onOpenCreateGroup = vi.fn();
     const onOpenProfile = vi.fn();
-    const onContactAgent = vi.fn();
+    const onSelectSender = vi.fn();
+    const onAddFriend = vi.fn();
 
     render(
       <GroupSidebar
-        currentUser={{ kind: 'human', id: 'u1', name: '林深', isSelf: true }}
+        currentUser={selfUser}
         availableAgents={[claudeAgent]}
+        friendRequests={sampleFriendRequests}
+        groupInvitations={sampleGroupInvitations}
+        friendsByMemberId={{ [selfUser.id]: [humanYun] }}
         groups={sampleGroups}
         activeGroupId="grp-1"
         onSelectGroup={onSelectGroup}
         onOpenCreateGroup={onOpenCreateGroup}
         onOpenProfile={onOpenProfile}
-        onContactAgent={onContactAgent}
+        onSelectSender={onSelectSender}
+        onAddFriend={onAddFriend}
       />
     );
 
@@ -66,6 +108,7 @@ describe('GroupSidebar', () => {
     expect(screen.getByText('3')).toBeTruthy();
     expect(screen.getByText('示例')).toBeTruthy();
     expect(screen.getByText('Claude: @林深 请检查最新边界规则')).toBeTruthy();
+    expect(screen.getByTestId('contacts-pending-badge')).toHaveTextContent('2');
 
     fireEvent.click(screen.getByRole('button', { name: '打开你的资料' }));
     fireEvent.click(screen.getByRole('button', { name: '你的资料' }));
@@ -77,9 +120,13 @@ describe('GroupSidebar', () => {
     fireEvent.click(screen.getByRole('button', { name: /建群/ }));
     expect(onOpenCreateGroup).toHaveBeenCalledTimes(1);
 
-    fireEvent.click(screen.getByRole('tab', { name: '通讯录' }));
-    fireEvent.click(screen.getByText('Claude 架构师'));
-    expect(onContactAgent).toHaveBeenCalledWith(claudeAgent);
+    fireEvent.click(screen.getByRole('tab', { name: /通讯录/ }));
+    expect(screen.getByText('新请求 (2)')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '添加好友' }));
+    expect(onAddFriend).toHaveBeenCalledWith(selfUser);
+
+    fireEvent.click(screen.getByRole('button', { name: /周云.*人类/ }));
+    expect(onSelectSender).toHaveBeenCalledWith(humanYun);
   });
 
   it('renders clean agent header and opens AgentSettingsModal when an agent identity is selected', () => {
@@ -88,7 +135,7 @@ describe('GroupSidebar', () => {
 
     render(
       <GroupSidebar
-        currentUser={{ kind: 'human', id: 'u1', name: '林深', isSelf: true }}
+        currentUser={selfUser}
         selectedAgent={claudeAgent}
         availableAgents={[claudeAgent]}
         groups={sampleGroups}
@@ -102,6 +149,7 @@ describe('GroupSidebar', () => {
 
     expect(screen.getByText('Claude 架构师')).toBeTruthy();
     expect(screen.getByText('Claude · 在 1 个群中')).toBeTruthy();
+    expect(screen.queryByTestId('contacts-pending-badge')).toBeNull();
     expect(
       screen.queryByRole('button', { name: /设置 .* 的唤醒模式/ })
     ).toBeNull();

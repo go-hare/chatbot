@@ -86,4 +86,41 @@ describe('useChatStore agent profile & direct chat actions', () => {
     );
     expect(useChatStore.getState().activeGroupId).toBe(humanDirect?.id);
   });
+
+  it('handles accepting and ignoring friend requests and group invitations', async () => {
+    await useChatStore.getState().initialize(new MockChatTransport());
+
+    const initial = useChatStore.getState();
+    expect(initial.friendRequests.length).toBe(1);
+    expect(initial.groupInvitations.length).toBe(1);
+    expect(initial.friendsByMemberId['human-self']?.length).toBe(2);
+    expect(initial.friendsByMemberId['agent-deepseek']).toEqual([]);
+
+    const [firstRequest] = initial.friendRequests;
+    useChatStore.getState().respondFriendRequest(firstRequest.id, 'accept');
+
+    const afterAcceptFriend = useChatStore.getState();
+    expect(afterAcceptFriend.friendRequests).toHaveLength(0);
+    expect(
+      afterAcceptFriend.friendsByMemberId[firstRequest.to.id]?.some(
+        (friend) => friend.id === firstRequest.from.id
+      )
+    ).toBe(true);
+
+    const groupCountBeforeAccept = afterAcceptFriend.groups.length;
+    const [firstInvitation] = afterAcceptFriend.groupInvitations;
+    await useChatStore
+      .getState()
+      .respondGroupInvitation(firstInvitation.id, 'accept');
+
+    const afterAcceptInvite = useChatStore.getState();
+    expect(afterAcceptInvite.groupInvitations).toHaveLength(0);
+    expect(afterAcceptInvite.groups.length).toBe(groupCountBeforeAccept + 1);
+    const joinedGroup = afterAcceptInvite.groups.find(
+      (group) => group.id === afterAcceptInvite.activeGroupId
+    );
+    expect(joinedGroup?.name).toBe(firstInvitation.groupName);
+    expect(joinedGroup?.members.some((m) => m.id === 'human-self')).toBe(true);
+    expect(joinedGroup?.members.some((m) => m.id === 'human-yun')).toBe(true);
+  });
 });

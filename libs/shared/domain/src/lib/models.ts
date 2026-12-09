@@ -140,12 +140,30 @@ export interface SendMessageInput {
   readonly opKey?: string;
 }
 
+export interface FriendRequest {
+  readonly id: string;
+  readonly from: Sender;
+  readonly to: Sender;
+  readonly note?: string;
+  readonly createdAt: string;
+}
+
+export interface GroupInvitation {
+  readonly id: string;
+  readonly inviters: readonly Sender[];
+  readonly groupName: string;
+  readonly groupTopic: string;
+  readonly groupMembers: readonly Sender[];
+  readonly createdAt: string;
+}
+
 export interface CreateGroupInput {
   readonly name: string;
   readonly topic: string;
   readonly category?: string;
   readonly agentIds: readonly string[];
   readonly directPeer?: Sender;
+  readonly extraMembers?: readonly Sender[];
 }
 
 export interface PairingCode {

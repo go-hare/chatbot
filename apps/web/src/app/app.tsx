@@ -63,6 +63,9 @@ export function App() {
   const initialize = useChatStore((s) => s.initialize);
   const currentUser = useChatStore((s) => s.currentUser);
   const availableAgents = useChatStore((s) => s.availableAgents);
+  const friendRequests = useChatStore((s) => s.friendRequests);
+  const groupInvitations = useChatStore((s) => s.groupInvitations);
+  const friendsByMemberId = useChatStore((s) => s.friendsByMemberId);
   const groups = useChatStore((s) => s.groups);
   const activeGroupId = useChatStore((s) => s.activeGroupId);
   const messagesByGroup = useChatStore((s) => s.messagesByGroup);
@@ -77,6 +80,8 @@ export function App() {
   const createPairingCode = useChatStore((s) => s.createPairingCode);
   const updateSettings = useChatStore((s) => s.updateSettings);
   const updateUserProfile = useChatStore((s) => s.updateUserProfile);
+  const respondFriendRequest = useChatStore((s) => s.respondFriendRequest);
+  const respondGroupInvitation = useChatStore((s) => s.respondGroupInvitation);
 
   const [activeView, setActiveView] = useState<ActiveView>('chats');
   const [selectedIdentityId, setSelectedIdentityId] = useState<'self' | string>(
@@ -367,25 +372,20 @@ export function App() {
     setPendingMentionRequest({ name: agent.name, nonce: Date.now() });
   }, []);
 
-  const handleContactAgent = useCallback(
-    (agent: AgentSender) => {
-      const directOrGroup =
-        groups.find(
-          (group) =>
-            group.members.length <= 2 &&
-            group.members.some((member) => member.id === agent.id)
-        ) ??
-        groups.find((group) =>
-          group.members.some((member) => member.id === agent.id)
-        );
+  const handleAddFriend = useCallback(() => {
+    setInviteOthersOpen(true);
+  }, []);
 
-      if (directOrGroup) {
-        void selectGroup(directOrGroup.id);
+  const handleRespondGroupInvitation = useCallback(
+    async (invitationId: string, action: 'accept' | 'ignore') => {
+      await respondGroupInvitation(invitationId, action);
+      if (action === 'accept') {
+        setSelectedIdentityId('self');
+        setActivePaneTab('messages');
+        setActiveView('chats');
       }
-      setActivePaneTab('messages');
-      setPendingMentionRequest({ name: agent.name, nonce: Date.now() });
     },
-    [groups, selectGroup]
+    [respondGroupInvitation]
   );
 
   const handleConsumeMentionRequest = useCallback(() => {
@@ -491,15 +491,21 @@ export function App() {
               currentUser={currentUser}
               selectedAgent={selectedRailAgent}
               availableAgents={railAgents}
-              extraHumanContacts={SEED_HUMAN_CONTACTS}
+              friendRequests={friendRequests}
+              groupInvitations={groupInvitations}
+              friendsByMemberId={friendsByMemberId}
               groups={groups}
               activeGroupId={activeGroupId}
               onSelectGroup={handleSelectGroup}
               onOpenCreateGroup={() => setCreateGroupOpen(true)}
               onOpenProfile={() => setProfileModalOpen(true)}
               onOpenAgentSettings={(agent) => setAgentSettingsModalId(agent.id)}
-              onContactAgent={handleContactAgent}
               onSelectSender={handleSelectSender}
+              onAddFriend={handleAddFriend}
+              onRespondFriendRequest={respondFriendRequest}
+              onRespondGroupInvitation={(invitationId, action) => {
+                void handleRespondGroupInvitation(invitationId, action);
+              }}
             />
 
             <main className="flex min-w-0 flex-1 flex-col bg-white select-text">

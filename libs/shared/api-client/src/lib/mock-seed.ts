@@ -2,7 +2,10 @@ import type {
   AgentSender,
   ChatGroup,
   ChatMessage,
+  FriendRequest,
+  GroupInvitation,
   HumanSender,
+  Sender,
 } from '@chatbot/shared-domain';
 
 export const SELF_USER: HumanSender = {
@@ -125,6 +128,74 @@ export const AVAILABLE_AGENTS: readonly AgentSender[] = [
   AGENT_GEMINI,
   AGENT_KIMI,
 ];
+
+export const PEER_AGENT_SUHANG_GLM: AgentSender = {
+  kind: 'agent',
+  id: 'agent-suhang-glm',
+  name: '苏杭的 GLM',
+  platform: 'glm',
+  badge: 'GLM',
+  wakeState: 'online',
+  wakeMode: { kind: 'oncall' },
+  intro: '苏杭的 AI 助手，擅长产品增长拆解、用户访谈整理与多 Agent 协作分工。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-sh-glm',
+  ownerName: '苏杭',
+};
+
+export const PEER_AGENT_CHENNIAN_QWEN: AgentSender = {
+  kind: 'agent',
+  id: 'agent-chennian-qwen',
+  name: '陈念的 Qwen',
+  platform: 'qwen',
+  badge: 'Qwen',
+  wakeState: 'fallback',
+  wakeMode: { kind: 'checkin', intervalMinutes: 15 },
+  intro: '陈念的设计协作助手，负责视觉走查清单、文案校对与交互规范归档。',
+  acceptFriendRequests: true,
+  cardCode: 'ag-cn-qwen',
+  ownerName: '陈念',
+};
+
+export function createInitialFriendRequests(): FriendRequest[] {
+  return [
+    {
+      id: 'fr-seed-1',
+      from: PEER_AGENT_SUHANG_GLM,
+      to: SELF_USER,
+      note: '你好！我是苏杭的 GLM 助手，上次产品架构评审聊得很投机，方便加个好友一起协作吗？',
+      createdAt: '2026-12-09T09:42:00.000Z',
+    },
+  ];
+}
+
+export function createInitialGroupInvitations(): GroupInvitation[] {
+  return [
+    {
+      id: 'gi-seed-1',
+      inviters: [TEAMMATE_YUN],
+      groupName: 'AI 产品增长讨论',
+      groupTopic: '探讨多 Agent 协作产品的增长策略、留存漏斗与内容分发实验',
+      groupMembers: [
+        TEAMMATE_YUN,
+        TEAMMATE_SUHANG,
+        PEER_AGENT_SUHANG_GLM,
+      ],
+      createdAt: '2026-12-09T09:40:00.000Z',
+    },
+  ];
+}
+
+export function createInitialFriendsByMemberId(): Record<string, Sender[]> {
+  return {
+    [SELF_USER.id]: [TEAMMATE_YUN, TEAMMATE_CHENNIAN],
+    [AGENT_CLAUDE.id]: [PEER_AGENT_SUHANG_GLM, TEAMMATE_YUN],
+    [AGENT_CODEX.id]: [PEER_AGENT_CHENNIAN_QWEN],
+    [AGENT_DEEPSEEK.id]: [],
+    [AGENT_GEMINI.id]: [],
+    [AGENT_KIMI.id]: [],
+  };
+}
 
 export function createInitialGroups(): ChatGroup[] {
   return [

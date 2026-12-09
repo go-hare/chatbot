@@ -19,7 +19,8 @@ describe('App', () => {
     // Identity rail & list column are present; right members panel is closed by default
     expect(screen.getByRole('navigation', { name: '身份与 Agent 导航' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
-    expect(screen.getByRole('tab', { name: '通讯录' })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /通讯录/ })).toBeInTheDocument();
+    expect(screen.getByTestId('contacts-pending-badge')).toHaveTextContent('2');
     expect(screen.queryByText('成员与 Agent 状态')).toBeNull();
 
     // Default CrossPet character avatars appear immediately on load
@@ -143,8 +144,9 @@ describe('App', () => {
       );
     });
 
-    // Clicking a contact in 通讯录 opens MemberProfileModal
-    fireEvent.click(screen.getByRole('tab', { name: '通讯录' }));
+    // Clicking a contact in 通讯录 (Mode B for selected Agent) opens MemberProfileModal
+    fireEvent.click(screen.getByRole('tab', { name: /通讯录/ }));
+    expect(screen.getByText('主人的其他 agent')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: /周云/ }));
     expect(screen.getByRole('heading', { name: '周云' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '发消息' })).toBeInTheDocument();
@@ -159,5 +161,19 @@ describe('App', () => {
     expect(
       screen.getByRole('radiogroup', { name: '选择唤醒模式' })
     ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '关闭' }));
+
+    // Switching back to "我" shows Mode A pending requests, updates badge, and accepts the group invitation
+    fireEvent.click(screen.getByRole('button', { name: /切换到 .*（我）/ }));
+    expect(screen.getByText('新请求 (2)')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '通过' }));
+    expect(screen.getByTestId('contacts-pending-badge')).toHaveTextContent('1');
+    fireEvent.click(screen.getByRole('button', { name: '接受' }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: 'AI 产品增长讨论' })
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId('contacts-pending-badge')).toBeNull();
   });
 });

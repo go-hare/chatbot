@@ -1,6 +1,9 @@
 import { create } from 'zustand';
 import {
   MockChatTransport,
+  createInitialFriendRequests,
+  createInitialFriendsByMemberId,
+  createInitialGroupInvitations,
   type ChatTransport,
 } from '@chatbot/shared-api-client';
 import { getDesktopBridge } from '@chatbot/shared-desktop-contract';
@@ -8,12 +11,15 @@ import {
   DEFAULT_USER_SETTINGS,
   applyRealtimeEventToGroups,
   applyRealtimeEventToMessages,
+  isAgentSender,
   isSelfSender,
   type AgentProfilePatch,
   type AgentSender,
   type ChatGroup,
   type ChatMessage,
   type CreateGroupInput,
+  type FriendRequest,
+  type GroupInvitation,
   type HumanSender,
   type MessageAttachment,
   type PairingCode,
@@ -35,6 +41,9 @@ export interface ChatStoreState {
   readonly isLoading: boolean;
   readonly currentUser: HumanSender | null;
   readonly availableAgents: readonly AgentSender[];
+  readonly friendRequests: readonly FriendRequest[];
+  readonly groupInvitations: readonly GroupInvitation[];
+  readonly friendsByMemberId: Readonly<Record<string, readonly Sender[]>>;
   readonly groups: readonly ChatGroup[];
   readonly activeGroupId: string | null;
   readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
@@ -79,6 +88,14 @@ export interface ChatStoreState {
   readonly removePendingAttachment: (groupId: string, id: string) => void;
   readonly updateSettings: (partial: Partial<UserSettings>) => void;
   readonly updateUserProfile: (patch: UserProfilePatch) => void;
+  readonly respondFriendRequest: (
+    requestId: string,
+    action: 'accept' | 'ignore'
+  ) => void;
+  readonly respondGroupInvitation: (
+    invitationId: string,
+    action: 'accept' | 'ignore'
+  ) => Promise<void>;
   readonly dispose: () => void;
 }
 
@@ -158,6 +175,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
   isLoading: false,
   currentUser: null,
   availableAgents: [],
+  friendRequests: [],
+  groupInvitations: [],
+  friendsByMemberId: {},
   groups: [],
   activeGroupId: null,
   messagesByGroup: {},
@@ -288,6 +308,9 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
       isLoading: false,
       currentUser,
       availableAgents,
+      friendRequests: createInitialFriendRequests(),
+      groupInvitations: createInitialGroupInvitations(),
+      friendsByMemberId: createInitialFriendsByMemberId(),
       groups,
       activeGroupId: firstGroupId,
       messagesByGroup,
@@ -674,6 +697,71 @@ export const useChatStore = create<ChatStoreState>((set, get) => ({
         messagesByGroup: nextMessagesByGroup,
       };
     });
+  },
+
+  respondFriendRequest(requestId: string, action: 'accept' | 'ignore') {
+    set((state) => {
+      const request = state.friendRequests.find((item) => item.id === requestId);
+      if (!request) {
+        return state;
+      }
+
+      const nextRequests = state.friendRequests.filter(
+        (item) => item.id !== requestId
+      );
+
+      if (action !== 'accept') {
+        return {
+          friendRequests: nextRequests,
+        };
+      }
+
+      const targetId = request.to.id;
+      const existingFriends = state.friendsByMemberId[targetId] ?? [];
+      const alreadyFriend = existingFriends.some(
+        (friend) => friend.id === request.from.id
+      );
+
+      return {
+        friendRequests: nextRequests,
+        friendsByMemberId: {
+          ...state.friendsByMemberId,
+          [targetId]: alreadyFriend
+            ? existingFriends
+            : [request.from, ...existingFriends],
+        },
+      };
+    });
+  },
+
+  async respondGroupInvitation(
+    invitationId: string,
+    action: 'accept' | 'ignore'
+  ) {
+    const invitation = get().groupInvitations.find(
+      (item) => item.id === invitationId
+    );
+    if (!invitation) {
+      return;
+    }
+
+    set((state) => ({
+      groupInvitations: state.groupInvitations.filter(
+        (item) => item.id !== invitationId
+      ),
+    }));
+
+    if (action === 'accept') {
+      const agentIds = invitation.groupMembers
+        .filter(isAgentSender)
+        .map((member) => member.id);
+      await get().createGroup({
+        name: invitation.groupName,
+        topic: invitation.groupTopic,
+        agentIds,
+        extraMembers: invitation.groupMembers,
+      });
+    }
   },
 
   dispose() {

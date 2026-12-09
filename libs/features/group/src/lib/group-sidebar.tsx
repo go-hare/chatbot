@@ -4,6 +4,8 @@ import {
   isAgentSender,
   type AgentSender,
   type ChatGroup,
+  type FriendRequest,
+  type GroupInvitation,
   type HumanSender,
   type Sender,
 } from '@chatbot/shared-domain';
@@ -12,24 +14,34 @@ import {
   AppTooltip,
   GroupMosaicAvatar,
   UnreadBadge,
-  WakeStateBadge,
   cn,
 } from '@chatbot/ui';
-import { AtSign, Plus, Settings } from 'lucide-react';
+import { Plus, Settings } from 'lucide-react';
+import { ContactsPanel } from './contacts-panel';
 
 export interface GroupSidebarProps {
   readonly currentUser: HumanSender | null;
   readonly selectedAgent?: AgentSender | null;
   readonly availableAgents?: readonly AgentSender[];
-  readonly extraHumanContacts?: readonly HumanSender[];
+  readonly friendRequests?: readonly FriendRequest[];
+  readonly groupInvitations?: readonly GroupInvitation[];
+  readonly friendsByMemberId?: Readonly<Record<string, readonly Sender[]>>;
   readonly groups: readonly ChatGroup[];
   readonly activeGroupId: string | null;
   readonly onSelectGroup: (groupId: string) => void;
   readonly onOpenCreateGroup: () => void;
   readonly onOpenProfile: () => void;
   readonly onOpenAgentSettings?: (agent: AgentSender) => void;
-  readonly onContactAgent?: (agent: AgentSender) => void;
   readonly onSelectSender?: (sender: Sender) => void;
+  readonly onAddFriend?: (forMember: Sender) => void;
+  readonly onRespondFriendRequest?: (
+    requestId: string,
+    action: 'accept' | 'ignore'
+  ) => void;
+  readonly onRespondGroupInvitation?: (
+    invitationId: string,
+    action: 'accept' | 'ignore'
+  ) => void;
 }
 
 type SidebarTab = 'chats' | 'contacts';
@@ -50,15 +62,19 @@ export function GroupSidebar({
   currentUser,
   selectedAgent = null,
   availableAgents = [],
-  extraHumanContacts = [],
+  friendRequests = [],
+  groupInvitations = [],
+  friendsByMemberId = {},
   groups,
   activeGroupId,
   onSelectGroup,
   onOpenCreateGroup,
   onOpenProfile,
   onOpenAgentSettings,
-  onContactAgent,
   onSelectSender,
+  onAddFriend,
+  onRespondFriendRequest,
+  onRespondGroupInvitation,
 }: GroupSidebarProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
 
@@ -87,26 +103,6 @@ export function GroupSidebar({
     [sortedGroups]
   );
 
-  const humanContacts = useMemo(() => {
-    const map = new Map<string, HumanSender>();
-    if (currentUser) {
-      map.set(currentUser.id, currentUser);
-    }
-    for (const group of groups) {
-      for (const member of group.members) {
-        if (member.kind === 'human' && !map.has(member.id)) {
-          map.set(member.id, member);
-        }
-      }
-    }
-    for (const human of extraHumanContacts) {
-      if (!map.has(human.id)) {
-        map.set(human.id, human);
-      }
-    }
-    return Array.from(map.values());
-  }, [currentUser, groups, extraHumanContacts]);
-
   const contactAgents = useMemo(() => {
     if (availableAgents.length > 0) {
       return availableAgents;
@@ -121,6 +117,8 @@ export function GroupSidebar({
     }
     return Array.from(map.values());
   }, [availableAgents, groups]);
+
+  const totalPendingRequests = friendRequests.length + groupInvitations.length;
 
   const headerName = selectedAgent
     ? selectedAgent.name
@@ -288,13 +286,21 @@ export function GroupSidebar({
             aria-selected={activeTab === 'contacts'}
             onClick={() => setActiveTab('contacts')}
             className={cn(
-              'h-[32px] flex-1 rounded-[9px] text-[13.5px] font-semibold transition-all',
+              'inline-flex h-[32px] flex-1 items-center justify-center gap-1.5 rounded-[9px] text-[13.5px] font-semibold transition-all',
               activeTab === 'contacts'
                 ? 'bg-white text-[#141414] shadow-[0_1px_3px_#00000014]'
                 : 'text-[#6e6e73] hover:text-[#141414]'
             )}
           >
-            通讯录
+            <span>通讯录</span>
+            {totalPendingRequests > 0 ? (
+              <span
+                data-testid="contacts-pending-badge"
+                className="inline-flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-[#ff3b30] px-[5px] text-[10.5px] leading-none font-bold text-white tabular-nums"
+              >
+                {totalPendingRequests > 99 ? '99+' : totalPendingRequests}
+              </span>
+            ) : null}
           </button>
         </div>
 
@@ -331,65 +337,22 @@ export function GroupSidebar({
           )}
         </div>
       ) : (
-        <div className="space-y-4 pb-4">
-          <div className="space-y-1">
-            <div className="px-1 text-[11.5px] font-semibold text-[#6e6e73]">
-              我的 AI Agents ({contactAgents.length})
-            </div>
-            {contactAgents.map((agent) => (
-              <button
-                key={agent.id}
-                type="button"
-                onClick={() => {
-                  if (onSelectSender) {
-                    onSelectSender(agent);
-                  } else {
-                    onContactAgent?.(agent);
-                  }
-                }}
-                className="flex w-full cursor-pointer items-center gap-2.5 rounded-[14px] px-2.5 py-2 text-left transition-colors hover:bg-black/[0.04]"
-              >
-                <AgentAvatar sender={agent} size="sm" />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-[13px] font-semibold text-[#141414]">
-                    {agent.name}
-                  </div>
-                  <div className="mt-0.5 flex items-center gap-1.5">
-                    <WakeStateBadge
-                      state={agent.wakeState}
-                      wakeMode={agent.wakeMode}
-                    />
-                  </div>
-                </div>
-                <AtSign className="h-3.5 w-3.5 shrink-0 text-[#0000004d]" />
-              </button>
-            ))}
-          </div>
-
-          <div className="space-y-1">
-            <div className="px-1 text-[11.5px] font-semibold text-[#6e6e73]">
-              人类协作者 ({humanContacts.length})
-            </div>
-            {humanContacts.map((human) => (
-              <button
-                key={human.id}
-                type="button"
-                onClick={() => onSelectSender?.(human)}
-                className="flex w-full cursor-pointer items-center gap-2.5 rounded-[14px] px-2.5 py-2 text-left transition-colors hover:bg-black/[0.04]"
-              >
-                <AgentAvatar sender={human} size="sm" showStatusDot={false} />
-                <span className="truncate text-[13px] font-semibold text-[#141414]">
-                  {human.name}
-                </span>
-                {human.isSelf ? (
-                  <span className="ml-auto rounded-full bg-[#141414] px-2 py-[1px] text-[10.5px] font-semibold text-white">
-                    我
-                  </span>
-                ) : null}
-              </button>
-            ))}
-          </div>
-        </div>
+        <ContactsPanel
+          currentUser={currentUser}
+          selectedAgent={selectedAgent}
+          ownAgents={contactAgents}
+          friendRequests={friendRequests}
+          groupInvitations={groupInvitations}
+          friendsByMemberId={friendsByMemberId}
+          onAddFriend={(member) => onAddFriend?.(member)}
+          onRespondFriendRequest={(requestId, action) =>
+            onRespondFriendRequest?.(requestId, action)
+          }
+          onRespondGroupInvitation={(invitationId, action) =>
+            onRespondGroupInvitation?.(invitationId, action)
+          }
+          onSelectSender={(sender) => onSelectSender?.(sender)}
+        />
       )}
     </aside>
   );
