@@ -21,6 +21,7 @@ import {
 } from '@chatbot/shared-ui';
 import {
   AlertCircle,
+  Bot,
   Check,
   Code2,
   Copy,
@@ -66,6 +67,7 @@ import {
 } from './preview-context';
 import { ShikiCodeBlock } from './shiki-code-block';
 import { StandaloneMarkdown } from './standalone-markdown';
+import { SubagentPreviewPanel } from './subagent-preview-panel';
 import { WebPreview } from './web-preview';
 
 const MIN_IMAGE_ZOOM = 0.5;
@@ -254,6 +256,8 @@ function resolveTypePill(
       return 'Mermaid';
     case 'file-tree':
       return '文件树';
+    case 'subagent':
+      return '子代理';
     case 'webview':
       return 'WEBVIEW';
     case 'file': {
@@ -337,6 +341,14 @@ function renderKindIcon(
           className={iconClass}
           aria-hidden="true"
           data-icon-kind="file-tree"
+        />
+      );
+    case 'subagent':
+      return (
+        <Bot
+          className={cn(sizeClass, 'shrink-0 text-brand-violet')}
+          aria-hidden="true"
+          data-icon-kind="subagent"
         />
       );
     case 'webview':
@@ -484,6 +496,7 @@ export interface CanvasPreviewSidebarProps {
     patch: PreviewTabMetaPatch
   ) => void;
   readonly onCaptureToChat?: (tabKey: string) => void | Promise<void>;
+  readonly resolveLivePreviewItem?: (item: PreviewItem) => PreviewItem;
   readonly className?: string;
 }
 
@@ -512,6 +525,7 @@ export function CanvasPreviewSidebar({
   onClose,
   onUpdateTabMeta,
   onCaptureToChat,
+  resolveLivePreviewItem,
   className,
 }: CanvasPreviewSidebarProps) {
   const isMultiTabMode = tabsProp !== undefined;
@@ -550,7 +564,14 @@ export function CanvasPreviewSidebar({
 
   const effectiveIsOpen =
     isOpenProp !== undefined ? isOpenProp : activeTab !== null;
-  const activeItem = effectiveIsOpen ? (activeTab?.item ?? null) : null;
+  const rawActiveItem = effectiveIsOpen ? (activeTab?.item ?? null) : null;
+  const activeItem = useMemo(
+    () =>
+      rawActiveItem && resolveLivePreviewItem
+        ? resolveLivePreviewItem(rawActiveItem)
+        : rawActiveItem,
+    [rawActiveItem, resolveLivePreviewItem]
+  );
   const webviewTabs = useMemo(
     () => effectiveTabs.filter(isWebViewTab),
     [effectiveTabs]
@@ -1019,6 +1040,8 @@ export function CanvasPreviewSidebar({
         return activeItem.code;
       case 'file':
         return activeFetch?.status === 'ready' ? activeFetch.text : null;
+      case 'subagent':
+        return activeItem.result || activeItem.prompt || activeItem.title;
       case 'file-tree':
       case 'webview':
         return null;
@@ -1490,6 +1513,8 @@ export function CanvasPreviewSidebar({
             />
           </div>
         );
+      case 'subagent':
+        return <SubagentPreviewPanel item={activeItem} />;
       case 'file':
         return renderFileBody();
       case 'webview':

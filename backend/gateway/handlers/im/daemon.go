@@ -279,50 +279,65 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 		return
 	}
 	if active.ToolCalls == nil {
-		active.ToolCalls = make(map[string]*im.ContentPart)
+		active.ToolCalls = make(map[string]*dto.ContentPart)
 	}
 	for _, ev := range body.Events {
+		parentCallID := strings.TrimSpace(ev.ParentCallID)
 		switch ev.Type {
 		case "thinking":
 			if ev.Content == "" {
 				continue
 			}
-			active.ReasoningBuf.WriteString(ev.Content)
-			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "reasoning" {
+			if parentCallID == "" {
+				active.ReasoningBuf.WriteString(ev.Content)
+			}
+			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "reasoning" && active.Parts[n-1].ParentCallID == parentCallID {
 				active.Parts[n-1].Text += ev.Content
 			} else {
-				active.Parts = append(active.Parts, &im.ContentPart{
-					Type: "reasoning",
-					Text: ev.Content,
+				active.Parts = append(active.Parts, &dto.ContentPart{
+					Type:         "reasoning",
+					Text:         ev.Content,
+					ParentCallID: parentCallID,
 				})
 			}
-			ssePayloads = append(ssePayloads, map[string]any{
+			payload := map[string]any{
 				"type":      "message.part.delta",
 				"groupId":   active.Task.GroupID,
 				"messageId": active.Task.MessageID,
 				"partType":  "reasoning",
 				"textDelta": ev.Content,
-			})
+			}
+			if parentCallID != "" {
+				payload["parentCallId"] = parentCallID
+			}
+			ssePayloads = append(ssePayloads, payload)
 		case "text":
 			if ev.Content == "" {
 				continue
 			}
-			active.TextBuf.WriteString(ev.Content)
-			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" {
+			if parentCallID == "" {
+				active.TextBuf.WriteString(ev.Content)
+			}
+			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" && active.Parts[n-1].ParentCallID == parentCallID {
 				active.Parts[n-1].Text += ev.Content
 			} else {
-				active.Parts = append(active.Parts, &im.ContentPart{
-					Type: "text",
-					Text: ev.Content,
+				active.Parts = append(active.Parts, &dto.ContentPart{
+					Type:         "text",
+					Text:         ev.Content,
+					ParentCallID: parentCallID,
 				})
 			}
-			ssePayloads = append(ssePayloads, map[string]any{
+			payload := map[string]any{
 				"type":      "message.part.delta",
 				"groupId":   active.Task.GroupID,
 				"messageId": active.Task.MessageID,
 				"partType":  "text",
 				"textDelta": ev.Content,
-			})
+			}
+			if parentCallID != "" {
+				payload["parentCallId"] = parentCallID
+			}
+			ssePayloads = append(ssePayloads, payload)
 		case "tool_use":
 			callID := strings.TrimSpace(ev.CallID)
 			if callID == "" {
@@ -334,15 +349,16 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 					argsText = string(b)
 				}
 			}
-			part := &im.ContentPart{
-				Type:       "tool-call",
-				ToolCallId: callID,
-				ToolName:   ev.Tool,
-				ArgsText:   argsText,
+			part := &dto.ContentPart{
+				Type:         "tool-call",
+				ToolCallID:   callID,
+				ToolName:     ev.Tool,
+				ArgsText:     argsText,
+				ParentCallID: parentCallID,
 			}
 			active.ToolCalls[callID] = part
 			active.Parts = append(active.Parts, part)
-			ssePayloads = append(ssePayloads, map[string]any{
+			payload := map[string]any{
 				"type":       "message.part.delta",
 				"groupId":    active.Task.GroupID,
 				"messageId":  active.Task.MessageID,
@@ -350,30 +366,38 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 				"toolCallId": callID,
 				"toolName":   ev.Tool,
 				"argsText":   argsText,
-			})
+			}
+			if parentCallID != "" {
+				payload["parentCallId"] = parentCallID
+			}
+			ssePayloads = append(ssePayloads, payload)
 		case "tool_result":
 			callID := strings.TrimSpace(ev.CallID)
 			toolName := ev.Tool
 			if part, exists := active.ToolCalls[callID]; exists {
-				part.Result_ = ev.Output
+				part.Result = ev.Output
 				part.IsError = ev.IsError
 				if toolName == "" {
 					toolName = part.ToolName
 				}
+				if parentCallID == "" {
+					parentCallID = part.ParentCallID
+				}
 			} else {
-				part := &im.ContentPart{
-					Type:       "tool-call",
-					ToolCallId: callID,
-					ToolName:   toolName,
-					Result_:    ev.Output,
-					IsError:    ev.IsError,
+				part := &dto.ContentPart{
+					Type:         "tool-call",
+					ToolCallID:   callID,
+					ToolName:     toolName,
+					Result:       ev.Output,
+					IsError:      ev.IsError,
+					ParentCallID: parentCallID,
 				}
 				if callID != "" {
 					active.ToolCalls[callID] = part
 				}
 				active.Parts = append(active.Parts, part)
 			}
-			ssePayloads = append(ssePayloads, map[string]any{
+			payload := map[string]any{
 				"type":       "message.part.delta",
 				"groupId":    active.Task.GroupID,
 				"messageId":  active.Task.MessageID,
@@ -382,27 +406,38 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 				"toolName":   toolName,
 				"result":     ev.Output,
 				"isError":    ev.IsError,
-			})
+			}
+			if parentCallID != "" {
+				payload["parentCallId"] = parentCallID
+			}
+			ssePayloads = append(ssePayloads, payload)
 		case "error":
 			if ev.Content == "" {
 				continue
 			}
-			active.TextBuf.WriteString(ev.Content)
-			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" {
+			if parentCallID == "" {
+				active.TextBuf.WriteString(ev.Content)
+			}
+			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" && active.Parts[n-1].ParentCallID == parentCallID {
 				active.Parts[n-1].Text += ev.Content
 			} else {
-				active.Parts = append(active.Parts, &im.ContentPart{
-					Type: "text",
-					Text: ev.Content,
+				active.Parts = append(active.Parts, &dto.ContentPart{
+					Type:         "text",
+					Text:         ev.Content,
+					ParentCallID: parentCallID,
 				})
 			}
-			ssePayloads = append(ssePayloads, map[string]any{
+			payload := map[string]any{
 				"type":      "message.part.delta",
 				"groupId":   active.Task.GroupID,
 				"messageId": active.Task.MessageID,
 				"partType":  "text",
 				"textDelta": ev.Content,
-			})
+			}
+			if parentCallID != "" {
+				payload["parentCallId"] = parentCallID
+			}
+			ssePayloads = append(ssePayloads, payload)
 		}
 	}
 	wsID := active.Task.WorkspaceID
@@ -453,14 +488,14 @@ func (h *Handler) CompleteDaemonTask(ctx context.Context, c *app.RequestContext)
 	reasoning := active.ReasoningBuf.String()
 	if reasoning == "" && body.Reasoning != "" {
 		reasoning = body.Reasoning
-		active.Parts = append([]*im.ContentPart{{Type: "reasoning", Text: reasoning}}, active.Parts...)
+		active.Parts = append([]*dto.ContentPart{{Type: "reasoning", Text: reasoning}}, active.Parts...)
 	}
 	text := active.TextBuf.String()
 	if text == "" && body.Output != "" {
 		text = body.Output
-		active.Parts = append(active.Parts, &im.ContentPart{Type: "text", Text: text})
+		active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: text})
 	}
-	parts := cloneThriftParts(active.Parts)
+	parts := dto.ToThriftParts(active.Parts)
 	active.Mu.Unlock()
 
 	finalMsg, err := h.finalizeDaemonMessage(ctx, active, text, reasoning, parts, "sent")
@@ -622,9 +657,9 @@ func (h *Handler) finalizeDaemonTaskFailure(ctx context.Context, active *daemonw
 			cleanErr = "本地 Daemon 执行失败"
 		}
 		text = cleanErr
-		active.Parts = append(active.Parts, &im.ContentPart{Type: "text", Text: text})
+		active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: text})
 	}
-	parts := cloneThriftParts(active.Parts)
+	parts := dto.ToThriftParts(active.Parts)
 	active.Mu.Unlock()
 
 	return h.finalizeDaemonMessage(ctx, active, text, reasoning, parts, status)
@@ -685,16 +720,4 @@ func (h *Handler) finalizeDaemonMessage(ctx context.Context, active *daemonws.Ac
 		})
 	}
 	return msgDTO, nil
-}
-
-func cloneThriftParts(parts []*im.ContentPart) []*im.ContentPart {
-	out := make([]*im.ContentPart, 0, len(parts))
-	for _, p := range parts {
-		if p == nil {
-			continue
-		}
-		cp := *p
-		out = append(out, &cp)
-	}
-	return out
 }

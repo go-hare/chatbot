@@ -286,15 +286,16 @@ const (
 
 // Message is a unified event emitted by an agent during execution.
 type Message struct {
-	Type      MessageType
-	Content   string         // text content (Text, Error, Log)
-	Tool      string         // tool name (ToolUse, ToolResult)
-	CallID    string         // tool call ID (ToolUse, ToolResult)
-	Input     map[string]any // tool input (ToolUse)
-	Output    string         // tool output (ToolResult)
-	Status    string         // agent status string (Status)
-	Level     string         // log level (Log)
-	SessionID string         // backend session id (Status), for early resume-pointer pinning
+	Type         MessageType
+	Content      string         // text content (Text, Error, Log)
+	Tool         string         // tool name (ToolUse, ToolResult)
+	CallID       string         // tool call ID (ToolUse, ToolResult)
+	ParentCallID string         // parent tool call ID when emitted inside a subagent
+	Input        map[string]any // tool input (ToolUse)
+	Output       string         // tool output (ToolResult)
+	Status       string         // agent status string (Status)
+	Level        string         // log level (Log)
+	SessionID    string         // backend session id (Status), for early resume-pointer pinning
 }
 
 // TokenUsage tracks token consumption for a single model.

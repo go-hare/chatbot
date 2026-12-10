@@ -1159,3 +1159,192 @@ func TestDaemonCodexOwnerTurnProvisionsIsolatedCodexHomeAndCleansUp(t *testing.T
 		t.Fatalf("isolated CODEX_HOME %q was not cleaned up by Close()", capturedHomes[0])
 	}
 }
+
+func TestDaemonSubagentParentCallIDAndIsolatedFallback(t *testing.T) {
+	gw := newMockGateway(t)
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-subagent-parent-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 5 * time.Second,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				msgCh := make(chan agent.Message, 32)
+				resCh := make(chan agent.Result, 1)
+
+				// Preload the full sequence so drainTaskMessages observes adjacent
+				// top-level and subagent chunks without arbitrary timer splits.
+				msgCh <- agent.Message{Type: agent.MessageThinking, Content: "main think "}
+				msgCh <- agent.Message{Type: agent.MessageText, Content: "main intro "}
+				msgCh <- agent.Message{Type: agent.MessageText, Content: "sub part 1 ", ParentCallID: "call-agent-1"}
+				msgCh <- agent.Message{Type: agent.MessageText, Content: "sub part 2", ParentCallID: "call-agent-1"}
+				msgCh <- agent.Message{Type: agent.MessageThinking, Content: "sub internal thinking", ParentCallID: "call-agent-1"}
+				msgCh <- agent.Message{
+					Type:         agent.MessageToolUse,
+					CallID:       "call-sub-read",
+					ParentCallID: "call-agent-1",
+					Tool:         "Read",
+					Input:        map[string]any{"file_path": "a.go"},
+				}
+				// Omit ParentCallID on tool_result to exercise callIDToParent fallback.
+				msgCh <- agent.Message{
+					Type:   agent.MessageToolResult,
+					CallID: "call-sub-read",
+					Output: "package a",
+				}
+				msgCh <- agent.Message{Type: agent.MessageText, Content: "sub2 text", ParentCallID: "call-agent-2"}
+				msgCh <- agent.Message{
+					Type:         agent.MessageToolUse,
+					CallID:       "call-sub-grep",
+					ParentCallID: "call-agent-2",
+					Tool:         "Grep",
+				}
+				msgCh <- agent.Message{
+					Type:         agent.MessageToolResult,
+					CallID:       "call-sub-grep",
+					ParentCallID: "call-agent-2",
+					Output:       "match",
+				}
+				msgCh <- agent.Message{Type: agent.MessageText, Content: "main outro"}
+				close(msgCh)
+
+				// Leave Output empty so executeTask falls back to fallbackTextBuf and reasoningBuf.
+				resCh <- agent.Result{Status: "completed", Output: ""}
+				close(resCh)
+
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	task := protocol.DaemonTask{
+		TaskID:      "task-subagent-1",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-1",
+		Prompt:      "delegate work",
+		IsOwnerTurn: true,
+	}
+	d.executeTask(context.Background(), task)
+
+	gw.mu.Lock()
+	completed, ok := gw.completedByTask[task.TaskID]
+	events := append([]protocol.TaskEvent(nil), gw.eventsByTask[task.TaskID]...)
+	gw.mu.Unlock()
+
+	if !ok {
+		t.Fatalf("expected CompleteTask for %s", task.TaskID)
+	}
+	if completed.Output != "main intro main outro" {
+		t.Fatalf("CompleteTask output = %q, want %q (subagent text leaked into fallback)", completed.Output, "main intro main outro")
+	}
+	if completed.Reasoning != "main think " {
+		t.Fatalf("CompleteTask reasoning = %q, want %q (subagent thinking leaked into reasoning)", completed.Reasoning, "main think ")
+	}
+
+	var (
+		topTextByEvent []string
+		sub1Text       strings.Builder
+		sub2Text       strings.Builder
+		sawSub1Think   bool
+		sawSub1ToolUse bool
+		sawSub1ToolRes bool
+		sawSub2ToolUse bool
+		sawSub2ToolRes bool
+	)
+	for _, ev := range events {
+		// Verify JSON wire field presence/omission matches ParentCallID.
+		raw, err := json.Marshal(ev)
+		if err != nil {
+			t.Fatalf("marshal event %+v: %v", ev, err)
+		}
+		if ev.ParentCallID == "" && strings.Contains(string(raw), "parentCallId") {
+			t.Fatalf("top-level event unexpectedly serialized parentCallId: %s", string(raw))
+		}
+		if ev.ParentCallID != "" && !strings.Contains(string(raw), `"parentCallId":"`+ev.ParentCallID+`"`) {
+			t.Fatalf("subagent event missing expected parentCallId in JSON: %s", string(raw))
+		}
+
+		switch ev.Type {
+		case protocol.TaskEventText:
+			switch ev.ParentCallID {
+			case "":
+				if strings.Contains(ev.Content, "sub ") || strings.Contains(ev.Content, "sub2") {
+					t.Fatalf("top-level text event merged with subagent text: %+v", ev)
+				}
+				topTextByEvent = append(topTextByEvent, ev.Content)
+			case "call-agent-1":
+				if strings.Contains(ev.Content, "main ") || strings.Contains(ev.Content, "sub2") {
+					t.Fatalf("subagent-1 text event merged with foreign text: %+v", ev)
+				}
+				sub1Text.WriteString(ev.Content)
+			case "call-agent-2":
+				if strings.Contains(ev.Content, "main ") || strings.Contains(ev.Content, "sub ") {
+					t.Fatalf("subagent-2 text event merged with foreign text: %+v", ev)
+				}
+				sub2Text.WriteString(ev.Content)
+			default:
+				t.Fatalf("unexpected text event ParentCallID: %+v", ev)
+			}
+		case protocol.TaskEventThinking:
+			if ev.ParentCallID == "call-agent-1" && ev.Content == "sub internal thinking" {
+				sawSub1Think = true
+			} else if ev.ParentCallID != "" {
+				t.Fatalf("unexpected subagent thinking event: %+v", ev)
+			}
+		case protocol.TaskEventToolUse:
+			if ev.CallID == "call-sub-read" && ev.ParentCallID == "call-agent-1" && ev.Tool == "Read" {
+				sawSub1ToolUse = true
+			}
+			if ev.CallID == "call-sub-grep" && ev.ParentCallID == "call-agent-2" && ev.Tool == "Grep" {
+				sawSub2ToolUse = true
+			}
+		case protocol.TaskEventToolResult:
+			if ev.CallID == "call-sub-read" {
+				if ev.ParentCallID != "call-agent-1" {
+					t.Fatalf("tool_result call-sub-read did not inherit parentCallId via callIDToParent: %+v", ev)
+				}
+				if ev.Tool != "Read" {
+					t.Fatalf("tool_result call-sub-read missing inherited tool name: %+v", ev)
+				}
+				sawSub1ToolRes = true
+			}
+			if ev.CallID == "call-sub-grep" {
+				if ev.ParentCallID != "call-agent-2" {
+					t.Fatalf("tool_result call-sub-grep lost explicit parentCallId: %+v", ev)
+				}
+				sawSub2ToolRes = true
+			}
+		}
+	}
+
+	if got := strings.Join(topTextByEvent, ""); got != "main intro main outro" {
+		t.Fatalf("top-level text events = %q (%v), want %q", got, topTextByEvent, "main intro main outro")
+	}
+	if len(topTextByEvent) < 2 {
+		t.Fatalf("expected main intro and main outro to stay split across subagent events, got %v", topTextByEvent)
+	}
+	if sub1Text.String() != "sub part 1 sub part 2" {
+		t.Fatalf("subagent-1 text = %q, want %q", sub1Text.String(), "sub part 1 sub part 2")
+	}
+	if sub2Text.String() != "sub2 text" {
+		t.Fatalf("subagent-2 text = %q, want %q", sub2Text.String(), "sub2 text")
+	}
+	if !sawSub1Think || !sawSub1ToolUse || !sawSub1ToolRes || !sawSub2ToolUse || !sawSub2ToolRes {
+		t.Fatalf("missing expected subagent events: think=%v sub1Use=%v sub1Res=%v sub2Use=%v sub2Res=%v (events=%+v)",
+			sawSub1Think, sawSub1ToolUse, sawSub1ToolRes, sawSub2ToolUse, sawSub2ToolRes, events)
+	}
+}

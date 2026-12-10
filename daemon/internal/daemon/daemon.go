@@ -793,12 +793,14 @@ func (d *Daemon) drainTaskMessages(
 	taskLog *slog.Logger,
 ) {
 	var (
-		mu             sync.Mutex
-		batch          []protocol.TaskEvent
-		pendingType    string
-		pendingContent strings.Builder
-		callIDToTool   = make(map[string]string)
-		msgSeq         atomic.Int64
+		mu                  sync.Mutex
+		batch               []protocol.TaskEvent
+		pendingType         string
+		pendingParentCallID string
+		pendingContent      strings.Builder
+		callIDToTool        = make(map[string]string)
+		callIDToParent      = make(map[string]string)
+		msgSeq              atomic.Int64
 	)
 
 	sealPendingLocked := func() {
@@ -807,25 +809,28 @@ func (d *Daemon) drainTaskMessages(
 		}
 		seq := int(msgSeq.Add(1))
 		batch = append(batch, protocol.TaskEvent{
-			Seq:     seq,
-			Type:    pendingType,
-			Content: sanitizeText(pendingContent.String()),
+			Seq:          seq,
+			Type:         pendingType,
+			Content:      sanitizeText(pendingContent.String()),
+			ParentCallID: pendingParentCallID,
 		})
 		pendingContent.Reset()
 		pendingType = ""
+		pendingParentCallID = ""
 	}
 
-	appendPending := func(eventType, content string) {
+	appendPending := func(eventType, parentCallID, content string) {
 		if content == "" {
 			return
 		}
 		mu.Lock()
 		defer mu.Unlock()
-		if pendingType != "" && pendingType != eventType {
+		if pendingContent.Len() > 0 && (pendingType != eventType || pendingParentCallID != parentCallID) {
 			sealPendingLocked()
 		}
 		if pendingContent.Len() == 0 {
 			pendingType = eventType
+			pendingParentCallID = parentCallID
 		}
 		pendingContent.WriteString(content)
 	}
@@ -884,19 +889,23 @@ func (d *Daemon) drainTaskMessages(
 		case agent.MessageThinking:
 			if msg.Content != "" {
 				observer.markOutput()
-				textMu.Lock()
-				reasoningBuf.WriteString(msg.Content)
-				textMu.Unlock()
-				appendPending(protocol.TaskEventThinking, msg.Content)
+				if msg.ParentCallID == "" {
+					textMu.Lock()
+					reasoningBuf.WriteString(msg.Content)
+					textMu.Unlock()
+				}
+				appendPending(protocol.TaskEventThinking, msg.ParentCallID, msg.Content)
 				triggerFirstVisible()
 			}
 		case agent.MessageText:
 			if msg.Content != "" {
 				observer.markOutput()
-				textMu.Lock()
-				fallbackTextBuf.WriteString(msg.Content)
-				textMu.Unlock()
-				appendPending(protocol.TaskEventText, msg.Content)
+				if msg.ParentCallID == "" {
+					textMu.Lock()
+					fallbackTextBuf.WriteString(msg.Content)
+					textMu.Unlock()
+				}
+				appendPending(protocol.TaskEventText, msg.ParentCallID, msg.Content)
 				triggerFirstVisible()
 			}
 		case agent.MessageToolUse:
@@ -906,14 +915,18 @@ func (d *Daemon) drainTaskMessages(
 			sealPendingLocked()
 			if msg.CallID != "" {
 				callIDToTool[msg.CallID] = msg.Tool
+				if msg.ParentCallID != "" {
+					callIDToParent[msg.CallID] = msg.ParentCallID
+				}
 			}
 			seq := int(msgSeq.Add(1))
 			batch = append(batch, protocol.TaskEvent{
-				Seq:    seq,
-				Type:   protocol.TaskEventToolUse,
-				CallID: msg.CallID,
-				Tool:   msg.Tool,
-				Input:  redact.InputMap(msg.Input),
+				Seq:          seq,
+				Type:         protocol.TaskEventToolUse,
+				CallID:       msg.CallID,
+				ParentCallID: msg.ParentCallID,
+				Tool:         msg.Tool,
+				Input:        redact.InputMap(msg.Input),
 			})
 			mu.Unlock()
 			triggerFirstVisible()
@@ -932,14 +945,19 @@ func (d *Daemon) drainTaskMessages(
 			if toolName == "" && msg.CallID != "" {
 				toolName = callIDToTool[msg.CallID]
 			}
+			parentCallID := msg.ParentCallID
+			if parentCallID == "" && msg.CallID != "" {
+				parentCallID = callIDToParent[msg.CallID]
+			}
 			seq := int(msgSeq.Add(1))
 			batch = append(batch, protocol.TaskEvent{
-				Seq:     seq,
-				Type:    protocol.TaskEventToolResult,
-				CallID:  msg.CallID,
-				Tool:    toolName,
-				Output:  preview,
-				IsError: strings.EqualFold(msg.Status, "error") || strings.EqualFold(msg.Status, "failed"),
+				Seq:          seq,
+				Type:         protocol.TaskEventToolResult,
+				CallID:       msg.CallID,
+				ParentCallID: parentCallID,
+				Tool:         toolName,
+				Output:       preview,
+				IsError:      strings.EqualFold(msg.Status, "error") || strings.EqualFold(msg.Status, "failed"),
 			})
 			mu.Unlock()
 			triggerFirstVisible()

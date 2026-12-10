@@ -493,7 +493,7 @@ func (r *AgentResponder) startDaemonStream(
 			ActorID:     actorID,
 			RequestID:   requestID,
 			AgentName:   agent.Name,
-			ToolCalls:   make(map[string]*im.ContentPart),
+			ToolCalls:   make(map[string]*dto.ContentPart),
 		}
 		dh.EnqueueTask(active)
 	}()

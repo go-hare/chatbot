@@ -309,7 +309,11 @@ export type MessageStatus =
   | 'recalled';
 
 export type MessageContentPart =
-  | { readonly type: 'reasoning'; readonly text: string }
+  | {
+      readonly type: 'reasoning';
+      readonly text: string;
+      readonly parentCallId?: string;
+    }
   | {
       readonly type: 'tool-call';
       readonly toolCallId: string;
@@ -317,8 +321,13 @@ export type MessageContentPart =
       readonly argsText: string;
       readonly result?: string;
       readonly isError?: boolean;
+      readonly parentCallId?: string;
     }
-  | { readonly type: 'text'; readonly text: string };
+  | {
+      readonly type: 'text';
+      readonly text: string;
+      readonly parentCallId?: string;
+    };
 
 export interface MessageReaction {
   readonly emoji: string;
@@ -470,6 +479,7 @@ export type RealtimeEvent =
       readonly argsText?: string;
       readonly result?: string;
       readonly isError?: boolean;
+      readonly parentCallId?: string;
     }
   | {
       readonly type: 'message.completed';
@@ -662,6 +672,20 @@ export type PreviewItem =
       readonly id: string;
       readonly title: string;
       readonly url: string;
+    }
+  | {
+      readonly kind: 'subagent';
+      readonly id: string;
+      readonly title: string;
+      readonly messageId: string;
+      readonly groupId: string;
+      readonly toolCallId: string;
+      readonly role: string;
+      readonly model?: string;
+      readonly prompt?: string;
+      readonly status: 'running' | 'completed' | 'error';
+      readonly steps: readonly MessageContentPart[];
+      readonly result?: string;
     };
 
 export interface PreviewTab {

@@ -1,7 +1,6 @@
 import { useMemo } from 'react';
 import {
   MessagePrimitive,
-  groupPartByType,
   type ToolCallMessagePartProps,
 } from '@assistant-ui/react';
 import {
@@ -25,11 +24,25 @@ import { useChatMessageContext } from './message-context';
 import { MessageReactions, type ReactionEntry } from './message-reactions';
 import { MessageTldrCard } from './message-tldr-card';
 import { ProcessGroup } from './process-group';
+import {
+  SubagentCard,
+  SubagentParallelGroup,
+  isSubagentToolName,
+} from './subagent-card';
 
-const PROCESS_GROUP_BY = groupPartByType<'group-process'>({
-  reasoning: ['group-process'],
-  'tool-call': ['group-process'],
-});
+const MESSAGE_PARTS_GROUP_BY: MessagePrimitive.GroupedParts.Props<
+  'group-process' | 'group-subagent'
+>['groupBy'] = (part) => {
+  if (part.type === 'reasoning') {
+    return ['group-process'];
+  }
+  if (part.type === 'tool-call') {
+    return isSubagentToolName(part.toolName)
+      ? ['group-subagent']
+      : ['group-process'];
+  }
+  return null;
+};
 
 function BubbleMarkdown() {
   return <MarkdownText />;
@@ -244,7 +257,7 @@ export function MessageBubble({
                 />
               ) : (
                 <MessagePrimitive.GroupedParts
-                  groupBy={PROCESS_GROUP_BY}
+                  groupBy={MESSAGE_PARTS_GROUP_BY}
                   indicator="never"
                 >
                   {({ part, children }) => {
@@ -254,21 +267,42 @@ export function MessageBubble({
                           return <>{children}</>;
                         }
                         return (
-                          <ProcessGroup part={part}>{children}</ProcessGroup>
+                          <ProcessGroup
+                            part={
+                              part as MessagePrimitive.GroupedParts.GroupPart<'group-process'>
+                            }
+                          >
+                            {children}
+                          </ProcessGroup>
+                        );
+                      case 'group-subagent':
+                        if (part.indices.length <= 1) {
+                          return <>{children}</>;
+                        }
+                        return (
+                          <SubagentParallelGroup
+                            part={
+                              part as MessagePrimitive.GroupedParts.GroupPart<'group-subagent'>
+                            }
+                          >
+                            {children}
+                          </SubagentParallelGroup>
                         );
                       case 'text':
                         return <BubbleMarkdown />;
                       case 'reasoning':
                         return <ReasoningBlock {...part} />;
-                      case 'tool-call':
-                        return (
-                          <ToolCallCard
-                            {...(part as ToolCallMessagePartProps<
-                              Record<string, unknown>,
-                              unknown
-                            >)}
-                          />
+                      case 'tool-call': {
+                        const toolProps = part as ToolCallMessagePartProps<
+                          Record<string, unknown>,
+                          unknown
+                        >;
+                        return isSubagentToolName(toolProps.toolName) ? (
+                          <SubagentCard {...toolProps} />
+                        ) : (
+                          <ToolCallCard {...toolProps} />
                         );
+                      }
                       default:
                         return null;
                     }

@@ -1,6 +1,10 @@
 package dto
 
-import "chatbot/backend/kitex_gen/im"
+import (
+	"encoding/json"
+
+	"chatbot/backend/kitex_gen/im"
+)
 
 type PingResponse struct {
 	Message   string `json:"message"`
@@ -192,14 +196,65 @@ type ChatGroup struct {
 	IssueIdentifier    string             `json:"issueIdentifier,omitempty"`
 }
 
+const SubagentChildPartType = "subagent-child"
+
 type ContentPart struct {
-	Type       string `json:"type"`
-	Text       string `json:"text,omitempty"`
-	ToolCallID string `json:"toolCallId,omitempty"`
-	ToolName   string `json:"toolName,omitempty"`
-	ArgsText   string `json:"argsText,omitempty"`
-	Result     string `json:"result,omitempty"`
-	IsError    bool   `json:"isError,omitempty"`
+	Type         string `json:"type"`
+	Text         string `json:"text,omitempty"`
+	ToolCallID   string `json:"toolCallId,omitempty"`
+	ToolName     string `json:"toolName,omitempty"`
+	ArgsText     string `json:"argsText,omitempty"`
+	Result       string `json:"result,omitempty"`
+	IsError      bool   `json:"isError,omitempty"`
+	ParentCallID string `json:"parentCallId,omitempty"`
+}
+
+func EncodeSubagentChildPart(parentCallID string, child ContentPart) *im.ContentPart {
+	child.ParentCallID = ""
+	encoded, _ := json.Marshal(child)
+	return &im.ContentPart{
+		Type:       SubagentChildPartType,
+		ToolCallId: parentCallID,
+		Text:       string(encoded),
+	}
+}
+
+func DecodeSubagentChildPart(p *im.ContentPart) (ContentPart, bool) {
+	if p == nil || p.Type != SubagentChildPartType {
+		return ContentPart{}, false
+	}
+	var child ContentPart
+	if err := json.Unmarshal([]byte(p.Text), &child); err != nil {
+		return ContentPart{}, false
+	}
+	child.ParentCallID = p.ToolCallId
+	return child, true
+}
+
+func ToThriftContentPart(p ContentPart) *im.ContentPart {
+	if p.ParentCallID != "" {
+		return EncodeSubagentChildPart(p.ParentCallID, p)
+	}
+	return &im.ContentPart{
+		Type:       p.Type,
+		Text:       p.Text,
+		ToolCallId: p.ToolCallID,
+		ToolName:   p.ToolName,
+		ArgsText:   p.ArgsText,
+		Result_:    p.Result,
+		IsError:    p.IsError,
+	}
+}
+
+func ToThriftParts(list []*ContentPart) []*im.ContentPart {
+	out := make([]*im.ContentPart, 0, len(list))
+	for _, p := range list {
+		if p == nil {
+			continue
+		}
+		out = append(out, ToThriftContentPart(*p))
+	}
+	return out
 }
 
 type MessageAttachment struct {
@@ -614,12 +669,18 @@ func FromMessage(m *im.ChatMessage) ChatMessage {
 	if m == nil {
 		return ChatMessage{}
 	}
-	parts := make([]ContentPart, len(m.Parts))
-	for i, p := range m.Parts {
+	parts := make([]ContentPart, 0, len(m.Parts))
+	for _, p := range m.Parts {
 		if p == nil {
 			continue
 		}
-		parts[i] = ContentPart{
+		if p.Type == SubagentChildPartType {
+			if decoded, ok := DecodeSubagentChildPart(p); ok {
+				parts = append(parts, decoded)
+				continue
+			}
+		}
+		parts = append(parts, ContentPart{
 			Type:       p.Type,
 			Text:       p.Text,
 			ToolCallID: p.ToolCallId,
@@ -627,7 +688,7 @@ func FromMessage(m *im.ChatMessage) ChatMessage {
 			ArgsText:   p.ArgsText,
 			Result:     p.Result_,
 			IsError:    p.IsError,
-		}
+		})
 	}
 	atts := make([]MessageAttachment, len(m.Attachments))
 	for i, a := range m.Attachments {

@@ -2,7 +2,13 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { useMessageStore } from '@chatbot/chat-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
-import { CanvasPreviewSidebar, PreviewProvider } from '@chatbot/chat-ui';
+import {
+  CanvasPreviewSidebar,
+  PreviewProvider,
+  extractSubagentChildParts,
+  formatSubagentResultText,
+  parseSubagentMeta,
+} from '@chatbot/chat-ui';
 import { ContactsPanel } from '@chatbot/contacts-feature';
 import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
 import { useGroupStore } from '@chatbot/group-data-access';
@@ -22,6 +28,8 @@ import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
   HumanSender,
+  MessageContentPart,
+  PreviewItem,
   UpdateWorkspaceInput,
 } from '@chatbot/shared-util-domain';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -59,6 +67,7 @@ export function App() {
   const authStatus = useSettingsStore((s) => s.authStatus);
   const initialized = useSettingsStore((s) => s.initialized);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
+  const messagesByGroup = useMessageStore((s) => s.messagesByGroup);
   const ui = useWorkspaceUiState(activeGroupId);
   const view = useWorkspaceView(ui.selectedIdentityId);
   const { activeGroup } = view;
@@ -136,6 +145,59 @@ export function App() {
       unsubscribe?.();
     };
   }, [setActiveView, setActivePaneTab, closeMembersDrawer]);
+
+  const resolveLivePreviewItem = useCallback(
+    (item: PreviewItem): PreviewItem => {
+      if (item.kind !== 'subagent') {
+        return item;
+      }
+      const groupMessages = messagesByGroup[item.groupId];
+      const message = groupMessages?.find((m) => m.id === item.messageId);
+      if (!message?.parts) {
+        return item;
+      }
+      const parentPart = message.parts.find(
+        (
+          part
+        ): part is Extract<MessageContentPart, { readonly type: 'tool-call' }> =>
+          part.type === 'tool-call' && part.toolCallId === item.toolCallId
+      );
+      if (!parentPart) {
+        return item;
+      }
+      const liveSteps = extractSubagentChildParts(
+        message.parts,
+        item.toolCallId
+      );
+      const liveMeta = parseSubagentMeta(
+        parentPart.toolName,
+        undefined,
+        parentPart.argsText
+      );
+      const liveResult = formatSubagentResultText(parentPart.result);
+      const isError = Boolean(parentPart.isError);
+      const isRunning =
+        parentPart.result === undefined &&
+        !isError &&
+        (message.status === 'streaming' || message.status === 'sending');
+      const liveStatus: 'running' | 'completed' | 'error' = isRunning
+        ? 'running'
+        : isError
+          ? 'error'
+          : 'completed';
+      return {
+        ...item,
+        title: liveMeta.title || item.title,
+        role: liveMeta.role || item.role,
+        ...(liveMeta.model ? { model: liveMeta.model } : {}),
+        ...(liveMeta.prompt ? { prompt: liveMeta.prompt } : {}),
+        status: liveStatus,
+        steps: liveSteps,
+        ...(liveResult ? { result: liveResult } : {}),
+      };
+    },
+    [messagesByGroup]
+  );
 
   const handleCaptureWebViewToChat = useCallback(
     async (tabKey: string) => {
@@ -578,6 +640,7 @@ export function App() {
           onClose={ui.closePanel}
           onUpdateTabMeta={ui.updateTabMeta}
           onCaptureToChat={handleCaptureWebViewToChat}
+          resolveLivePreviewItem={resolveLivePreviewItem}
         />
 
         <WorkspaceModals

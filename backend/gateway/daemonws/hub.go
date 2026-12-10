@@ -12,7 +12,7 @@ import (
 	"sync"
 	"time"
 
-	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/gateway/dto"
 	"github.com/hertz-contrib/websocket"
 )
 
@@ -50,8 +50,8 @@ type ActiveTask struct {
 	AgentName    string
 	ReasoningBuf strings.Builder
 	TextBuf      strings.Builder
-	Parts        []*im.ContentPart
-	ToolCalls    map[string]*im.ContentPart
+	Parts        []*dto.ContentPart
+	ToolCalls    map[string]*dto.ContentPart
 	SessionID    string
 	Started      bool
 	Done         bool
@@ -557,7 +557,7 @@ func (h *Hub) EnqueueTask(active *ActiveTask) {
 		return
 	}
 	if active.ToolCalls == nil {
-		active.ToolCalls = make(map[string]*im.ContentPart)
+		active.ToolCalls = make(map[string]*dto.ContentPart)
 	}
 
 	h.mu.Lock()

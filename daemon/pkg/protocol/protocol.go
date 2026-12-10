@@ -160,14 +160,15 @@ type DaemonTask struct {
 
 // TaskEvent is a streaming progress event posted to POST /api/v1/daemon/tasks/:id/events.
 type TaskEvent struct {
-	Seq     int            `json:"seq"`
-	Type    string         `json:"type"`
-	Content string         `json:"content,omitempty"`
-	CallID  string         `json:"callId,omitempty"`
-	Tool    string         `json:"tool,omitempty"`
-	Input   map[string]any `json:"input,omitempty"`
-	Output  string         `json:"output,omitempty"`
-	IsError bool           `json:"isError,omitempty"`
+	Seq          int            `json:"seq"`
+	Type         string         `json:"type"`
+	Content      string         `json:"content,omitempty"`
+	CallID       string         `json:"callId,omitempty"`
+	ParentCallID string         `json:"parentCallId,omitempty"`
+	Tool         string         `json:"tool,omitempty"`
+	Input        map[string]any `json:"input,omitempty"`
+	Output       string         `json:"output,omitempty"`
+	IsError      bool           `json:"isError,omitempty"`
 }
 
 // ClaimTaskRequest is sent via WS RPC ("tasks.claim") or POST /api/v1/daemon/tasks/claim.

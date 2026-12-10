@@ -489,7 +489,9 @@ func (t *claudeTurn) handleMessage(msg claudeSDKMessage) {
 		if !turn.understood {
 			t.unreadableAssistantCount++
 		}
-		t.lastAssistantText = turn.resolveFallback(t.lastAssistantText)
+		if msg.ParentToolUseID == "" {
+			t.lastAssistantText = turn.resolveFallback(t.lastAssistantText)
+		}
 		t.mu.Unlock()
 	case "user":
 		t.coalescer.flushAll()
@@ -718,14 +720,14 @@ func (b *claudeBackend) handleAssistantWithStream(msg claudeSDKMessage, ch chan<
 			if block.Text != "" {
 				assistantText.WriteString(block.Text)
 				if coalescer == nil || msg.ParentToolUseID != "" || !coalescer.hasStreamedText() {
-					trySend(ch, Message{Type: MessageText, Content: block.Text})
+					trySend(ch, Message{Type: MessageText, Content: block.Text, ParentCallID: msg.ParentToolUseID})
 				}
 			}
 		case "thinking":
 			if block.Thinking != "" {
 				assistantThinking.WriteString(block.Thinking)
 				if coalescer == nil || msg.ParentToolUseID != "" || !coalescer.hasStreamedThinking() {
-					trySend(ch, Message{Type: MessageThinking, Content: block.Thinking})
+					trySend(ch, Message{Type: MessageThinking, Content: block.Thinking, ParentCallID: msg.ParentToolUseID})
 				}
 			}
 		case "tool_use":
@@ -735,10 +737,11 @@ func (b *claudeBackend) handleAssistantWithStream(msg claudeSDKMessage, ch chan<
 				_ = json.Unmarshal(block.Input, &input)
 			}
 			trySend(ch, Message{
-				Type:   MessageToolUse,
-				Tool:   block.Name,
-				CallID: block.ID,
-				Input:  input,
+				Type:         MessageToolUse,
+				Tool:         block.Name,
+				CallID:       block.ID,
+				ParentCallID: msg.ParentToolUseID,
+				Input:        input,
 			})
 		default:
 			// A block type we do not render may be carrying the model's answer
@@ -935,9 +938,10 @@ func (b *claudeBackend) handleUser(msg claudeSDKMessage, ch chan<- Message) bool
 				}
 			}
 			trySend(ch, Message{
-				Type:   MessageToolResult,
-				CallID: block.ToolUseID,
-				Output: resultStr,
+				Type:         MessageToolResult,
+				CallID:       block.ToolUseID,
+				ParentCallID: msg.ParentToolUseID,
+				Output:       resultStr,
 			})
 		}
 	}

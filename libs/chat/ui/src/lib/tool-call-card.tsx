@@ -175,7 +175,10 @@ export function extractToolSummaryHint(
   return fallback ? truncateHint(fallback) : null;
 }
 
-function formatStructuredPayload(value: unknown, fallbackText?: string): string {
+export function formatStructuredPayload(
+  value: unknown,
+  fallbackText?: string
+): string {
   if (typeof value === 'string') {
     const trimmed = value.trim();
     if (!trimmed) {

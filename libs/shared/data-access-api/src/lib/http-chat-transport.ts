@@ -175,6 +175,11 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
           : typeof parsed['textDelta'] === 'string'
             ? parsed['textDelta']
             : undefined;
+      const parentCallId =
+        typeof parsed['parentCallId'] === 'string' &&
+        parsed['parentCallId'].trim().length > 0
+          ? parsed['parentCallId'].trim()
+          : undefined;
       return {
         type: 'message.part.delta',
         groupId: parsed['groupId'],
@@ -199,6 +204,7 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
           typeof parsed['isError'] === 'boolean'
             ? parsed['isError']
             : undefined,
+        ...(parentCallId !== undefined ? { parentCallId } : {}),
       };
     }
 

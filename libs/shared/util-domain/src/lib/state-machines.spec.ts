@@ -355,4 +355,119 @@ describe('domain state machines', () => {
     });
     expect(cancelled[0]?.status).toBe('cancelled');
   });
+
+  it('isolates subagent parentCallId deltas from top-level text/reasoning and preserves parentCallId on tool results', () => {
+    const shell: ChatMessage = {
+      id: 'msg-sub-1',
+      groupId: 'grp-1',
+      seq: 11,
+      opKey: 'op-11',
+      sender: claudeAgent,
+      text: '',
+      attachments: [],
+      createdAt: '2026-12-09T10:05:00.000Z',
+      status: 'streaming',
+    };
+
+    let msgs = applyRealtimeEventToMessages([], {
+      type: 'message.created',
+      message: shell,
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'reasoning',
+      delta: '主线程思考',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'reasoning',
+      delta: '子代理A思考1',
+      parentCallId: 'tc-sub-a',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'reasoning',
+      delta: '子代理A思考2',
+      parentCallId: 'tc-sub-a',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'reasoning',
+      delta: '子代理B思考',
+      parentCallId: 'tc-sub-b',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'tool-call-start',
+      toolCallId: 'tc-child-1',
+      toolName: 'read_file',
+      argsText: '{"path":',
+      parentCallId: 'tc-sub-a',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'tool-call-delta',
+      toolCallId: 'tc-child-1',
+      delta: '"foo.ts"}',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'tool-call-result',
+      toolCallId: 'tc-child-1',
+      result: 'file-contents',
+      isError: false,
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'text',
+      delta: '子代理A输出',
+      parentCallId: 'tc-sub-a',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-sub-1',
+      partType: 'text',
+      delta: '主线程结论',
+    });
+
+    expect(msgs[0]?.reasoning).toBe('主线程思考');
+    expect(msgs[0]?.text).toBe('主线程结论');
+    expect(msgs[0]?.parts).toEqual([
+      { type: 'reasoning', text: '主线程思考' },
+      {
+        type: 'reasoning',
+        text: '子代理A思考1子代理A思考2',
+        parentCallId: 'tc-sub-a',
+      },
+      { type: 'reasoning', text: '子代理B思考', parentCallId: 'tc-sub-b' },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-child-1',
+        toolName: 'read_file',
+        argsText: '{"path":"foo.ts"}',
+        result: 'file-contents',
+        isError: false,
+        parentCallId: 'tc-sub-a',
+      },
+      { type: 'text', text: '子代理A输出', parentCallId: 'tc-sub-a' },
+      { type: 'text', text: '主线程结论' },
+    ]);
+  });
 });

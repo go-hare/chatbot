@@ -178,23 +178,35 @@ function applyMessagePartDelta(
   const existingParts: MessageContentPart[] = message.parts
     ? [...message.parts]
     : [];
+  const parentCallId = event.parentCallId?.trim() || undefined;
 
   switch (event.partType) {
     case 'reasoning': {
       const chunk = event.delta ?? '';
       const last = existingParts[existingParts.length - 1];
-      if (last && last.type === 'reasoning') {
+      if (
+        last &&
+        last.type === 'reasoning' &&
+        last.parentCallId === parentCallId
+      ) {
         existingParts[existingParts.length - 1] = {
           type: 'reasoning',
           text: last.text + chunk,
+          ...(parentCallId ? { parentCallId } : {}),
         };
       } else {
-        existingParts.push({ type: 'reasoning', text: chunk });
+        existingParts.push({
+          type: 'reasoning',
+          text: chunk,
+          ...(parentCallId ? { parentCallId } : {}),
+        });
       }
       return {
         ...message,
         parts: existingParts,
-        reasoning: (message.reasoning ?? '') + chunk,
+        ...(!parentCallId
+          ? { reasoning: (message.reasoning ?? '') + chunk }
+          : {}),
         status: 'streaming',
       };
     }
@@ -202,18 +214,23 @@ function applyMessagePartDelta(
     case 'text': {
       const chunk = event.delta ?? '';
       const last = existingParts[existingParts.length - 1];
-      if (last && last.type === 'text') {
+      if (last && last.type === 'text' && last.parentCallId === parentCallId) {
         existingParts[existingParts.length - 1] = {
           type: 'text',
           text: last.text + chunk,
+          ...(parentCallId ? { parentCallId } : {}),
         };
       } else {
-        existingParts.push({ type: 'text', text: chunk });
+        existingParts.push({
+          type: 'text',
+          text: chunk,
+          ...(parentCallId ? { parentCallId } : {}),
+        });
       }
       return {
         ...message,
         parts: existingParts,
-        text: message.text + chunk,
+        ...(!parentCallId ? { text: message.text + chunk } : {}),
         status: 'streaming',
       };
     }
@@ -225,11 +242,21 @@ function applyMessagePartDelta(
       const existingIndex = existingParts.findIndex(
         (part) => part.type === 'tool-call' && part.toolCallId === toolCallId
       );
+      const existingPart =
+        existingIndex >= 0 ? existingParts[existingIndex] : undefined;
+      const effectiveParentCallId =
+        parentCallId ??
+        (existingPart?.type === 'tool-call'
+          ? existingPart.parentCallId
+          : undefined);
       const nextPart: MessageContentPart = {
         type: 'tool-call',
         toolCallId,
         toolName,
         argsText,
+        ...(effectiveParentCallId
+          ? { parentCallId: effectiveParentCallId }
+          : {}),
       };
       if (existingIndex >= 0) {
         existingParts[existingIndex] = nextPart;
@@ -252,9 +279,13 @@ function applyMessagePartDelta(
       if (existingIndex >= 0) {
         const current = existingParts[existingIndex];
         if (current && current.type === 'tool-call') {
+          const effectiveParentCallId = current.parentCallId ?? parentCallId;
           existingParts[existingIndex] = {
             ...current,
             argsText: current.argsText + chunk,
+            ...(effectiveParentCallId
+              ? { parentCallId: effectiveParentCallId }
+              : {}),
           };
         }
       } else if (toolCallId) {
@@ -263,6 +294,7 @@ function applyMessagePartDelta(
           toolCallId,
           toolName: event.toolName ?? 'tool',
           argsText: chunk,
+          ...(parentCallId ? { parentCallId } : {}),
         });
       }
       return {
@@ -280,10 +312,14 @@ function applyMessagePartDelta(
       if (existingIndex >= 0) {
         const current = existingParts[existingIndex];
         if (current && current.type === 'tool-call') {
+          const effectiveParentCallId = current.parentCallId ?? parentCallId;
           existingParts[existingIndex] = {
             ...current,
             result: event.result,
             isError: event.isError,
+            ...(effectiveParentCallId
+              ? { parentCallId: effectiveParentCallId }
+              : {}),
           };
         }
       } else if (toolCallId) {
@@ -294,6 +330,7 @@ function applyMessagePartDelta(
           argsText: event.argsText ?? '',
           result: event.result,
           isError: event.isError,
+          ...(parentCallId ? { parentCallId } : {}),
         });
       }
       return {

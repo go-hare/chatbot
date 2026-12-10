@@ -6,4 +6,5 @@ export * from './browser-webview';
 export * from './file-tree';
 export * from './artifact-card';
 export * from './standalone-markdown';
+export * from './subagent-preview-panel';
 export * from './canvas-preview-sidebar';

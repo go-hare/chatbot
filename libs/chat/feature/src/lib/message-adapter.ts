@@ -129,6 +129,9 @@ export function convertChatMessageToThreadMessageLike(
     message.parts.length > 0
   ) {
     for (const part of message.parts) {
+      if (part.parentCallId) {
+        continue;
+      }
       if (part.type === 'reasoning') {
         parts.push({ type: 'reasoning', text: part.text });
       } else if (part.type === 'tool-call') {
@@ -144,6 +147,9 @@ export function convertChatMessageToThreadMessageLike(
       } else if (part.type === 'text') {
         parts.push({ type: 'text', text: part.text });
       }
+    }
+    if (parts.length === 0 && message.text) {
+      parts.push({ type: 'text', text: message.text });
     }
   } else {
     if (

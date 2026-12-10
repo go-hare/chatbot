@@ -184,6 +184,8 @@ function getNonWebViewDedupKey(item: NonWebViewPreviewItem): string | null {
       return `mermaid:${item.title}:${item.code}`;
     case 'file-tree':
       return `file-tree:${item.title}:${item.files.map((file) => file.path).join('|')}`;
+    case 'subagent':
+      return `subagent:${item.messageId}:${item.toolCallId}`;
   }
 }
 

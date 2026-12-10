@@ -781,4 +781,146 @@ describe('CanvasPreviewSidebar', () => {
       'tab-regular',
     ]);
   });
+
+  it('renders kind: subagent tab icon, SubagentPreviewPanel details, and live updates via resolveLivePreviewItem', () => {
+    const onClose = vi.fn();
+
+    const initialSubagentItem: Extract<PreviewItem, { kind: 'subagent' }> = {
+      kind: 'subagent',
+      id: 'subagent-m1-tc1',
+      title: '重构预览侧栏',
+      messageId: 'm-1',
+      groupId: 'grp-1',
+      toolCallId: 'tc-1',
+      role: 'Implementer',
+      model: 'claude-sonnet-4-6',
+      prompt: '实现子代理右侧详情面板并同步实时进度。',
+      status: 'running',
+      steps: [
+        {
+          type: 'tool-call',
+          toolCallId: 'child-read-1',
+          toolName: 'Read',
+          argsText: JSON.stringify({
+            file_path: 'libs/chat/ui/src/lib/preview/canvas-preview-sidebar.tsx',
+          }),
+          result: 'export function CanvasPreviewSidebar() {}',
+          parentCallId: 'tc-1',
+        },
+      ],
+    };
+
+    const tabs: readonly PreviewTab[] = [
+      {
+        id: initialSubagentItem.id,
+        scopeId: 'grp-1',
+        item: initialSubagentItem,
+        createdAt: 1,
+      },
+    ];
+
+    const { rerender } = render(
+      <CanvasPreviewSidebar
+        isOpen={true}
+        scopeId="grp-1"
+        tabs={tabs}
+        activeTabId={initialSubagentItem.id}
+        onClose={onClose}
+        resolveLivePreviewItem={(item) => item}
+      />
+    );
+
+    const aside = screen.getByRole('complementary', { name: '内容预览' });
+    expect(aside.getAttribute('data-kind')).toBe('subagent');
+
+    // Tab renders Bot icon with data-icon-kind="subagent"
+    const tablist = screen.getByRole('tablist', { name: '预览标签页' });
+    const subagentTab = within(tablist).getByRole('tab', {
+      name: '重构预览侧栏',
+    });
+    expect(
+      subagentTab.querySelector('[data-icon-kind="subagent"]')
+    ).toBeTruthy();
+
+    // Panel shows metadata, prompt, timeline, and running placeholder (no FileTree yet)
+    const panel = document.querySelector(
+      '[data-slot="subagent-preview-panel"]'
+    ) as HTMLElement;
+    expect(panel).toBeTruthy();
+    expect(panel.getAttribute('data-subagent-status')).toBe('running');
+    expect(panel.textContent).toContain('Implementer');
+    expect(panel.textContent).toContain('claude-sonnet-4-6');
+    expect(panel.textContent).toContain('执行中');
+    expect(panel.textContent).toContain('Read ×1');
+    expect(panel.textContent).toContain('实现子代理右侧详情面板并同步实时进度。');
+    expect(panel.textContent).toContain('1 步');
+    expect(panel.textContent).toContain(
+      '子代理正在执行中，完成后将在此展示最终汇报…'
+    );
+    expect(
+      panel.querySelector('[data-slot="subagent-preview-files"]')
+    ).toBeNull();
+
+    // Stream live updates via resolveLivePreviewItem: adds Edit step + completed status + markdown report
+    const completedLiveItem: Extract<PreviewItem, { kind: 'subagent' }> = {
+      ...initialSubagentItem,
+      status: 'completed',
+      steps: [
+        ...initialSubagentItem.steps,
+        {
+          type: 'tool-call',
+          toolCallId: 'child-edit-2',
+          toolName: 'Edit',
+          argsText: JSON.stringify({
+            file_path: 'libs/chat/ui/src/lib/preview/subagent-preview-panel.tsx',
+            old_string: 'old',
+            new_string: 'export function SubagentPreviewPanel() {}',
+          }),
+          result: 'updated',
+          parentCallId: 'tc-1',
+        },
+      ],
+      result: '## 交付总结\n\n已完成 `SubagentPreviewPanel` 接入。',
+    };
+
+    rerender(
+      <CanvasPreviewSidebar
+        isOpen={true}
+        scopeId="grp-1"
+        tabs={tabs}
+        activeTabId={initialSubagentItem.id}
+        onClose={onClose}
+        resolveLivePreviewItem={(item) =>
+          item.kind === 'subagent' && item.toolCallId === 'tc-1'
+            ? completedLiveItem
+            : item
+        }
+      />
+    );
+
+    const updatedPanel = document.querySelector(
+      '[data-slot="subagent-preview-panel"]'
+    ) as HTMLElement;
+    expect(updatedPanel.getAttribute('data-subagent-status')).toBe('completed');
+    expect(updatedPanel.textContent).toContain('已完成');
+    expect(updatedPanel.textContent).toContain('2 步');
+    expect(updatedPanel.textContent).toContain('Edit ×1');
+
+    // Touched FileTree appears once the subagent edits a file
+    const filesSection = updatedPanel.querySelector(
+      '[data-slot="subagent-preview-files"]'
+    );
+    expect(filesSection).toBeTruthy();
+    expect(filesSection?.textContent).toContain('subagent-preview-panel.tsx');
+    expect(filesSection?.textContent).toContain('1 个文件变更');
+
+    // Final report renders via StandaloneMarkdown
+    expect(screen.getByRole('heading', { name: '交付总结' })).toBeTruthy();
+    expect(
+      updatedPanel.querySelector('[data-slot="standalone-markdown"]')
+    ).toBeTruthy();
+
+    // Copy button is enabled in header
+    expect(screen.getByRole('button', { name: '复制内容' })).toBeTruthy();
+  });
 });

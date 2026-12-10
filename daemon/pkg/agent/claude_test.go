@@ -1449,3 +1449,124 @@ func TestClaudeExecuteReportsRateLimits(t *testing.T) {
 		t.Fatal("rate_limit_event did not reach OnRateLimits")
 	}
 }
+
+func TestClaudeParentCallIDPropagation(t *testing.T) {
+	t.Parallel()
+
+	b := &claudeBackend{cfg: Config{Logger: slog.Default()}}
+	ch := make(chan Message, 16)
+	coalescer := newClaudeStreamCoalescer(ch, nil)
+
+	// Top-level assistant message (null parent_tool_use_id) must leave ParentCallID empty.
+	var topAssistant claudeSDKMessage
+	if err := json.Unmarshal([]byte(`{
+		"type": "assistant",
+		"parent_tool_use_id": null,
+		"message": {
+			"role": "assistant",
+			"content": [
+				{"type": "thinking", "thinking": "top thinking"},
+				{"type": "text", "text": "top text"},
+				{"type": "tool_use", "id": "call-agent-1", "name": "Agent", "input": {"prompt": "inspect"}}
+			]
+		}
+	}`), &topAssistant); err != nil {
+		t.Fatalf("unmarshal top assistant: %v", err)
+	}
+	b.handleAssistantWithStream(topAssistant, ch, make(map[string]TokenUsage), make(map[string]struct{}), coalescer)
+
+	// Subagent assistant message must tag thinking, text, and tool_use with ParentCallID.
+	var subAssistant claudeSDKMessage
+	if err := json.Unmarshal([]byte(`{
+		"type": "assistant",
+		"parent_tool_use_id": "call-agent-1",
+		"message": {
+			"role": "assistant",
+			"content": [
+				{"type": "thinking", "thinking": "sub thinking"},
+				{"type": "text", "text": "sub text"},
+				{"type": "tool_use", "id": "call-sub-read", "name": "Read", "input": {"file_path": "main.go"}}
+			]
+		}
+	}`), &subAssistant); err != nil {
+		t.Fatalf("unmarshal sub assistant: %v", err)
+	}
+	b.handleAssistantWithStream(subAssistant, ch, make(map[string]TokenUsage), make(map[string]struct{}), coalescer)
+
+	// Subagent user tool_result must carry ParentCallID.
+	var subUser claudeSDKMessage
+	if err := json.Unmarshal([]byte(`{
+		"type": "user",
+		"parent_tool_use_id": "call-agent-1",
+		"message": {
+			"role": "user",
+			"content": [
+				{"type": "tool_result", "tool_use_id": "call-sub-read", "content": "package main"}
+			]
+		}
+	}`), &subUser); err != nil {
+		t.Fatalf("unmarshal sub user: %v", err)
+	}
+	b.handleUser(subUser, ch)
+
+	// Top-level user tool_result must leave ParentCallID empty.
+	var topUser claudeSDKMessage
+	if err := json.Unmarshal([]byte(`{
+		"type": "user",
+		"message": {
+			"role": "user",
+			"content": [
+				{"type": "tool_result", "tool_use_id": "call-agent-1", "content": "subagent done"}
+			]
+		}
+	}`), &topUser); err != nil {
+		t.Fatalf("unmarshal top user: %v", err)
+	}
+	b.handleUser(topUser, ch)
+
+	close(ch)
+	var got []Message
+	for m := range ch {
+		got = append(got, m)
+	}
+
+	want := []Message{
+		{Type: MessageThinking, Content: "top thinking", ParentCallID: ""},
+		{Type: MessageText, Content: "top text", ParentCallID: ""},
+		{Type: MessageToolUse, Tool: "Agent", CallID: "call-agent-1", ParentCallID: "", Input: map[string]any{"prompt": "inspect"}},
+		{Type: MessageThinking, Content: "sub thinking", ParentCallID: "call-agent-1"},
+		{Type: MessageText, Content: "sub text", ParentCallID: "call-agent-1"},
+		{Type: MessageToolUse, Tool: "Read", CallID: "call-sub-read", ParentCallID: "call-agent-1", Input: map[string]any{"file_path": "main.go"}},
+		{Type: MessageToolResult, CallID: "call-sub-read", ParentCallID: "call-agent-1", Output: `"package main"`},
+		{Type: MessageToolResult, CallID: "call-agent-1", ParentCallID: "", Output: `"subagent done"`},
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("messages mismatch:\ngot  = %#v\nwant = %#v", got, want)
+	}
+
+	// Verify claudeTurn.handleMessage does not overwrite lastAssistantText with subagent text.
+	turn := &claudeTurn{
+		backend:   b,
+		msgCh:     make(chan Message, 8),
+		usage:     make(map[string]TokenUsage),
+		seenUsage: make(map[string]struct{}),
+	}
+	turn.handleMessage(claudeSDKMessage{
+		Type: "assistant",
+		Message: mustMarshal(t, claudeMessageContent{
+			Role:    "assistant",
+			Content: []claudeContentBlock{{Type: "text", Text: "main answer"}},
+		}),
+	})
+	turn.handleMessage(claudeSDKMessage{
+		Type:            "assistant",
+		ParentToolUseID: "call-agent-1",
+		Message: mustMarshal(t, claudeMessageContent{
+			Role:    "assistant",
+			Content: []claudeContentBlock{{Type: "text", Text: "subagent chatter"}},
+		}),
+	})
+	if turn.lastAssistantText != "main answer" {
+		t.Fatalf("lastAssistantText = %q, want %q", turn.lastAssistantText, "main answer")
+	}
+}

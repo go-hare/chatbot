@@ -95,12 +95,13 @@ type DaemonTask struct {
 }
 
 type TaskEvent struct {
-	Seq     int            `json:"seq"`
-	Type    string         `json:"type"` // thinking | text | tool_use | tool_result | error
-	Content string         `json:"content,omitempty"`
-	CallID  string         `json:"callId,omitempty"`
-	Tool    string         `json:"tool,omitempty"`
-	Input   map[string]any `json:"input,omitempty"`
-	Output  string         `json:"output,omitempty"`
-	IsError bool           `json:"isError,omitempty"`
+	Seq          int            `json:"seq"`
+	Type         string         `json:"type"` // thinking | text | tool_use | tool_result | error
+	Content      string         `json:"content,omitempty"`
+	CallID       string         `json:"callId,omitempty"`
+	ParentCallID string         `json:"parentCallId,omitempty"`
+	Tool         string         `json:"tool,omitempty"`
+	Input        map[string]any `json:"input,omitempty"`
+	Output       string         `json:"output,omitempty"`
+	IsError      bool           `json:"isError,omitempty"`
 }

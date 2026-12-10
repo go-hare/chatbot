@@ -223,6 +223,166 @@ describe('useMessageStore', () => {
     ]);
   });
 
+  it('streams subagent message.part.delta with parentCallId without polluting top-level text/reasoning or coalescing across owners', async () => {
+    await hydrateArchGroup();
+
+    const store = useMessageStore.getState();
+    store.applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-subagent-stream',
+        groupId: 'grp-arch',
+        seq: 100,
+        opKey: 'op-subagent-stream',
+        sender: AGENT_CLAUDE,
+        text: '',
+        attachments: [],
+        createdAt: '2026-12-09T10:16:00.000Z',
+        status: 'streaming',
+      },
+    });
+
+    // Top-level reasoning + parent Task tool-call
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'reasoning',
+      delta: '主线程规划',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'tool-call-start',
+      toolCallId: 'tc-task-1',
+      toolName: 'Task',
+      argsText: '{"description":"inspect"}',
+    });
+
+    // Subagent 1 reasoning (two consecutive chunks coalesce)
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'reasoning',
+      delta: '子代理1思考',
+      parentCallId: 'tc-task-1',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'reasoning',
+      delta: '继续分析',
+      parentCallId: 'tc-task-1',
+    });
+
+    // Subagent 2 reasoning (must NOT coalesce into subagent 1)
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'reasoning',
+      delta: '子代理2思考',
+      parentCallId: 'tc-task-2',
+    });
+
+    // Top-level reasoning immediately after child reasoning (must NOT coalesce into child)
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'reasoning',
+      delta: '·主线程汇总',
+    });
+
+    // Subagent 1 tool-call-start + tool-call-result (result omits parentCallId, must preserve it)
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'tool-call-start',
+      toolCallId: 'tc-child-read',
+      toolName: 'Read',
+      argsText: '{"path":"models.ts"}',
+      parentCallId: 'tc-task-1',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'tool-call-result',
+      toolCallId: 'tc-child-read',
+      result: 'ok',
+      isError: false,
+    });
+
+    // Subagent 1 text + Subagent 2 text + Top-level text (none coalesce across owners)
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'text',
+      delta: '子代理1回答',
+      parentCallId: 'tc-task-1',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'text',
+      delta: '子代理2回答',
+      parentCallId: 'tc-task-2',
+    });
+    store.applyRealtimeEvent({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-subagent-stream',
+      partType: 'text',
+      delta: '最终主回答',
+    });
+
+    const msg = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-subagent-stream');
+
+    expect(msg?.reasoning).toBe('主线程规划·主线程汇总');
+    expect(msg?.text).toBe('最终主回答');
+    expect(msg?.parts).toEqual([
+      { type: 'reasoning', text: '主线程规划' },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-task-1',
+        toolName: 'Task',
+        argsText: '{"description":"inspect"}',
+      },
+      {
+        type: 'reasoning',
+        text: '子代理1思考继续分析',
+        parentCallId: 'tc-task-1',
+      },
+      {
+        type: 'reasoning',
+        text: '子代理2思考',
+        parentCallId: 'tc-task-2',
+      },
+      { type: 'reasoning', text: '·主线程汇总' },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-child-read',
+        toolName: 'Read',
+        argsText: '{"path":"models.ts"}',
+        result: 'ok',
+        isError: false,
+        parentCallId: 'tc-task-1',
+      },
+      { type: 'text', text: '子代理1回答', parentCallId: 'tc-task-1' },
+      { type: 'text', text: '子代理2回答', parentCallId: 'tc-task-2' },
+      { type: 'text', text: '最终主回答' },
+    ]);
+  });
+
   it('uploads pending attachments via transport.uploadFile and sends persisted /api/v1/uploads URLs', async () => {
     const transport = await hydrateArchGroup();
     const uploadSpy = vi.spyOn(transport, 'uploadFile').mockResolvedValue({

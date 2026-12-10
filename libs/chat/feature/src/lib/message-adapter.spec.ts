@@ -291,4 +291,99 @@ describe('convertChatMessageToThreadMessageLike', () => {
       { type: 'text', text: '部分结论已输出' },
     ]);
   });
+
+  it('excludes subagent child parts with parentCallId from assistant-ui content while preserving them on metadata.custom.chatMessage.parts', () => {
+    const subagentMsg: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-subagent',
+      seq: 13,
+      status: 'sent',
+      text: '主代理最终总结',
+      reasoning: '主代理思考',
+      parts: [
+        { type: 'reasoning', text: '主代理思考' },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-task-1',
+          toolName: 'Task',
+          argsText: '{"description":"explore codebase"}',
+          result: 'done',
+          isError: false,
+        },
+        {
+          type: 'reasoning',
+          text: '子代理内部思考',
+          parentCallId: 'tc-task-1',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-child-read',
+          toolName: 'Read',
+          argsText: '{"path":"index.ts"}',
+          result: 'export {}',
+          isError: false,
+          parentCallId: 'tc-task-1',
+        },
+        {
+          type: 'text',
+          text: '子代理中间输出',
+          parentCallId: 'tc-task-1',
+        },
+        { type: 'text', text: '主代理最终总结' },
+      ],
+    };
+
+    const like = convertChatMessageToThreadMessageLike(subagentMsg, [
+      selfMessage,
+      subagentMsg,
+    ]);
+
+    expect(like.content).toEqual([
+      { type: 'reasoning', text: '主代理思考' },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-task-1',
+        toolName: 'Task',
+        argsText: '{"description":"explore codebase"}',
+        args: { description: 'explore codebase' },
+        result: 'done',
+        isError: false,
+      },
+      { type: 'text', text: '主代理最终总结' },
+    ]);
+
+    const parsedMeta = parseMessageCustomMetadata(like.metadata?.custom);
+    expect(parsedMeta?.chatMessage.parts).toEqual(subagentMsg.parts);
+
+    // When all parts are child parts: fallback to message.text if non-empty, or empty array while streaming
+    const onlyChildStreaming: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-subagent-only-child-streaming',
+      seq: 14,
+      status: 'streaming',
+      text: '',
+      reasoning: undefined,
+      parts: [
+        { type: 'reasoning', text: '仅子代理思考', parentCallId: 'tc-task-1' },
+      ],
+    };
+    const streamingLike = convertChatMessageToThreadMessageLike(
+      onlyChildStreaming,
+      [onlyChildStreaming]
+    );
+    expect(streamingLike.content).toEqual([]);
+
+    const onlyChildWithText: ChatMessage = {
+      ...onlyChildStreaming,
+      id: 'm-subagent-only-child-text',
+      seq: 15,
+      status: 'sent',
+      text: '兜底文本',
+    };
+    const fallbackLike = convertChatMessageToThreadMessageLike(
+      onlyChildWithText,
+      [onlyChildWithText]
+    );
+    expect(fallbackLike.content).toEqual([{ type: 'text', text: '兜底文本' }]);
+  });
 });

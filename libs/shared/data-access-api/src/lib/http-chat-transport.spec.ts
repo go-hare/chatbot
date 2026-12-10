@@ -596,6 +596,70 @@ describe('HttpChatTransport', () => {
     });
   });
 
+  it('parses message.part.delta SSE events with and without parentCallId', () => {
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'message.part.delta',
+          groupId: 'grp-arch',
+          messageId: 'msg-1',
+          partType: 'tool-call-start',
+          toolCallId: 'tc-child-1',
+          toolName: 'read_file',
+          argsText: '{"path":"a.ts"}',
+          parentCallId: '  tc-parent-1  ',
+        })
+      )
+    ).toEqual({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-1',
+      partType: 'tool-call-start',
+      delta: undefined,
+      toolCallId: 'tc-child-1',
+      toolName: 'read_file',
+      argsText: '{"path":"a.ts"}',
+      result: undefined,
+      isError: undefined,
+      parentCallId: 'tc-parent-1',
+    });
+
+    const withoutParent = parseRealtimeEventPayload(
+      JSON.stringify({
+        type: 'message.part.delta',
+        groupId: 'grp-arch',
+        messageId: 'msg-1',
+        partType: 'text',
+        textDelta: 'top-level chunk',
+      })
+    );
+    expect(withoutParent).toEqual({
+      type: 'message.part.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-1',
+      partType: 'text',
+      delta: 'top-level chunk',
+      toolCallId: undefined,
+      toolName: undefined,
+      argsText: undefined,
+      result: undefined,
+      isError: undefined,
+    });
+    expect(withoutParent && 'parentCallId' in withoutParent).toBe(false);
+
+    const blankParent = parseRealtimeEventPayload(
+      JSON.stringify({
+        type: 'message.part.delta',
+        groupId: 'grp-arch',
+        messageId: 'msg-1',
+        partType: 'reasoning',
+        textDelta: 'thinking',
+        parentCallId: '   ',
+      })
+    );
+    expect(blankParent && 'parentCallId' in blankParent).toBe(false);
+  });
+
   it('uploads files via multipart FormData without manual Content-Type and unwraps UploadedFileResult', async () => {
     const captured: Array<{
       readonly url: string;
