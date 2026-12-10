@@ -13,6 +13,7 @@ export interface IdentityRailProps {
   readonly isWorkspaceActive?: boolean;
   readonly activeWorkspaceName?: string;
   readonly openIssuesCount?: number;
+  readonly topInsetForTrafficLights?: boolean;
   readonly onSelectIdentity: (id: 'self' | string) => void;
   readonly onOpenPairingModal: () => void;
   readonly onOpenIssues?: () => void;
@@ -64,6 +65,7 @@ export function IdentityRail({
   isWorkspaceActive = false,
   activeWorkspaceName,
   openIssuesCount = 0,
+  topInsetForTrafficLights = false,
   onSelectIdentity,
   onOpenPairingModal,
   onOpenIssues,
@@ -153,9 +155,20 @@ export function IdentityRail({
     <nav
       ref={railRef}
       aria-label="身份与 Agent 导航"
-      className="ui-rail-gradient flex h-full w-[84px] flex-none flex-col overflow-hidden border-r border-line px-[6px] py-4"
+      data-traffic-light-inset={topInsetForTrafficLights ? 'true' : undefined}
+      className={cn(
+        'ui-rail-gradient relative flex h-full w-[84px] flex-none flex-col overflow-hidden border-r border-line px-[6px]',
+        topInsetForTrafficLights ? 'pt-[42px] pb-4' : 'py-4'
+      )}
     >
-      <div className="-mx-[6px] flex min-h-0 flex-auto flex-col items-center gap-1.5 overflow-x-hidden overflow-y-auto px-[6px]">
+      {topInsetForTrafficLights ? (
+        <div
+          aria-hidden="true"
+          data-slot="identity-rail-drag-strip"
+          className="desktop-drag-region absolute inset-x-0 top-0 h-[42px]"
+        />
+      ) : null}
+      <div className="desktop-no-drag -mx-[6px] flex min-h-0 flex-auto flex-col items-center gap-1.5 overflow-x-hidden overflow-y-auto px-[6px]">
         {currentUser ? (
           <button
             type="button"

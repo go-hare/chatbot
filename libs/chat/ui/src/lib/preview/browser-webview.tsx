@@ -1,4 +1,15 @@
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
+import {
+  getDesktopBridge,
+  type DesktopWebViewBounds,
+  type DesktopWebViewState,
+} from '@chatbot/shared-util-desktop';
 import { cn } from '@chatbot/shared-ui';
 import {
   ArrowLeft,
@@ -179,6 +190,31 @@ function createInitialNavState(
   };
 }
 
+const OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [role="menu"]';
+
+function readHostBounds(
+  element: HTMLElement | null
+): DesktopWebViewBounds | null {
+  if (!element) {
+    return null;
+  }
+  const rect = element.getBoundingClientRect();
+  return {
+    x: Math.round(rect.left),
+    y: Math.round(rect.top),
+    width: Math.max(0, Math.round(rect.width)),
+    height: Math.max(0, Math.round(rect.height)),
+  };
+}
+
+function hasBlockingOverlay(): boolean {
+  if (typeof document === 'undefined' || !document.body) {
+    return false;
+  }
+  return document.body.querySelector(OVERLAY_SELECTOR) !== null;
+}
+
 export interface BrowserWebViewProps {
   readonly initialUrl?: string;
   readonly title?: string;
@@ -190,6 +226,11 @@ export function BrowserWebView({
   title,
   className,
 }: BrowserWebViewProps) {
+  const bridge = getDesktopBridge();
+  const nativeWebView = bridge.getCapabilities().supportsNativeWebView
+    ? bridge.webView
+    : undefined;
+
   const initialNormalized = normalizeWebViewUrl(initialUrl);
   const [syncedInitialUrl, setSyncedInitialUrl] = useState(initialUrl);
   const [nav, setNav] = useState<WebViewNavigationState>(() =>
@@ -206,7 +247,16 @@ export function BrowserWebView({
   const [viewport, setViewport] = useState<PreviewViewport>('desktop');
   const [copied, setCopied] = useState(false);
   const [hintDismissed, setHintDismissed] = useState(false);
+  const [nativeState, setNativeState] = useState<DesktopWebViewState | null>(
+    null
+  );
   const copyTimerRef = useRef<number | null>(null);
+  const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const nativeHostRef = useRef<HTMLDivElement | null>(null);
+  const nativeMountedRef = useRef(false);
+  const lastSentUrlRef = useRef<string | null>(null);
+  const isHiddenByOverlayRef = useRef(false);
+  const prevViewportRef = useRef<PreviewViewport>(viewport);
 
   if (initialUrl !== syncedInitialUrl) {
     setSyncedInitialUrl(initialUrl);
@@ -250,8 +300,196 @@ export function BrowserWebView({
 
   const activeUrl =
     nav.index >= 0 ? (nav.history[nav.index] ?? null) : null;
-  const canGoBack = nav.index > 0;
-  const canGoForward = nav.index >= 0 && nav.index < nav.history.length - 1;
+  const effectiveUrl = (nativeWebView && nativeState?.url) || activeUrl;
+  const isLoading = nativeWebView
+    ? nativeState
+      ? nativeState.isLoading
+      : Boolean(activeUrl)
+    : nav.isLoading;
+  const canGoBack = nativeWebView
+    ? Boolean(nativeState?.canGoBack)
+    : nav.index > 0;
+  const canGoForward = nativeWebView
+    ? Boolean(nativeState?.canGoForward)
+    : nav.index >= 0 && nav.index < nav.history.length - 1;
+  const nativeError = nativeWebView ? (nativeState?.error ?? null) : null;
+
+  const applyNativeState = useCallback((state: DesktopWebViewState) => {
+    setNativeState(state);
+    if (state.url && state.url.trim().length > 0) {
+      lastSentUrlRef.current = state.url;
+      if (
+        typeof document === 'undefined' ||
+        document.activeElement !== addressInputRef.current
+      ) {
+        setAddressInput(state.url);
+      }
+    }
+  }, []);
+
+  useEffect(() => {
+    if (!nativeWebView) {
+      return;
+    }
+    const unsubscribe = nativeWebView.onStateChange(applyNativeState);
+    return () => {
+      unsubscribe();
+    };
+  }, [nativeWebView, applyNativeState]);
+
+  useEffect(() => {
+    if (!nativeWebView) {
+      return;
+    }
+    return () => {
+      if (nativeMountedRef.current) {
+        nativeMountedRef.current = false;
+        lastSentUrlRef.current = null;
+        isHiddenByOverlayRef.current = false;
+        void nativeWebView.destroy();
+      }
+    };
+  }, [nativeWebView]);
+
+  useEffect(() => {
+    if (!nativeWebView) {
+      return;
+    }
+    if (!activeUrl) {
+      if (nativeMountedRef.current) {
+        nativeMountedRef.current = false;
+        lastSentUrlRef.current = null;
+        isHiddenByOverlayRef.current = false;
+        setNativeState(null);
+        void nativeWebView.destroy();
+      }
+      return;
+    }
+
+    let cancelled = false;
+    if (!nativeMountedRef.current) {
+      nativeMountedRef.current = true;
+      lastSentUrlRef.current = activeUrl;
+      const bounds = readHostBounds(nativeHostRef.current) ?? {
+        x: 0,
+        y: 0,
+        width: 0,
+        height: 0,
+      };
+      void nativeWebView
+        .show({ url: activeUrl, bounds })
+        .then((state) => {
+          if (!cancelled && state) {
+            applyNativeState(state);
+          }
+        })
+        .catch(() => {
+          // Native errors are surfaced through onStateChange.
+        });
+      if (hasBlockingOverlay()) {
+        isHiddenByOverlayRef.current = true;
+        void nativeWebView.setVisible(false);
+      }
+    } else if (lastSentUrlRef.current !== activeUrl) {
+      lastSentUrlRef.current = activeUrl;
+      void nativeWebView
+        .navigate(activeUrl)
+        .then((state) => {
+          if (!cancelled && state) {
+            applyNativeState(state);
+          }
+        })
+        .catch(() => {
+          // Native errors are surfaced through onStateChange.
+        });
+    }
+
+    return () => {
+      cancelled = true;
+    };
+  }, [nativeWebView, activeUrl, applyNativeState]);
+
+  useEffect(() => {
+    if (!nativeWebView || !activeUrl) {
+      return;
+    }
+
+    const syncBounds = () => {
+      if (!nativeMountedRef.current) {
+        return;
+      }
+      const bounds = readHostBounds(nativeHostRef.current);
+      if (bounds) {
+        void nativeWebView.setBounds(bounds);
+      }
+    };
+
+    const syncOverlayVisibility = () => {
+      if (!nativeMountedRef.current) {
+        return;
+      }
+      const blocked = hasBlockingOverlay();
+      if (blocked === isHiddenByOverlayRef.current) {
+        return;
+      }
+      isHiddenByOverlayRef.current = blocked;
+      if (blocked) {
+        void nativeWebView.setVisible(false);
+      } else {
+        void nativeWebView.setVisible(true);
+        syncBounds();
+      }
+    };
+
+    let resizeObserver: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined' && nativeHostRef.current) {
+      resizeObserver = new ResizeObserver(() => {
+        syncBounds();
+      });
+      resizeObserver.observe(nativeHostRef.current);
+    }
+
+    window.addEventListener('resize', syncBounds);
+
+    let mutationObserver: MutationObserver | null = null;
+    if (
+      typeof MutationObserver !== 'undefined' &&
+      typeof document !== 'undefined' &&
+      document.body
+    ) {
+      mutationObserver = new MutationObserver(() => {
+        syncOverlayVisibility();
+      });
+      mutationObserver.observe(document.body, {
+        childList: true,
+        subtree: true,
+        attributes: true,
+        attributeFilter: ['role'],
+      });
+    }
+
+    syncOverlayVisibility();
+
+    return () => {
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
+      window.removeEventListener('resize', syncBounds);
+    };
+  }, [nativeWebView, activeUrl]);
+
+  useEffect(() => {
+    if (prevViewportRef.current === viewport) {
+      return;
+    }
+    prevViewportRef.current = viewport;
+    if (!nativeWebView || !activeUrl || !nativeMountedRef.current) {
+      return;
+    }
+    const bounds = readHostBounds(nativeHostRef.current);
+    if (bounds) {
+      void nativeWebView.setBounds(bounds);
+    }
+  }, [nativeWebView, activeUrl, viewport]);
 
   const navigateTo = (rawUrl: string) => {
     const normalized = normalizeWebViewUrl(rawUrl);
@@ -261,6 +499,34 @@ export function BrowserWebView({
     }
     setAddressError(null);
     setAddressInput(normalized);
+
+    if (nativeWebView && nativeMountedRef.current) {
+      lastSentUrlRef.current = normalized;
+      setNav((prev) => {
+        const nextHistory = [
+          ...prev.history.slice(0, prev.index + 1),
+          normalized,
+        ];
+        return {
+          history: nextHistory,
+          index: nextHistory.length - 1,
+          reloadKey: 0,
+          isLoading: true,
+        };
+      });
+      void nativeWebView
+        .navigate(normalized)
+        .then((state) => {
+          if (state) {
+            applyNativeState(state);
+          }
+        })
+        .catch(() => {
+          // Native errors are surfaced through onStateChange.
+        });
+      return;
+    }
+
     setNav((prev) => {
       const currentUrl = prev.index >= 0 ? prev.history[prev.index] : null;
       if (currentUrl === normalized) {
@@ -292,6 +558,11 @@ export function BrowserWebView({
     if (!canGoBack) {
       return;
     }
+    if (nativeWebView) {
+      setAddressError(null);
+      void nativeWebView.goBack();
+      return;
+    }
     const nextIndex = nav.index - 1;
     const targetUrl = nav.history[nextIndex] ?? '';
     setAddressError(null);
@@ -308,6 +579,11 @@ export function BrowserWebView({
     if (!canGoForward) {
       return;
     }
+    if (nativeWebView) {
+      setAddressError(null);
+      void nativeWebView.goForward();
+      return;
+    }
     const nextIndex = nav.index + 1;
     const targetUrl = nav.history[nextIndex] ?? '';
     setAddressError(null);
@@ -321,7 +597,11 @@ export function BrowserWebView({
   };
 
   const handleReload = () => {
-    if (!activeUrl) {
+    if (!effectiveUrl) {
+      return;
+    }
+    if (nativeWebView) {
+      void nativeWebView.reload();
       return;
     }
     setNav((prev) => ({
@@ -332,25 +612,27 @@ export function BrowserWebView({
   };
 
   const handleCopyUrl = async () => {
-    if (!activeUrl) {
+    if (!effectiveUrl) {
       return;
     }
     try {
-      await navigator.clipboard.writeText(activeUrl);
-      setCopied(true);
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current);
+      const ok = await bridge.copyText(effectiveUrl);
+      if (ok) {
+        setCopied(true);
+        if (copyTimerRef.current !== null) {
+          window.clearTimeout(copyTimerRef.current);
+        }
+        copyTimerRef.current = window.setTimeout(() => {
+          setCopied(false);
+          copyTimerRef.current = null;
+        }, 1600);
       }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopied(false);
-        copyTimerRef.current = null;
-      }, 1600);
     } catch {
       // Clipboard unavailable in restricted contexts.
     }
   };
 
-  const iframeTitle = title?.trim() || activeUrl || '网页预览';
+  const iframeTitle = title?.trim() || effectiveUrl || '网页预览';
 
   return (
     <div
@@ -384,14 +666,14 @@ export function BrowserWebView({
           <button
             type="button"
             aria-label="刷新页面"
-            disabled={!activeUrl}
+            disabled={!effectiveUrl}
             onClick={handleReload}
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
           >
             <RotateCw
               className={cn(
                 'h-3.5 w-3.5',
-                nav.isLoading && activeUrl && 'animate-spin'
+                isLoading && effectiveUrl && 'animate-spin'
               )}
               aria-hidden="true"
             />
@@ -400,6 +682,7 @@ export function BrowserWebView({
 
         <form onSubmit={handleSubmit} className="min-w-0 flex-1">
           <input
+            ref={addressInputRef}
             type="text"
             inputMode="url"
             autoCapitalize="none"
@@ -422,7 +705,7 @@ export function BrowserWebView({
           <button
             type="button"
             aria-label="复制链接"
-            disabled={!activeUrl}
+            disabled={!effectiveUrl}
             onClick={handleCopyUrl}
             className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
           >
@@ -432,17 +715,31 @@ export function BrowserWebView({
               <Copy className="h-3.5 w-3.5" aria-hidden="true" />
             )}
           </button>
-          {activeUrl ? (
-            <a
-              href={activeUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="在新标签页打开"
-              title="在新标签页打开"
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
-            >
-              <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
-            </a>
+          {effectiveUrl ? (
+            nativeWebView ? (
+              <button
+                type="button"
+                aria-label="在外部浏览器打开"
+                title="在外部浏览器打开"
+                onClick={() => {
+                  void bridge.openExternal(effectiveUrl);
+                }}
+                className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : (
+              <a
+                href={effectiveUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="在新标签页打开"
+                title="在新标签页打开"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <ExternalLink className="h-3.5 w-3.5" aria-hidden="true" />
+              </a>
+            )
           ) : (
             <span
               aria-hidden="true"
@@ -464,18 +761,40 @@ export function BrowserWebView({
         </div>
       ) : null}
 
+      {/* Native WebContentsView load error */}
+      {nativeError ? (
+        <div
+          role="alert"
+          data-slot="native-webview-error"
+          className="shrink-0 border-b border-line-subtle bg-danger-bg px-3 py-1.5 text-2xs text-danger"
+        >
+          {nativeError}
+        </div>
+      ) : null}
+
       {/* Row 2: Viewport switcher & status */}
       <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface px-2.5 py-1.5">
         <ViewportSwitcher value={viewport} onChange={setViewport} />
-        <span className="font-mono text-2xs text-ink-muted tabular-nums">
-          {PREVIEW_VIEWPORT_WIDTHS[viewport]}
-        </span>
+        <div className="flex items-center gap-2">
+          {nativeWebView ? (
+            <span
+              data-slot="native-webview-badge"
+              title="桌面端原生 Chromium 视图，不受 X-Frame-Options 限制"
+              className="rounded-full bg-brand-violet-soft px-2 py-0.5 text-2xs font-medium text-brand-violet"
+            >
+              原生视图
+            </span>
+          ) : null}
+          <span className="font-mono text-2xs text-ink-muted tabular-nums">
+            {PREVIEW_VIEWPORT_WIDTHS[viewport]}
+          </span>
+        </div>
       </div>
 
       {/* Main viewport / empty start panel */}
       {activeUrl ? (
         <div className="relative flex min-h-0 flex-1 flex-col bg-surface-tint">
-          {nav.isLoading ? (
+          {isLoading ? (
             <div
               data-slot="browser-webview-loading"
               role="status"
@@ -497,30 +816,40 @@ export function BrowserWebView({
               data-viewport={viewport}
               style={{ width: PREVIEW_VIEWPORT_WIDTHS[viewport] }}
               className={cn(
-                'h-full max-w-full bg-surface transition-[width] duration-150',
+                'h-full max-w-full bg-surface',
+                !nativeWebView && 'transition-[width] duration-150',
                 viewport !== 'desktop' &&
                   'overflow-hidden rounded-item border border-line shadow-card'
               )}
             >
-              <iframe
-                key={`${activeUrl}-${nav.reloadKey}`}
-                data-slot="browser-webview-iframe"
-                data-reload-key={nav.reloadKey}
-                src={activeUrl}
-                title={iframeTitle}
-                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
-                referrerPolicy="no-referrer"
-                onLoad={() =>
-                  setNav((prev) =>
-                    prev.isLoading ? { ...prev, isLoading: false } : prev
-                  )
-                }
-                className="h-full min-h-[260px] w-full border-0 bg-surface"
-              />
+              {nativeWebView ? (
+                <div
+                  ref={nativeHostRef}
+                  data-slot="native-webview-host"
+                  aria-label={iframeTitle}
+                  className="h-full min-h-[260px] w-full bg-surface"
+                />
+              ) : (
+                <iframe
+                  key={`${activeUrl}-${nav.reloadKey}`}
+                  data-slot="browser-webview-iframe"
+                  data-reload-key={nav.reloadKey}
+                  src={activeUrl}
+                  title={iframeTitle}
+                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+                  referrerPolicy="no-referrer"
+                  onLoad={() =>
+                    setNav((prev) =>
+                      prev.isLoading ? { ...prev, isLoading: false } : prev
+                    )
+                  }
+                  className="h-full min-h-[260px] w-full border-0 bg-surface"
+                />
+              )}
             </div>
           </div>
 
-          {!hintDismissed ? (
+          {!nativeWebView && !hintDismissed ? (
             <div
               data-slot="browser-webview-hint"
               className="flex shrink-0 items-center justify-between gap-2 border-t border-line-subtle bg-surface px-3 py-1.5 text-2xs text-ink-muted"

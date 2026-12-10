@@ -868,7 +868,7 @@ export function CanvasPreviewSidebar({
             setWidth((prev) => clampSidebarWidth(prev - 24));
           }
         }}
-        className="group/resize absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center focus:outline-none"
+        className="desktop-no-drag group/resize absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center focus:outline-none"
       >
         <span
           className={cn(
@@ -881,7 +881,7 @@ export function CanvasPreviewSidebar({
       </div>
 
       {/* Header */}
-      <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
+      <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
         <div className="flex min-w-0 items-center gap-2">
           {renderKindIcon(item, fileRoute)}
           <h2
@@ -895,7 +895,7 @@ export function CanvasPreviewSidebar({
           </span>
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="desktop-no-drag flex shrink-0 items-center gap-1">
           {supportsSourceToggle ? (
             <div
               role="tablist"

@@ -7,7 +7,10 @@
     "build": "nx build web",
     "typecheck": "nx run-many -t typecheck",
     "lint": "nx run-many -t lint",
-    "test": "nx run-many -t test"
+    "test": "nx run-many -t test",
+    "desktop:build": "nx build desktop",
+    "desktop:start": "nx build web && nx build desktop && electron apps/desktop/dist/main.cjs",
+    "desktop:dev": "nx build desktop && PACHAT_DESKTOP_URL=http://localhost:4200 electron apps/desktop/dist/main.cjs"
   },
   "private": true,
   "dependencies": {
@@ -46,6 +49,8 @@
     "@types/react-dom": "19.0.0",
     "@vitejs/plugin-react": "^6.0.0",
     "@vitest/coverage-v8": "^5.1.0",
+    "electron": "^45.6.2",
+    "esbuild": "^0.28.2",
     "eslint": "^10.9.1",
     "eslint-config-prettier": "^10.0.0",
     "eslint-plugin-import-x": "^4.17.1",

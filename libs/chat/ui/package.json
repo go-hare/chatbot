@@ -18,6 +18,7 @@
     "tags": ["scope:chat", "type:ui"]
   },
   "dependencies": {
+    "@chatbot/shared-util-desktop": "workspace:*",
     "@chatbot/shared-util-domain": "workspace:*",
     "@chatbot/shared-ui": "workspace:*"
   }

@@ -39,6 +39,7 @@ testem.log
 Thumbs.db
 
 .nx/cache
+.nx/electron-cache
 .nx/workspace-data
 
 vite.config.*.timestamp*

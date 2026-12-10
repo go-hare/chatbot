@@ -23,6 +23,7 @@
     { "path": "./libs/issue/feature" },
     { "path": "./libs/discover/feature" },
     { "path": "./libs/settings/feature" },
-    { "path": "./apps/web" }
+    { "path": "./apps/web" },
+    { "path": "./apps/desktop" }
   ]
 }

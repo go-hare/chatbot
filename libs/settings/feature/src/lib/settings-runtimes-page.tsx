@@ -1,6 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSettingsStore } from '@chatbot/settings-data-access';
-import { getDesktopBridge } from '@chatbot/shared-util-desktop';
+import {
+  getDesktopBridge,
+  type ManagedDaemonRunState,
+  type ManagedDaemonStatus,
+} from '@chatbot/shared-util-desktop';
 import type {
   CreatedPersonalAccessToken,
   DaemonRuntimeStatus,
@@ -8,13 +12,18 @@ import type {
 import { cn } from '@chatbot/shared-ui';
 import {
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   Cpu,
   KeyRound,
   Loader2,
+  Play,
   RefreshCw,
+  RotateCw,
   Server,
   ShieldAlert,
+  Square,
   Terminal,
 } from 'lucide-react';
 
@@ -106,6 +115,48 @@ function groupRuntimesByDaemon(
   }));
 }
 
+const DAEMON_STATE_META: Readonly<
+  Record<
+    ManagedDaemonRunState,
+    {
+      readonly label: string;
+      readonly dotClass: string;
+      readonly pillClass: string;
+    }
+  >
+> = {
+  running: {
+    label: '运行中',
+    dotClass: 'bg-status-online',
+    pillClass: 'bg-status-online-bg text-status-online-ink',
+  },
+  external: {
+    label: '外部运行中',
+    dotClass: 'bg-status-online',
+    pillClass: 'bg-status-online-bg text-status-online-ink',
+  },
+  starting: {
+    label: '启动中',
+    dotClass: 'bg-status-warn animate-pulse',
+    pillClass: 'bg-status-warn-bg text-status-warn-ink',
+  },
+  stopped: {
+    label: '未启动',
+    dotClass: 'bg-ink-subtle/60',
+    pillClass: 'bg-surface-hover text-ink-muted',
+  },
+  not_configured: {
+    label: '未配置',
+    dotClass: 'bg-status-warn',
+    pillClass: 'bg-status-warn-bg text-status-warn-ink',
+  },
+  error: {
+    label: '启动失败',
+    dotClass: 'bg-danger',
+    pillClass: 'bg-danger-bg text-danger',
+  },
+};
+
 function resolveErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message;
@@ -116,6 +167,11 @@ function resolveErrorMessage(error: unknown, fallback: string): string {
 export function SettingsRuntimesPage({
   onManageTokens,
 }: SettingsRuntimesPageProps) {
+  const desktopBridge = getDesktopBridge();
+  const daemonBridge = desktopBridge.getCapabilities().supportsDaemonManager
+    ? desktopBridge.daemon
+    : undefined;
+
   const daemonRuntimes = useSettingsStore((s) => s.daemonRuntimes);
   const daemonRuntimesLoading = useSettingsStore(
     (s) => s.daemonRuntimesLoading
@@ -125,12 +181,127 @@ export function SettingsRuntimesPage({
     (s) => s.createPersonalAccessToken
   );
 
+  const [managedStatus, setManagedStatus] =
+    useState<ManagedDaemonStatus | null>(null);
+  const [managedLoading, setManagedLoading] = useState(Boolean(daemonBridge));
+  const [daemonBusy, setDaemonBusy] = useState(false);
+  const [daemonActionError, setDaemonActionError] = useState<string | null>(
+    null
+  );
+  const [logsOpen, setLogsOpen] = useState(false);
+  const prevDaemonStateRef = useRef<ManagedDaemonRunState | null>(null);
+
   const [createdToken, setCreatedToken] =
     useState<CreatedPersonalAccessToken | null>(null);
   const [isGenerating, setIsGenerating] = useState(false);
   const [generateError, setGenerateError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    if (!daemonBridge) {
+      return;
+    }
+    let active = true;
+    setManagedLoading(true);
+    setDaemonActionError(null);
+
+    void daemonBridge
+      .getStatus()
+      .then((status) => {
+        if (!active) {
+          return;
+        }
+        prevDaemonStateRef.current = status.state;
+        setManagedStatus(status);
+        setManagedLoading(false);
+      })
+      .catch((error: unknown) => {
+        if (!active) {
+          return;
+        }
+        setDaemonActionError(
+          resolveErrorMessage(error, '读取本机 Daemon 状态失败。')
+        );
+        setManagedLoading(false);
+      });
+
+    const unsubscribe = daemonBridge.onStatusChange((nextStatus) => {
+      if (!active) {
+        return;
+      }
+      const prevState = prevDaemonStateRef.current;
+      prevDaemonStateRef.current = nextStatus.state;
+      setManagedStatus(nextStatus);
+      setManagedLoading(false);
+      if (
+        prevState !== nextStatus.state &&
+        (nextStatus.state === 'running' || nextStatus.state === 'external')
+      ) {
+        void loadDaemonRuntimes();
+      }
+    });
+
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [daemonBridge, loadDaemonRuntimes]);
+
+  const handleConfigureAndStart = async () => {
+    if (!daemonBridge || daemonBusy) {
+      return;
+    }
+    setDaemonBusy(true);
+    setDaemonActionError(null);
+    try {
+      const created = await createPersonalAccessToken('desktop-daemon');
+      const nextStatus = await daemonBridge.configureAndStart({
+        serverUrl: resolveServerOrigin(),
+        token: created.plainToken,
+      });
+      prevDaemonStateRef.current = nextStatus.state;
+      setManagedStatus(nextStatus);
+      if (nextStatus.state === 'running' || nextStatus.state === 'external') {
+        void loadDaemonRuntimes();
+      }
+    } catch (error: unknown) {
+      setDaemonActionError(
+        resolveErrorMessage(
+          error,
+          '一键授权并启动本机 Daemon 失败，请确认已登录后重试。'
+        )
+      );
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const handleDaemonLifecycle = async (action: 'start' | 'stop' | 'restart') => {
+    if (!daemonBridge || daemonBusy) {
+      return;
+    }
+    setDaemonBusy(true);
+    setDaemonActionError(null);
+    try {
+      const nextStatus = await daemonBridge[action]();
+      prevDaemonStateRef.current = nextStatus.state;
+      setManagedStatus(nextStatus);
+      if (nextStatus.state === 'running' || nextStatus.state === 'external') {
+        void loadDaemonRuntimes();
+      }
+    } catch (error: unknown) {
+      const fallbackByAction: Readonly<Record<'start' | 'stop' | 'restart', string>> =
+        {
+          start: '启动本机 Daemon 失败。',
+          stop: '停止本机 Daemon 失败。',
+          restart: '重启本机 Daemon 失败。',
+        };
+      setDaemonActionError(resolveErrorMessage(error, fallbackByAction[action]));
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
 
   const clearCopyState = useCallback(() => {
     if (copyTimerRef.current !== null) {
@@ -200,8 +371,267 @@ export function SettingsRuntimesPage({
     }
   };
 
+  const managedStateMeta = managedStatus
+    ? DAEMON_STATE_META[managedStatus.state]
+    : null;
+  const managedErrorText = daemonActionError ?? managedStatus?.lastError ?? null;
+
   return (
     <div className="space-y-5">
+      {daemonBridge ? (
+        <section
+          aria-label="本机桌面 Daemon 托管"
+          data-testid="desktop-daemon-card"
+          className="space-y-2.5"
+        >
+          <div className="flex items-center justify-between px-1">
+            <h3 className="text-ui font-medium text-ink-muted">
+              本机桌面 Daemon 托管
+            </h3>
+            {managedStateMeta ? (
+              <span
+                data-testid="managed-daemon-status-pill"
+                className={cn(
+                  'inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-2xs font-medium',
+                  managedStateMeta.pillClass
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    managedStateMeta.dotClass
+                  )}
+                />
+                <span>{managedStateMeta.label}</span>
+              </span>
+            ) : null}
+          </div>
+
+          <div className="ui-card-muted space-y-3 border border-line p-3.5">
+            {managedLoading && !managedStatus ? (
+              <div className="flex items-center justify-center gap-2 py-4 text-ui-sm text-ink-muted">
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+                <span>正在读取本机 Daemon 状态...</span>
+              </div>
+            ) : managedStatus ? (
+              <>
+                <div className="grid grid-cols-1 gap-1.5 rounded-item border border-line-subtle bg-surface px-3 py-2.5 text-2xs text-ink-secondary">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-ink-muted">二进制状态</span>
+                    <span
+                      title={managedStatus.binaryPath ?? undefined}
+                      className={cn(
+                        'truncate font-medium',
+                        managedStatus.binaryFound
+                          ? 'text-status-online-ink'
+                          : 'text-danger'
+                      )}
+                    >
+                      {managedStatus.binaryFound
+                        ? '已就绪'
+                        : '未找到 pachat-daemon'}
+                    </span>
+                  </div>
+
+                  {managedStatus.pid !== null ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-ink-muted">进程 PID</span>
+                      <code className="font-mono text-ink tabular-nums">
+                        {managedStatus.pid}
+                      </code>
+                    </div>
+                  ) : null}
+
+                  {managedStatus.serverUrl ? (
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-ink-muted">服务地址</span>
+                      <code
+                        title={managedStatus.serverUrl}
+                        className="min-w-0 truncate font-mono text-ink"
+                      >
+                        {managedStatus.serverUrl}
+                      </code>
+                    </div>
+                  ) : null}
+
+                  {managedStatus.detectedClis.length > 0 ? (
+                    <div className="flex items-center justify-between gap-2 pt-0.5">
+                      <span className="shrink-0 text-ink-muted">检测到的 CLI</span>
+                      <div className="flex flex-wrap justify-end gap-1">
+                        {managedStatus.detectedClis.map((cli) => (
+                          <span
+                            key={cli}
+                            className="rounded-chip bg-surface-subtle px-1.5 py-0.5 font-medium text-ink"
+                          >
+                            {formatPlatformLabel(cli)}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+
+                {managedErrorText ? (
+                  <div
+                    role="alert"
+                    data-testid="managed-daemon-error"
+                    className="rounded-item bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
+                  >
+                    {managedErrorText}
+                  </div>
+                ) : null}
+
+                <div className="flex flex-wrap items-center gap-2">
+                  {managedStatus.state === 'not_configured' ||
+                  !managedStatus.configured ? (
+                    <button
+                      type="button"
+                      disabled={daemonBusy}
+                      onClick={() => {
+                        void handleConfigureAndStart();
+                      }}
+                      className="ui-btn-primary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      {daemonBusy ? (
+                        <Loader2
+                          className="h-3.5 w-3.5 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      )}
+                      <span>一键授权并启动本机 Daemon</span>
+                    </button>
+                  ) : managedStatus.state === 'running' ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={daemonBusy}
+                        onClick={() => {
+                          void handleDaemonLifecycle('restart');
+                        }}
+                        className="ui-btn-secondary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>重启</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={daemonBusy}
+                        onClick={() => {
+                          void handleDaemonLifecycle('stop');
+                        }}
+                        className="ui-btn-danger inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Square className="h-3 w-3" aria-hidden="true" />
+                        <span>停止</span>
+                      </button>
+                    </>
+                  ) : managedStatus.state === 'starting' ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="ui-btn-secondary inline-flex h-9 flex-1 cursor-not-allowed items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-sm font-medium opacity-70"
+                    >
+                      <Loader2
+                        className="h-3.5 w-3.5 animate-spin"
+                        aria-hidden="true"
+                      />
+                      <span>正在启动 Daemon...</span>
+                    </button>
+                  ) : managedStatus.state === 'external' ? (
+                    <button
+                      type="button"
+                      disabled={daemonBusy}
+                      onClick={() => {
+                        void handleConfigureAndStart();
+                      }}
+                      className="ui-btn-secondary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                    >
+                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>重新授权并接管</span>
+                    </button>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        disabled={daemonBusy}
+                        onClick={() => {
+                          void handleDaemonLifecycle('start');
+                        }}
+                        className="ui-btn-primary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {daemonBusy ? (
+                          <Loader2
+                            className="h-3.5 w-3.5 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
+                        <span>启动 Daemon</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={daemonBusy}
+                        onClick={() => {
+                          void handleConfigureAndStart();
+                        }}
+                        className="ui-btn-secondary inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>重新授权</span>
+                      </button>
+                    </>
+                  )}
+                </div>
+
+                <div className="border-t border-line-subtle pt-2">
+                  <button
+                    type="button"
+                    aria-expanded={logsOpen}
+                    onClick={() => setLogsOpen((prev) => !prev)}
+                    className="inline-flex cursor-pointer items-center gap-1 text-2xs font-medium text-ink-muted transition-colors hover:text-ink"
+                  >
+                    {logsOpen ? (
+                      <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                    )}
+                    <span>查看运行日志</span>
+                    {managedStatus.recentLogs.length > 0 ? (
+                      <span className="tabular-nums text-ink-subtle">
+                        ({managedStatus.recentLogs.length})
+                      </span>
+                    ) : null}
+                  </button>
+
+                  {logsOpen ? (
+                    <pre
+                      data-testid="managed-daemon-logs"
+                      className="mt-2 max-h-40 overflow-auto rounded-item border border-line bg-surface p-2.5 font-mono text-2xs leading-relaxed text-ink-secondary whitespace-pre-wrap"
+                    >
+                      {managedStatus.recentLogs.length > 0
+                        ? managedStatus.recentLogs.join('\n')
+                        : '暂无运行日志'}
+                    </pre>
+                  ) : null}
+                </div>
+              </>
+            ) : managedErrorText ? (
+              <div
+                role="alert"
+                data-testid="managed-daemon-error"
+                className="rounded-item bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
+              >
+                {managedErrorText}
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
       <section aria-label="已连接的运行环境" className="space-y-2.5">
         <div className="flex items-center justify-between px-1">
           <div className="flex items-center gap-2">

@@ -2,12 +2,17 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { useGroupStore } from '@chatbot/group-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { MockChatTransport } from '@chatbot/shared-data-access-api';
+import type {
+  DesktopBridge,
+  DesktopWindowState,
+} from '@chatbot/shared-util-desktop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './app';
 import { bootstrapWorkspace, resetWorkspaceStores } from './bootstrap-workspace';
 
 describe('App', () => {
   afterEach(() => {
+    delete window.chatbotDesktop;
     vi.useRealTimers();
   });
 
@@ -1031,6 +1036,111 @@ describe('App', () => {
     fireEvent.click(webViewBtn);
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
     expect(webViewBtn).toHaveAttribute('aria-pressed', 'false');
+
+    resetWorkspaceStores();
+  });
+
+  it('applies macOS traffic light inset on IdentityRail (toggling with fullscreen) and deep-links to target group on native notification click', async () => {
+    let windowStateListener: ((state: DesktopWindowState) => void) | null = null;
+    let notificationClickListener: ((groupId: string) => void) | null = null;
+
+    const desktopBridge: DesktopBridge = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: true,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+      openExternal: vi.fn().mockResolvedValue(true),
+      onWindowStateChange: vi.fn((listener: (state: DesktopWindowState) => void) => {
+        windowStateListener = listener;
+        return () => {
+          if (windowStateListener === listener) {
+            windowStateListener = null;
+          }
+        };
+      }),
+      onNotificationClick: vi.fn((listener: (groupId: string) => void) => {
+        notificationClickListener = listener;
+        return () => {
+          if (notificationClickListener === listener) {
+            notificationClickListener = null;
+          }
+        };
+      }),
+    };
+    window.chatbotDesktop = desktopBridge;
+
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // macOS traffic light clearance applied on IdentityRail when not fullscreen
+    const rail = screen.getByRole('navigation', { name: '身份与 Agent 导航' });
+    expect(rail.className).toContain('pt-[42px]');
+    expect(rail.getAttribute('data-traffic-light-inset')).toBe('true');
+    expect(
+      rail.querySelector('[data-slot="identity-rail-drag-strip"]')
+    ).toBeTruthy();
+
+    // Entering fullscreen removes traffic light inset; leaving restores it
+    act(() => {
+      windowStateListener?.({
+        isFullscreen: true,
+        isFocused: true,
+        platform: 'electron-mac',
+      });
+    });
+    expect(rail.className).not.toContain('pt-[42px]');
+    expect(rail.getAttribute('data-traffic-light-inset')).toBeNull();
+
+    act(() => {
+      windowStateListener?.({
+        isFullscreen: false,
+        isFocused: true,
+        platform: 'electron-mac',
+      });
+    });
+    expect(rail.className).toContain('pt-[42px]');
+
+    // Open knowledge tab & switch away to Issues view before triggering notification click
+    fireEvent.click(screen.getByRole('tab', { name: '知识库' }));
+    fireEvent.click(screen.getByRole('button', { name: '看板' }));
+    expect(
+      screen.getByRole('heading', { name: '任务看板' })
+    ).toBeInTheDocument();
+
+    const groups = useGroupStore.getState().groups;
+    const targetGroup = groups.find((g) => g.id !== 'grp-arch');
+    expect(targetGroup).toBeTruthy();
+
+    // Clicking a native notification returns to chats/messages view and selects the target group
+    act(() => {
+      notificationClickListener?.(targetGroup!.id);
+    });
+
+    await waitFor(() => {
+      expect(useGroupStore.getState().activeGroupId).toBe(targetGroup!.id);
+      expect(screen.getByRole('tab', { name: '消息' })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      );
+      expect(screen.queryByRole('heading', { name: '任务看板' })).toBeNull();
+    });
 
     resetWorkspaceStores();
   });

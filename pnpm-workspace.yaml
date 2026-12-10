@@ -1,3 +1,7 @@
 packages:
   - 'apps/*'
   - 'libs/*/*'
+
+allowBuilds:
+  electron: true
+  esbuild: true

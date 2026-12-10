@@ -10,6 +10,16 @@ export interface DesktopCapabilities {
   readonly supportsNativeNotifications: boolean;
   readonly supportsLocalAgentFallback: boolean;
   readonly supportsGlobalShortcut: boolean;
+  readonly supportsNativeWebView: boolean;
+  readonly supportsDaemonManager: boolean;
+  readonly supportsTrafficLightInset: boolean;
+  readonly isFullscreen?: boolean;
+}
+
+export interface DesktopWindowState {
+  readonly isFullscreen: boolean;
+  readonly isFocused: boolean;
+  readonly platform: DesktopPlatform;
 }
 
 export interface DesktopNotificationPayload {
@@ -23,17 +33,110 @@ export interface LocalAgentConsentResult {
   readonly reason?: string;
 }
 
+export interface DesktopWebViewBounds {
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DesktopWebViewState {
+  readonly url: string;
+  readonly title: string;
+  readonly isLoading: boolean;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly error?: string | null;
+}
+
+export interface DesktopWebViewBridge {
+  show(options: {
+    readonly url: string;
+    readonly bounds: DesktopWebViewBounds;
+  }): Promise<DesktopWebViewState>;
+  setBounds(bounds: DesktopWebViewBounds): Promise<void>;
+  setVisible(visible: boolean): Promise<void>;
+  navigate(url: string): Promise<DesktopWebViewState>;
+  goBack(): Promise<void>;
+  goForward(): Promise<void>;
+  reload(): Promise<void>;
+  destroy(): Promise<void>;
+  onStateChange(listener: (state: DesktopWebViewState) => void): () => void;
+}
+
+export type ManagedDaemonRunState =
+  | 'stopped'
+  | 'starting'
+  | 'running'
+  | 'error'
+  | 'not_configured'
+  | 'external';
+
+export interface ManagedDaemonStatus {
+  readonly state: ManagedDaemonRunState;
+  readonly binaryPath: string | null;
+  readonly binaryFound: boolean;
+  readonly configPath: string;
+  readonly configured: boolean;
+  readonly serverUrl: string | null;
+  readonly pid: number | null;
+  readonly workdir: string;
+  readonly lastError: string | null;
+  readonly recentLogs: readonly string[];
+  readonly detectedClis: readonly string[];
+}
+
+export interface ConfigureDaemonOptions {
+  readonly serverUrl: string;
+  readonly token: string;
+  readonly workdir?: string;
+}
+
+export interface DesktopDaemonBridge {
+  getStatus(): Promise<ManagedDaemonStatus>;
+  configureAndStart(
+    options: ConfigureDaemonOptions
+  ): Promise<ManagedDaemonStatus>;
+  start(options?: { readonly workdir?: string }): Promise<ManagedDaemonStatus>;
+  stop(): Promise<ManagedDaemonStatus>;
+  restart(): Promise<ManagedDaemonStatus>;
+  probe(): Promise<readonly string[]>;
+  onStatusChange(
+    listener: (status: ManagedDaemonStatus) => void
+  ): () => void;
+}
+
 export interface DesktopBridge {
   getCapabilities(): DesktopCapabilities;
   showNotification(payload: DesktopNotificationPayload): Promise<void>;
   setBadgeCount(count: number): Promise<void>;
   copyText(text: string): Promise<boolean>;
   requestLocalAgentConsent(agentId: string): Promise<LocalAgentConsentResult>;
+  openExternal(url: string): Promise<boolean>;
+  onWindowStateChange?(
+    listener: (state: DesktopWindowState) => void
+  ): () => void;
+  onNotificationClick?(listener: (groupId: string) => void): () => void;
+  readonly webView?: DesktopWebViewBridge;
+  readonly daemon?: DesktopDaemonBridge;
 }
 
 declare global {
   interface Window {
     chatbotDesktop?: DesktopBridge;
+  }
+}
+
+export function isSafeExternalHttpUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
   }
 }
 
@@ -43,6 +146,10 @@ const WEB_CAPABILITIES: DesktopCapabilities = {
   supportsNativeNotifications: false,
   supportsLocalAgentFallback: false,
   supportsGlobalShortcut: false,
+  supportsNativeWebView: false,
+  supportsDaemonManager: false,
+  supportsTrafficLightInset: false,
+  isFullscreen: false,
 };
 
 const browserFallbackBridge: DesktopBridge = {
@@ -95,6 +202,21 @@ const browserFallbackBridge: DesktopBridge = {
       granted: false,
       reason: `浏览器环境不支持唤起本地桌面 Agent（${agentId}），请在桌面端开启。`,
     };
+  },
+
+  async openExternal(url: string): Promise<boolean> {
+    if (!isSafeExternalHttpUrl(url)) {
+      return false;
+    }
+    if (typeof window === 'undefined' || typeof window.open !== 'function') {
+      return false;
+    }
+    try {
+      window.open(url.trim(), '_blank', 'noopener,noreferrer');
+      return true;
+    } catch {
+      return false;
+    }
   },
 };
 

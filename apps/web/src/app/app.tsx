@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
 import { CanvasPreviewSidebar, PreviewProvider } from '@chatbot/chat-ui';
@@ -17,6 +17,7 @@ import { KnowledgeBaseView } from '@chatbot/knowledge-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { AuthView } from '@chatbot/settings-feature';
 import { AvatarThemeProvider, PACHAT_TOKENS } from '@chatbot/shared-ui';
+import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
   HumanSender,
@@ -43,10 +44,43 @@ export function App() {
   const ui = useWorkspaceUiState(activeGroupId);
   const view = useWorkspaceView(ui.selectedIdentityId);
   const { activeGroup } = view;
+  const desktopBridge = getDesktopBridge();
+  const desktopCapabilities = desktopBridge.getCapabilities();
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(
+    () => desktopCapabilities.isFullscreen ?? false
+  );
+  const showTrafficLightInset =
+    desktopCapabilities.supportsTrafficLightInset && !isFullscreen;
+
+  const { setActiveView, setActivePaneTab, closeMembersDrawer } = ui;
 
   useEffect(() => {
     void bootstrapAppTransport();
   }, []);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    setIsFullscreen(bridge.getCapabilities().isFullscreen ?? false);
+    const unsubscribe = bridge.onWindowStateChange?.((windowState) => {
+      setIsFullscreen(windowState.isFullscreen);
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    const unsubscribe = bridge.onNotificationClick?.((groupId) => {
+      setActiveView('chats');
+      setActivePaneTab('messages');
+      closeMembersDrawer();
+      void useGroupStore.getState().selectGroup(groupId);
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [setActiveView, setActivePaneTab, closeMembersDrawer]);
 
   const handleLogout = async () => {
     ui.closeModal();
@@ -221,6 +255,7 @@ export function App() {
           isWorkspaceActive={ui.activeView === 'workspace'}
           activeWorkspaceName={view.activeWorkspace?.name}
           openIssuesCount={view.openIssuesCount}
+          topInsetForTrafficLights={showTrafficLightInset}
           onSelectIdentity={handleSelectIdentity}
           onOpenPairingModal={ui.openPairingPick}
           onOpenIssues={ui.openIssues}

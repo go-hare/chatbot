@@ -20,6 +20,7 @@
     "src/**/*.test.tsx"
   ],
   "references": [
+    { "path": "../../shared/util-desktop/tsconfig.lib.json" },
     { "path": "../../shared/util-domain/tsconfig.lib.json" },
     { "path": "../../shared/ui/tsconfig.lib.json" }
   ]

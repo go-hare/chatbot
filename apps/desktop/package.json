@@ -1,0 +1,15 @@
+{
+  "name": "@chatbot/desktop",
+  "version": "0.0.1",
+  "private": true,
+  "type": "commonjs",
+  "main": "dist/main.cjs",
+  "nx": {
+    "name": "desktop",
+    "projectType": "application",
+    "tags": ["scope:desktop", "type:app"]
+  },
+  "dependencies": {
+    "@chatbot/shared-util-desktop": "workspace:*"
+  }
+}

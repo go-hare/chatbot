@@ -116,7 +116,7 @@ export function ChatHeader({
 
   const showIssueBadge = Boolean(activeGroup && boundIssue);
   return (
-    <header className="@container relative z-10 flex h-[56px] shrink-0 items-center justify-between gap-2.5 border-b border-line bg-surface px-5 @max-[560px]:px-3.5 @max-[480px]:gap-1.5 @max-[480px]:px-3">
+    <header className="desktop-drag-region @container relative z-10 flex h-[56px] shrink-0 items-center justify-between gap-2.5 border-b border-line bg-surface px-5 @max-[560px]:px-3.5 @max-[480px]:gap-1.5 @max-[480px]:px-3">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.015em] text-ink">
           {activeGroup ? (
@@ -129,7 +129,7 @@ export function ChatHeader({
                   onToggleMembersDrawer();
                 }
               }}
-              className="block max-w-full cursor-pointer truncate text-left transition-opacity hover:opacity-75"
+              className="desktop-no-drag block max-w-full cursor-pointer truncate text-left transition-opacity hover:opacity-75"
             >
               {title}
             </button>
@@ -143,7 +143,7 @@ export function ChatHeader({
             type="button"
             aria-label="查看群成员与 Agent 状态"
             onClick={onToggleMembersDrawer}
-            className="inline-flex shrink-0 cursor-pointer items-center rounded-full px-1.5 py-0.5 text-ui-xs font-medium text-ink-muted tabular-nums transition-colors hover:bg-line-subtle hover:text-ink @max-[540px]:hidden"
+            className="desktop-no-drag inline-flex shrink-0 cursor-pointer items-center rounded-full px-1.5 py-0.5 text-ui-xs font-medium text-ink-muted tabular-nums transition-colors hover:bg-line-subtle hover:text-ink @max-[540px]:hidden"
           >
             <span className="inline-flex items-center gap-1" title={`${humansCount} 人`}>
               <svg
@@ -196,7 +196,7 @@ export function ChatHeader({
         <div
           role="tablist"
           aria-label="群视图切换"
-          className="inline-flex shrink-0 items-center gap-0.5 rounded-[9px] bg-surface-subtle p-0.5"
+          className="desktop-no-drag inline-flex shrink-0 items-center gap-0.5 rounded-[9px] bg-surface-subtle p-0.5"
         >
           <button
             type="button"
@@ -232,7 +232,7 @@ export function ChatHeader({
         </div>
       </div>
 
-      <div className="flex shrink-0 items-center gap-1.5 @max-[480px]:gap-1">
+      <div className="desktop-no-drag flex shrink-0 items-center gap-1.5 @max-[480px]:gap-1">
         {showIssueBadge && boundIssue ? (
           <>
             <div ref={statusMenuRef} className="relative">

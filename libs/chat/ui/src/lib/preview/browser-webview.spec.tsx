@@ -1,5 +1,10 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import type {
+  DesktopBridge,
+  DesktopWebViewBridge,
+  DesktopWebViewState,
+} from '@chatbot/shared-util-desktop';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BrowserWebView,
   normalizeWebViewUrl,
@@ -44,6 +49,8 @@ describe('normalizeWebViewUrl', () => {
 describe('BrowserWebView', () => {
   afterEach(() => {
     cleanup();
+    delete window.chatbotDesktop;
+    vi.restoreAllMocks();
   });
 
   it('shows quick presets in empty state and launches preview on preset click', () => {
@@ -180,5 +187,177 @@ describe('BrowserWebView', () => {
     expect(
       screen.queryByText(/部分外部网站可能禁止 iframe 嵌入/)
     ).toBeNull();
+  });
+
+  it('uses native WebContentsView host in Electron desktop mode, wires navigation/bounds/external open/destroy, hides iframe hint, and guards overlays', async () => {
+    let stateListener: ((state: DesktopWebViewState) => void) | null = null;
+
+    const webView: DesktopWebViewBridge = {
+      show: vi.fn().mockResolvedValue({
+        url: 'https://first.example.test/',
+        title: 'First',
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      }),
+      setBounds: vi.fn().mockResolvedValue(undefined),
+      setVisible: vi.fn().mockResolvedValue(undefined),
+      navigate: vi.fn().mockResolvedValue({
+        url: 'https://second.example.test/docs',
+        title: 'Second',
+        isLoading: false,
+        canGoBack: true,
+        canGoForward: false,
+        error: null,
+      }),
+      goBack: vi.fn().mockResolvedValue(undefined),
+      goForward: vi.fn().mockResolvedValue(undefined),
+      reload: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      onStateChange: vi.fn((listener: (state: DesktopWebViewState) => void) => {
+        stateListener = listener;
+        return () => {
+          if (stateListener === listener) {
+            stateListener = null;
+          }
+        };
+      }),
+    };
+
+    const openExternal = vi.fn().mockResolvedValue(true);
+    const bridge: DesktopBridge = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: true,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+      openExternal,
+      webView,
+    };
+    window.chatbotDesktop = bridge;
+
+    const { unmount } = render(
+      <BrowserWebView initialUrl="https://first.example.test" title="原生预览" />
+    );
+
+    // Mounts native viewport host instead of iframe, and hides X-Frame-Options hint
+    const host = document.querySelector(
+      '[data-slot="native-webview-host"]'
+    ) as HTMLElement;
+    expect(host).toBeTruthy();
+    expect(
+      document.querySelector('[data-slot="browser-webview-iframe"]')
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-slot="browser-webview-hint"]')
+    ).toBeNull();
+    expect(
+      document.querySelector('[data-slot="native-webview-badge"]')
+    ).toBeTruthy();
+
+    await waitFor(() => {
+      expect(webView.show).toHaveBeenCalledWith({
+        url: 'https://first.example.test/',
+        bounds: expect.objectContaining({
+          x: expect.any(Number),
+          y: expect.any(Number),
+          width: expect.any(Number),
+          height: expect.any(Number),
+        }),
+      });
+    });
+
+    // Submitting a URL calls nativeWebView.navigate and reflects state changes
+    const addressInput = screen.getByLabelText('网页地址') as HTMLInputElement;
+    fireEvent.change(addressInput, {
+      target: { value: 'second.example.test/docs' },
+    });
+    fireEvent.submit(addressInput.closest('form') as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(webView.navigate).toHaveBeenCalledWith(
+        'https://second.example.test/docs'
+      );
+    });
+
+    // Simulate native state update with both back and forward enabled
+    act(() => {
+      stateListener?.({
+        url: 'https://second.example.test/docs',
+        title: 'Docs',
+        isLoading: false,
+        canGoBack: true,
+        canGoForward: true,
+        error: null,
+      });
+    });
+
+    const backBtn = screen.getByRole('button', {
+      name: '后退',
+    }) as HTMLButtonElement;
+    const forwardBtn = screen.getByRole('button', {
+      name: '前进',
+    }) as HTMLButtonElement;
+    const reloadBtn = screen.getByRole('button', {
+      name: '刷新页面',
+    }) as HTMLButtonElement;
+
+    expect(backBtn.disabled).toBe(false);
+    expect(forwardBtn.disabled).toBe(false);
+
+    fireEvent.click(backBtn);
+    expect(webView.goBack).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(forwardBtn);
+    expect(webView.goForward).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(reloadBtn);
+    expect(webView.reload).toHaveBeenCalledTimes(1);
+
+    // External open delegates to bridge.openExternal
+    fireEvent.click(screen.getByRole('button', { name: '在外部浏览器打开' }));
+    expect(openExternal).toHaveBeenCalledWith(
+      'https://second.example.test/docs'
+    );
+
+    // Viewport switch triggers setBounds sync
+    fireEvent.click(screen.getByRole('button', { name: '平板' }));
+    expect(webView.setBounds).toHaveBeenCalled();
+
+    // Overlay safety guard hides native view when [role="dialog"] mounts and restores + resyncs bounds on dismiss
+    const dialog = document.createElement('div');
+    dialog.setAttribute('role', 'dialog');
+    document.body.appendChild(dialog);
+
+    await waitFor(() => {
+      expect(webView.setVisible).toHaveBeenCalledWith(false);
+    });
+
+    const boundsCallsBeforeDismiss = (
+      webView.setBounds as ReturnType<typeof vi.fn>
+    ).mock.calls.length;
+    document.body.removeChild(dialog);
+
+    await waitFor(() => {
+      expect(webView.setVisible).toHaveBeenCalledWith(true);
+      expect(
+        (webView.setBounds as ReturnType<typeof vi.fn>).mock.calls.length
+      ).toBeGreaterThan(boundsCallsBeforeDismiss);
+    });
+
+    // Unmount destroys the native WebContentsView
+    unmount();
+    expect(webView.destroy).toHaveBeenCalledTimes(1);
   });
 });

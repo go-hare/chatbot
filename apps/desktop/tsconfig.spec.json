@@ -1,0 +1,16 @@
+{
+  "extends": "../../tsconfig.base.json",
+  "compilerOptions": {
+    "outDir": "out-tsc/vitest",
+    "tsBuildInfoFile": "out-tsc/vitest/tsconfig.spec.tsbuildinfo",
+    "lib": ["es2022", "dom"],
+    "types": ["vitest/globals", "node"]
+  },
+  "include": [
+    "src/**/*.ts",
+    "vitest.config.mts"
+  ],
+  "references": [
+    { "path": "../../libs/shared/util-desktop/tsconfig.lib.json" }
+  ]
+}

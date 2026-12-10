@@ -92,6 +92,10 @@ export default [
               sourceTag: 'scope:issue',
               onlyDependOnLibsWithTags: ['scope:issue', 'scope:shared'],
             },
+            {
+              sourceTag: 'scope:desktop',
+              onlyDependOnLibsWithTags: ['scope:desktop', 'scope:shared'],
+            },
           ],
         },
       ],

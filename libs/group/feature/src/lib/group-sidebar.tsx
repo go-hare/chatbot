@@ -250,7 +250,7 @@ export function GroupSidebar({
 
   return (
     <aside className="ui-list-gradient flex h-full w-[280px] flex-none flex-col overflow-y-auto border-r border-line p-4 [scrollbar-gutter:stable]">
-      <div className="ui-list-gradient sticky top-[-16px] z-[2] -mx-4 -mt-4 px-4 pt-4 pb-2">
+      <div className="ui-list-gradient desktop-drag-region sticky top-[-16px] z-[2] -mx-4 -mt-4 px-4 pt-4 pb-2">
         <div className="mx-0.5 mt-0.5 mb-3.5 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-[10px]">
             {selectedAgent ? (
@@ -264,7 +264,7 @@ export function GroupSidebar({
                 type="button"
                 aria-label="打开你的资料"
                 onClick={onOpenProfile}
-                className="shrink-0 cursor-pointer rounded-full transition-opacity hover:opacity-85"
+                className="desktop-no-drag shrink-0 cursor-pointer rounded-full transition-opacity hover:opacity-85"
               >
                 <AgentAvatar
                   sender={currentUser}
@@ -296,7 +296,7 @@ export function GroupSidebar({
                   ? () => onOpenAgentSettings?.(selectedAgent)
                   : onOpenProfile
               }
-              className="flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+              className="desktop-no-drag flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
             >
               <Settings className="h-4 w-4" />
             </button>
@@ -306,7 +306,7 @@ export function GroupSidebar({
         <div
           role="tablist"
           aria-label="会话与通讯录切换"
-          className="mb-3 flex gap-0.5 rounded-item bg-line p-[3px]"
+          className="desktop-no-drag mb-3 flex gap-0.5 rounded-item bg-line p-[3px]"
         >
           <button
             type="button"
@@ -350,7 +350,7 @@ export function GroupSidebar({
           <button
             type="button"
             onClick={onOpenCreateGroup}
-            className="mb-1.5 flex h-[38px] w-full items-center justify-center gap-1.5 rounded-full border-[1.5px] border-line-ink bg-surface text-ui-md font-semibold text-ink transition-colors hover:bg-line-subtle"
+            className="desktop-no-drag mb-1.5 flex h-[38px] w-full items-center justify-center gap-1.5 rounded-full border-[1.5px] border-line-ink bg-surface text-ui-md font-semibold text-ink transition-colors hover:bg-line-subtle"
           >
             <Plus className="h-4 w-4" />
             <span>建群</span>

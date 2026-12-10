@@ -81,3 +81,13 @@
     background: linear-gradient(180deg, #fff7f1 0, #fcfafb 150px, #fafafb 100%);
   }
 }
+
+@layer utilities {
+  .desktop-drag-region {
+    -webkit-app-region: drag;
+  }
+
+  .desktop-no-drag {
+    -webkit-app-region: no-drag;
+  }
+}
