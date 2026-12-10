@@ -10,7 +10,7 @@ import type {
   DesktopWindowState,
 } from '@chatbot/shared-util-desktop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { App } from './app';
+import { App, parseScopeIdFromTabKey } from './app';
 import { bootstrapWorkspace, resetWorkspaceStores } from './bootstrap-workspace';
 
 describe('App', () => {
@@ -1403,6 +1403,177 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
     await waitFor(() => {
       expect(destroyScope).toHaveBeenCalledWith('grp-arch');
+    });
+
+    resetWorkspaceStores();
+  });
+
+  it('switches from 知识库 tab to 消息 tab on quote-selection and parses colon-containing scopeIds via lastIndexOf', async () => {
+    expect(parseScopeIdFromTabKey('org:grp-1:tab-1')).toBe('org:grp-1');
+    expect(parseScopeIdFromTabKey('grp-arch:tab-web-1')).toBe('grp-arch');
+    expect(parseScopeIdFromTabKey(':tab-1')).toBeUndefined();
+    expect(parseScopeIdFromTabKey('no-colon')).toBeUndefined();
+
+    let contextMenuListener:
+      | ((action: DesktopWebViewContextMenuAction) => void)
+      | null = null;
+
+    const showSpy = vi.fn(async ({ tabKey, url }: { readonly tabKey: string; readonly url: string }) => ({
+      tabKey,
+      url,
+      title: 'Colon Scope Docs',
+      faviconUrl: null,
+      isLoading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: null,
+    }));
+
+    const webViewBridge: DesktopWebViewBridge = {
+      show: showSpy,
+      setBounds: vi.fn().mockResolvedValue(undefined),
+      setVisible: vi.fn().mockResolvedValue(undefined),
+      hideAll: vi.fn().mockResolvedValue(undefined),
+      navigate: vi.fn(async ({ tabKey, url }) => ({
+        tabKey,
+        url,
+        title: url,
+        faviconUrl: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      })),
+      goBack: vi.fn().mockResolvedValue(undefined),
+      goForward: vi.fn().mockResolvedValue(undefined),
+      reload: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      destroyScope: vi.fn().mockResolvedValue(undefined),
+      findInPage: vi.fn().mockResolvedValue(1),
+      stopFindInPage: vi.fn().mockResolvedValue(undefined),
+      capturePage: vi.fn().mockResolvedValue({
+        pngBytes: new Uint8Array([1, 2, 3]),
+        width: 640,
+        height: 480,
+      }),
+      onStateChange: vi.fn(() => () => undefined),
+      onFoundInPage: vi.fn(() => () => undefined),
+      onContextMenuAction: vi.fn((listener) => {
+        contextMenuListener = listener;
+        return () => {
+          if (contextMenuListener === listener) {
+            contextMenuListener = null;
+          }
+        };
+      }),
+    };
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: true,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+      openExternal: vi.fn().mockResolvedValue(true),
+      webView: webViewBridge,
+    };
+
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Switch to 知识库 tab so the message composer is unmounted
+    fireEvent.click(screen.getByRole('tab', { name: '知识库' }));
+    expect(screen.getByRole('tab', { name: '知识库' })).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(screen.queryByPlaceholderText('以你自己的身份说点什么')).toBeNull();
+
+    // quote-selection from WebView switches back to 消息 tab and populates the composer
+    act(() => {
+      contextMenuListener?.({
+        type: 'quote-selection',
+        tabKey: 'grp-arch:tab-web-1',
+        text: 'Quoted from knowledge view',
+        url: 'https://docs.example.com/kb',
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('tab', { name: '消息' })).toHaveAttribute(
+        'aria-selected',
+        'true'
+      );
+      const composer = screen.getByPlaceholderText(
+        '以你自己的身份说点什么'
+      ) as HTMLTextAreaElement;
+      expect(composer.value).toBe(
+        '> 来源：https://docs.example.com/kb\n> Quoted from knowledge view\n\n'
+      );
+    });
+
+    // open-in-new-tab with a colon-containing scopeId (org:grp-1:tab-1) routes into scope org:grp-1
+    const baseGroup = useGroupStore.getState().groups[0];
+    if (!baseGroup) {
+      throw new Error('Expected at least one seeded group');
+    }
+    const colonScopeId = 'org:grp-1';
+    act(() => {
+      useGroupStore.setState((state) => ({
+        groups: [
+          ...state.groups,
+          {
+            ...baseGroup,
+            id: colonScopeId,
+            name: '跨组织协作群',
+          },
+        ],
+        activeGroupId: colonScopeId,
+      }));
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { level: 1, name: '跨组织协作群' })
+      ).toBeInTheDocument();
+    });
+
+    showSpy.mockClear();
+    act(() => {
+      contextMenuListener?.({
+        type: 'open-in-new-tab',
+        tabKey: `${colonScopeId}:tab-1`,
+        url: 'https://colon-scope.example.com/docs',
+      });
+    });
+
+    const sidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(sidebar).toHaveAttribute('data-kind', 'webview');
+    await waitFor(() => {
+      expect(showSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tabKey: expect.stringMatching(/^org:grp-1:/),
+          url: 'https://colon-scope.example.com/docs',
+        })
+      );
     });
 
     resetWorkspaceStores();

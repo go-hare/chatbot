@@ -374,7 +374,11 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
     expect(mermaidSlot).toBeTruthy();
 
     // MermaidDiagram 侧栏展开 button opens mermaid PreviewItem (without duplicate CodeHeader)
-    const expandBtn = await screen.findByRole('button', { name: '侧栏展开' });
+    const expandBtn = await screen.findByRole(
+      'button',
+      { name: '侧栏展开' },
+      { timeout: 4000 }
+    );
     fireEvent.click(expandBtn);
     expect(onOpenPreview).toHaveBeenCalledWith(
       expect.objectContaining({

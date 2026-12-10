@@ -748,11 +748,10 @@ export class WebViewRegistry {
     };
 
     const onBeforeInputEvent = (event: ElectronEvent, input: Input): void => {
-      if (!isActiveEntry()) {
+      if (!isActiveEntry() || input.type !== 'keyDown') {
         return;
       }
       if (
-        input.type === 'keyDown' &&
         (input.meta || input.control) &&
         !input.alt &&
         !input.shift &&
@@ -760,6 +759,16 @@ export class WebViewRegistry {
       ) {
         event.preventDefault();
         this.deps.onShortcutAction({ type: 'find', tabKey });
+        return;
+      }
+      if (
+        !input.meta &&
+        !input.control &&
+        !input.alt &&
+        !input.shift &&
+        input.key === 'Escape'
+      ) {
+        this.deps.onShortcutAction({ type: 'escape', tabKey });
       }
     };
 

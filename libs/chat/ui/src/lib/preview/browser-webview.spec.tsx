@@ -630,4 +630,162 @@ describe('BrowserWebView', () => {
     });
     expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeTruthy();
   });
+
+  it('intercepts Escape in capture phase to close only the find bar without triggering bubble-phase window listeners, and handles guest escape shortcuts', async () => {
+    const tabKey = 'scope-3:tab-esc';
+    const harness = installNativeDesktopBridge();
+
+    // Register a bubble-phase window listener BEFORE mounting BrowserWebView (mimicking CanvasPreviewSidebar)
+    const sidebarEscapeSpy = vi.fn();
+    const rawBubbleSpy = vi.fn();
+    const handleSidebarEscape = (event: KeyboardEvent) => {
+      rawBubbleSpy(event);
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        sidebarEscapeSpy();
+      }
+    };
+    window.addEventListener('keydown', handleSidebarEscape);
+
+    try {
+      render(
+        <BrowserWebView
+          tabKey={tabKey}
+          initialUrl="https://docs.example.test/escape"
+          title="Escape Test"
+          isVisible={true}
+        />
+      );
+
+      await waitFor(() => {
+        expect(harness.webView.show).toHaveBeenCalledTimes(1);
+      });
+
+      // Open find bar, then move focus outside find input to the address bar
+      fireEvent.keyDown(window, { key: 'f', metaKey: true });
+      expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeTruthy();
+      const addressInput = screen.getByLabelText('网页地址') as HTMLInputElement;
+      addressInput.focus();
+      expect(document.activeElement).toBe(addressInput);
+
+      // Modified Escape does not dismiss find bar
+      fireEvent.keyDown(addressInput, { key: 'Escape', shiftKey: true });
+      expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeTruthy();
+
+      // Unmodified Escape from address bar is captured by BrowserWebView, calls preventDefault + stopFindInPage, and never triggers bubble window listener
+      rawBubbleSpy.mockClear();
+      sidebarEscapeSpy.mockClear();
+      const escapeFromAddress = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        addressInput.dispatchEvent(escapeFromAddress);
+      });
+      expect(escapeFromAddress.defaultPrevented).toBe(true);
+      expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeNull();
+      expect(harness.webView.stopFindInPage).toHaveBeenCalledWith(tabKey);
+      expect(rawBubbleSpy).not.toHaveBeenCalled();
+      expect(sidebarEscapeSpy).not.toHaveBeenCalled();
+
+      // Once find bar is closed, Escape propagates normally to bubble-phase listeners (e.g. CanvasPreviewSidebar)
+      const escapeAfterClosed = new KeyboardEvent('keydown', {
+        key: 'Escape',
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        addressInput.dispatchEvent(escapeAfterClosed);
+      });
+      expect(sidebarEscapeSpy).toHaveBeenCalledTimes(1);
+
+      // Guest WebContentsView escape shortcut closes open find bar and calls stopFindInPage
+      act(() => {
+        harness.emitShortcut({ type: 'find', tabKey });
+      });
+      expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeTruthy();
+
+      (harness.webView.stopFindInPage as ReturnType<typeof vi.fn>).mockClear();
+      act(() => {
+        harness.emitShortcut({ type: 'escape', tabKey: 'scope-3:other-tab' });
+      });
+      expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeTruthy();
+      expect(harness.webView.stopFindInPage).not.toHaveBeenCalled();
+
+      act(() => {
+        harness.emitShortcut({ type: 'escape', tabKey });
+      });
+      expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeNull();
+      expect(harness.webView.stopFindInPage).toHaveBeenCalledWith(tabKey);
+
+      // Emitting escape again when find bar is already closed is a no-op
+      (harness.webView.stopFindInPage as ReturnType<typeof vi.fn>).mockClear();
+      act(() => {
+        harness.emitShortcut({ type: 'escape', tabKey });
+      });
+      expect(harness.webView.stopFindInPage).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener('keydown', handleSidebarEscape);
+    }
+  });
+
+  it('coalesces rapid window resize bounds sync via requestAnimationFrame and cancels pending frame on unmount', async () => {
+    const tabKey = 'scope-4:tab-raf';
+    const harness = installNativeDesktopBridge();
+
+    let nextRafId = 1;
+    const rafCallbacks = new Map<number, FrameRequestCallback>();
+    const rafSpy = vi
+      .spyOn(window, 'requestAnimationFrame')
+      .mockImplementation((callback: FrameRequestCallback) => {
+        const id = nextRafId;
+        nextRafId += 1;
+        rafCallbacks.set(id, callback);
+        return id;
+      });
+    const cancelRafSpy = vi
+      .spyOn(window, 'cancelAnimationFrame')
+      .mockImplementation((id: number) => {
+        rafCallbacks.delete(id);
+      });
+
+    const { unmount } = render(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://docs.example.test/resize"
+        title="Resize Test"
+        isVisible={true}
+      />
+    );
+
+    await waitFor(() => {
+      expect(harness.webView.show).toHaveBeenCalledTimes(1);
+    });
+
+    (harness.webView.setBounds as ReturnType<typeof vi.fn>).mockClear();
+    rafSpy.mockClear();
+
+    // Multiple rapid resize events in the same frame schedule only one rAF and zero immediate setBounds
+    fireEvent(window, new Event('resize'));
+    fireEvent(window, new Event('resize'));
+    fireEvent(window, new Event('resize'));
+    expect(rafSpy).toHaveBeenCalledTimes(1);
+    expect(harness.webView.setBounds).not.toHaveBeenCalled();
+
+    // Flushing the animation frame calls setBounds exactly once
+    act(() => {
+      for (const [id, cb] of [...rafCallbacks.entries()]) {
+        rafCallbacks.delete(id);
+        cb(16);
+      }
+    });
+    expect(harness.webView.setBounds).toHaveBeenCalledTimes(1);
+
+    // Scheduling another resize and unmounting cancels the pending animation frame
+    fireEvent(window, new Event('resize'));
+    expect(rafCallbacks.size).toBe(1);
+    unmount();
+    expect(cancelRafSpy).toHaveBeenCalledTimes(1);
+    expect(rafCallbacks.size).toBe(0);
+  });
 });

@@ -46,6 +46,15 @@ interface WorkspaceToastNotice {
 
 const TOAST_AUTO_DISMISS_MS = 2400;
 
+export function parseScopeIdFromTabKey(tabKey: string): string | undefined {
+  const colonIdx = tabKey.lastIndexOf(':');
+  if (colonIdx <= 0) {
+    return undefined;
+  }
+  const scopeId = tabKey.slice(0, colonIdx).trim();
+  return scopeId.length > 0 ? scopeId : undefined;
+}
+
 export function App() {
   const authStatus = useSettingsStore((s) => s.authStatus);
   const initialized = useSettingsStore((s) => s.initialized);
@@ -169,14 +178,14 @@ export function App() {
   useEffect(() => {
     const bridge = getDesktopBridge();
     const unsubscribe = bridge.webView?.onContextMenuAction((action) => {
-      const colonIdx = action.tabKey.indexOf(':');
-      const scopeId =
-        colonIdx > 0 ? action.tabKey.slice(0, colonIdx) : undefined;
+      const scopeId = parseScopeIdFromTabKey(action.tabKey);
       switch (action.type) {
         case 'open-in-new-tab':
           openNewBrowserTab(action.url, { scopeId });
           break;
         case 'quote-selection':
+          setActiveView('chats');
+          setActivePaneTab('messages');
           requestQuote({ text: action.text, url: action.url });
           break;
         case 'capture-to-chat':
@@ -187,7 +196,13 @@ export function App() {
     return () => {
       unsubscribe?.();
     };
-  }, [openNewBrowserTab, requestQuote, handleCaptureWebViewToChat]);
+  }, [
+    openNewBrowserTab,
+    requestQuote,
+    handleCaptureWebViewToChat,
+    setActiveView,
+    setActivePaneTab,
+  ]);
 
   useLayoutEffect(() => {
     const scopeChanged = prevScopeIdRef.current !== ui.activeScopeId;

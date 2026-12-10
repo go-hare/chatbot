@@ -82,10 +82,9 @@ export type DesktopWebViewContextMenuAction =
       readonly tabKey: string;
     };
 
-export type DesktopWebViewShortcutAction = {
-  readonly type: 'find';
-  readonly tabKey: string;
-};
+export type DesktopWebViewShortcutAction =
+  | { readonly type: 'find'; readonly tabKey: string }
+  | { readonly type: 'escape'; readonly tabKey: string };
 
 export interface DesktopWebViewBridge {
   show(options: {

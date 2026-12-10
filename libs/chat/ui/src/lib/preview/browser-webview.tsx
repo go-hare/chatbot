@@ -293,6 +293,7 @@ export function BrowserWebView({
   const copyTimerRef = useRef<number | null>(null);
   const captureTimerRef = useRef<number | null>(null);
   const findDebounceTimerRef = useRef<number | null>(null);
+  const boundsRafRef = useRef<number | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
   const findInputRef = useRef<HTMLInputElement | null>(null);
   const nativeHostRef = useRef<HTMLDivElement | null>(null);
@@ -300,6 +301,7 @@ export function BrowserWebView({
   const nativeVisibleRef = useRef(false);
   const lastSentUrlRef = useRef<string | null>(null);
   const isHiddenByOverlayRef = useRef(false);
+  const findBarOpenRef = useRef(findBarOpen);
   const prevFindBarOpenRef = useRef(findBarOpen);
   const onMetaChangeRef = useRef(onMetaChange);
   const lastMetaRef = useRef<BrowserWebViewMetaPatch>({});
@@ -307,6 +309,10 @@ export function BrowserWebView({
   useEffect(() => {
     onMetaChangeRef.current = onMetaChange;
   }, [onMetaChange]);
+
+  useEffect(() => {
+    findBarOpenRef.current = findBarOpen;
+  }, [findBarOpen]);
 
   if (initialUrl !== syncedInitialUrl) {
     setSyncedInitialUrl(initialUrl);
@@ -355,6 +361,12 @@ export function BrowserWebView({
       }
       if (findDebounceTimerRef.current !== null) {
         window.clearTimeout(findDebounceTimerRef.current);
+      }
+      if (boundsRafRef.current !== null) {
+        if (typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(boundsRafRef.current);
+        }
+        boundsRafRef.current = null;
       }
     };
   }, []);
@@ -449,6 +461,7 @@ export function BrowserWebView({
     if (!nativeWebView || !activeUrl) {
       return;
     }
+    findBarOpenRef.current = true;
     setFindBarOpen(true);
     if (findInputRef.current) {
       findInputRef.current.focus();
@@ -461,6 +474,7 @@ export function BrowserWebView({
       window.clearTimeout(findDebounceTimerRef.current);
       findDebounceTimerRef.current = null;
     }
+    findBarOpenRef.current = false;
     setFindBarOpen(false);
     setFindMatch(EMPTY_FIND_MATCH);
     if (nativeWebView) {
@@ -531,6 +545,10 @@ export function BrowserWebView({
       }
       if (action.type === 'find') {
         openFindBar();
+        return;
+      }
+      if (action.type === 'escape' && findBarOpenRef.current) {
+        closeFindBar();
       }
     });
     return () => {
@@ -538,7 +556,7 @@ export function BrowserWebView({
       unsubFind();
       unsubShortcut?.();
     };
-  }, [nativeWebView, resolvedTabKey, applyNativeState, openFindBar]);
+  }, [nativeWebView, resolvedTabKey, applyNativeState, openFindBar, closeFindBar]);
 
   // Keep-alive lifecycle (Scheme A): NEVER call nativeWebView.destroy() on unmount.
   // Only hide the native view if this component unmounts while currently visible.
@@ -649,7 +667,17 @@ export function BrowserWebView({
       return;
     }
 
+    const cancelPendingBoundsSync = () => {
+      if (boundsRafRef.current !== null) {
+        if (typeof window.cancelAnimationFrame === 'function') {
+          window.cancelAnimationFrame(boundsRafRef.current);
+        }
+        boundsRafRef.current = null;
+      }
+    };
+
     const syncBounds = () => {
+      cancelPendingBoundsSync();
       if (
         nativeShownKeyRef.current !== resolvedTabKey ||
         !nativeVisibleRef.current
@@ -660,6 +688,20 @@ export function BrowserWebView({
       if (bounds) {
         void nativeWebView.setBounds({ tabKey: resolvedTabKey, bounds });
       }
+    };
+
+    const scheduleBoundsSync = () => {
+      if (typeof window.requestAnimationFrame !== 'function') {
+        syncBounds();
+        return;
+      }
+      if (boundsRafRef.current !== null) {
+        return;
+      }
+      boundsRafRef.current = window.requestAnimationFrame(() => {
+        boundsRafRef.current = null;
+        syncBounds();
+      });
     };
 
     const syncOverlayVisibility = () => {
@@ -716,12 +758,12 @@ export function BrowserWebView({
     let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined' && nativeHostRef.current) {
       resizeObserver = new ResizeObserver(() => {
-        syncBounds();
+        scheduleBoundsSync();
       });
       resizeObserver.observe(nativeHostRef.current);
     }
 
-    window.addEventListener('resize', syncBounds);
+    window.addEventListener('resize', scheduleBoundsSync);
 
     let mutationObserver: MutationObserver | null = null;
     if (
@@ -745,7 +787,8 @@ export function BrowserWebView({
     return () => {
       resizeObserver?.disconnect();
       mutationObserver?.disconnect();
-      window.removeEventListener('resize', syncBounds);
+      window.removeEventListener('resize', scheduleBoundsSync);
+      cancelPendingBoundsSync();
     };
   }, [nativeWebView, resolvedTabKey, activeUrl, isVisible, applyNativeState]);
 
@@ -788,16 +831,24 @@ export function BrowserWebView({
         openFindBar();
         return;
       }
-      if (event.key === 'Escape' && findBarOpen) {
+      if (
+        findBarOpenRef.current &&
+        event.key === 'Escape' &&
+        !event.metaKey &&
+        !event.ctrlKey &&
+        !event.altKey &&
+        !event.shiftKey
+      ) {
         event.preventDefault();
+        event.stopPropagation();
         closeFindBar();
       }
     };
-    window.addEventListener('keydown', handleKeyDown);
+    window.addEventListener('keydown', handleKeyDown, { capture: true });
     return () => {
-      window.removeEventListener('keydown', handleKeyDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
     };
-  }, [isVisible, nativeWebView, activeUrl, findBarOpen, openFindBar, closeFindBar]);
+  }, [isVisible, nativeWebView, activeUrl, openFindBar, closeFindBar]);
 
   const navigateTo = (rawUrl: string) => {
     const normalized = normalizeWebViewUrl(rawUrl);

@@ -749,4 +749,77 @@ describe('WebViewRegistry', () => {
       { type: 'find', tabKey: 'grp-1:interact' },
     ]);
   });
+
+  it('relays unmodified Escape from before-input-event without preventing default and ignores modified Escape', async () => {
+    const harness = createHarness();
+    await harness.registry.show({
+      tabKey: 'grp-1:esc',
+      url: 'https://example.com/modal',
+      bounds: { x: 0, y: 0, width: 500, height: 400 },
+    });
+    const view = harness.createdViews[0];
+
+    const preventPlainEscape = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventPlainEscape },
+      {
+        type: 'keyDown',
+        key: 'Escape',
+        meta: false,
+        control: false,
+        alt: false,
+        shift: false,
+      }
+    );
+    expect(preventPlainEscape).not.toHaveBeenCalled();
+
+    // Modified Escape combos and keyUp events are ignored
+    const preventShiftEscape = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventShiftEscape },
+      {
+        type: 'keyDown',
+        key: 'Escape',
+        meta: false,
+        control: false,
+        alt: false,
+        shift: true,
+      }
+    );
+    const preventCmdEscape = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventCmdEscape },
+      {
+        type: 'keyDown',
+        key: 'Escape',
+        meta: true,
+        control: false,
+        alt: false,
+        shift: false,
+      }
+    );
+    const preventKeyUpEscape = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventKeyUpEscape },
+      {
+        type: 'keyUp',
+        key: 'Escape',
+        meta: false,
+        control: false,
+        alt: false,
+        shift: false,
+      }
+    );
+    expect(preventShiftEscape).not.toHaveBeenCalled();
+    expect(preventCmdEscape).not.toHaveBeenCalled();
+    expect(preventKeyUpEscape).not.toHaveBeenCalled();
+
+    expect(harness.shortcutActions).toEqual([
+      { type: 'escape', tabKey: 'grp-1:esc' },
+    ]);
+  });
 });
