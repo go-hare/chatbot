@@ -22,6 +22,8 @@ const (
 	wsPongWait          = 60 * time.Second
 )
 
+var wsInitialBackoff = time.Second
+
 func daemonWSURL(serverURL, daemonID string, runtimeIDs []string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(serverURL), "/"))
 	if err != nil {
@@ -59,24 +61,15 @@ func jitterDuration(d time.Duration) time.Duration {
 }
 
 func (d *Daemon) runWSLoop(ctx context.Context) {
-	backoff := time.Second
-	for {
-		connectedFor, err := d.runWSConnection(ctx)
-		if ctx.Err() != nil {
-			return
-		}
-		if connectedFor >= 10*time.Second {
-			backoff = time.Second
-		}
-		if err != nil {
-			d.logger.Warn("daemon websocket disconnected; reconnecting", "error", err, "retry_in", backoff)
-		}
+	backoff := wsInitialBackoff
+	needsReRegister := false
 
+	waitBackoff := func() bool {
 		timer := time.NewTimer(jitterDuration(backoff))
 		select {
 		case <-ctx.Done():
 			timer.Stop()
-			return
+			return false
 		case <-timer.C:
 		}
 		if backoff < wsMaxBackoff {
@@ -84,6 +77,38 @@ func (d *Daemon) runWSLoop(ctx context.Context) {
 			if backoff > wsMaxBackoff {
 				backoff = wsMaxBackoff
 			}
+		}
+		return true
+	}
+
+	for {
+		if needsReRegister {
+			if regErr := d.registerAndSyncSkills(ctx); regErr != nil {
+				if ctx.Err() != nil {
+					return
+				}
+				d.logger.Warn("daemon re-registration failed; retrying", "error", regErr, "retry_in", backoff)
+				if !waitBackoff() {
+					return
+				}
+				continue
+			}
+			needsReRegister = false
+		}
+
+		connectedFor, err := d.runWSConnection(ctx)
+		if ctx.Err() != nil {
+			return
+		}
+		needsReRegister = true
+		if connectedFor >= 10*time.Second {
+			backoff = wsInitialBackoff
+		}
+		if err != nil {
+			d.logger.Warn("daemon websocket disconnected; reconnecting", "error", err, "retry_in", backoff)
+		}
+		if !waitBackoff() {
+			return
 		}
 	}
 }

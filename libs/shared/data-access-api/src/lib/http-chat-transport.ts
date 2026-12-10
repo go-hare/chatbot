@@ -48,9 +48,14 @@ import type {
 import type { ChatTransport, RealtimeEventListener } from './chat-transport';
 import { DEFAULT_WORKSPACE_ID } from './mock-seed';
 
+const SSE_EVENT_SOURCE_CLOSED = 2;
+const SSE_RECONNECT_DELAYS_MS = [1000, 2000, 5000] as const;
+
 export interface EventSourceLike {
+  onopen?: (() => void) | null;
   onmessage: ((event: { readonly data: string }) => void) | null;
   onerror: ((event: unknown) => void) | null;
+  readonly readyState?: number;
   close(): void;
 }
 
@@ -349,6 +354,8 @@ export class HttpChatTransport implements ChatTransport {
   private workspaceId: string;
   private token: string | null = null;
   private eventSource: EventSourceLike | null = null;
+  private sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private sseReconnectAttempt = 0;
 
   constructor(options: HttpChatTransportOptions = {}) {
     this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
@@ -423,6 +430,7 @@ export class HttpChatTransport implements ChatTransport {
       ) {
         this.token = null;
         if (!options?.skipUnauthorizedHandler) {
+          this.sseReconnectAttempt = 0;
           this.closeEventSource();
           this.onUnauthorized?.();
         }
@@ -466,6 +474,7 @@ export class HttpChatTransport implements ChatTransport {
     );
     this.token = payload.token ?? null;
     if (this.listeners.size > 0) {
+      this.sseReconnectAttempt = 0;
       this.reconnectEventSource();
     }
     return payload;
@@ -488,6 +497,7 @@ export class HttpChatTransport implements ChatTransport {
     );
     this.token = payload.token ?? null;
     if (this.listeners.size > 0) {
+      this.sseReconnectAttempt = 0;
       this.reconnectEventSource();
     }
     return payload;
@@ -503,6 +513,7 @@ export class HttpChatTransport implements ChatTransport {
       );
     } finally {
       this.token = null;
+      this.sseReconnectAttempt = 0;
       this.closeEventSource();
     }
   }
@@ -555,6 +566,7 @@ export class HttpChatTransport implements ChatTransport {
       issuePrefix: input.issuePrefix ?? '',
     });
     if (this.listeners.size > 0) {
+      this.sseReconnectAttempt = 0;
       this.reconnectEventSource();
     }
     return created;
@@ -596,6 +608,7 @@ export class HttpChatTransport implements ChatTransport {
       }
     );
     if (this.listeners.size > 0) {
+      this.sseReconnectAttempt = 0;
       this.reconnectEventSource();
     }
     return joined;
@@ -1084,6 +1097,7 @@ export class HttpChatTransport implements ChatTransport {
         (error.httpStatus === 401 || error.code === 401)
       ) {
         this.token = null;
+        this.sseReconnectAttempt = 0;
         this.closeEventSource();
         this.onUnauthorized?.();
       }
@@ -1104,24 +1118,49 @@ export class HttpChatTransport implements ChatTransport {
 
   subscribe(listener: RealtimeEventListener): () => void {
     this.listeners.add(listener);
-    if (!this.eventSource) {
+    if (!this.eventSource && this.sseReconnectTimer === null) {
       this.reconnectEventSource();
     }
     return () => {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
+        this.sseReconnectAttempt = 0;
         this.closeEventSource();
       }
     };
   }
 
   private closeEventSource(): void {
+    if (this.sseReconnectTimer !== null) {
+      clearTimeout(this.sseReconnectTimer);
+      this.sseReconnectTimer = null;
+    }
     if (this.eventSource) {
+      this.eventSource.onopen = null;
       this.eventSource.onmessage = null;
       this.eventSource.onerror = null;
       this.eventSource.close();
       this.eventSource = null;
     }
+  }
+
+  private scheduleEventSourceReconnect(): void {
+    this.closeEventSource();
+    if (this.listeners.size === 0) {
+      return;
+    }
+    const delayIndex = Math.min(
+      this.sseReconnectAttempt,
+      SSE_RECONNECT_DELAYS_MS.length - 1
+    );
+    const delayMs = SSE_RECONNECT_DELAYS_MS[delayIndex] ?? 5000;
+    this.sseReconnectAttempt += 1;
+    this.sseReconnectTimer = setTimeout(() => {
+      this.sseReconnectTimer = null;
+      if (this.listeners.size > 0) {
+        this.reconnectEventSource();
+      }
+    }, delayMs);
   }
 
   private reconnectEventSource(): void {
@@ -1139,7 +1178,17 @@ export class HttpChatTransport implements ChatTransport {
     if (!source) {
       return;
     }
+    source.onopen = () => {
+      if (this.eventSource !== source) {
+        return;
+      }
+      this.sseReconnectAttempt = 0;
+    };
     source.onmessage = (msgEvent) => {
+      if (this.eventSource !== source) {
+        return;
+      }
+      this.sseReconnectAttempt = 0;
       const parsed = parseRealtimeEventPayload(msgEvent.data);
       if (!parsed) {
         return;
@@ -1147,6 +1196,18 @@ export class HttpChatTransport implements ChatTransport {
       for (const listener of [...this.listeners]) {
         listener(parsed);
       }
+    };
+    source.onerror = () => {
+      if (this.eventSource !== source || this.listeners.size === 0) {
+        return;
+      }
+      if (
+        source.readyState !== undefined &&
+        source.readyState !== SSE_EVENT_SOURCE_CLOSED
+      ) {
+        return;
+      }
+      this.scheduleEventSourceReconnect();
     };
     this.eventSource = source;
   }
@@ -1160,11 +1221,18 @@ export class HttpChatTransport implements ChatTransport {
     }
     const nativeSource = new EventSource(url, { withCredentials: true });
     const adapter: EventSourceLike = {
+      onopen: null,
       onmessage: null,
       onerror: null,
+      get readyState(): number {
+        return nativeSource.readyState;
+      },
       close() {
         nativeSource.close();
       },
+    };
+    nativeSource.onopen = () => {
+      adapter.onopen?.();
     };
     nativeSource.onmessage = (event) => {
       if (typeof event.data === 'string') {

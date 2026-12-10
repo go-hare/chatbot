@@ -16,18 +16,33 @@ interface CapturedCall {
 }
 
 class FakeEventSource implements EventSourceLike {
+  onopen: (() => void) | null = null;
   onmessage: ((event: { readonly data: string }) => void) | null = null;
   onerror: ((event: unknown) => void) | null = null;
+  readyState: number | undefined;
   closed = false;
 
   constructor(readonly url: string) {}
+
+  emitOpen(): void {
+    this.readyState = 1;
+    this.onopen?.();
+  }
 
   emit(payload: unknown): void {
     this.onmessage?.({ data: JSON.stringify(payload) });
   }
 
+  emitError(readyState?: number): void {
+    if (readyState !== undefined) {
+      this.readyState = readyState;
+    }
+    this.onerror?.(new Event('error'));
+  }
+
   close(): void {
     this.closed = true;
+    this.readyState = 2;
   }
 }
 
@@ -800,5 +815,84 @@ describe('HttpChatTransport', () => {
       model: 'claude-sonnet-4-6',
       groupId: 'grp-arch',
     });
+  });
+
+  it('auto-reconnects EventSource with bounded backoff on CLOSED error, resumes SSE delivery, and cancels timer on unsubscribe', () => {
+    vi.useFakeTimers();
+    try {
+      const createdSources: FakeEventSource[] = [];
+      const transport = new HttpChatTransport({
+        baseUrl: 'http://localhost:8888',
+        eventSourceFactory: (url) => {
+          const src = new FakeEventSource(url);
+          createdSources.push(src);
+          return src;
+        },
+      });
+
+      const received: RealtimeEvent[] = [];
+      const unsubscribe = transport.subscribe((event) => {
+        received.push(event);
+      });
+
+      expect(createdSources).toHaveLength(1);
+
+      // Browser-managed CONNECTING (readyState: 0) error does not close or duplicate the source
+      createdSources[0]?.emitError(0);
+      vi.advanceTimersByTime(5000);
+      expect(createdSources).toHaveLength(1);
+      expect(createdSources[0]?.closed).toBe(false);
+
+      // 1st CLOSED (readyState: 2) error -> closes dead source and schedules 1000ms reconnect
+      createdSources[0]?.emitError(2);
+      expect(createdSources[0]?.closed).toBe(true);
+      vi.advanceTimersByTime(999);
+      expect(createdSources).toHaveLength(1);
+      vi.advanceTimersByTime(1);
+      expect(createdSources).toHaveLength(2);
+
+      // 2nd consecutive CLOSED error -> 2000ms backoff
+      createdSources[1]?.emitError(2);
+      expect(createdSources[1]?.closed).toBe(true);
+      vi.advanceTimersByTime(1999);
+      expect(createdSources).toHaveLength(2);
+      vi.advanceTimersByTime(1);
+      expect(createdSources).toHaveLength(3);
+
+      // 3rd consecutive CLOSED error -> 5000ms max backoff
+      createdSources[2]?.emitError(2);
+      vi.advanceTimersByTime(4999);
+      expect(createdSources).toHaveLength(3);
+      vi.advanceTimersByTime(1);
+      expect(createdSources).toHaveLength(4);
+
+      // Successful open + SSE event resets backoff and resumes delivery
+      createdSources[3]?.emitOpen();
+      createdSources[3]?.emit({
+        type: 'agent.thinking',
+        groupId: 'grp-1',
+        agentId: 'agent-claude',
+        thinking: true,
+      });
+      expect(received).toEqual([
+        {
+          type: 'agent.thinking',
+          groupId: 'grp-1',
+          agentId: 'agent-claude',
+          thinking: true,
+        },
+      ]);
+
+      // Subsequent CLOSED error uses reset 1000ms delay, and unsubscribe cancels the pending timer
+      createdSources[3]?.emitError(2);
+      expect(createdSources[3]?.closed).toBe(true);
+      vi.advanceTimersByTime(500);
+      unsubscribe();
+
+      vi.advanceTimersByTime(10_000);
+      expect(createdSources).toHaveLength(4);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
