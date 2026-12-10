@@ -327,7 +327,7 @@ describe('App', () => {
       return row as HTMLElement;
     };
 
-    // In "我" perspective, 林深 is right-aligned (bubble-self, 你 badge, Pachat read-receipt ring) and Claude is left-aligned (bubble-peer, 全部已读 ring)
+    // In "我" perspective, 林深 is right-aligned (bubble-self, 你 badge, Pachat read-receipt ring) and Claude is left-aligned (bg-bubble-claude, 全部已读 ring)
     const selfRowBefore = findMessageRow('支持附件卡片和思考过程折叠');
     expect(selfRowBefore.className).toContain('justify-end');
     expect(selfRowBefore.innerHTML).toContain('bg-bubble-self');
@@ -336,7 +336,7 @@ describe('App', () => {
 
     const claudeRowBefore = findMessageRow('做静态强约束，而不是口头约定');
     expect(claudeRowBefore.className).toContain('justify-start');
-    expect(claudeRowBefore.innerHTML).toContain('bg-bubble-peer');
+    expect(claudeRowBefore.innerHTML).toContain('bg-bubble-claude');
     expect(claudeRowBefore).toHaveTextContent('你的 agent');
     expect(claudeRowBefore.querySelector('[aria-label="全部已读"]')).toBeTruthy();
 
@@ -369,10 +369,10 @@ describe('App', () => {
     expect(dmSidebarBtn).toHaveTextContent('林深');
     expect(dmSidebarBtn.querySelector('img[data-crosspet-character]')).toBeNull();
 
-    // Message bubbles flip perspective: Claude -> right (#f6f2ec, no 你 / 你的 agent pill), 林深 -> left (bubble-self + 真人 pill)
+    // Message bubbles flip perspective: Claude -> right (bg-bubble-claude, no 你 / 你的 agent pill), 林深 -> left (bubble-self + 真人 pill)
     const claudeRowAgentView = findMessageRow('做静态强约束，而不是口头约定');
     expect(claudeRowAgentView.className).toContain('justify-end');
-    expect(claudeRowAgentView.innerHTML).toContain('bg-[#f6f2ec]');
+    expect(claudeRowAgentView.innerHTML).toContain('bg-bubble-claude');
     expect(claudeRowAgentView).not.toHaveTextContent('你的 agent');
     expect(claudeRowAgentView.querySelector('.bg-surface-inverse')).toBeNull();
     expect(claudeRowAgentView.querySelector('[aria-label="全部已读"]')).toBeTruthy();
@@ -429,7 +429,7 @@ describe('App', () => {
 
     const dmClaudeRowRestored = findMessageRow('我会在回复中结合附件名称');
     expect(dmClaudeRowRestored.className).toContain('justify-start');
-    expect(dmClaudeRowRestored.innerHTML).toContain('bg-bubble-peer');
+    expect(dmClaudeRowRestored.innerHTML).toContain('bg-bubble-claude');
     expect(dmClaudeRowRestored).toHaveTextContent('你的 agent');
     expect(dmClaudeRowRestored.querySelector('[aria-label="全部已读"]')).toBeTruthy();
   });
@@ -583,8 +583,10 @@ describe('App', () => {
     const reactionChip = screen.getByRole('button', { name: /👍\s*1/ });
     expect(reactionChip.className).toContain('bg-brand-violet-soft');
     expect(reactionChip.className).toContain('text-brand-violet');
-    // Chip is embedded INSIDE the bubble surface (bg-bubble-peer)
-    expect(reactionChip.closest('.bg-bubble-peer')).toBeTruthy();
+    // Chip is embedded INSIDE the bubble surface ([data-slot="message-bubble"] with bg-bubble-claude)
+    const reactionBubble = reactionChip.closest('[data-slot="message-bubble"]');
+    expect(reactionBubble).toBeTruthy();
+    expect(reactionBubble?.className).toContain('bg-bubble-claude');
 
     fireEvent.click(reactionChip);
     expect(screen.queryByRole('button', { name: /👍\s*1/ })).toBeNull();

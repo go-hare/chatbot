@@ -8,7 +8,7 @@ import {
   type ChatMessage,
   type Sender,
 } from '@chatbot/shared-util-domain';
-import { cn } from '@chatbot/shared-ui';
+import { cn, pickAgentBubbleSurface } from '@chatbot/shared-ui';
 import { AttachmentCards } from '../attachment-cards';
 import { MarkdownText } from '../markdown-text';
 import type { ReplyQuoteMetadata } from '../message-metadata';
@@ -198,10 +198,11 @@ export function MessageBubble({
   const bubbleCornerClass = isRightAligned
     ? 'rounded-card rounded-tr-[6px]'
     : 'rounded-card rounded-tl-[6px]';
+  const sender = chatMessage?.sender;
   const bubbleSurfaceClass = isHumanSender
     ? 'bg-bubble-self'
-    : isRightAligned
-      ? 'bg-[#f6f2ec]'
+    : sender && sender.kind === 'agent'
+      ? pickAgentBubbleSurface(sender.platform, sender.badge, sender.id)
       : 'bg-bubble-peer';
 
   const renderReadReceipt = (side: 'left' | 'right') =>
@@ -229,6 +230,7 @@ export function MessageBubble({
         >
           {renderReadReceipt('right')}
           <div
+            data-slot="message-bubble"
             className={cn(
               'relative min-w-0 px-[14px] py-[9px] text-ui-lg leading-[1.45] text-ink',
               isCollapsibleLongMessage && 'pb-[10px]',
