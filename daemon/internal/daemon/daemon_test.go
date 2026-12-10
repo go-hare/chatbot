@@ -1759,3 +1759,345 @@ func TestDaemonExecuteTaskNormalizesSyntheticDefaultModel(t *testing.T) {
 		t.Fatalf("captured ExecOptions.Model = %#v, want []string{\"\", \"gemini-4-neon-high\"}", got)
 	}
 }
+
+func TestPollLoopDoesNotSpinWhenIdle(t *testing.T) {
+	gw := newMockGateway(t)
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-idle-no-spin-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     2,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  2 * time.Second,
+		EventFlushInterval: 50 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	d.probeFn = func(context.Context, []string) []ProbedAgent {
+		return []ProbedAgent{
+			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "1.0.0"},
+		}
+	}
+	d.scanSkillsFn = func(string) ([]protocol.SkillEntry, error) {
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	runDone := make(chan error, 1)
+	go func() {
+		runDone <- d.Run(ctx)
+	}()
+
+	select {
+	case <-gw.wsConnected:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("timed out waiting for websocket connection")
+	}
+
+	// Let the daemon sit idle with 0 pending tasks and a 5s poll interval.
+	time.Sleep(150 * time.Millisecond)
+
+	gw.mu.Lock()
+	totalClaims := gw.wsClaimCount + gw.httpClaimCount
+	wsClaims := gw.wsClaimCount
+	httpClaims := gw.httpClaimCount
+	gw.mu.Unlock()
+
+	cancel()
+	select {
+	case err := <-runDone:
+		if err != nil {
+			t.Fatalf("daemon.Run returned error on shutdown: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for daemon shutdown")
+	}
+
+	// Expected at most 2 claims: initial pollLoop sweep + WS connect wakeup.
+	if totalClaims > 2 {
+		t.Fatalf("idle pollLoop spun: got %d claims (ws=%d, http=%d) over 150ms with 5s PollInterval; want <= 2", totalClaims, wsClaims, httpClaims)
+	}
+}
+
+func TestTaskCompletionReleasesSlotAndWakesPollerImmediately(t *testing.T) {
+	gw := newMockGateway(t)
+
+	gw.mu.Lock()
+	gw.pendingTasks = append(gw.pendingTasks,
+		protocol.DaemonTask{
+			TaskID:    "task-slot-1",
+			RuntimeID: "rt-claude",
+			AgentID:   "agent-claude",
+			Platform:  "claude",
+			Prompt:    "first",
+		},
+		protocol.DaemonTask{
+			TaskID:    "task-slot-2",
+			RuntimeID: "rt-claude",
+			AgentID:   "agent-claude",
+			Platform:  "claude",
+			Prompt:    "second",
+		},
+	)
+	gw.mu.Unlock()
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-slot-wakeup-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       10 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 50 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	d.probeFn = func(context.Context, []string) []ProbedAgent {
+		return []ProbedAgent{
+			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "1.0.0"},
+		}
+	}
+	d.scanSkillsFn = func(string) ([]protocol.SkillEntry, error) {
+		return nil, nil
+	}
+
+	firstStarted := make(chan struct{}, 1)
+	allowFirstFinish := make(chan struct{})
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				msgCh := make(chan agent.Message)
+				resCh := make(chan agent.Result, 1)
+				go func() {
+					defer close(msgCh)
+					defer close(resCh)
+					if acfg.TaskID == "task-slot-1" {
+						select {
+						case firstStarted <- struct{}{}:
+						default:
+						}
+						select {
+						case <-allowFirstFinish:
+						case <-ctx.Done():
+							resCh <- agent.Result{Status: "cancelled"}
+							return
+						}
+					}
+					resCh <- agent.Result{Status: "completed", Output: "done:" + acfg.TaskID}
+				}()
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := d.registerAndSyncSkills(ctx); err != nil {
+		t.Fatalf("registerAndSyncSkills: %v", err)
+	}
+
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		d.pollLoop(ctx)
+	}()
+
+	select {
+	case <-firstStarted:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for task-slot-1 to start")
+	}
+
+	// Let task-slot-1 finish. Its lease.release() must immediately wake pollLoop
+	// so task-slot-2 starts and completes far sooner than the 10s PollInterval.
+	close(allowFirstFinish)
+
+	completed := make(map[string]bool, 2)
+	deadline := time.After(2 * time.Second)
+	for len(completed) < 2 {
+		select {
+		case id := <-gw.completeSignalCh:
+			completed[id] = true
+		case <-deadline:
+			t.Fatalf("timed out waiting for queued task-slot-2 after task-slot-1 freed slot (completed=%v)", completed)
+		}
+	}
+
+	cancel()
+	select {
+	case <-pollDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pollLoop to exit")
+	}
+}
+
+func TestTaskSlotLeaseReleaseAndReleaseUnusedIdempotency(t *testing.T) {
+	slots := make(chan int, 1)
+	wakeup := make(chan struct{}, 1)
+
+	lease := newTaskSlotLease(slots, 0, wakeup)
+	lease.releaseUnused()
+	lease.releaseUnused() // idempotent: must not block or double-return
+
+	select {
+	case idx := <-slots:
+		if idx != 0 {
+			t.Fatalf("returned slot index = %d, want 0", idx)
+		}
+	default:
+		t.Fatal("releaseUnused did not return slot to semaphore")
+	}
+	select {
+	case <-wakeup:
+		t.Fatal("releaseUnused unexpectedly signalled pollWakeup")
+	default:
+	}
+
+	lease2 := newTaskSlotLease(slots, 0, wakeup)
+	lease2.release()
+	lease2.release() // idempotent: must not block or double-return
+
+	select {
+	case idx := <-slots:
+		if idx != 0 {
+			t.Fatalf("returned slot index = %d, want 0", idx)
+		}
+	default:
+		t.Fatal("release did not return slot to semaphore")
+	}
+	select {
+	case <-wakeup:
+	default:
+		t.Fatal("release did not signal pollWakeup")
+	}
+}
+
+func TestPollLoopAppliesBackoffOnConsecutiveClaimErrors(t *testing.T) {
+	origInitial := claimErrBackoffInitial
+	origMax := claimErrBackoffMax
+	claimErrBackoffInitial = 30 * time.Millisecond
+	claimErrBackoffMax = 120 * time.Millisecond
+	t.Cleanup(func() {
+		claimErrBackoffInitial = origInitial
+		claimErrBackoffMax = origMax
+	})
+
+	// Verify progression & cap on helper with default values too.
+	if got := nextClaimErrorBackoff(0); got != 30*time.Millisecond {
+		t.Fatalf("nextClaimErrorBackoff(0) = %v, want 30ms", got)
+	}
+	if got := nextClaimErrorBackoff(30 * time.Millisecond); got != 60*time.Millisecond {
+		t.Fatalf("nextClaimErrorBackoff(30ms) = %v, want 60ms", got)
+	}
+	if got := nextClaimErrorBackoff(60 * time.Millisecond); got != 120*time.Millisecond {
+		t.Fatalf("nextClaimErrorBackoff(60ms) = %v, want 120ms", got)
+	}
+	if got := nextClaimErrorBackoff(120 * time.Millisecond); got != 120*time.Millisecond {
+		t.Fatalf("nextClaimErrorBackoff(120ms) = %v, want 120ms (capped)", got)
+	}
+
+	var (
+		mu       sync.Mutex
+		attempts int
+		failMode = true
+	)
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/v1/daemon/register", func(w http.ResponseWriter, r *http.Request) {
+		var req protocol.RegisterRequest
+		_ = json.NewDecoder(r.Body).Decode(&req)
+		writeEnvelope(w, protocol.RegisterResponse{
+			DaemonID: req.DaemonID,
+			Runtimes: []protocol.RegisteredRuntime{
+				{RuntimeID: "rt-claude", AgentID: "agent-claude", Platform: "claude", Name: "Claude Code"},
+			},
+		})
+	})
+	mux.HandleFunc("/api/v1/daemon/tasks/claim", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		attempts++
+		shouldFail := failMode
+		mu.Unlock()
+		if shouldFail {
+			w.WriteHeader(http.StatusBadGateway)
+			return
+		}
+		writeEnvelope(w, protocol.ClaimTaskResponse{Task: nil})
+	})
+	srv := httptest.NewServer(mux)
+	t.Cleanup(srv.Close)
+
+	d, err := New(Config{
+		ServerURL:          srv.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-backoff-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     2,
+		PollInterval:       5 * time.Millisecond,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 50 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	d.probeFn = func(context.Context, []string) []ProbedAgent {
+		return []ProbedAgent{{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "1.0.0"}}
+	}
+	d.scanSkillsFn = func(string) ([]protocol.SkillEntry, error) { return nil, nil }
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	if err := d.registerAndSyncSkills(ctx); err != nil {
+		t.Fatalf("registerAndSyncSkills: %v", err)
+	}
+
+	pollDone := make(chan struct{})
+	go func() {
+		defer close(pollDone)
+		d.pollLoop(ctx)
+	}()
+
+	// With 5ms PollInterval and 30ms -> 60ms -> 120ms backoff, 160ms should allow
+	// only ~3-4 failed attempts instead of 30+ tight-loop attempts.
+	time.Sleep(160 * time.Millisecond)
+
+	mu.Lock()
+	failedAttempts := attempts
+	failMode = false
+	mu.Unlock()
+
+	if failedAttempts < 2 || failedAttempts > 5 {
+		t.Fatalf("failed claim attempts during 160ms backoff window = %d, want between 2 and 5", failedAttempts)
+	}
+
+	// Once Gateway recovers, backoff resets to 0 and fast polling resumes.
+	time.Sleep(180 * time.Millisecond)
+
+	mu.Lock()
+	afterRecoveryAttempts := attempts
+	mu.Unlock()
+
+	cancel()
+	select {
+	case <-pollDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for pollLoop to exit")
+	}
+
+	if afterRecoveryAttempts-failedAttempts < 5 {
+		t.Fatalf("expected backoff to reset after recovery: before=%d after=%d", failedAttempts, afterRecoveryAttempts)
+	}
+}

@@ -232,8 +232,9 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 	}
 
 	hostname, _ := os.Hostname()
+	daemonID := d.daemonID()
 	resp, err := d.client.Register(ctx, protocol.RegisterRequest{
-		DaemonID: d.cfg.DaemonID,
+		DaemonID: daemonID,
 		Hostname: hostname,
 		Version:  d.cfg.DaemonVersion,
 		Agents:   entries,
@@ -241,11 +242,12 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("register daemon: %w", err)
 	}
+
+	d.mu.Lock()
 	if resp.DaemonID != "" {
 		d.cfg.DaemonID = resp.DaemonID
 	}
-
-	d.mu.Lock()
+	daemonID = d.cfg.DaemonID
 	d.runtimes = make(map[string]runtimeBinding, len(resp.Runtimes))
 	for _, rt := range resp.Runtimes {
 		p := probedByPlatform[rt.Platform]
@@ -265,7 +267,7 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 	}
 	d.mu.Unlock()
 
-	d.logger.Info("daemon registered", "daemon_id", d.cfg.DaemonID, "runtimes", len(resp.Runtimes))
+	d.logger.Info("daemon registered", "daemon_id", daemonID, "runtimes", len(resp.Runtimes))
 
 	// Sync local 3-root skills for each registered agent.
 	for _, rt := range resp.Runtimes {
@@ -288,6 +290,28 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 	return nil
 }
 
+var (
+	claimErrBackoffInitial = 250 * time.Millisecond
+	claimErrBackoffMax     = 5 * time.Second
+)
+
+func nextClaimErrorBackoff(current time.Duration) time.Duration {
+	if current <= 0 {
+		return claimErrBackoffInitial
+	}
+	next := current * 2
+	if next > claimErrBackoffMax {
+		return claimErrBackoffMax
+	}
+	return next
+}
+
+func (d *Daemon) daemonID() string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	return d.cfg.DaemonID
+}
+
 func (d *Daemon) runtimeIDs() []string {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -302,16 +326,42 @@ func (d *Daemon) pollLoop(ctx context.Context) {
 	ticker := time.NewTicker(d.cfg.PollInterval)
 	defer ticker.Stop()
 
-	d.claimAndDispatch(ctx)
+	var errBackoff time.Duration
+	runClaim := func() bool {
+		if err := d.claimAndDispatch(ctx); err != nil {
+			if ctx.Err() != nil {
+				return false
+			}
+			errBackoff = nextClaimErrorBackoff(errBackoff)
+			timer := time.NewTimer(errBackoff)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return false
+			case <-timer.C:
+			}
+			return true
+		}
+		errBackoff = 0
+		return true
+	}
+
+	if !runClaim() {
+		return
+	}
 
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-d.pollWakeup:
-			d.claimAndDispatch(ctx)
+			if !runClaim() {
+				return
+			}
 		case <-ticker.C:
-			d.claimAndDispatch(ctx)
+			if !runClaim() {
+				return
+			}
 		}
 	}
 }
@@ -329,36 +379,36 @@ func (d *Daemon) acquireFreeSlots(max int) []*taskSlotLease {
 	return leases
 }
 
-func (d *Daemon) claimAndDispatch(ctx context.Context) {
+func (d *Daemon) claimAndDispatch(ctx context.Context) error {
 	if ctx.Err() != nil {
-		return
+		return ctx.Err()
 	}
 	runtimeIDs := d.runtimeIDs()
 	if len(runtimeIDs) == 0 {
-		return
+		return nil
 	}
 
 	leases := d.acquireFreeSlots(d.cfg.MaxConcurrency)
 	if len(leases) == 0 {
-		return
+		return nil
 	}
 
 	tasks, err := d.claimTasksWSFirst(ctx, runtimeIDs, len(leases))
 	if err != nil {
 		for _, l := range leases {
-			l.release()
+			l.releaseUnused()
 		}
 		if ctx.Err() == nil {
 			d.logger.Debug("task claim failed", "error", err)
 		}
-		return
+		return err
 	}
 
 	if len(tasks) == 0 {
 		for _, l := range leases {
-			l.release()
+			l.releaseUnused()
 		}
-		return
+		return nil
 	}
 
 	used := 0
@@ -377,8 +427,9 @@ func (d *Daemon) claimAndDispatch(ctx context.Context) {
 		}()
 	}
 	for i := used; i < len(leases); i++ {
-		leases[i].release()
+		leases[i].releaseUnused()
 	}
+	return nil
 }
 
 func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, maxTasks int) ([]protocol.DaemonTask, error) {

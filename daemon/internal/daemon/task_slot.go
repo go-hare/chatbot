@@ -34,6 +34,17 @@ func (s *taskSlotLease) release() {
 	signalPollerWakeup(s.wakeup)
 }
 
+// releaseUnused returns an unallocated slot lease to the semaphore without
+// signalling pollWakeup, avoiding a tight self-waking poll loop when no task
+// was claimed for the slot.
+func (s *taskSlotLease) releaseUnused() {
+	if !s.held {
+		return
+	}
+	s.held = false
+	s.slots <- s.index
+}
+
 func (s *taskSlotLease) acquire(ctx context.Context) error {
 	if acquired, err := s.tryAcquire(ctx); acquired || err != nil {
 		return err

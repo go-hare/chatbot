@@ -115,7 +115,8 @@ func (d *Daemon) runWSLoop(ctx context.Context) {
 
 func (d *Daemon) runWSConnection(ctx context.Context) (time.Duration, error) {
 	runtimeIDs := d.runtimeIDs()
-	wsURL, err := daemonWSURL(d.cfg.ServerURL, d.cfg.DaemonID, runtimeIDs)
+	daemonID := d.daemonID()
+	wsURL, err := daemonWSURL(d.cfg.ServerURL, daemonID, runtimeIDs)
 	if err != nil {
 		return 0, err
 	}
@@ -142,7 +143,7 @@ func (d *Daemon) runWSConnection(ctx context.Context) (time.Duration, error) {
 		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
 	})
 
-	d.logger.Info("daemon websocket connected", "daemon_id", d.cfg.DaemonID, "runtimes", len(runtimeIDs))
+	d.logger.Info("daemon websocket connected", "daemon_id", daemonID, "runtimes", len(runtimeIDs))
 
 	writeBufSize := 32
 	if 2*len(runtimeIDs) > writeBufSize {
@@ -244,7 +245,7 @@ func (d *Daemon) sendWSHeartbeat(ctx context.Context, runtimeIDs []string, write
 	frame, err := json.Marshal(protocol.WSMessage{
 		Type: protocol.EventDaemonHeartbeat,
 		Payload: marshalRaw(protocol.HeartbeatPayload{
-			DaemonID:   d.cfg.DaemonID,
+			DaemonID:   d.daemonID(),
 			RuntimeIDs: runtimeIDs,
 		}),
 	})
