@@ -121,6 +121,8 @@ export function convertChatMessageToThreadMessageLike(
     | { readonly type: 'text'; readonly text: string }
   > = [];
 
+  const isMessageTerminal = message.status !== 'streaming';
+
   if (
     !isSystem &&
     role === 'assistant' &&
@@ -135,13 +137,19 @@ export function convertChatMessageToThreadMessageLike(
       if (part.type === 'reasoning') {
         parts.push({ type: 'reasoning', text: part.text });
       } else if (part.type === 'tool-call') {
+        const resolvedResult =
+          part.result !== undefined
+            ? part.result
+            : isMessageTerminal
+              ? ''
+              : undefined;
         parts.push({
           type: 'tool-call',
           toolCallId: part.toolCallId,
           toolName: part.toolName,
           argsText: part.argsText,
           args: parseToolArgsObject(part.argsText),
-          ...(part.result !== undefined ? { result: part.result } : {}),
+          ...(resolvedResult !== undefined ? { result: resolvedResult } : {}),
           ...(part.isError !== undefined ? { isError: part.isError } : {}),
         });
       } else if (part.type === 'text') {

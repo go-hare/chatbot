@@ -386,4 +386,72 @@ describe('convertChatMessageToThreadMessageLike', () => {
     );
     expect(fallbackLike.content).toEqual([{ type: 'text', text: '兜底文本' }]);
   });
+
+  it('defaults omitted tool-call results to empty string on terminal messages while keeping streaming tool calls pending', () => {
+    const sentWithOmittedResult: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-sent-empty-tool',
+      seq: 16,
+      status: 'sent',
+      text: '已写入文件',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-write-1',
+          toolName: 'write_file',
+          argsText: '{"path":"notes.md"}',
+        },
+        { type: 'text', text: '已写入文件' },
+      ],
+    };
+
+    const sentLike = convertChatMessageToThreadMessageLike(
+      sentWithOmittedResult,
+      [sentWithOmittedResult]
+    );
+    expect(sentLike.content).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-write-1',
+        toolName: 'write_file',
+        argsText: '{"path":"notes.md"}',
+        args: { path: 'notes.md' },
+        result: '',
+      },
+      { type: 'text', text: '已写入文件' },
+    ]);
+
+    const streamingWithPendingTool: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-streaming-pending-tool',
+      seq: 17,
+      status: 'streaming',
+      text: '',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-running-1',
+          toolName: 'write_file',
+          argsText: '{"path":"notes.md"}',
+        },
+      ],
+    };
+
+    const streamingLike = convertChatMessageToThreadMessageLike(
+      streamingWithPendingTool,
+      [streamingWithPendingTool]
+    );
+    expect(streamingLike.content).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-running-1',
+        toolName: 'write_file',
+        argsText: '{"path":"notes.md"}',
+        args: { path: 'notes.md' },
+      },
+    ]);
+    if (Array.isArray(streamingLike.content)) {
+      expect(streamingLike.content[0]).not.toHaveProperty('result');
+    }
+  });
 });

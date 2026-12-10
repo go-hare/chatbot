@@ -306,6 +306,7 @@ function applyMessagePartDelta(
 
     case 'tool-call-result': {
       const toolCallId = event.toolCallId ?? '';
+      const resolvedResult = event.result ?? '';
       const existingIndex = existingParts.findIndex(
         (part) => part.type === 'tool-call' && part.toolCallId === toolCallId
       );
@@ -315,7 +316,7 @@ function applyMessagePartDelta(
           const effectiveParentCallId = current.parentCallId ?? parentCallId;
           existingParts[existingIndex] = {
             ...current,
-            result: event.result,
+            result: resolvedResult,
             isError: event.isError,
             ...(effectiveParentCallId
               ? { parentCallId: effectiveParentCallId }
@@ -328,7 +329,7 @@ function applyMessagePartDelta(
           toolCallId,
           toolName: event.toolName ?? 'tool',
           argsText: event.argsText ?? '',
-          result: event.result,
+          result: resolvedResult,
           isError: event.isError,
           ...(parentCallId ? { parentCallId } : {}),
         });

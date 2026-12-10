@@ -470,4 +470,70 @@ describe('domain state machines', () => {
       { type: 'text', text: '主线程结论' },
     ]);
   });
+
+  it('normalizes omitted tool-call-result payloads to empty string so completed tools do not remain pending', () => {
+    const shell: ChatMessage = {
+      id: 'msg-empty-result',
+      groupId: 'grp-1',
+      seq: 12,
+      opKey: 'op-12',
+      sender: claudeAgent,
+      text: '',
+      attachments: [],
+      createdAt: '2026-12-09T10:10:00.000Z',
+      status: 'streaming',
+    };
+
+    let msgs = applyRealtimeEventToMessages([], {
+      type: 'message.created',
+      message: shell,
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-empty-result',
+      partType: 'tool-call-start',
+      toolCallId: 'tc-write',
+      toolName: 'write_file',
+      argsText: '{"path":"a.txt"}',
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-empty-result',
+      partType: 'tool-call-result',
+      toolCallId: 'tc-write',
+      result: undefined,
+      isError: false,
+    });
+    msgs = applyRealtimeEventToMessages(msgs, {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-empty-result',
+      partType: 'tool-call-result',
+      toolCallId: 'tc-orphan',
+      toolName: 'edit_file',
+      result: undefined,
+      isError: false,
+    });
+
+    expect(msgs[0]?.parts).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-write',
+        toolName: 'write_file',
+        argsText: '{"path":"a.txt"}',
+        result: '',
+        isError: false,
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-orphan',
+        toolName: 'edit_file',
+        argsText: '',
+        result: '',
+        isError: false,
+      },
+    ]);
+  });
 });
