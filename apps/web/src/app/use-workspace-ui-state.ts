@@ -5,7 +5,12 @@ import { useGroupStore } from '@chatbot/group-data-access';
 import { useIssueStore } from '@chatbot/issue-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import type { SettingsPage } from '@chatbot/settings-feature';
-import { isAgentSender, type AgentSender, type Sender } from '@chatbot/shared-util-domain';
+import {
+  isAgentSender,
+  type AgentSender,
+  type PreviewItem,
+  type Sender,
+} from '@chatbot/shared-util-domain';
 
 export type MainPaneTab = 'messages' | 'knowledge';
 export type ActiveView = 'chats' | 'issues' | 'workspace' | 'find';
@@ -40,6 +45,7 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
   const [activePaneTab, setActivePaneTab] = useState<MainPaneTab>('messages');
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
+  const [previewItem, setPreviewItem] = useState<PreviewItem | null>(null);
   const [addMembersAnchor, setAddMembersAnchor] = useState<DOMRect | null>(null);
   const [activeModal, setActiveModal] = useState<ActiveModal>(NO_MODAL);
   const [pendingMentionRequest, setPendingMentionRequest] =
@@ -116,21 +122,36 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     []
   );
   const dismissBanner = useCallback(() => setBannerDismissed(true), []);
+  const openPreview = useCallback((item: PreviewItem) => {
+    setMembersDrawerOpen(false);
+    setAddMembersAnchor(null);
+    setPreviewItem(item);
+  }, []);
+  const closePreview = useCallback(() => setPreviewItem(null), []);
   const openFindPeople = useCallback(() => {
     setMembersDrawerOpen(false);
+    setPreviewItem(null);
     setActiveView('find');
   }, []);
   const openIssues = useCallback(() => {
     setMembersDrawerOpen(false);
+    setPreviewItem(null);
     setActiveView('issues');
   }, []);
   const openWorkspace = useCallback(() => {
     setMembersDrawerOpen(false);
+    setPreviewItem(null);
     setActiveView('workspace');
   }, []);
   const toggleMembersDrawer = useCallback(() => {
     setAddMembersAnchor(null);
-    setMembersDrawerOpen((prev) => !prev);
+    setMembersDrawerOpen((prev) => {
+      const next = !prev;
+      if (next) {
+        setPreviewItem(null);
+      }
+      return next;
+    });
   }, []);
   const closeMembersDrawer = useCallback(() => setMembersDrawerOpen(false), []);
   const toggleAddMembersAnchor = useCallback(
@@ -150,6 +171,7 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     setSelectedIdentityId('self');
     setActivePaneTab('messages');
     setMembersDrawerOpen(false);
+    setPreviewItem(null);
     setActiveView('chats');
   }, []);
 
@@ -165,6 +187,9 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     membersDrawerOpen,
     toggleMembersDrawer,
     closeMembersDrawer,
+    previewItem,
+    openPreview,
+    closePreview,
     addMembersAnchor,
     toggleAddMembersAnchor,
     openAddMembersAnchor,

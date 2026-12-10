@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
+import { CanvasPreviewSidebar, PreviewProvider } from '@chatbot/chat-ui';
 import { ContactsPanel } from '@chatbot/contacts-feature';
 import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
 import { useGroupStore } from '@chatbot/group-data-access';
@@ -189,10 +190,15 @@ export function App() {
 
   return (
     <AvatarThemeProvider value={view.avatarTheme}>
-      <div
-        data-find={ui.activeView === 'find' ? '' : undefined}
-        className="flex h-screen w-screen overflow-hidden bg-surface text-ink select-none"
+      <PreviewProvider
+        activeItem={ui.previewItem}
+        openPreview={ui.openPreview}
+        closePreview={ui.closePreview}
       >
+        <div
+          data-find={ui.activeView === 'find' ? '' : undefined}
+          className="flex h-screen w-screen overflow-hidden bg-surface text-ink select-none"
+        >
         <IdentityRail
           currentUser={view.currentUser}
           agents={view.railAgents}
@@ -297,6 +303,7 @@ export function App() {
                     <KnowledgeBaseView
                       group={activeGroup}
                       uploader={view.currentUser ?? undefined}
+                      onPreviewFile={ui.openPreview}
                     />
                   ) : (
                     <ChatWorkspace
@@ -312,6 +319,11 @@ export function App() {
                     />
                   )}
                 </div>
+
+                <CanvasPreviewSidebar
+                  item={ui.previewItem}
+                  onClose={ui.closePreview}
+                />
 
                 <AnimatePresence initial={false}>
                   {ui.membersDrawerOpen && activeGroup ? (
@@ -352,7 +364,8 @@ export function App() {
           onAgentCreated={handleAgentCreated}
           onLogout={handleLogout}
         />
-      </div>
+        </div>
+      </PreviewProvider>
     </AvatarThemeProvider>
   );
 }

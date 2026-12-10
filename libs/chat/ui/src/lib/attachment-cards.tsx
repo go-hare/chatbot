@@ -2,8 +2,12 @@ import { useMemo, useState } from 'react';
 import type { MessageAttachment } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
 import { X } from 'lucide-react';
-import { FileAttachmentCard } from './file-attachment-card';
+import {
+  FileAttachmentCard,
+  toAttachmentPreviewItem,
+} from './file-attachment-card';
 import { ImageLightbox } from './image-lightbox';
+import { useHasPreviewProvider, usePreview } from './preview';
 
 export interface AttachmentCardsProps {
   readonly attachments: readonly MessageAttachment[];
@@ -26,6 +30,8 @@ export function AttachmentCards({
   className,
 }: AttachmentCardsProps) {
   const [lightboxIndex, setLightboxIndex] = useState<number | null>(null);
+  const { openPreview } = usePreview();
+  const hasPreviewProvider = useHasPreviewProvider();
 
   const images = useMemo(
     () => attachments.filter(isImageAttachment),
@@ -170,6 +176,11 @@ export function AttachmentCards({
         initialIndex={lightboxIndex ?? 0}
         isOpen={lightboxIndex !== null}
         onClose={() => setLightboxIndex(null)}
+        onOpenInSidebar={
+          hasPreviewProvider
+            ? (image) => openPreview(toAttachmentPreviewItem(image))
+            : undefined
+        }
       />
     </>
   );

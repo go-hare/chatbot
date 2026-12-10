@@ -9,3 +9,4 @@ export * from './lib/attachment-cards';
 export * from './lib/chat-message-item';
 export * from './lib/chat-composer';
 export * from './lib/chat-thread';
+export * from './lib/preview';

@@ -3,6 +3,7 @@ import type { MessageAttachment } from '@chatbot/shared-util-domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AttachmentCards } from './attachment-cards';
 import { FileAttachmentCard } from './file-attachment-card';
+import { PreviewProvider } from './preview';
 
 const PDF_ATTACHMENT: MessageAttachment = {
   id: 'att-pdf',
@@ -195,5 +196,61 @@ describe('FileAttachmentCard and AttachmentCards', () => {
       screen.getByRole('button', { name: '移除附件 protocol-v2.pdf' })
     );
     expect(onRemove).toHaveBeenCalledWith('att-pdf');
+  });
+
+  it('opens FileAttachmentCard and ImageLightbox items in PreviewProvider when mounted inside a preview host', () => {
+    const openPreview = vi.fn();
+    const clickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => undefined);
+
+    render(
+      <PreviewProvider activeItem={null} openPreview={openPreview}>
+        <AttachmentCards
+          variant="message"
+          attachments={[IMG_ONE, MD_ATTACHMENT]}
+        />
+      </PreviewProvider>
+    );
+
+    // Clicking the file card body opens preview with kind: 'file' instead of downloading
+    fireEvent.click(screen.getByText('gateway-spec.md'));
+    expect(openPreview).toHaveBeenCalledWith({
+      kind: 'file',
+      id: MD_ATTACHMENT.id,
+      title: MD_ATTACHMENT.name,
+      url: MD_ATTACHMENT.url,
+      mimeType: MD_ATTACHMENT.mimeType,
+      size: MD_ATTACHMENT.size,
+      width: undefined,
+      height: undefined,
+    });
+    expect(clickSpy).not.toHaveBeenCalled();
+
+    // Clicking the dedicated download button still downloads without reopening preview
+    fireEvent.click(
+      screen.getByRole('button', { name: '下载 gateway-spec.md' })
+    );
+    expect(clickSpy).toHaveBeenCalledTimes(1);
+    expect(openPreview).toHaveBeenCalledTimes(1);
+
+    // Opening image lightbox and clicking 在侧栏查看 opens preview and closes lightbox
+    fireEvent.click(
+      screen.getByRole('button', { name: '预览图片 mascot-idle.webp' })
+    );
+    expect(screen.getByRole('dialog', { name: '图片预览' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '在侧栏查看' }));
+    expect(screen.queryByRole('dialog', { name: '图片预览' })).toBeNull();
+    expect(openPreview).toHaveBeenCalledWith({
+      kind: 'file',
+      id: IMG_ONE.id,
+      title: IMG_ONE.name,
+      url: IMG_ONE.url,
+      mimeType: IMG_ONE.mimeType,
+      size: IMG_ONE.size,
+      width: undefined,
+      height: undefined,
+    });
   });
 });

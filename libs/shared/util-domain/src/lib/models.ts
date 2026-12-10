@@ -603,3 +603,56 @@ export const DEFAULT_USER_SETTINGS: UserSettings = {
   locale: 'zh-CN',
   expandLongMessages: true,
 };
+
+export interface FileTreeChangeNode {
+  readonly path: string;
+  readonly additions: number;
+  readonly deletions: number;
+  readonly status?: 'added' | 'modified' | 'deleted' | 'renamed';
+}
+
+export type PreviewItem =
+  | {
+      readonly kind: 'file';
+      readonly id: string;
+      readonly title: string;
+      readonly url: string;
+      readonly mimeType: string;
+      readonly size?: number;
+      readonly width?: number;
+      readonly height?: number;
+    }
+  | {
+      readonly kind: 'code';
+      readonly id: string;
+      readonly title: string;
+      readonly language: string;
+      readonly code: string;
+    }
+  | {
+      readonly kind: 'html';
+      readonly id: string;
+      readonly title: string;
+      readonly html: string;
+      readonly language?: 'html' | 'svg';
+    }
+  | {
+      readonly kind: 'markdown';
+      readonly id: string;
+      readonly title: string;
+      readonly markdown: string;
+      readonly meta?: string;
+    }
+  | {
+      readonly kind: 'mermaid';
+      readonly id: string;
+      readonly title: string;
+      readonly code: string;
+    }
+  | {
+      readonly kind: 'file-tree';
+      readonly id: string;
+      readonly title: string;
+      readonly files: readonly FileTreeChangeNode[];
+      readonly summary?: string;
+    };

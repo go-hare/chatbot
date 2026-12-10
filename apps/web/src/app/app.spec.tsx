@@ -913,4 +913,63 @@ describe('App', () => {
 
     resetWorkspaceStores();
   });
+
+  it('opens CanvasPreviewSidebar from chat file attachments, knowledge base files, and code blocks, coordinates with members drawer, and closes cleanly', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Initially no preview sidebar is shown
+    expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
+
+    // Clicking a Markdown code block 预览 button opens CanvasPreviewSidebar with kind: 'code'
+    const codePreviewButtons = screen.getAllByRole('button', {
+      name: '在侧边栏预览',
+    });
+    expect(codePreviewButtons.length).toBeGreaterThanOrEqual(1);
+    fireEvent.click(codePreviewButtons[0]);
+    const codeSidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(codeSidebar).toHaveAttribute('data-kind', 'code');
+    expect(codeSidebar).toHaveTextContent('CSS 代码');
+
+    // Clicking a sent chat file attachment card switches CanvasPreviewSidebar to kind: 'file'
+    fireEvent.click(screen.getByText('cloudwego-gateway-spec.md'));
+    const sidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(sidebar).toHaveAttribute('data-kind', 'file');
+    expect(sidebar).toHaveTextContent('cloudwego-gateway-spec.md');
+
+    // Opening the group info members drawer automatically dismisses the preview sidebar
+    fireEvent.click(screen.getByRole('button', { name: '群信息' }));
+    expect(screen.getByRole('heading', { name: '群信息' })).toBeInTheDocument();
+    expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
+
+    // Switching to 知识库 and clicking a knowledge file opens CanvasPreviewSidebar and closes members drawer
+    fireEvent.click(screen.getByRole('tab', { name: '知识库' }));
+    fireEvent.click(
+      screen.getByRole('button', { name: '预览 pachat-tokens-v1.json' })
+    );
+    const kbSidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(kbSidebar).toHaveAttribute('data-kind', 'file');
+    expect(kbSidebar).toHaveTextContent('pachat-tokens-v1.json');
+    await waitFor(() => {
+      expect(screen.queryByRole('heading', { name: '群信息' })).toBeNull();
+    });
+
+    // Clicking 关闭预览 dismisses the sidebar
+    fireEvent.click(screen.getByRole('button', { name: '关闭预览' }));
+    expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
+
+    resetWorkspaceStores();
+  });
 });

@@ -1,6 +1,7 @@
 import {
   formatByteSize,
   type MessageAttachment,
+  type PreviewItem,
 } from '@chatbot/shared-util-domain';
 import {
   FileTypeBadge,
@@ -9,12 +10,28 @@ import {
   type FileTypeBadgeSpec,
 } from '@chatbot/shared-ui';
 import { Download, X } from 'lucide-react';
+import { useHasPreviewProvider, usePreview } from './preview';
 
 export type FileExtensionBadge = Pick<FileTypeBadgeSpec, 'label' | 'color'>;
 
 export function resolveFileExtensionBadge(filename: string): FileExtensionBadge {
   const { label, color } = resolveFileTypeBadge(filename);
   return { label, color };
+}
+
+export function toAttachmentPreviewItem(
+  attachment: MessageAttachment
+): PreviewItem {
+  return {
+    kind: 'file',
+    id: attachment.id,
+    title: attachment.name,
+    url: attachment.url,
+    mimeType: attachment.mimeType,
+    size: attachment.size,
+    width: attachment.width,
+    height: attachment.height,
+  };
 }
 
 export function triggerAttachmentDownload(attachment: MessageAttachment): void {
@@ -34,6 +51,7 @@ export interface FileAttachmentCardProps {
   readonly attachment: MessageAttachment;
   readonly mode?: 'message' | 'composer';
   readonly onRemove?: (id: string) => void;
+  readonly onPreview?: (attachment: MessageAttachment) => void;
   readonly className?: string;
 }
 
@@ -41,23 +59,35 @@ export function FileAttachmentCard({
   attachment,
   mode,
   onRemove,
+  onPreview,
   className,
 }: FileAttachmentCardProps) {
+  const { openPreview } = usePreview();
+  const hasPreviewProvider = useHasPreviewProvider();
   const resolvedMode = mode ?? (onRemove ? 'composer' : 'message');
-  const canDownload = resolvedMode === 'message' && Boolean(attachment.url);
+  const canInteract = resolvedMode === 'message' && Boolean(attachment.url);
+
+  const handleCardClick = () => {
+    if (!canInteract) {
+      return;
+    }
+    if (onPreview) {
+      onPreview(attachment);
+      return;
+    }
+    if (hasPreviewProvider) {
+      openPreview(toAttachmentPreviewItem(attachment));
+      return;
+    }
+    triggerAttachmentDownload(attachment);
+  };
 
   return (
     <div
-      onClick={
-        canDownload
-          ? () => {
-              triggerAttachmentDownload(attachment);
-            }
-          : undefined
-      }
+      onClick={canInteract ? handleCardClick : undefined}
       className={cn(
         'group/file flex w-fit max-w-[280px] items-center gap-2.5 rounded-item border border-line bg-surface px-3 py-[9px] text-left text-ui text-ink transition-shadow hover:shadow-card',
-        canDownload && 'cursor-pointer',
+        canInteract && 'cursor-pointer',
         className
       )}
     >

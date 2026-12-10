@@ -1,3 +1,4 @@
+import { useMemo } from 'react';
 import { MessagePrimitive } from '@assistant-ui/react';
 import {
   isSelfSender,
@@ -9,8 +10,14 @@ import { AttachmentCards } from '../attachment-cards';
 import { MarkdownText } from '../markdown-text';
 import type { ReplyQuoteMetadata } from '../message-metadata';
 import { MessageReadReceipt } from '../message-read-receipt';
+import {
+  FileTree,
+  extractTouchedFilesFromParts,
+  usePreview,
+} from '../preview';
 import { ReasoningBlock } from '../reasoning-block';
 import { ToolCallCard } from '../tool-call-card';
+import { useChatMessageContext } from './message-context';
 import { MessageReactions, type ReactionEntry } from './message-reactions';
 import { MessageTldrCard } from './message-tldr-card';
 
@@ -71,6 +78,40 @@ export function MessageBubble({
   reactions,
   onToggleReaction,
 }: MessageBubbleProps) {
+  const { openPreview } = usePreview();
+  const msgCtx = useChatMessageContext();
+
+  const isRestrictedToolDetails = Boolean(
+    chatMessage &&
+      chatMessage.sender.kind === 'agent' &&
+      chatMessage.sender.toolDetailsVisibility === 'restricted' &&
+      chatMessage.sender.ownerId &&
+      chatMessage.sender.ownerId !== msgCtx?.currentUser?.id &&
+      msgCtx?.viewingAgent?.id !== chatMessage.sender.id
+  );
+
+  const touchedFiles = useMemo(
+    () =>
+      !isRestrictedToolDetails &&
+      chatMessage &&
+      chatMessage.sender.kind === 'agent' &&
+      chatMessage.parts
+        ? extractTouchedFilesFromParts(chatMessage.parts)
+        : [],
+    [chatMessage, isRestrictedToolDetails]
+  );
+
+  const handleOpenFileTreePreview = () => {
+    if (!chatMessage || touchedFiles.length === 0) {
+      return;
+    }
+    openPreview({
+      kind: 'file-tree',
+      id: `ft-${chatMessage.id}`,
+      title: `${chatMessage.sender.name} 的文件变更`,
+      files: touchedFiles,
+    });
+  };
   const isCollapsibleLongMessage = Boolean(
     chatMessage &&
       chatMessage.sender.kind === 'agent' &&
@@ -165,6 +206,16 @@ export function MessageBubble({
                 }}
               />
             )}
+
+            {touchedFiles.length > 0 && chatMessage ? (
+              <FileTree
+                files={touchedFiles}
+                compact
+                className="mt-2.5"
+                onExpand={handleOpenFileTreePreview}
+                onSelectFile={handleOpenFileTreePreview}
+              />
+            ) : null}
 
             <MessageReactions
               reactions={reactions}

@@ -13,6 +13,7 @@ import {
   KNOWLEDGE_MAX_FILE_BYTES,
   type ChatGroup,
   type KnowledgeFile,
+  type PreviewItem,
   type Sender,
 } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
@@ -32,6 +33,7 @@ export interface KnowledgeBaseViewProps {
   readonly uploader?: Sender | null;
   readonly onUploadFiles?: (files: FileList | readonly File[]) => void;
   readonly onDeleteFile?: (fileId: string) => void;
+  readonly onPreviewFile?: (item: PreviewItem) => void;
 }
 
 export function KnowledgeBaseView({
@@ -40,6 +42,7 @@ export function KnowledgeBaseView({
   uploader,
   onUploadFiles,
   onDeleteFile,
+  onPreviewFile,
 }: KnowledgeBaseViewProps) {
   const storeFiles = useKnowledgeStore(
     (s) => s.knowledgeFilesByGroup[group.id]
@@ -259,6 +262,7 @@ export function KnowledgeBaseView({
                 key={file.id}
                 file={file}
                 onRequestDelete={setPendingDeleteFile}
+                onPreviewFile={onPreviewFile}
               />
             ))}
           </div>

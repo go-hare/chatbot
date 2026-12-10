@@ -16,9 +16,11 @@
     "@heroui/react": "^3.2.8",
     "framer-motion": "^15.0.1",
     "lucide-react": "^1.88.0",
+    "mermaid": "^12.4.1",
     "react": "19.0.0",
     "react-dom": "19.0.0",
     "remark-gfm": "^4.0.1",
+    "shiki": "^4.6.1",
     "zustand": "^5.1.0"
   },
   "devDependencies": {

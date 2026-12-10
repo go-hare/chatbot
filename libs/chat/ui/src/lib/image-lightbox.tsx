@@ -8,6 +8,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  PanelRightOpen,
   X,
   ZoomIn,
   ZoomOut,
@@ -19,6 +20,7 @@ export interface ImageLightboxProps {
   readonly initialIndex: number;
   readonly isOpen: boolean;
   readonly onClose: () => void;
+  readonly onOpenInSidebar?: (image: MessageAttachment) => void;
 }
 
 function clampIndex(index: number, length: number): number {
@@ -33,6 +35,7 @@ export function ImageLightbox({
   initialIndex,
   isOpen,
   onClose,
+  onOpenInSidebar,
 }: ImageLightboxProps) {
   const [activeIndex, setActiveIndex] = useState(() =>
     clampIndex(initialIndex, images.length)
@@ -137,6 +140,21 @@ export function ImageLightbox({
             )}
             <span>{zoomed ? '还原' : '放大'}</span>
           </button>
+
+          {onOpenInSidebar && current.url ? (
+            <button
+              type="button"
+              aria-label="在侧栏查看"
+              onClick={() => {
+                onOpenInSidebar(current);
+                onClose();
+              }}
+              className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full bg-white/10 px-3 text-ui-sm font-medium text-white transition-colors hover:bg-white/20"
+            >
+              <PanelRightOpen className="h-3.5 w-3.5" />
+              <span>在侧栏查看</span>
+            </button>
+          ) : null}
 
           <button
             type="button"

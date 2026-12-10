@@ -6,12 +6,13 @@ import {
   screen,
   waitFor,
 } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
   AgentSender,
   ChatGroup,
   HumanSender,
   KnowledgeFile,
+  PreviewItem,
 } from '@chatbot/shared-util-domain';
 import { KnowledgeBaseView } from './knowledge-base-view';
 
@@ -236,5 +237,39 @@ describe('KnowledgeBaseView', () => {
     expect(usedContainer?.className).toContain('text-status-warn-ink');
     const barFill = container.querySelector('.kb-bar > div');
     expect(barFill?.className).toContain('bg-status-warn');
+  });
+
+  it('invokes onPreviewFile with a file PreviewItem when clicking a file row or its preview button', () => {
+    const onPreviewFile = vi.fn<(item: PreviewItem) => void>();
+
+    render(
+      <KnowledgeBaseView
+        group={ARCH_GROUP}
+        files={SEEDED_ARCH_FILES}
+        onPreviewFile={onPreviewFile}
+      />
+    );
+
+    fireEvent.click(screen.getByText('cloudwego-gateway-spec.md'));
+    expect(onPreviewFile).toHaveBeenCalledWith({
+      kind: 'file',
+      id: 'kb-arch-2',
+      title: 'cloudwego-gateway-spec.md',
+      url: SEEDED_ARCH_FILES[1]?.url,
+      mimeType: 'text/markdown',
+      size: 19046,
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '预览 pachat-tokens-v1.json' })
+    );
+    expect(onPreviewFile).toHaveBeenCalledWith({
+      kind: 'file',
+      id: 'kb-arch-1',
+      title: 'pachat-tokens-v1.json',
+      url: SEEDED_ARCH_FILES[0]?.url,
+      mimeType: 'application/json',
+      size: 4301,
+    });
   });
 });

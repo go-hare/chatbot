@@ -4,10 +4,16 @@ import {
   useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
-import type { ChatMessage, HumanSender } from '@chatbot/shared-util-domain';
+import type {
+  ChatMessage,
+  HumanSender,
+  PreviewItem,
+} from '@chatbot/shared-util-domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatThread } from './chat-thread';
+import { buildCodePreviewItem } from './markdown-text';
 import { buildMessageCustomMetadata } from './message-metadata';
+import { PreviewProvider } from './preview';
 
 if (typeof window !== 'undefined' && !window.ResizeObserver) {
   class ResizeObserverStub {
@@ -34,9 +40,11 @@ const SELF_USER: HumanSender = {
 function ThreadHarness({
   message,
   currentUser = SELF_USER,
+  onOpenPreview,
 }: {
   readonly message: ChatMessage;
   readonly currentUser?: HumanSender;
+  readonly onOpenPreview?: (item: PreviewItem) => void;
 }) {
   const runtime = useExternalStoreRuntime<ChatMessage>({
     isRunning: message.status === 'streaming',
@@ -69,7 +77,7 @@ function ThreadHarness({
     onNew: async () => undefined,
   });
 
-  return (
+  const thread = (
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatThread
         groupName="测试群聊"
@@ -86,6 +94,16 @@ function ThreadHarness({
         onRemoveAttachment={vi.fn()}
       />
     </AssistantRuntimeProvider>
+  );
+
+  if (!onOpenPreview) {
+    return thread;
+  }
+
+  return (
+    <PreviewProvider activeItem={null} openPreview={onOpenPreview}>
+      {thread}
+    </PreviewProvider>
   );
 }
 
@@ -181,5 +199,188 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
     expect(restricted.textContent).toContain('工具明细仅归属人可见');
     expect(restricted.textContent).not.toContain('token-xyz');
     expect(restricted.textContent).not.toContain('privateData');
+  });
+
+  it('renders compact FileTree for assistant file tool calls, opens file-tree preview, and triggers markdown code preview', () => {
+    const onOpenPreview = vi.fn<(item: PreviewItem) => void>();
+    const message: ChatMessage = {
+      id: 'm-tool-files-1',
+      groupId: 'grp-1',
+      seq: 3,
+      opKey: 'op-3',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '已完成预览组件接入：\n\n```html\n<h1>Preview</h1>\n```',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-edit-1',
+          toolName: 'Edit',
+          argsText: JSON.stringify({
+            file_path: 'apps/web/src/app/app.tsx',
+            old_string: 'return <Old />;',
+            new_string: 'return <PreviewProvider><New /></PreviewProvider>;',
+          }),
+          result: 'ok',
+        },
+        {
+          type: 'text',
+          text: '已完成预览组件接入：\n\n```html\n<h1>Preview</h1>\n```',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:02:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} onOpenPreview={onOpenPreview} />);
+
+    // Compact FileTree card appears for the touched file
+    expect(screen.getByText('1 个文件变更')).toBeTruthy();
+    expect(screen.getByText('app.tsx')).toBeTruthy();
+
+    // Expanding FileTree opens kind: 'file-tree' in PreviewProvider
+    fireEvent.click(screen.getByRole('button', { name: '侧栏展开' }));
+    expect(onOpenPreview).toHaveBeenCalledWith({
+      kind: 'file-tree',
+      id: 'ft-m-tool-files-1',
+      title: 'Claude 架构师 的文件变更',
+      files: [
+        {
+          path: 'apps/web/src/app/app.tsx',
+          additions: 1,
+          deletions: 1,
+          status: 'modified',
+        },
+      ],
+    });
+
+    // Clicking CodeHeader 预览 button opens kind: 'html'
+    fireEvent.click(screen.getByRole('button', { name: '在侧边栏预览' }));
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'html',
+        title: 'HTML 预览',
+        language: 'html',
+        html: '<h1>Preview</h1>\n',
+      })
+    );
+
+    // Pure language mapping covers svg, mermaid, markdown, and fallback code
+    expect(buildCodePreviewItem('svg', '<svg />')).toMatchObject({
+      kind: 'html',
+      title: 'SVG 预览',
+      language: 'svg',
+    });
+    expect(buildCodePreviewItem('mermaid', 'graph TD; A-->B;')).toMatchObject({
+      kind: 'mermaid',
+      title: 'Mermaid 图表',
+    });
+    expect(buildCodePreviewItem('md', '# Title')).toMatchObject({
+      kind: 'markdown',
+      title: 'Markdown 预览',
+    });
+    expect(buildCodePreviewItem('ts', 'const x = 1;')).toMatchObject({
+      kind: 'code',
+      title: 'TS 代码',
+      language: 'ts',
+    });
+  });
+
+  it('does not expose FileTree for restricted agents viewed by non-owners', () => {
+    const message: ChatMessage = {
+      id: 'm-tool-restricted-files',
+      groupId: 'grp-1',
+      seq: 4,
+      opKey: 'op-4',
+      sender: {
+        kind: 'agent',
+        id: 'agent-suhang-glm',
+        ownerId: 'human-suhang',
+        name: '苏杭的 GLM',
+        platform: 'glm',
+        badge: 'GLM',
+        wakeState: 'online',
+        toolDetailsVisibility: 'restricted',
+      },
+      text: '已更新内部配置',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-secret-edit',
+          toolName: 'Edit',
+          argsText: JSON.stringify({
+            file_path: 'secrets/prod.env',
+            old_string: 'A=1',
+            new_string: 'A=2',
+          }),
+          result: 'ok',
+        },
+        { type: 'text', text: '已更新内部配置' },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:03:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} />);
+    expect(screen.queryByText('prod.env')).toBeNull();
+    expect(screen.queryByText('1 个文件变更')).toBeNull();
+  });
+
+  it('renders fenced mermaid blocks via MermaidMarkdownBlock and triggers sidebar preview', async () => {
+    const onOpenPreview = vi.fn<(item: PreviewItem) => void>();
+    const message: ChatMessage = {
+      id: 'm-mermaid-sent',
+      groupId: 'grp-1',
+      seq: 5,
+      opKey: 'op-5',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '```mermaid\ngraph TD;\n  A-->B;\n```',
+      parts: [
+        {
+          type: 'text',
+          text: '```mermaid\ngraph TD;\n  A-->B;\n```',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:04:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} onOpenPreview={onOpenPreview} />);
+
+    // MermaidMarkdownBlock mounts MermaidDiagram inline inside the markdown block
+    const mermaidSlot = document.querySelector(
+      '[data-slot="mermaid-skeleton"], [data-slot="mermaid-diagram"], [data-slot="mermaid-fallback"]'
+    );
+    expect(mermaidSlot).toBeTruthy();
+
+    // MermaidDiagram 侧栏展开 button opens mermaid PreviewItem (without duplicate CodeHeader)
+    const expandBtn = await screen.findByRole('button', { name: '侧栏展开' });
+    fireEvent.click(expandBtn);
+    expect(onOpenPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'mermaid',
+        title: 'Mermaid 图表',
+      })
+    );
   });
 });

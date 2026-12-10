@@ -8,15 +8,18 @@ import {
   type ComponentPropsWithoutRef,
   type ReactNode,
 } from 'react';
+import { useAuiState } from '@assistant-ui/react';
 import {
   MarkdownTextPrimitive,
   useIsMarkdownCodeBlock,
   type CodeHeaderProps,
+  type SyntaxHighlighterProps,
 } from '@assistant-ui/react-markdown';
-import type { Sender } from '@chatbot/shared-util-domain';
+import type { PreviewItem, Sender } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
-import { Check, Copy } from 'lucide-react';
+import { Check, Copy, PanelRightOpen } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
+import { MermaidDiagram, usePreview } from './preview';
 
 export interface MentionDirectory {
   readonly agentTokens: readonly string[];
@@ -137,8 +140,70 @@ function highlightMentionsInChildren(
   });
 }
 
+function hashPreviewKey(seed: string): string {
+  let hash = 0x811c9dc5;
+  for (let i = 0; i < seed.length; i += 1) {
+    hash ^= seed.charCodeAt(i);
+    hash = Math.imul(hash, 0x01000193);
+  }
+  return (hash >>> 0).toString(36);
+}
+
+export function buildCodePreviewItem(
+  language: string | undefined,
+  code: string
+): PreviewItem {
+  const normalized = (language ?? '').trim().toLowerCase();
+  const digest = hashPreviewKey(`${normalized}:${code}`);
+
+  if (normalized === 'html' || normalized === 'htm') {
+    return {
+      kind: 'html',
+      id: `html-${digest}`,
+      title: 'HTML 预览',
+      html: code,
+      language: 'html',
+    };
+  }
+  if (normalized === 'svg') {
+    return {
+      kind: 'html',
+      id: `svg-${digest}`,
+      title: 'SVG 预览',
+      html: code,
+      language: 'svg',
+    };
+  }
+  if (normalized === 'mermaid') {
+    return {
+      kind: 'mermaid',
+      id: `mermaid-${digest}`,
+      title: 'Mermaid 图表',
+      code,
+    };
+  }
+  if (normalized === 'markdown' || normalized === 'md') {
+    return {
+      kind: 'markdown',
+      id: `markdown-${digest}`,
+      title: 'Markdown 预览',
+      markdown: code,
+    };
+  }
+
+  const displayLang = normalized || 'text';
+  return {
+    kind: 'code',
+    id: `code-${displayLang}-${digest}`,
+    title: `${displayLang.toUpperCase()} 代码`,
+    language: displayLang,
+    code,
+  };
+}
+
 function CodeHeader({ language, code }: CodeHeaderProps) {
   const [copied, setCopied] = useState(false);
+  const { openPreview } = usePreview();
 
   const handleCopy = async () => {
     try {
@@ -150,31 +215,74 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
     }
   };
 
+  const handlePreview = () => {
+    openPreview(buildCodePreviewItem(language, code));
+  };
+
   return (
     <div className="mt-2.5 flex items-center justify-between rounded-t-xl border border-b-0 border-line bg-surface/85 px-3 py-1.5 text-2xs font-medium text-ink-muted">
       <span className="font-mono tracking-tight uppercase">
         {language || 'text'}
       </span>
-      <button
-        type="button"
-        onClick={handleCopy}
-        className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
-      >
-        {copied ? (
-          <>
-            <Check className="h-3 w-3 text-emerald-600" />
-            <span>已复制</span>
-          </>
-        ) : (
-          <>
-            <Copy className="h-3 w-3" />
-            <span>复制</span>
-          </>
-        )}
-      </button>
+      <div className="flex items-center gap-1">
+        <button
+          type="button"
+          aria-label="在侧边栏预览"
+          onClick={handlePreview}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+        >
+          <PanelRightOpen className="h-3 w-3" />
+          <span>预览</span>
+        </button>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+        >
+          {copied ? (
+            <>
+              <Check className="h-3 w-3 text-emerald-600" />
+              <span>已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3 w-3" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+      </div>
     </div>
   );
 }
+
+function MermaidMarkdownBlock({ code }: SyntaxHighlighterProps) {
+  const isStreaming = useAuiState(
+    (state) => state.message.status?.type === 'running'
+  );
+  const { openPreview } = usePreview();
+
+  return (
+    <MermaidDiagram
+      code={code}
+      streaming={isStreaming}
+      compact
+      onExpand={() => openPreview(buildCodePreviewItem('mermaid', code))}
+      className="my-2.5 rounded-xl"
+    />
+  );
+}
+
+function EmptyCodeHeader() {
+  return null;
+}
+
+const COMPONENTS_BY_LANGUAGE = {
+  mermaid: {
+    CodeHeader: EmptyCodeHeader,
+    SyntaxHighlighter: MermaidMarkdownBlock,
+  },
+} as const;
 
 function MarkdownCode({
   className,
@@ -310,6 +418,7 @@ export function MarkdownText() {
       smooth
       className="text-ui-lg leading-[1.45] break-words text-ink"
       components={components}
+      componentsByLanguage={COMPONENTS_BY_LANGUAGE}
     />
   );
 }
