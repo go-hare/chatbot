@@ -142,3 +142,58 @@ func TestMemoryStoreReadReceipts(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryStoreAgentRegistrationLeavesModelEmpty(t *testing.T) {
+	ctx := context.Background()
+	store := dao.NewMemoryStore()
+
+	regOpenCode, err := store.RegisterDaemonAgent(ctx, dao.RegisterDaemonAgentInput{
+		OwnerID:   "user-self",
+		Platform:  "opencode",
+		Name:      "OpenCode Local",
+		RuntimeID: "daemon-1:opencode",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemonAgent(opencode) failed: %v", err)
+	}
+	if regOpenCode.Model != "" {
+		t.Fatalf("RegisterDaemonAgent(opencode) Model = %q, want empty string", regOpenCode.Model)
+	}
+
+	regAntigravity, err := store.RegisterDaemonAgent(ctx, dao.RegisterDaemonAgentInput{
+		OwnerID:   "user-new-owner",
+		Platform:  "antigravity",
+		Name:      "Antigravity Local",
+		RuntimeID: "daemon-2:antigravity",
+	})
+	if err != nil {
+		t.Fatalf("RegisterDaemonAgent(antigravity) failed: %v", err)
+	}
+	if regAntigravity.Model != "" {
+		t.Fatalf("RegisterDaemonAgent(antigravity) Model = %q, want empty string", regAntigravity.Model)
+	}
+
+	pc, err := store.CreatePairingCode(ctx, "ws-default", "")
+	if err != nil {
+		t.Fatalf("CreatePairingCode failed: %v", err)
+	}
+	paired, err := store.PairAgent(ctx, "ws-default", "user-self", pc.Code, "OpenCode Paired", "opencode", "")
+	if err != nil {
+		t.Fatalf("PairAgent failed: %v", err)
+	}
+	if paired.Model != "" {
+		t.Fatalf("PairAgent Model = %q, want empty string", paired.Model)
+	}
+
+	created, err := store.CreateAgent(ctx, dao.CreateAgentInput{
+		OwnerID:  "user-self",
+		Name:     "Created No Model",
+		Platform: "antigravity",
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent failed: %v", err)
+	}
+	if created.Model != "" {
+		t.Fatalf("CreateAgent with omitted model = %q, want empty string", created.Model)
+	}
+}

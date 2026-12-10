@@ -388,6 +388,9 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	if err != nil || !slices.Contains(paired.MountedWorkspaceIDs, "ws-personal") || !slices.Contains(paired.MountedWorkspaceIDs, "ws-default") {
 		t.Fatalf("PairAgent failed: %+v %v", paired, err)
 	}
+	if paired.Model != "" {
+		t.Fatalf("PairAgent Model = %q, want empty string", paired.Model)
+	}
 	// Reusing consumed code must fail
 	if _, err := store.PairAgent(ctx, "ws-default", "user-self", pc.Code, "重复", "claude", ""); errno.Code(err) != http.StatusBadRequest {
 		t.Fatalf("consumed pairing code should fail 400, got %v", err)
@@ -631,6 +634,9 @@ func TestPostgresStoreDaemonAgentsAndRuntimeSkills(t *testing.T) {
 	}
 	if created.OwnerID != "user-self" || created.WorkspaceID != "ws-personal" || !slices.Contains(created.MountedWorkspaceIDs, "ws-personal") {
 		t.Fatalf("unexpected created daemon agent: %+v", created)
+	}
+	if created.Model != "" {
+		t.Fatalf("RegisterDaemonAgent Model = %q, want empty string", created.Model)
 	}
 
 	// 3. Replace runtime skills and verify persistence across restart

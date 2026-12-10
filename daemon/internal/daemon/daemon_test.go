@@ -1661,3 +1661,101 @@ func TestDaemonSubagentParentCallIDAndIsolatedFallback(t *testing.T) {
 			sawSub1Think, sawSub1ToolUse, sawSub1ToolRes, sawSub2ToolUse, sawSub2ToolRes, events)
 	}
 }
+
+func TestNormalizeTaskModel(t *testing.T) {
+	cases := []struct {
+		name     string
+		platform string
+		model    string
+		want     string
+	}{
+		{name: "empty", platform: "antigravity", model: "", want: ""},
+		{name: "whitespace only", platform: "antigravity", model: "   \t ", want: ""},
+		{name: "literal default", platform: "antigravity", model: "default", want: ""},
+		{name: "literal DEFAULT uppercase", platform: "opencode", model: "  DEFAULT  ", want: ""},
+		{name: "antigravity synthetic default", platform: "antigravity", model: "antigravity-default", want: ""},
+		{name: "opencode synthetic default uppercase", platform: "opencode", model: "OPENCODE-DEFAULT", want: ""},
+		{name: "padded platform and synthetic default", platform: " antigravity ", model: " Antigravity-Default ", want: ""},
+		{name: "real gemini model", platform: "antigravity", model: "gemini-4-neon-high", want: "gemini-4-neon-high"},
+		{name: "real claude model with whitespace", platform: "claude", model: "  claude-opus-5-5-high  ", want: "claude-opus-5-5-high"},
+		{name: "different platform suffix preserved", platform: "antigravity", model: "opencode-default", want: "opencode-default"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := normalizeTaskModel(tc.platform, tc.model); got != tc.want {
+				t.Fatalf("normalizeTaskModel(%q, %q) = %q, want %q", tc.platform, tc.model, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestDaemonExecuteTaskNormalizesSyntheticDefaultModel(t *testing.T) {
+	gw := newMockGateway(t)
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-model-norm-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 5 * time.Second,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	var (
+		mu             sync.Mutex
+		capturedModels []string
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				capturedModels = append(capturedModels, opts.Model)
+				mu.Unlock()
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:    "task-model-default",
+		RuntimeID: "rt-antigravity",
+		AgentID:   "agent-antigravity",
+		Platform:  "antigravity",
+		GroupID:   "grp-1",
+		Prompt:    "hello",
+		AgentConfig: protocol.TaskAgentConfig{
+			Model: "antigravity-default",
+		},
+	})
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:    "task-model-explicit",
+		RuntimeID: "rt-antigravity",
+		AgentID:   "agent-antigravity",
+		Platform:  "antigravity",
+		GroupID:   "grp-1",
+		Prompt:    "hello",
+		AgentConfig: protocol.TaskAgentConfig{
+			Model: "gemini-4-neon-high",
+		},
+	})
+
+	mu.Lock()
+	got := append([]string(nil), capturedModels...)
+	mu.Unlock()
+
+	if len(got) != 2 || got[0] != "" || got[1] != "gemini-4-neon-high" {
+		t.Fatalf("captured ExecOptions.Model = %#v, want []string{\"\", \"gemini-4-neon-high\"}", got)
+	}
+}

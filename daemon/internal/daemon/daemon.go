@@ -611,7 +611,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 
 	opts := agent.ExecOptions{
 		Cwd:             d.cfg.Workdir,
-		Model:           strings.TrimSpace(task.AgentConfig.Model),
+		Model:           normalizeTaskModel(platform, task.AgentConfig.Model),
 		ThinkingLevel:   strings.TrimSpace(task.AgentConfig.ThinkingLevel),
 		CustomArgs:      append([]string(nil), task.AgentConfig.CustomArgs...),
 		McpConfig:       mcpConfig,
@@ -1230,4 +1230,18 @@ func (d *Daemon) waitInFlight(timeout time.Duration) {
 	case <-time.After(timeout):
 		d.logger.Warn("shutdown timeout waiting for in-flight tasks")
 	}
+}
+
+func normalizeTaskModel(platform, model string) string {
+	trimmed := strings.TrimSpace(model)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.EqualFold(trimmed, "default") {
+		return ""
+	}
+	if p := strings.TrimSpace(platform); p != "" && strings.EqualFold(trimmed, p+"-default") {
+		return ""
+	}
+	return trimmed
 }
