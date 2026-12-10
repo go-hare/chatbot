@@ -19,6 +19,8 @@ import {
 export const HIDDEN_GROUPS_STORAGE_KEY = 'pachat:hidden-groups:v1';
 export const MANUAL_UNREAD_GROUPS_STORAGE_KEY = 'pachat:manual-unread-groups:v1';
 
+const inFlightDirectChats = new Map<string, Promise<void>>();
+
 function getSafeLocalStorage(): Storage | null {
   try {
     if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
@@ -512,50 +514,65 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
     return syncedGroup;
   },
 
-  async openDirectChatWith(
+  openDirectChatWith(
     target: Sender,
     currentUser: HumanSender | null = null,
     availableAgents: readonly AgentSender[] = []
-  ) {
+  ): Promise<void> {
     const isSelfTarget = currentUser
       ? isMatchingSelfSender(target, currentUser)
       : isSelfSender(target);
 
     if (isSelfTarget) {
-      return;
+      return Promise.resolve();
     }
 
-    const existingDirect = get().groups.find(
-      (group) =>
-        !group.issueId &&
-        group.members.length === 2 &&
-        group.members.some((member) => member.id === target.id) &&
-        group.members.some((member) =>
-          currentUser
-            ? isMatchingSelfSender(member, currentUser)
-            : isSelfSender(member)
-        )
-    );
+    const inflightKey = target.id;
+    const existingInflight = inFlightDirectChats.get(inflightKey);
+    if (existingInflight) {
+      return existingInflight;
+    }
 
-    if (existingDirect) {
-      if (get().hiddenGroupIds.includes(existingDirect.id)) {
-        get().unhideGroupInList(existingDirect.id);
+    const pending: Promise<void> = (async () => {
+      const existingDirect = get().groups.find(
+        (group) =>
+          !group.issueId &&
+          group.members.length === 2 &&
+          group.members.some((member) => member.id === target.id) &&
+          group.members.some((member) =>
+            currentUser
+              ? isMatchingSelfSender(member, currentUser)
+              : isSelfSender(member)
+          )
+      );
+
+      if (existingDirect) {
+        if (get().hiddenGroupIds.includes(existingDirect.id)) {
+          get().unhideGroupInList(existingDirect.id);
+        }
+        await get().selectGroup(existingDirect.id);
+        return;
       }
-      await get().selectGroup(existingDirect.id);
-      return;
-    }
 
-    await get().createGroup(
-      {
-        name: target.name,
-        topic: target.intro?.trim() || `与 ${target.name} 的 1 对 1 对话`,
-        category: '私聊',
-        agentIds: target.kind === 'agent' ? [target.id] : [],
-        directPeer: target,
-      },
-      currentUser,
-      availableAgents
-    );
+      await get().createGroup(
+        {
+          name: target.name,
+          topic: target.intro?.trim() || `与 ${target.name} 的 1 对 1 对话`,
+          category: '私聊',
+          agentIds: target.kind === 'agent' ? [target.id] : [],
+          directPeer: target,
+        },
+        currentUser,
+        availableAgents
+      );
+    })().finally(() => {
+      if (inFlightDirectChats.get(inflightKey) === pending) {
+        inFlightDirectChats.delete(inflightKey);
+      }
+    });
+
+    inFlightDirectChats.set(inflightKey, pending);
+    return pending;
   },
 
   async addMemberToGroup(groupId: string, member: Sender) {
@@ -756,6 +773,7 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
   },
 
   resetGroupStore() {
+    inFlightDirectChats.clear();
     clearPersistedIdList(HIDDEN_GROUPS_STORAGE_KEY);
     clearPersistedIdList(MANUAL_UNREAD_GROUPS_STORAGE_KEY);
     set({

@@ -3,6 +3,7 @@ package dao_test
 import (
 	"context"
 	"slices"
+	"sync"
 	"testing"
 
 	"chatbot/backend/services/im/dao"
@@ -195,5 +196,131 @@ func TestMemoryStoreAgentRegistrationLeavesModelEmpty(t *testing.T) {
 	}
 	if created.Model != "" {
 		t.Fatalf("CreateAgent with omitted model = %q, want empty string", created.Model)
+	}
+}
+
+func TestMemoryStoreCreateDirectGroupIdempotent(t *testing.T) {
+	ctx := context.Background()
+	store := dao.NewMemoryStore()
+
+	// Seeded non-issue direct chat with agent-claude must be reused instead of duplicating.
+	existingDM, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Name:        "Claude",
+		AgentIDs:    []string{"agent-claude"},
+		IsDirect:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup(direct, agent-claude) failed: %v", err)
+	}
+	if existingDM.ID != "grp-dm-claude" {
+		t.Fatalf("CreateGroup(direct, agent-claude) ID = %q, want grp-dm-claude", existingDM.ID)
+	}
+
+	// Seeded grp-issue-direct has members [user-self, agent-codex] and IssueID="issue-3".
+	// Creating a direct chat with agent-codex must NOT match the issue-bound group.
+	first, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-personal",
+		ActorID:     "user-self",
+		Name:        "Codex 工程师",
+		AgentIDs:    []string{"agent-codex"},
+		IsDirect:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup(direct, agent-codex) 1st failed: %v", err)
+	}
+	if first.ID == "grp-issue-direct" || first.IssueID != "" {
+		t.Fatalf("CreateGroup(direct, agent-codex) unexpectedly matched issue group: %+v", first)
+	}
+
+	afterFirst, err := store.ListGroups(ctx, "all", "user-self")
+	if err != nil {
+		t.Fatalf("ListGroups after first direct create failed: %v", err)
+	}
+
+	// Calling CreateGroup a second time with the same agent returns the exact same group ID.
+	second, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Name:        "Codex 工程师 (retry)",
+		AgentIDs:    []string{"agent-codex"},
+		IsDirect:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup(direct, agent-codex) 2nd failed: %v", err)
+	}
+	if second.ID != first.ID {
+		t.Fatalf("CreateGroup(direct, agent-codex) 2nd ID = %q, want %q", second.ID, first.ID)
+	}
+	afterSecond, err := store.ListGroups(ctx, "all", "user-self")
+	if err != nil || len(afterSecond) != len(afterFirst) {
+		t.Fatalf("duplicate direct group created: before=%d after=%d err=%v", len(afterFirst), len(afterSecond), err)
+	}
+
+	// Symmetry: reversed human pair reuses the same DM with IsSelf adjusted for viewer.
+	dmSelf, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Name:        "周云",
+		MemberIDs:   []string{"user-zhou"},
+		IsDirect:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup(direct, user-zhou) failed: %v", err)
+	}
+	dmZhou, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-zhou",
+		Name:        "林深",
+		MemberIDs:   []string{"user-self"},
+		IsDirect:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup(direct, user-self) by user-zhou failed: %v", err)
+	}
+	if dmZhou.ID != dmSelf.ID {
+		t.Fatalf("reversed direct pair returned %q, want %q", dmZhou.ID, dmSelf.ID)
+	}
+	for _, m := range dmZhou.Members {
+		if m.ID == "user-zhou" && !m.IsSelf {
+			t.Fatalf("expected user-zhou IsSelf=true, got %+v", dmZhou.Members)
+		}
+		if m.ID == "user-self" && m.IsSelf {
+			t.Fatalf("expected user-self IsSelf=false for user-zhou viewer, got %+v", dmZhou.Members)
+		}
+	}
+
+	// Concurrent creation with the same peer converges to a single group ID.
+	const workers = 8
+	ids := make([]string, workers)
+	errs := make([]error, workers)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for i := 0; i < workers; i++ {
+		go func(idx int) {
+			defer wg.Done()
+			g, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+				WorkspaceID: "ws-personal",
+				ActorID:     "user-self",
+				Name:        "DeepSeek 分析师",
+				AgentIDs:    []string{"agent-deepseek"},
+				IsDirect:    true,
+			})
+			if err != nil {
+				errs[idx] = err
+				return
+			}
+			ids[idx] = g.ID
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < workers; i++ {
+		if errs[i] != nil {
+			t.Fatalf("concurrent CreateGroup[%d] failed: %v", i, errs[i])
+		}
+		if ids[i] == "" || ids[i] != ids[0] {
+			t.Fatalf("concurrent CreateGroup produced mismatched IDs: %v", ids)
+		}
 	}
 }

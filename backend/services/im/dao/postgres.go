@@ -829,6 +829,26 @@ func (s *PostgresStore) CreateGroup(ctx context.Context, in CreateGroupInput) (m
 				members = append(members, sender)
 			}
 		}
+		if in.IsDirect && len(members) == 2 {
+			peerID := members[1].ID
+			pairKey := directChatPairKey(actor.ID, peerID)
+			if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", pairKey).Error; err != nil {
+				return err
+			}
+			pairJSON := mustJSON([]string{actor.ID, peerID}, "[]")
+			var existing groupRow
+			err := tx.Where(
+				"issue_id = '' AND jsonb_typeof(member_ids_json) = 'array' AND jsonb_array_length(member_ids_json) = 2 AND member_ids_json @> CAST(? AS jsonb)",
+				pairJSON,
+			).Order("is_direct DESC, updated_at DESC, id ASC").Take(&existing).Error
+			if err == nil {
+				out, err = s.hydrateGroup(tx, existing, actor.ID)
+				return err
+			}
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return err
+			}
+		}
 		now := nowISO()
 		collab := in.Collab
 		if collab == nil {

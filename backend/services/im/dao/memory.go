@@ -548,6 +548,53 @@ func (s *MemoryStore) GetGroup(_ context.Context, workspaceID, groupID, viewerID
 	return cloneGroup(g, viewerID), nil
 }
 
+func directChatPairKey(a, b string) string {
+	if a > b {
+		a, b = b, a
+	}
+	return "dm:" + a + ":" + b
+}
+
+func matchesDirectPairMembers(members []model.Sender, actorID, peerID string) bool {
+	if len(members) != 2 {
+		return false
+	}
+	m0, m1 := members[0].ID, members[1].ID
+	return (m0 == actorID && m1 == peerID) || (m0 == peerID && m1 == actorID)
+}
+
+func isBetterDirectMatch(candidate, current model.ChatGroup) bool {
+	if candidate.IsDirect != current.IsDirect {
+		return candidate.IsDirect
+	}
+	tc, tcur := parseTimestamp(candidate.UpdatedAt), parseTimestamp(current.UpdatedAt)
+	if !tc.Equal(tcur) {
+		return tc.After(tcur)
+	}
+	if candidate.UpdatedAt != current.UpdatedAt {
+		return candidate.UpdatedAt > current.UpdatedAt
+	}
+	return candidate.ID < current.ID
+}
+
+func (s *MemoryStore) findDirectGroupLocked(actorID, peerID string) (model.ChatGroup, bool) {
+	var best model.ChatGroup
+	found := false
+	for _, wsID := range s.workspaceOrder {
+		for _, id := range s.groupOrder[wsID] {
+			g, ok := s.groups[id]
+			if !ok || g.IssueID != "" || !matchesDirectPairMembers(g.Members, actorID, peerID) {
+				continue
+			}
+			if !found || isBetterDirectMatch(g, best) {
+				best = g
+				found = true
+			}
+		}
+	}
+	return best, found
+}
+
 func (s *MemoryStore) CreateGroup(_ context.Context, in CreateGroupInput) (model.ChatGroup, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -565,6 +612,12 @@ func (s *MemoryStore) CreateGroup(_ context.Context, in CreateGroupInput) (model
 		if sender, ok := s.resolveSenderLocked(id, actor.ID); ok {
 			seen[id] = true
 			members = append(members, sender)
+		}
+	}
+	if in.IsDirect && len(members) == 2 {
+		peerID := members[1].ID
+		if existing, ok := s.findDirectGroupLocked(actor.ID, peerID); ok {
+			return cloneGroup(existing, actor.ID), nil
 		}
 	}
 	now := nowISO()

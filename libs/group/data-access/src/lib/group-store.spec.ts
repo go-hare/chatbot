@@ -173,6 +173,70 @@ describe('useGroupStore', () => {
     expect(useGroupStore.getState().groups).toHaveLength(countBefore);
   });
 
+  it('deduplicates concurrent openDirectChatWith calls for the same target and cleans up after failure', async () => {
+    const transport = await hydrateFromTransport();
+    const originalCreateGroup = transport.createGroup.bind(transport);
+
+    let releaseCreateGroup!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      releaseCreateGroup = resolve;
+    });
+
+    const createGroupSpy = vi
+      .spyOn(transport, 'createGroup')
+      .mockImplementation(async (input) => {
+        await gate;
+        return originalCreateGroup(input);
+      });
+
+    const countBefore = useGroupStore.getState().groups.length;
+    const first = useGroupStore
+      .getState()
+      .openDirectChatWith(AGENT_CODEX, SELF_USER, AVAILABLE_AGENTS);
+    const second = useGroupStore
+      .getState()
+      .openDirectChatWith(AGENT_CODEX, SELF_USER, AVAILABLE_AGENTS);
+
+    expect(createGroupSpy).toHaveBeenCalledTimes(1);
+
+    releaseCreateGroup();
+    await Promise.all([first, second]);
+
+    expect(createGroupSpy).toHaveBeenCalledTimes(1);
+    const stateAfter = useGroupStore.getState();
+    expect(stateAfter.groups).toHaveLength(countBefore + 1);
+    const codexDirectChats = stateAfter.groups.filter(
+      (group) =>
+        !group.issueId &&
+        group.members.length === 2 &&
+        group.members.some((member) => member.id === AGENT_CODEX.id)
+    );
+    expect(codexDirectChats).toHaveLength(1);
+    expect(stateAfter.activeGroupId).toBe(codexDirectChats[0]?.id);
+
+    // Failed createGroup cleans up in-flight entry so a later call retries cleanly
+    createGroupSpy.mockRejectedValueOnce(new Error('network timeout'));
+    await expect(
+      useGroupStore
+        .getState()
+        .openDirectChatWith(TEAMMATE_YUN, SELF_USER, AVAILABLE_AGENTS)
+    ).rejects.toThrow('network timeout');
+
+    createGroupSpy.mockImplementationOnce((input) => originalCreateGroup(input));
+    await useGroupStore
+      .getState()
+      .openDirectChatWith(TEAMMATE_YUN, SELF_USER, AVAILABLE_AGENTS);
+    const yunDirectChats = useGroupStore
+      .getState()
+      .groups.filter(
+        (group) =>
+          !group.issueId &&
+          group.members.length === 2 &&
+          group.members.some((member) => member.id === TEAMMATE_YUN.id)
+      );
+    expect(yunDirectChats).toHaveLength(1);
+  });
+
   it('updates group settings, emits system.notice on collab change & addMember, removes members, transfers owner, and leaves/dissolves groups', async () => {
     await hydrateFromTransport();
     const emitted: DomainEvent[] = [];
