@@ -105,3 +105,52 @@ func TestBuildChatPromptWithAttachments(t *testing.T) {
 		t.Errorf("expected attachment section before user message (attIdx=%d, msgIdx=%d):\n%s", attIdx, msgIdx, got)
 	}
 }
+
+func TestBuildChatPromptWithSidebarBrowserOptions(t *testing.T) {
+	t.Parallel()
+
+	ownerTask := protocol.DaemonTask{
+		GroupName:   "Research",
+		SenderName:  "Alice",
+		Prompt:      "打开百度",
+		IsOwnerTurn: true,
+	}
+
+	withBrowser := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		SidebarBrowserEnabled: true,
+	})
+	for _, want := range []string{
+		"pachat_browser",
+		"pachat_browser_open_tab",
+		"pachat_browser_list_tabs",
+		"pachat_browser_action",
+		"pachat_browser_webmcp_list",
+		"pachat_browser_webmcp_call",
+		"pachat_browser_release",
+		"TAB_LOCKED",
+		"do NOT search local source code",
+	} {
+		if !strings.Contains(withBrowser, want) {
+			t.Errorf("owner sidebar-enabled prompt missing %q:\n%s", want, withBrowser)
+		}
+	}
+
+	withoutBrowser := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		SidebarBrowserEnabled: false,
+	})
+	if strings.Contains(withoutBrowser, "pachat_browser_open_tab") {
+		t.Errorf("prompt with SidebarBrowserEnabled=false must not mention sidebar tools:\n%s", withoutBrowser)
+	}
+
+	nonOwnerTask := ownerTask
+	nonOwnerTask.IsOwnerTurn = false
+	nonOwnerPrompt := BuildChatPromptWithOptions(nonOwnerTask, BuildChatPromptOptions{
+		SidebarBrowserEnabled: true,
+	})
+	if strings.Contains(nonOwnerPrompt, "pachat_browser_open_tab") {
+		t.Errorf("non-owner prompt must never include sidebar browser tools even if option is true:\n%s", nonOwnerPrompt)
+	}
+	if !strings.Contains(nonOwnerPrompt, "non-owner chat participant") {
+		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
+	}
+}

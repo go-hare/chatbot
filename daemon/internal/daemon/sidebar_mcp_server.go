@@ -1,0 +1,1058 @@
+package daemon
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	// SidebarBrowserMcpServerName is the canonical MCP server key injected into
+	// agent MCP configs. It uses ASCII alphanumeric + "_" to satisfy Codex's
+	// bare TOML key requirement.
+	SidebarBrowserMcpServerName = "pachat_browser"
+
+	defaultMcpProtocolVersion = "2025-03-26"
+	maxSidebarMcpRequestBytes = 2 << 20 // 2 MiB
+	sidebarMcpTokenBytes      = 32
+)
+
+// SidebarMcpScope binds a daemon-issued MCP bearer token to a single chat group
+// scope and agent identity so cross-group tabs cannot be observed or controlled.
+type SidebarMcpScope struct {
+	ScopeID   string
+	AgentID   string
+	AgentName string
+}
+
+func normalizeSidebarMcpScope(scope SidebarMcpScope) SidebarMcpScope {
+	scope.ScopeID = strings.TrimSpace(scope.ScopeID)
+	if scope.ScopeID == "" {
+		scope.ScopeID = "global"
+	}
+	scope.AgentID = strings.TrimSpace(scope.AgentID)
+	scope.AgentName = strings.TrimSpace(scope.AgentName)
+	return scope
+}
+
+// SidebarBrowserMcpServer exposes Daemon.SidebarBrowser() to local agent CLIs
+// over a scoped, loopback-only MCP Streamable HTTP endpoint (/mcp).
+//
+// Electron's master PACHAT_SIDEBAR_BROWSER_TOKEN stays strictly inside client
+// memory; spawned agents only receive per-scope random bearer tokens.
+type SidebarBrowserMcpServer struct {
+	client       *SidebarBrowserClient
+	logger       *slog.Logger
+	listener     net.Listener
+	server       *http.Server
+	endpointURL  string
+	allowedHosts map[string]struct{}
+
+	mu            sync.RWMutex
+	scopesByKey   map[SidebarMcpScope]string
+	scopesByToken map[string]SidebarMcpScope
+
+	closeOnce sync.Once
+	serveDone chan struct{}
+}
+
+// NewSidebarBrowserMcpServer starts a loopback-only MCP Streamable HTTP server
+// bound to 127.0.0.1:0 that proxies scoped browser tool calls to client.
+func NewSidebarBrowserMcpServer(client *SidebarBrowserClient, logger *slog.Logger) (*SidebarBrowserMcpServer, error) {
+	if client == nil {
+		return nil, errors.New("sidebar browser client is required")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return nil, fmt.Errorf("listen sidebar browser MCP server: %w", err)
+	}
+	tcpAddr, ok := ln.Addr().(*net.TCPAddr)
+	if !ok {
+		_ = ln.Close()
+		return nil, fmt.Errorf("unexpected sidebar browser MCP listener address %T", ln.Addr())
+	}
+
+	port := tcpAddr.Port
+	s := &SidebarBrowserMcpServer{
+		client:      client,
+		logger:      logger,
+		listener:    ln,
+		endpointURL: fmt.Sprintf("http://127.0.0.1:%d/mcp", port),
+		allowedHosts: map[string]struct{}{
+			fmt.Sprintf("127.0.0.1:%d", port): {},
+			fmt.Sprintf("localhost:%d", port): {},
+		},
+		scopesByKey:   make(map[SidebarMcpScope]string),
+		scopesByToken: make(map[string]SidebarMcpScope),
+		serveDone:     make(chan struct{}),
+	}
+
+	s.server = &http.Server{
+		Handler:           http.HandlerFunc(s.handleHTTP),
+		ReadHeaderTimeout: 10 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+
+	go func() {
+		defer close(s.serveDone)
+		if serveErr := s.server.Serve(ln); serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			s.logger.Warn("sidebar browser MCP server exited unexpectedly", "error", serveErr)
+		}
+	}()
+
+	return s, nil
+}
+
+// EndpointURL returns the loopback HTTP URL serving MCP Streamable HTTP (/mcp).
+func (s *SidebarBrowserMcpServer) EndpointURL() string {
+	if s == nil {
+		return ""
+	}
+	return s.endpointURL
+}
+
+// IssueScope returns the loopback endpoint URL and a stable 32-byte random hex
+// bearer token for the given (ScopeID, AgentID, AgentName) tuple.
+//
+// Stability within a server instance keeps WarmSessionPool fingerprints
+// identical across turns in the same group while isolating different scopes.
+func (s *SidebarBrowserMcpServer) IssueScope(scope SidebarMcpScope) (endpointURL, bearerToken string) {
+	if s == nil {
+		return "", ""
+	}
+	norm := normalizeSidebarMcpScope(scope)
+
+	s.mu.RLock()
+	if existing, ok := s.scopesByKey[norm]; ok {
+		s.mu.RUnlock()
+		return s.endpointURL, existing
+	}
+	s.mu.RUnlock()
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.scopesByKey[norm]; ok {
+		return s.endpointURL, existing
+	}
+	token := generateSidebarMcpHex(sidebarMcpTokenBytes)
+	s.scopesByKey[norm] = token
+	s.scopesByToken[token] = norm
+	return s.endpointURL, token
+}
+
+// Close gracefully shuts down the loopback MCP server. It is safe to call more than once.
+func (s *SidebarBrowserMcpServer) Close() error {
+	if s == nil {
+		return nil
+	}
+	var closeErr error
+	s.closeOnce.Do(func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := s.server.Shutdown(ctx); err != nil {
+			closeErr = s.server.Close()
+		}
+		<-s.serveDone
+	})
+	return closeErr
+}
+
+// MergeSidebarBrowserMcpConfig merges the pachat_browser HTTP MCP server entry
+// into an existing Claude-style MCP config JSON object while preserving all
+// existing top-level keys and servers.
+//
+// If existing is malformed JSON, MergeSidebarBrowserMcpConfig still returns a
+// valid fallback MCP config containing pachat_browser along with a non-nil error
+// so the caller can log a warning and proceed safely.
+func MergeSidebarBrowserMcpConfig(existing json.RawMessage, endpointURL, bearerToken string) (json.RawMessage, error) {
+	entryRaw, err := json.Marshal(map[string]any{
+		"type": "http",
+		"url":  endpointURL,
+		"headers": map[string]string{
+			"Authorization": "Bearer " + bearerToken,
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("marshal sidebar browser MCP entry: %w", err)
+	}
+
+	buildFallback := func() json.RawMessage {
+		out, _ := json.Marshal(map[string]any{
+			"mcpServers": map[string]json.RawMessage{
+				SidebarBrowserMcpServerName: entryRaw,
+			},
+		})
+		return out
+	}
+
+	trimmed := bytes.TrimSpace(existing)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return buildFallback(), nil
+	}
+
+	var top map[string]json.RawMessage
+	if err := json.Unmarshal(trimmed, &top); err != nil || top == nil {
+		if err == nil {
+			err = errors.New("mcp_config must be a JSON object")
+		}
+		return buildFallback(), fmt.Errorf("parse existing mcp_config: %w", err)
+	}
+
+	servers := make(map[string]json.RawMessage)
+	var warnErr error
+	if rawServers, ok := top["mcpServers"]; ok {
+		trimmedServers := bytes.TrimSpace(rawServers)
+		if len(trimmedServers) > 0 && !bytes.Equal(trimmedServers, []byte("null")) {
+			if err := json.Unmarshal(trimmedServers, &servers); err != nil || servers == nil {
+				if err == nil {
+					err = errors.New("mcpServers must be a JSON object")
+				}
+				warnErr = fmt.Errorf("parse existing mcpServers: %w", err)
+				servers = make(map[string]json.RawMessage)
+			}
+		}
+	}
+
+	servers[SidebarBrowserMcpServerName] = entryRaw
+	serversRaw, err := json.Marshal(servers)
+	if err != nil {
+		return buildFallback(), fmt.Errorf("marshal mcpServers: %w", err)
+	}
+	top["mcpServers"] = serversRaw
+
+	merged, err := json.Marshal(top)
+	if err != nil {
+		return buildFallback(), fmt.Errorf("marshal merged mcp_config: %w", err)
+	}
+	return json.RawMessage(merged), warnErr
+}
+
+func (s *SidebarBrowserMcpServer) authenticateToken(presented string) (SidebarMcpScope, bool) {
+	if presented == "" {
+		return SidebarMcpScope{}, false
+	}
+	presentedBytes := []byte(presented)
+
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	var matched SidebarMcpScope
+	found := false
+	for issued, scope := range s.scopesByToken {
+		if subtle.ConstantTimeCompare(presentedBytes, []byte(issued)) == 1 {
+			matched = scope
+			found = true
+		}
+	}
+	return matched, found
+}
+
+func (s *SidebarBrowserMcpServer) handleHTTP(w http.ResponseWriter, r *http.Request) {
+	host := strings.ToLower(strings.TrimSpace(r.Host))
+	if _, ok := s.allowedHosts[host]; !ok {
+		writeJSONStatus(w, http.StatusForbidden, map[string]any{"error": "forbidden host"})
+		return
+	}
+
+	if r.URL.Path != "/mcp" {
+		writeJSONStatus(w, http.StatusNotFound, map[string]any{"error": "not found"})
+		return
+	}
+
+	authHeader := strings.TrimSpace(r.Header.Get("Authorization"))
+	scheme, token, ok := strings.Cut(authHeader, " ")
+	if !ok || !strings.EqualFold(scheme, "Bearer") {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeJSONStatus(w, http.StatusUnauthorized, map[string]any{"error": "missing bearer authorization"})
+		return
+	}
+	scope, valid := s.authenticateToken(strings.TrimSpace(token))
+	if !valid {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		writeJSONStatus(w, http.StatusUnauthorized, map[string]any{"error": "invalid bearer token"})
+		return
+	}
+
+	switch r.Method {
+	case http.MethodGet:
+		w.Header().Set("Allow", "POST, DELETE")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	case http.MethodDelete:
+		w.WriteHeader(http.StatusOK)
+		return
+	case http.MethodPost:
+		s.handleJSONRPC(w, r, scope)
+		return
+	default:
+		w.Header().Set("Allow", "POST, DELETE")
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+}
+
+type mcpJSONRPCRequest struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id,omitempty"`
+	Method  string          `json:"method"`
+	Params  json.RawMessage `json:"params,omitempty"`
+}
+
+type mcpJSONRPCResponse struct {
+	JSONRPC string          `json:"jsonrpc"`
+	ID      json.RawMessage `json:"id"`
+	Result  any             `json:"result,omitempty"`
+	Error   *mcpJSONRPCError `json:"error,omitempty"`
+}
+
+type mcpJSONRPCError struct {
+	Code    int    `json:"code"`
+	Message string `json:"message"`
+}
+
+type mcpContentBlock struct {
+	Type     string `json:"type"`
+	Text     string `json:"text,omitempty"`
+	Data     string `json:"data,omitempty"`
+	MimeType string `json:"mimeType,omitempty"`
+}
+
+type mcpToolCallResult struct {
+	Content []mcpContentBlock `json:"content"`
+	IsError bool              `json:"isError,omitempty"`
+}
+
+func (s *SidebarBrowserMcpServer) handleJSONRPC(w http.ResponseWriter, r *http.Request, scope SidebarMcpScope) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxSidebarMcpRequestBytes+1))
+	if err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &mcpJSONRPCError{Code: -32700, Message: "failed to read request body"},
+		})
+		return
+	}
+	if len(body) > maxSidebarMcpRequestBytes {
+		writeJSONStatus(w, http.StatusRequestEntityTooLarge, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &mcpJSONRPCError{Code: -32600, Message: "request body exceeds maximum allowed size"},
+		})
+		return
+	}
+
+	var req mcpJSONRPCRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		writeJSONStatus(w, http.StatusBadRequest, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &mcpJSONRPCError{Code: -32700, Message: "invalid JSON-RPC payload"},
+		})
+		return
+	}
+
+	method := strings.TrimSpace(req.Method)
+	if method == "" {
+		writeJSONStatus(w, http.StatusBadRequest, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      json.RawMessage("null"),
+			Error:   &mcpJSONRPCError{Code: -32600, Message: "missing JSON-RPC method"},
+		})
+		return
+	}
+
+	trimmedID := bytes.TrimSpace(req.ID)
+	if len(trimmedID) == 0 ||
+		method == "notifications/initialized" ||
+		method == "notifications/cancelled" ||
+		strings.HasPrefix(method, "notifications/") {
+		w.WriteHeader(http.StatusAccepted)
+		return
+	}
+
+	switch method {
+	case "initialize":
+		var params struct {
+			ProtocolVersion string `json:"protocolVersion"`
+		}
+		if len(bytes.TrimSpace(req.Params)) > 0 {
+			_ = json.Unmarshal(req.Params, &params)
+		}
+		protoVer := strings.TrimSpace(params.ProtocolVersion)
+		if protoVer == "" {
+			protoVer = defaultMcpProtocolVersion
+		}
+		w.Header().Set("Mcp-Session-Id", generateSidebarMcpHex(16))
+		writeJSONStatus(w, http.StatusOK, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      trimmedID,
+			Result: map[string]any{
+				"protocolVersion": protoVer,
+				"capabilities": map[string]any{
+					"tools": map[string]any{
+						"listChanged": false,
+					},
+				},
+				"serverInfo": map[string]any{
+					"name":    SidebarBrowserMcpServerName,
+					"version": "1.0.0",
+				},
+			},
+		})
+
+	case "ping":
+		writeJSONStatus(w, http.StatusOK, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      trimmedID,
+			Result:  map[string]any{},
+		})
+
+	case "tools/list":
+		writeJSONStatus(w, http.StatusOK, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      trimmedID,
+			Result: map[string]any{
+				"tools": sidebarMcpToolDefinitions(),
+			},
+		})
+
+	case "tools/call":
+		var params struct {
+			Name      string          `json:"name"`
+			Arguments json.RawMessage `json:"arguments"`
+		}
+		if err := json.Unmarshal(req.Params, &params); err != nil || strings.TrimSpace(params.Name) == "" {
+			writeJSONStatus(w, http.StatusOK, mcpJSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      trimmedID,
+				Error:   &mcpJSONRPCError{Code: -32602, Message: "invalid tools/call params"},
+			})
+			return
+		}
+		res, rpcErr := s.callTool(r.Context(), scope, strings.TrimSpace(params.Name), params.Arguments)
+		if rpcErr != nil {
+			writeJSONStatus(w, http.StatusOK, mcpJSONRPCResponse{
+				JSONRPC: "2.0",
+				ID:      trimmedID,
+				Error:   rpcErr,
+			})
+			return
+		}
+		writeJSONStatus(w, http.StatusOK, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      trimmedID,
+			Result:  res,
+		})
+
+	default:
+		writeJSONStatus(w, http.StatusOK, mcpJSONRPCResponse{
+			JSONRPC: "2.0",
+			ID:      trimmedID,
+			Error:   &mcpJSONRPCError{Code: -32601, Message: fmt.Sprintf("method not found: %s", method)},
+		})
+	}
+}
+
+func (s *SidebarBrowserMcpServer) callTool(
+	ctx context.Context,
+	scope SidebarMcpScope,
+	name string,
+	rawArgs json.RawMessage,
+) (*mcpToolCallResult, *mcpJSONRPCError) {
+	switch name {
+	case "pachat_browser_open_tab":
+		return s.toolOpenTab(ctx, scope, rawArgs), nil
+	case "pachat_browser_list_tabs":
+		return s.toolListTabs(ctx, scope), nil
+	case "pachat_browser_action":
+		return s.toolAction(ctx, scope, rawArgs), nil
+	case "pachat_browser_webmcp_list":
+		return s.toolWebMcpList(ctx, scope, rawArgs), nil
+	case "pachat_browser_webmcp_call":
+		return s.toolWebMcpCall(ctx, scope, rawArgs), nil
+	case "pachat_browser_release":
+		return s.toolRelease(ctx, scope, rawArgs), nil
+	default:
+		return nil, &mcpJSONRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
+	}
+}
+
+func (s *SidebarBrowserMcpServer) toolOpenTab(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	var args struct {
+		URL        string `json:"url"`
+		Background *bool  `json:"background,omitempty"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+	validURL, err := validateSidebarMcpWebURL(args.URL)
+	if err != nil {
+		return mcpToolError("INVALID_URL", err.Error(), "", "", "")
+	}
+	bg := false
+	if args.Background != nil {
+		bg = *args.Background
+	}
+
+	res, err := s.client.OpenTab(ctx, SidebarBrowserOpenTabRequest{
+		ScopeID:    scope.ScopeID,
+		URL:        validURL,
+		Background: &bg,
+		AgentID:    scope.AgentID,
+		AgentName:  scope.AgentName,
+	})
+	if err != nil {
+		return mcpToolErrorFromBridge(err)
+	}
+	return mcpToolJSONSuccess(res)
+}
+
+func (s *SidebarBrowserMcpServer) toolListTabs(ctx context.Context, scope SidebarMcpScope) *mcpToolCallResult {
+	resp, err := s.client.ListTabs(ctx)
+	if err != nil {
+		return mcpToolErrorFromBridge(err)
+	}
+
+	filtered := make([]SidebarBrowserTab, 0, len(resp.Tabs))
+	for _, tab := range resp.Tabs {
+		if isTabKeyInScope(tab.TabKey, scope.ScopeID) {
+			filtered = append(filtered, tab)
+		}
+	}
+	activeTabKey := ""
+	if isTabKeyInScope(resp.ActiveTabKey, scope.ScopeID) {
+		activeTabKey = resp.ActiveTabKey
+	}
+
+	return mcpToolJSONSuccess(SidebarBrowserTabsResponse{
+		Tabs:         filtered,
+		ActiveTabKey: activeTabKey,
+	})
+}
+
+var allowedSidebarActionKinds = map[string]struct{}{
+	"navigate": {},
+	"snapshot": {},
+	"click":    {},
+	"type":     {},
+	"scroll":   {},
+	"press":    {},
+	"back":     {},
+	"forward":  {},
+	"reload":   {},
+}
+
+func (s *SidebarBrowserMcpServer) toolAction(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	var args struct {
+		TabKey            string   `json:"tabKey,omitempty"`
+		Kind              string   `json:"kind"`
+		URL               string   `json:"url,omitempty"`
+		Selector          string   `json:"selector,omitempty"`
+		X                 *float64 `json:"x,omitempty"`
+		Y                 *float64 `json:"y,omitempty"`
+		Text              string   `json:"text,omitempty"`
+		Key               string   `json:"key,omitempty"`
+		Modifiers         int      `json:"modifiers,omitempty"`
+		DeltaX            float64  `json:"deltaX,omitempty"`
+		DeltaY            float64  `json:"deltaY,omitempty"`
+		ClearFirst        bool     `json:"clearFirst,omitempty"`
+		IncludeScreenshot bool     `json:"includeScreenshot,omitempty"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+
+	kind := strings.TrimSpace(args.Kind)
+	if _, ok := allowedSidebarActionKinds[kind]; !ok {
+		return mcpToolError(
+			"INVALID_ACTION_KIND",
+			fmt.Sprintf("kind must be one of navigate|snapshot|click|type|scroll|press|back|forward|reload, got %q", kind),
+			"",
+			"",
+			"",
+		)
+	}
+
+	tabKey := strings.TrimSpace(args.TabKey)
+	if tabKey == "" {
+		resolved, errResult := s.resolveScopedActiveTabKey(ctx, scope)
+		if errResult != nil {
+			return errResult
+		}
+		tabKey = resolved
+	} else if !isTabKeyInScope(tabKey, scope.ScopeID) {
+		return mcpToolError(
+			"CROSS_SCOPE_FORBIDDEN",
+			fmt.Sprintf("tabKey %q does not belong to current scope %q", tabKey, scope.ScopeID),
+			"",
+			"",
+			"Use pachat_browser_list_tabs to inspect tabs in this group or pachat_browser_open_tab to open a new one.",
+		)
+	}
+
+	navURL := strings.TrimSpace(args.URL)
+	if kind == "navigate" {
+		validURL, err := validateSidebarMcpWebURL(navURL)
+		if err != nil {
+			return mcpToolError("INVALID_URL", err.Error(), "", "", "")
+		}
+		navURL = validURL
+	}
+
+	res, err := s.client.ExecuteAction(ctx, SidebarBrowserActionRequest{
+		TabKey:            tabKey,
+		Kind:              kind,
+		URL:               navURL,
+		Selector:          args.Selector,
+		X:                 args.X,
+		Y:                 args.Y,
+		Text:              args.Text,
+		Key:               args.Key,
+		Modifiers:         args.Modifiers,
+		DeltaX:            args.DeltaX,
+		DeltaY:            args.DeltaY,
+		ClearFirst:        args.ClearFirst,
+		IncludeScreenshot: args.IncludeScreenshot,
+		AgentID:           scope.AgentID,
+		AgentName:         scope.AgentName,
+	})
+	if err != nil {
+		return mcpToolErrorFromBridge(err)
+	}
+	if !res.OK && (res.ErrorCode != "" || res.Error != "") {
+		return mcpToolError(res.ErrorCode, res.Error, res.LockedByAgentID, res.LockedByAgentName, conflictHint(res.ErrorCode))
+	}
+
+	if res.ScreenshotBase64 != "" {
+		screenshot := res.ScreenshotBase64
+		textPayload := *res
+		textPayload.ScreenshotBase64 = ""
+		textJSON, _ := json.Marshal(textPayload)
+		return &mcpToolCallResult{
+			Content: []mcpContentBlock{
+				{Type: "text", Text: string(textJSON)},
+				{Type: "image", Data: screenshot, MimeType: "image/png"},
+			},
+		}
+	}
+	return mcpToolJSONSuccess(res)
+}
+
+func (s *SidebarBrowserMcpServer) resolveScopedActiveTabKey(ctx context.Context, scope SidebarMcpScope) (string, *mcpToolCallResult) {
+	tabsResp, err := s.client.ListTabs(ctx)
+	if err != nil {
+		return "", mcpToolErrorFromBridge(err)
+	}
+	if isTabKeyInScope(tabsResp.ActiveTabKey, scope.ScopeID) {
+		return tabsResp.ActiveTabKey, nil
+	}
+	var firstInScope string
+	for _, tab := range tabsResp.Tabs {
+		if !isTabKeyInScope(tab.TabKey, scope.ScopeID) {
+			continue
+		}
+		if tab.Visible {
+			return tab.TabKey, nil
+		}
+		if firstInScope == "" {
+			firstInScope = tab.TabKey
+		}
+	}
+	if firstInScope != "" {
+		return firstInScope, nil
+	}
+	return "", mcpToolError(
+		"NO_TAB_IN_SCOPE",
+		fmt.Sprintf("no sidebar browser tab is currently open in scope %q", scope.ScopeID),
+		"",
+		"",
+		"Call pachat_browser_open_tab with a URL first to open a sidebar browser tab in this group.",
+	)
+}
+
+func (s *SidebarBrowserMcpServer) toolWebMcpList(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	var args struct {
+		TabKey string `json:"tabKey"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+	tabKey := strings.TrimSpace(args.TabKey)
+	if !isTabKeyInScope(tabKey, scope.ScopeID) {
+		return mcpToolError(
+			"CROSS_SCOPE_FORBIDDEN",
+			fmt.Sprintf("tabKey %q is required and must belong to current scope %q", tabKey, scope.ScopeID),
+			"",
+			"",
+			"Use pachat_browser_list_tabs to find a tabKey in this group.",
+		)
+	}
+
+	res, err := s.client.ListWebMcpTools(ctx, tabKey)
+	if err != nil {
+		return mcpToolErrorFromBridge(err)
+	}
+	if !res.OK && (res.ErrorCode != "" || res.Error != "") {
+		return mcpToolError(res.ErrorCode, res.Error, "", "", "")
+	}
+	return mcpToolJSONSuccess(res)
+}
+
+func (s *SidebarBrowserMcpServer) toolWebMcpCall(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	var args struct {
+		TabKey    string `json:"tabKey"`
+		Name      string `json:"name"`
+		ArgsJson  string `json:"argsJson,omitempty"`
+		TimeoutMs int    `json:"timeoutMs,omitempty"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+	tabKey := strings.TrimSpace(args.TabKey)
+	if !isTabKeyInScope(tabKey, scope.ScopeID) {
+		return mcpToolError(
+			"CROSS_SCOPE_FORBIDDEN",
+			fmt.Sprintf("tabKey %q is required and must belong to current scope %q", tabKey, scope.ScopeID),
+			"",
+			"",
+			"Use pachat_browser_list_tabs to find a tabKey in this group.",
+		)
+	}
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return mcpToolError("INVALID_ARGS", "name is required", "", "", "")
+	}
+	argsJSON := strings.TrimSpace(args.ArgsJson)
+	if argsJSON == "" {
+		argsJSON = "{}"
+	}
+
+	res, err := s.client.CallWebMcpTool(ctx, SidebarBrowserWebMcpCallRequest{
+		TabKey:    tabKey,
+		Name:      name,
+		ArgsJson:  argsJSON,
+		TimeoutMs: args.TimeoutMs,
+		AgentID:   scope.AgentID,
+		AgentName: scope.AgentName,
+	})
+	if err != nil {
+		return mcpToolErrorFromBridge(err)
+	}
+	if !res.OK && (res.ErrorCode != "" || res.Error != "") {
+		return mcpToolError(res.ErrorCode, res.Error, res.LockedByAgentID, res.LockedByAgentName, conflictHint(res.ErrorCode))
+	}
+	return mcpToolJSONSuccess(res)
+}
+
+func (s *SidebarBrowserMcpServer) toolRelease(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	var args struct {
+		TabKey string `json:"tabKey"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+	tabKey := strings.TrimSpace(args.TabKey)
+	if !isTabKeyInScope(tabKey, scope.ScopeID) {
+		return mcpToolError(
+			"CROSS_SCOPE_FORBIDDEN",
+			fmt.Sprintf("tabKey %q is required and must belong to current scope %q", tabKey, scope.ScopeID),
+			"",
+			"",
+			"Use pachat_browser_list_tabs to find a tabKey in this group.",
+		)
+	}
+
+	res, err := s.client.ReleaseTab(ctx, tabKey, scope.AgentID)
+	if err != nil {
+		return mcpToolErrorFromBridge(err)
+	}
+	return mcpToolJSONSuccess(res)
+}
+
+func isTabKeyInScope(tabKey, scopeID string) bool {
+	trimmed := strings.TrimSpace(tabKey)
+	prefix := scopeID + ":"
+	return strings.HasPrefix(trimmed, prefix) && len(trimmed) > len(prefix)
+}
+
+func validateSidebarMcpWebURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("url is required")
+	}
+	if strings.ContainsAny(trimmed, "\r\n\x00") {
+		return "", errors.New("url contains invalid control characters")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", fmt.Errorf("invalid url: %w", err)
+	}
+	if !strings.EqualFold(parsed.Scheme, "http") && !strings.EqualFold(parsed.Scheme, "https") {
+		return "", fmt.Errorf("url must use http or https scheme, got %q", parsed.Scheme)
+	}
+	if strings.TrimSpace(parsed.Host) == "" {
+		return "", errors.New("url must include a host")
+	}
+	return parsed.String(), nil
+}
+
+func decodeToolArgs(raw json.RawMessage, dst any) error {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil
+	}
+	if err := json.Unmarshal(trimmed, dst); err != nil {
+		return fmt.Errorf("invalid tool arguments: %w", err)
+	}
+	return nil
+}
+
+func mcpToolJSONSuccess(payload any) *mcpToolCallResult {
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return mcpToolError("ENCODE_ERROR", err.Error(), "", "", "")
+	}
+	return &mcpToolCallResult{
+		Content: []mcpContentBlock{
+			{Type: "text", Text: string(data)},
+		},
+	}
+}
+
+func mcpToolErrorFromBridge(err error) *mcpToolCallResult {
+	var bridgeErr *SidebarBrowserError
+	if errors.As(err, &bridgeErr) {
+		msg := bridgeErr.Message
+		if msg == "" {
+			msg = bridgeErr.Error()
+		}
+		code := bridgeErr.ErrorCode
+		if code == "" {
+			code = fmt.Sprintf("HTTP_%d", bridgeErr.Status)
+		}
+		return mcpToolError(code, msg, bridgeErr.LockedByAgentID, bridgeErr.LockedByAgentName, conflictHint(code))
+	}
+	return mcpToolError("BRIDGE_ERROR", err.Error(), "", "", "")
+}
+
+func conflictHint(code string) string {
+	switch code {
+	case "TAB_LOCKED":
+		return "This tab is controlled by another agent. Call pachat_browser_open_tab to open a dedicated new tab and work in parallel without disturbing them."
+	case "AGENT_BUSY":
+		return "You already hold a lock on another tab. Call pachat_browser_release on that tab before controlling another tab."
+	default:
+		return ""
+	}
+}
+
+func mcpToolError(code, message, lockedByID, lockedByName, hint string) *mcpToolCallResult {
+	payload := map[string]any{
+		"ok":    false,
+		"error": message,
+	}
+	if code != "" {
+		payload["errorCode"] = code
+	}
+	if lockedByID != "" {
+		payload["lockedByAgentId"] = lockedByID
+	}
+	if lockedByName != "" {
+		payload["lockedByAgentName"] = lockedByName
+	}
+	if hint != "" {
+		payload["hint"] = hint
+	}
+	data, _ := json.Marshal(payload)
+	return &mcpToolCallResult{
+		Content: []mcpContentBlock{
+			{Type: "text", Text: string(data)},
+		},
+		IsError: true,
+	}
+}
+
+func writeJSONStatus(w http.ResponseWriter, status int, payload any) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_ = json.NewEncoder(w).Encode(payload)
+}
+
+func generateSidebarMcpHex(numBytes int) string {
+	buf := make([]byte, numBytes)
+	if _, err := rand.Read(buf); err != nil {
+		panic(fmt.Sprintf("crypto/rand failed: %v", err))
+	}
+	return hex.EncodeToString(buf)
+}
+
+type mcpToolDefinition struct {
+	Name        string         `json:"name"`
+	Description string         `json:"description"`
+	InputSchema map[string]any `json:"inputSchema"`
+}
+
+func sidebarMcpToolDefinitions() []mcpToolDefinition {
+	return []mcpToolDefinition{
+		{
+			Name:        "pachat_browser_open_tab",
+			Description: "Open a new web page in Pachat's right-hand sidebar browser within the current conversation group. Defaults to foreground (background=false) so the user immediately sees the page.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"url": map[string]any{
+						"type":        "string",
+						"description": "HTTP or HTTPS URL to open in the sidebar browser.",
+					},
+					"background": map[string]any{
+						"type":        "boolean",
+						"description": "When true, open the tab in the background without stealing focus from the currently visible tab. Defaults to false.",
+					},
+				},
+				"required": []string{"url"},
+			},
+		},
+		{
+			Name:        "pachat_browser_list_tabs",
+			Description: "List open tabs in Pachat's sidebar browser scoped to the current conversation group, including active tab and agent lock ownership.",
+			InputSchema: map[string]any{
+				"type":       "object",
+				"properties": map[string]any{},
+			},
+		},
+		{
+			Name:        "pachat_browser_action",
+			Description: "Perform a browser automation step (navigate, snapshot, click, type, scroll, press, back, forward, reload) on a sidebar browser tab in the current conversation group. If tabKey is omitted, targets the active tab in this group.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tabKey": map[string]any{
+						"type":        "string",
+						"description": "Optional scoped tabKey from pachat_browser_open_tab or pachat_browser_list_tabs. Defaults to the active tab in this conversation group.",
+					},
+					"kind": map[string]any{
+						"type":        "string",
+						"enum":        []string{"navigate", "snapshot", "click", "type", "scroll", "press", "back", "forward", "reload"},
+						"description": "Browser action kind to execute.",
+					},
+					"url": map[string]any{
+						"type":        "string",
+						"description": "Target HTTP/HTTPS URL (required when kind is navigate).",
+					},
+					"selector": map[string]any{
+						"type":        "string",
+						"description": "CSS selector for click or type actions.",
+					},
+					"x": map[string]any{
+						"type":        "number",
+						"description": "Viewport X coordinate for pointer actions.",
+					},
+					"y": map[string]any{
+						"type":        "number",
+						"description": "Viewport Y coordinate for pointer actions.",
+					},
+					"text": map[string]any{
+						"type":        "string",
+						"description": "Text to type when kind is type.",
+					},
+					"key": map[string]any{
+						"type":        "string",
+						"description": "Key name when kind is press (e.g. Enter, Tab, Escape).",
+					},
+					"modifiers": map[string]any{
+						"type":        "integer",
+						"description": "Optional keyboard modifier bitmask.",
+					},
+					"deltaX": map[string]any{
+						"type":        "number",
+						"description": "Horizontal scroll delta in pixels when kind is scroll.",
+					},
+					"deltaY": map[string]any{
+						"type":        "number",
+						"description": "Vertical scroll delta in pixels when kind is scroll.",
+					},
+					"clearFirst": map[string]any{
+						"type":        "boolean",
+						"description": "When true, clear existing field contents before typing.",
+					},
+					"includeScreenshot": map[string]any{
+						"type":        "boolean",
+						"description": "When true, return a PNG screenshot image block alongside the DOM/text snapshot.",
+					},
+				},
+				"required": []string{"kind"},
+			},
+		},
+		{
+			Name:        "pachat_browser_webmcp_list",
+			Description: "List WebMCP tools exposed natively by the web page loaded in a sidebar browser tab within the current conversation group.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tabKey": map[string]any{
+						"type":        "string",
+						"description": "Scoped tabKey of the sidebar browser tab.",
+					},
+				},
+				"required": []string{"tabKey"},
+			},
+		},
+		{
+			Name:        "pachat_browser_webmcp_call",
+			Description: "Invoke a page-provided WebMCP tool on a sidebar browser tab within the current conversation group.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tabKey": map[string]any{
+						"type":        "string",
+						"description": "Scoped tabKey of the sidebar browser tab.",
+					},
+					"name": map[string]any{
+						"type":        "string",
+						"description": "WebMCP tool name returned by pachat_browser_webmcp_list.",
+					},
+					"argsJson": map[string]any{
+						"type":        "string",
+						"description": "JSON-encoded arguments object for the WebMCP tool. Defaults to \"{}\".",
+					},
+					"timeoutMs": map[string]any{
+						"type":        "integer",
+						"description": "Optional execution timeout in milliseconds.",
+					},
+				},
+				"required": []string{"tabKey", "name"},
+			},
+		},
+		{
+			Name:        "pachat_browser_release",
+			Description: "Release this agent's exclusive control lock on a sidebar browser tab when automation is complete.",
+			InputSchema: map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"tabKey": map[string]any{
+						"type":        "string",
+						"description": "Scoped tabKey of the sidebar browser tab to release.",
+					},
+				},
+				"required": []string{"tabKey"},
+			},
+		},
+	}
+}

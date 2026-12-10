@@ -162,6 +162,7 @@ func TestDaemonNewWiresSidebarBrowserAndScrubsEnvWithoutLoggingToken(t *testing.
 	if err != nil {
 		t.Fatalf("New() error: %v", err)
 	}
+	t.Cleanup(func() { _ = d.Close() })
 	if d.SidebarBrowser() == nil {
 		t.Fatal("expected Daemon.SidebarBrowser() to be wired")
 	}

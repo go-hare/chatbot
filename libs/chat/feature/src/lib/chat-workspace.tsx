@@ -119,21 +119,35 @@ function ChatWorkspaceInner({
     [activeGroup]
   );
 
-  const thinkingAgents = useMemo(
-    () => groupAgents.filter((agent) => agent.wakeState === 'thinking'),
-    [groupAgents]
-  );
-
   const messages = useMemo(
     () => messagesByGroup[groupId] ?? [],
     [messagesByGroup, groupId]
   );
 
+  const streamingAgentIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const message of messages) {
+      if (message.status === 'streaming' && message.sender.kind === 'agent') {
+        ids.add(message.sender.id);
+      }
+    }
+    return ids;
+  }, [messages]);
+
+  const thinkingAgents = useMemo(
+    () =>
+      groupAgents.filter(
+        (agent) =>
+          agent.wakeState === 'thinking' && !streamingAgentIds.has(agent.id)
+      ),
+    [groupAgents, streamingAgentIds]
+  );
+
   const isRunning = useMemo(
     () =>
-      thinkingAgents.length > 0 ||
+      groupAgents.some((agent) => agent.wakeState === 'thinking') ||
       messages.some((message) => message.status === 'streaming'),
-    [thinkingAgents, messages]
+    [groupAgents, messages]
   );
 
   useEffect(() => {

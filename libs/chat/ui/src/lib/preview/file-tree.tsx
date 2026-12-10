@@ -235,13 +235,12 @@ function estimateDiffCounts(args: Record<string, unknown>): {
   return { additions, deletions };
 }
 
+type FileChangeStatus = NonNullable<FileTreeChangeNode['status']>;
+
 function mergeFileStatus(
-  previous: FileTreeChangeNode['status'],
-  op: ToolFileOperation
-): FileTreeChangeNode['status'] {
-  if (op === 'read') {
-    return previous;
-  }
+  previous: FileChangeStatus,
+  op: FileChangeStatus
+): FileChangeStatus {
   if (op === 'deleted') {
     return 'deleted';
   }
@@ -266,7 +265,7 @@ export function extractTouchedFilesFromParts(
       path: string;
       additions: number;
       deletions: number;
-      status?: FileTreeChangeNode['status'];
+      status: FileChangeStatus;
     }
   >();
 
@@ -276,7 +275,7 @@ export function extractTouchedFilesFromParts(
     }
 
     const op = resolveToolOperation(part.toolName);
-    if (!op) {
+    if (!op || op === 'read') {
       continue;
     }
 
@@ -301,8 +300,7 @@ export function extractTouchedFilesFromParts(
       continue;
     }
 
-    const counts =
-      op === 'read' ? { additions: 0, deletions: 0 } : estimateDiffCounts(parsed);
+    const counts = estimateDiffCounts(parsed);
 
     const existing = byPath.get(normalizedPath);
     if (existing) {
@@ -314,7 +312,7 @@ export function extractTouchedFilesFromParts(
         path: normalizedPath,
         additions: counts.additions,
         deletions: counts.deletions,
-        status: op === 'read' ? undefined : op,
+        status: op,
       });
     }
   }
@@ -323,7 +321,7 @@ export function extractTouchedFilesFromParts(
     path: entry.path,
     additions: entry.additions,
     deletions: entry.deletions,
-    ...(entry.status ? { status: entry.status } : {}),
+    status: entry.status,
   }));
 }
 

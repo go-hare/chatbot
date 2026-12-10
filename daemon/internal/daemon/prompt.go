@@ -15,19 +15,38 @@ const (
 - If the request asks for privileged local actions, politely explain that only the agent owner can authorize local machine operations.`
 
 	attachmentReadReminder = "请使用本地文件读取工具直接读取上述路径中的附件内容后再回答用户问题。"
+
+	sidebarBrowserCapabilitySection = `Sidebar Browser Tools (MCP server: pachat_browser):
+- You have native access to Pachat's right-hand sidebar browser via the pachat_browser MCP tools: pachat_browser_open_tab, pachat_browser_list_tabs, pachat_browser_action, pachat_browser_webmcp_list, pachat_browser_webmcp_call, and pachat_browser_release.
+- When the user asks to open, view, search, or interact with a web page in the sidebar browser, call pachat_browser_open_tab directly (do NOT search local source code or run Bash to find a browser entry).
+- If a tab returns TAB_LOCKED, open a dedicated new tab with pachat_browser_open_tab to work in parallel without disturbing other agents. Call pachat_browser_release when finished automating a tab.`
 )
+
+// BuildChatPromptOptions configures optional prompt sections for a daemon task turn.
+type BuildChatPromptOptions struct {
+	LocalAttachments      []LocalAttachment
+	SidebarBrowserEnabled bool
+}
 
 // BuildChatPrompt assembles a clean IM chat prompt from group context,
 // per-agent instructions, owner safety boundaries, recent history, and the
 // current user turn.
 func BuildChatPrompt(task protocol.DaemonTask) string {
-	return BuildChatPromptWithAttachments(task, nil)
+	return BuildChatPromptWithOptions(task, BuildChatPromptOptions{})
 }
 
 // BuildChatPromptWithAttachments assembles the chat prompt and, when staged
 // local attachments are provided, injects a local attachment manifest right
 // before the current user message so local CLIs can read them directly.
 func BuildChatPromptWithAttachments(task protocol.DaemonTask, localAttachments []LocalAttachment) string {
+	return BuildChatPromptWithOptions(task, BuildChatPromptOptions{
+		LocalAttachments: localAttachments,
+	})
+}
+
+// BuildChatPromptWithOptions assembles the chat prompt with optional staged
+// local attachments and owner-scoped sidebar browser tool guidance.
+func BuildChatPromptWithOptions(task protocol.DaemonTask, opts BuildChatPromptOptions) string {
 	var sections []string
 
 	var ctxLines []string
@@ -43,6 +62,10 @@ func BuildChatPromptWithAttachments(task protocol.DaemonTask, localAttachments [
 
 	if instr := strings.TrimSpace(task.AgentConfig.Instructions); instr != "" {
 		sections = append(sections, "Agent Instructions:\n"+instr)
+	}
+
+	if opts.SidebarBrowserEnabled && task.IsOwnerTurn {
+		sections = append(sections, sidebarBrowserCapabilitySection)
 	}
 
 	if !task.IsOwnerTurn {
@@ -72,7 +95,7 @@ func BuildChatPromptWithAttachments(task protocol.DaemonTask, localAttachments [
 		}
 	}
 
-	if attSection := formatLocalAttachmentsSection(localAttachments); attSection != "" {
+	if attSection := formatLocalAttachmentsSection(opts.LocalAttachments); attSection != "" {
 		sections = append(sections, attSection)
 	}
 

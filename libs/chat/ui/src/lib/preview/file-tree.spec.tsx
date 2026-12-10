@@ -93,8 +93,55 @@ describe('FileTree', () => {
     expect(onSelectFile).toHaveBeenCalledWith(SAMPLE_FILES[0]);
   });
 
-  it('extracts unique touched files and line counts from Read, Edit, Write, and Delete tool calls', () => {
+  it('returns an empty list when parts only contain read-only file tool calls', () => {
     const parts: readonly MessageContentPart[] = [
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-read-1',
+        toolName: 'Read',
+        argsText: JSON.stringify({ file_path: 'src/app.tsx' }),
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-read-2',
+        toolName: 'read_file',
+        argsText: JSON.stringify({ path: 'README.md' }),
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-read-3',
+        toolName: 'view_file',
+        argsText: JSON.stringify({ filePath: 'package.json' }),
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-read-4',
+        toolName: 'get_file',
+        argsText: JSON.stringify({ target_file: 'tsconfig.json' }),
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-read-5',
+        toolName: 'cat',
+        argsText: JSON.stringify({ filename: 'notes.md' }),
+      },
+      {
+        type: 'text',
+        text: '已阅读完毕',
+      },
+    ];
+
+    expect(extractTouchedFilesFromParts(parts)).toEqual([]);
+  });
+
+  it('extracts unique touched files and line counts from Read + Edit, Write, and Delete tool calls while excluding read-only files', () => {
+    const parts: readonly MessageContentPart[] = [
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-0',
+        toolName: 'read_file',
+        argsText: JSON.stringify({ file_path: 'src/read-only.ts' }),
+      },
       {
         type: 'tool-call',
         toolCallId: 'tc-1',

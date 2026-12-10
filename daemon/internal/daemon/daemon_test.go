@@ -887,3 +887,275 @@ func TestDaemonExecuteTaskStagesAndCleansAttachments(t *testing.T) {
 		t.Fatalf("temp attachment directory was not cleaned up: %s (err=%v)", attDir, err)
 	}
 }
+
+func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *testing.T) {
+	gw := newMockGateway(t)
+
+	const masterSecret = "electron-master-secret-never-expose-999"
+	bridge := newMockElectronBridge(t, masterSecret)
+
+	t.Setenv(EnvSidebarBrowserURL, bridge.server.URL)
+	t.Setenv(EnvSidebarBrowserToken, masterSecret)
+
+	var logs bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-sidebar-mcp-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	if d.sidebarMcp == nil {
+		t.Fatal("expected Daemon.sidebarMcp to be started when sidebar browser bridge is configured")
+	}
+	if strings.Contains(logs.String(), masterSecret) {
+		t.Fatalf("daemon startup logs leaked Electron master secret: %s", logs.String())
+	}
+
+	d.mu.Lock()
+	d.runtimes["rt-claude"] = runtimeBinding{
+		runtimeID: "rt-claude",
+		agentID:   "agent-claude",
+		platform:  "claude",
+		name:      "Claude Architect",
+		path:      "/usr/local/bin/claude",
+		version:   "2.1.100",
+	}
+	d.mu.Unlock()
+
+	type capturedExec struct {
+		prompt    string
+		mcpConfig json.RawMessage
+		env       map[string]string
+	}
+	var (
+		mu       sync.Mutex
+		captures []capturedExec
+	)
+
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		envCopy := make(map[string]string, len(acfg.Env))
+		for k, v := range acfg.Env {
+			envCopy[k] = v
+		}
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				captures = append(captures, capturedExec{
+					prompt:    prompt,
+					mcpConfig: append(json.RawMessage(nil), opts.McpConfig...),
+					env:       envCopy,
+				})
+				mu.Unlock()
+
+				msgCh := make(chan agent.Message, 2)
+				resCh := make(chan agent.Result, 1)
+				go func() {
+					defer close(msgCh)
+					defer close(resCh)
+					msgCh <- agent.Message{Type: agent.MessageText, Content: "done"}
+					resCh <- agent.Result{Status: "completed", Output: "done"}
+				}()
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	ownerTask := protocol.DaemonTask{
+		TaskID:      "task-owner-1",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-browser-42",
+		GroupName:   "Web Ops",
+		SenderName:  "Alice",
+		Prompt:      "打开百度",
+		IsOwnerTurn: true,
+		AgentConfig: protocol.TaskAgentConfig{
+			MCPConfigJSON: `{"mcpServers":{"existing":{"command":"echo","args":["hi"]}}}`,
+		},
+	}
+
+	// Execute two owner turns in the same group and one non-owner turn.
+	d.executeTask(context.Background(), ownerTask)
+
+	ownerTask2 := ownerTask
+	ownerTask2.TaskID = "task-owner-2"
+	d.executeTask(context.Background(), ownerTask2)
+
+	nonOwnerTask := ownerTask
+	nonOwnerTask.TaskID = "task-guest-3"
+	nonOwnerTask.IsOwnerTurn = false
+	nonOwnerTask.SenderName = "ExternalGuest"
+	d.executeTask(context.Background(), nonOwnerTask)
+
+	mu.Lock()
+	if len(captures) != 3 {
+		mu.Unlock()
+		t.Fatalf("expected 3 captured executions, got %d", len(captures))
+	}
+	cOwner1, cOwner2, cGuest := captures[0], captures[1], captures[2]
+	mu.Unlock()
+
+	// 1. Owner turn 1 & 2 get identical McpConfig bytes (WarmSessionPool stability!).
+	if !bytes.Equal(cOwner1.mcpConfig, cOwner2.mcpConfig) {
+		t.Fatalf("owner turns in same group produced different McpConfig:\n%s\nvs\n%s", cOwner1.mcpConfig, cOwner2.mcpConfig)
+	}
+	if strings.Contains(string(cOwner1.mcpConfig), masterSecret) || strings.Contains(cOwner1.prompt, masterSecret) {
+		t.Fatal("owner turn leaked Electron master secret into McpConfig or prompt")
+	}
+	for k, v := range cOwner1.env {
+		if strings.Contains(k, "SIDEBAR_BROWSER") || strings.Contains(v, masterSecret) {
+			t.Fatalf("owner turn leaked bridge env %s=%q", k, v)
+		}
+	}
+	if !strings.Contains(cOwner1.prompt, "pachat_browser_open_tab") {
+		t.Fatalf("owner turn prompt missing sidebar browser capability hint:\n%s", cOwner1.prompt)
+	}
+
+	// Parse injected pachat_browser server and call it live over HTTP to verify end-to-end proxying!
+	var parsedMCP struct {
+		McpServers map[string]struct {
+			Type    string            `json:"type"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(cOwner1.mcpConfig, &parsedMCP); err != nil {
+		t.Fatalf("unmarshal owner McpConfig: %v (%s)", err, string(cOwner1.mcpConfig))
+	}
+	if _, ok := parsedMCP.McpServers["existing"]; !ok {
+		t.Fatalf("existing MCP server was dropped during merge: %s", string(cOwner1.mcpConfig))
+	}
+	browserSrv, ok := parsedMCP.McpServers[SidebarBrowserMcpServerName]
+	if !ok {
+		t.Fatalf("pachat_browser missing from owner McpConfig: %s", string(cOwner1.mcpConfig))
+	}
+	scopeToken := strings.TrimPrefix(browserSrv.Headers["Authorization"], "Bearer ")
+	if scopeToken == "" || scopeToken == masterSecret {
+		t.Fatalf("invalid scoped bearer token in owner McpConfig: %q", scopeToken)
+	}
+
+	openRes := callMcpTool(t, browserSrv.URL, scopeToken, "pachat_browser_open_tab", map[string]any{
+		"url": "https://www.baidu.com",
+	})
+	if openRes.IsError {
+		t.Fatalf("live MCP call to injected pachat_browser failed: %+v", openRes)
+	}
+	bridge.mu.Lock()
+	gotOpen := bridge.lastOpenTab
+	bridge.mu.Unlock()
+	if gotOpen["scopeId"] != "grp-browser-42" || gotOpen["agentId"] != "agent-claude" || gotOpen["agentName"] != "Claude Architect" {
+		t.Fatalf("mock Electron bridge received unexpected open_tab identity: %+v", gotOpen)
+	}
+
+	// 2. Non-owner turn must NOT receive pachat_browser MCP server, scope token, master secret, or prompt hint.
+	if strings.Contains(string(cGuest.mcpConfig), SidebarBrowserMcpServerName) ||
+		strings.Contains(string(cGuest.mcpConfig), scopeToken) ||
+		strings.Contains(string(cGuest.mcpConfig), masterSecret) {
+		t.Fatalf("non-owner turn must not receive pachat_browser MCP access: %s", string(cGuest.mcpConfig))
+	}
+	if strings.Contains(cGuest.prompt, "pachat_browser_open_tab") {
+		t.Fatalf("non-owner turn prompt must not mention sidebar browser tools:\n%s", cGuest.prompt)
+	}
+	if !strings.Contains(cGuest.prompt, "non-owner chat participant") {
+		t.Fatalf("non-owner turn prompt missing safety reminder:\n%s", cGuest.prompt)
+	}
+	if strings.Contains(logs.String(), masterSecret) || strings.Contains(logs.String(), scopeToken) {
+		t.Fatalf("daemon logs leaked secrets: %s", logs.String())
+	}
+}
+
+func TestDaemonCodexOwnerTurnProvisionsIsolatedCodexHomeAndCleansUp(t *testing.T) {
+	gw := newMockGateway(t)
+	bridge := newMockElectronBridge(t, "codex-bridge-secret")
+
+	srcCodexHome := t.TempDir()
+	const origConfig = "model = \"gpt-5.4\"\n"
+	if err := os.WriteFile(filepath.Join(srcCodexHome, "config.toml"), []byte(origConfig), 0o600); err != nil {
+		t.Fatalf("write source config.toml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcCodexHome, "auth.json"), []byte(`{"token":"ok"}`), 0o600); err != nil {
+		t.Fatalf("write source auth.json: %v", err)
+	}
+	t.Setenv("CODEX_HOME", srcCodexHome)
+	t.Setenv(EnvSidebarBrowserURL, bridge.server.URL)
+	t.Setenv(EnvSidebarBrowserToken, "codex-bridge-secret")
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-codex-home-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+
+	var capturedHomes []string
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		capturedHomes = append(capturedHomes, acfg.Env["CODEX_HOME"])
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				msgCh := make(chan agent.Message, 1)
+				resCh := make(chan agent.Result, 1)
+				go func() {
+					defer close(msgCh)
+					defer close(resCh)
+					resCh <- agent.Result{Status: "completed", Output: "ok"}
+				}()
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	task := protocol.DaemonTask{
+		TaskID:      "task-codex-1",
+		RuntimeID:   "rt-codex",
+		AgentID:     "agent-codex",
+		Platform:    "codex",
+		GroupID:     "grp-codex-1",
+		Prompt:      "open page",
+		IsOwnerTurn: true,
+	}
+	d.executeTask(context.Background(), task)
+	task.TaskID = "task-codex-2"
+	d.executeTask(context.Background(), task)
+
+	if len(capturedHomes) != 2 || capturedHomes[0] == "" {
+		t.Fatalf("expected isolated CODEX_HOME on codex owner turns, got %+v", capturedHomes)
+	}
+	if capturedHomes[0] == srcCodexHome {
+		t.Fatalf("isolated CODEX_HOME must not point directly at user CODEX_HOME %q", srcCodexHome)
+	}
+	if capturedHomes[0] != capturedHomes[1] {
+		t.Fatalf("expected stable isolated CODEX_HOME across turns in same scope, got %q vs %q", capturedHomes[0], capturedHomes[1])
+	}
+	if _, err := os.Stat(filepath.Join(capturedHomes[0], "config.toml")); err != nil {
+		t.Fatalf("expected copied config.toml in isolated CODEX_HOME: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(capturedHomes[0], "auth.json")); err != nil {
+		t.Fatalf("expected linked auth.json in isolated CODEX_HOME: %v", err)
+	}
+
+	if err := d.Close(); err != nil {
+		t.Fatalf("daemon.Close: %v", err)
+	}
+	if _, err := os.Stat(capturedHomes[0]); !os.IsNotExist(err) {
+		t.Fatalf("isolated CODEX_HOME %q was not cleaned up by Close()", capturedHomes[0])
+	}
+}

@@ -1,6 +1,7 @@
 package daemon
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -48,6 +49,7 @@ type Daemon struct {
 	cfg            Config
 	client         *Client
 	sidebarBrowser *SidebarBrowserClient
+	sidebarMcp     *SidebarBrowserMcpServer
 	logger         *slog.Logger
 	warmPool       *agent.WarmSessionPool
 	wsRPC          *wsRPCClient
@@ -59,6 +61,7 @@ type Daemon struct {
 	runtimes       map[string]runtimeBinding // runtimeID -> binding
 	activeTasks    map[string]*activeTaskHandle
 	sessions       map[string]string // runtimeID + ":" + sessionKey -> backend sessionID
+	codexHomes     map[string]string // scopeKey -> isolated CODEX_HOME temp dir
 	inFlightWG     sync.WaitGroup
 	probeFn        func(ctx context.Context, filter []string) []ProbedAgent
 	scanSkillsFn   func(platform string) ([]protocol.SkillEntry, error)
@@ -112,10 +115,22 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		logger.Info("sidebar browser bridge configured", "url", sidebarBrowser.BaseURL())
 	}
 
+	var sidebarMcp *SidebarBrowserMcpServer
+	if sidebarBrowser != nil {
+		mcpSrv, mcpErr := NewSidebarBrowserMcpServer(sidebarBrowser, logger)
+		if mcpErr != nil {
+			logger.Warn("sidebar browser MCP server failed to start; sidebar browser tools disabled", "error", mcpErr)
+		} else {
+			sidebarMcp = mcpSrv
+			logger.Info("sidebar browser MCP server listening", "url", mcpSrv.EndpointURL())
+		}
+	}
+
 	return &Daemon{
 		cfg:            cfg,
 		client:         NewClient(cfg.ServerURL, cfg.Token),
 		sidebarBrowser: sidebarBrowser,
+		sidebarMcp:     sidebarMcp,
 		logger:         logger,
 		warmPool:       agent.NewWarmSessionPool(agent.WarmSessionPoolConfig{Logger: logger}),
 		wsRPC:          newWSRPCClient(wsRPCResponseGrace),
@@ -124,6 +139,7 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		runtimes:       make(map[string]runtimeBinding),
 		activeTasks:    make(map[string]*activeTaskHandle),
 		sessions:       make(map[string]string),
+		codexHomes:     make(map[string]string),
 		probeFn:        ProbeAgents,
 		scanSkillsFn:   ScanLocalSkills,
 		backendFactory: agent.ResolveBackend,
@@ -136,6 +152,27 @@ func (d *Daemon) SidebarBrowser() *SidebarBrowserClient {
 	return d.sidebarBrowser
 }
 
+// Close releases background resources owned by the daemon (including the
+// loopback sidebar browser MCP server and managed temporary Codex homes).
+// It is safe to call more than once.
+func (d *Daemon) Close() error {
+	if d == nil {
+		return nil
+	}
+	var closeErr error
+	if d.sidebarMcp != nil {
+		closeErr = d.sidebarMcp.Close()
+	}
+	d.mu.Lock()
+	homes := d.codexHomes
+	d.codexHomes = make(map[string]string)
+	d.mu.Unlock()
+	for _, dir := range homes {
+		_ = os.RemoveAll(dir)
+	}
+	return closeErr
+}
+
 // Run probes local CLIs, registers with the gateway, connects WebSocket, and
 // runs the claim/execution loops until ctx is cancelled.
 func (d *Daemon) Run(ctx context.Context) error {
@@ -144,6 +181,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 		if d.warmPool != nil {
 			d.warmPool.Close()
 		}
+		_ = d.Close()
 	}()
 
 	if err := d.registerAndSyncSkills(ctx); err != nil {
@@ -489,6 +527,57 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		}
 	}
 
+	var mcpConfig json.RawMessage
+	if rawMCP := strings.TrimSpace(task.AgentConfig.MCPConfigJSON); rawMCP != "" {
+		mcpConfig = json.RawMessage(rawMCP)
+	}
+
+	sidebarBrowserEnabled := false
+	// Security boundary: only owner turns receive access to the owner's
+	// persistent Electron sidebar browser session and cookies.
+	if d.sidebarMcp != nil && task.IsOwnerTurn {
+		scopeID := strings.TrimSpace(task.GroupID)
+		if scopeID == "" {
+			scopeID = "global"
+		}
+		agentID := strings.TrimSpace(task.AgentID)
+		if agentID == "" {
+			agentID = strings.TrimSpace(binding.agentID)
+		}
+		if agentID == "" {
+			agentID = strings.TrimSpace(task.RuntimeID)
+		}
+		agentName := strings.TrimSpace(binding.name)
+		if agentName == "" {
+			agentName = strings.TrimSpace(platform)
+		}
+
+		endpointURL, scopeToken := d.sidebarMcp.IssueScope(SidebarMcpScope{
+			ScopeID:   scopeID,
+			AgentID:   agentID,
+			AgentName: agentName,
+		})
+		if endpointURL != "" && scopeToken != "" {
+			merged, mergeErr := MergeSidebarBrowserMcpConfig(mcpConfig, endpointURL, scopeToken)
+			if mergeErr != nil {
+				taskLog.Warn("existing mcp_config was invalid JSON; falling back to sidebar browser MCP config", "error", mergeErr)
+			}
+			if len(merged) > 0 {
+				mcpConfig = merged
+				sidebarBrowserEnabled = true
+			}
+		}
+	}
+
+	if strings.EqualFold(platform, "codex") && hasNonNullJSON(mcpConfig) && strings.TrimSpace(env["CODEX_HOME"]) == "" {
+		codexScopeKey := strings.TrimSpace(task.GroupID) + ":" + strings.TrimSpace(task.AgentID) + ":" + strings.TrimSpace(task.RuntimeID)
+		if managedHome, homeErr := d.ensureManagedCodexHome(codexScopeKey); homeErr != nil {
+			taskLog.Warn("failed preparing isolated CODEX_HOME for managed MCP config", "error", homeErr)
+		} else {
+			env["CODEX_HOME"] = managedHome
+		}
+	}
+
 	agentCfg := agent.Config{
 		ExecutablePath: binding.path,
 		CLIVersion:     binding.version,
@@ -512,11 +601,9 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		Model:           strings.TrimSpace(task.AgentConfig.Model),
 		ThinkingLevel:   strings.TrimSpace(task.AgentConfig.ThinkingLevel),
 		CustomArgs:      append([]string(nil), task.AgentConfig.CustomArgs...),
+		McpConfig:       mcpConfig,
 		ResumeSessionID: priorSessionID,
 		ResumeExpected:  priorSessionID != "",
-	}
-	if rawMCP := strings.TrimSpace(task.AgentConfig.MCPConfigJSON); rawMCP != "" {
-		opts.McpConfig = json.RawMessage(rawMCP)
 	}
 
 	var (
@@ -533,7 +620,10 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		}
 	}
 
-	prompt := BuildChatPromptWithAttachments(task, localAttachments)
+	prompt := BuildChatPromptWithOptions(task, BuildChatPromptOptions{
+		LocalAttachments:      localAttachments,
+		SidebarBrowserEnabled: sidebarBrowserEnabled,
+	})
 	observer := &taskOutputObserver{}
 	observer.begin()
 
@@ -1033,6 +1123,67 @@ func truncateUTF8Bytes(s string, maxBytes int) string {
 		end = i
 	}
 	return s[:end]
+}
+
+func hasNonNullJSON(raw json.RawMessage) bool {
+	trimmed := bytes.TrimSpace(raw)
+	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
+}
+
+func (d *Daemon) ensureManagedCodexHome(scopeKey string) (string, error) {
+	d.mu.RLock()
+	if existing := d.codexHomes[scopeKey]; existing != "" {
+		if info, err := os.Stat(existing); err == nil && info.IsDir() {
+			d.mu.RUnlock()
+			return existing, nil
+		}
+	}
+	d.mu.RUnlock()
+
+	dir, err := os.MkdirTemp("", "pachat-codex-home-*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = os.RemoveAll(dir)
+		return "", err
+	}
+
+	srcDir := strings.TrimSpace(os.Getenv("CODEX_HOME"))
+	if srcDir == "" {
+		if home, homeErr := os.UserHomeDir(); homeErr == nil && home != "" {
+			srcDir = filepath.Join(home, ".codex")
+		}
+	}
+	if srcDir != "" {
+		if entries, readErr := os.ReadDir(srcDir); readErr == nil {
+			for _, entry := range entries {
+				name := entry.Name()
+				srcPath := filepath.Join(srcDir, name)
+				dstPath := filepath.Join(dir, name)
+				if name == "config.toml" {
+					if data, cfgErr := os.ReadFile(srcPath); cfgErr == nil {
+						_ = os.WriteFile(dstPath, data, 0o600)
+					}
+					continue
+				}
+				_ = os.Symlink(srcPath, dstPath)
+			}
+		}
+	}
+
+	d.mu.Lock()
+	if d.codexHomes == nil {
+		d.codexHomes = make(map[string]string)
+	}
+	if existing := d.codexHomes[scopeKey]; existing != "" {
+		d.mu.Unlock()
+		_ = os.RemoveAll(dir)
+		return existing, nil
+	}
+	d.codexHomes[scopeKey] = dir
+	d.mu.Unlock()
+	return dir, nil
 }
 
 func (d *Daemon) waitInFlight(timeout time.Duration) {

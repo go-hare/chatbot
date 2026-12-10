@@ -336,6 +336,53 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
     expect(screen.queryByText('1 个文件变更')).toBeNull();
   });
 
+  it('does not render the 文件变更 FileTree card when a message only has Read tool calls', () => {
+    const message: ChatMessage = {
+      id: 'm-tool-read-only',
+      groupId: 'grp-1',
+      seq: 7,
+      opKey: 'op-7',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '已读取相关源码文件。',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-read-only-1',
+          toolName: 'Read',
+          argsText: JSON.stringify({ file_path: 'apps/web/src/app/app.tsx' }),
+          result: 'export function App() {}',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-read-only-2',
+          toolName: 'read_file',
+          argsText: JSON.stringify({ path: 'README.md' }),
+          result: '# README',
+        },
+        { type: 'text', text: '已读取相关源码文件。' },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:06:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} />);
+
+    expect(screen.getAllByTestId('tool-call-card')).toHaveLength(2);
+    expect(screen.queryByText('文件变更')).toBeNull();
+    expect(screen.queryByText(/个文件变更/)).toBeNull();
+    expect(document.querySelector('[data-slot="file-tree"]')).toBeNull();
+  });
+
   it('renders fenced mermaid blocks via MermaidMarkdownBlock and triggers sidebar preview', async () => {
     const onOpenPreview = vi.fn<(item: PreviewItem) => void>();
     const message: ChatMessage = {

@@ -1810,4 +1810,100 @@ describe('App', () => {
 
     resetWorkspaceStores();
   });
+
+  it('suppresses the bottom thinking banner for an agent that already has a streaming bubble while keeping isRunning true and still showing other thinking agents', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    const archGroup = useGroupStore
+      .getState()
+      .groups.find((group) => group.id === 'grp-arch');
+    const claudeMember = archGroup?.members.find(
+      (member) => member.kind === 'agent' && member.id === 'agent-claude'
+    );
+    expect(claudeMember?.kind).toBe('agent');
+    if (!claudeMember || claudeMember.kind !== 'agent') {
+      throw new Error('Expected agent-claude member in grp-arch');
+    }
+
+    const setThinkingAgents = (agentIds: readonly string[]) => {
+      act(() => {
+        useGroupStore.setState((state) => ({
+          groups: state.groups.map((group) =>
+            group.id !== 'grp-arch'
+              ? group
+              : {
+                  ...group,
+                  members: group.members.map((member) =>
+                    member.kind === 'agent'
+                      ? {
+                          ...member,
+                          wakeState: agentIds.includes(member.id)
+                            ? ('thinking' as const)
+                            : ('online' as const),
+                        }
+                      : member
+                  ),
+                }
+          ),
+        }));
+      });
+    };
+
+    // Before a streaming bubble exists, thinking agent appears in the bottom status row
+    setThinkingAgents(['agent-claude']);
+    expect(screen.getByRole('status')).toHaveTextContent(
+      'Claude 架构师 正在思考'
+    );
+
+    // Once agent-claude has an active streaming bubble, the duplicate bottom status row disappears
+    // while the composer stays in running state (send button replaced by cancel button)
+    act(() => {
+      useMessageStore.setState((state) => {
+        const existing = state.messagesByGroup['grp-arch'] ?? [];
+        const maxSeq = existing.reduce((max, msg) => Math.max(max, msg.seq), 0);
+        return {
+          messagesByGroup: {
+            ...state.messagesByGroup,
+            'grp-arch': [
+              ...existing,
+              {
+                id: 'msg-claude-streaming-regression',
+                groupId: 'grp-arch',
+                seq: maxSeq + 1,
+                opKey: 'op-claude-streaming-regression',
+                sender: { ...claudeMember, wakeState: 'thinking' },
+                text: '正在输出流式架构建议…',
+                parts: [{ type: 'text', text: '正在输出流式架构建议…' }],
+                attachments: [],
+                createdAt: '2026-12-10T11:00:00.000Z',
+                status: 'streaming',
+              },
+            ],
+          },
+        };
+      });
+    });
+
+    await waitFor(() => {
+      expect(screen.getByText(/正在输出流式架构建议/)).toBeInTheDocument();
+    });
+    expect(screen.queryByRole('status')).toBeNull();
+    expect(screen.queryByRole('button', { name: '发送' })).toBeNull();
+
+    // If another agent (agent-codex) is also thinking without a streaming bubble yet,
+    // only that non-streaming agent renders in the bottom status row
+    setThinkingAgents(['agent-claude', 'agent-codex']);
+    const statusRow = screen.getByRole('status');
+    expect(statusRow).toHaveTextContent('Codex 工程师 正在思考');
+    expect(statusRow).not.toHaveTextContent('Claude 架构师');
+
+    resetWorkspaceStores();
+  });
 });
