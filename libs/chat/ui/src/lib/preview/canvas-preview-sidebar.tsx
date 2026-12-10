@@ -19,8 +19,11 @@ import {
   Copy,
   Download,
   Eye,
+  File,
+  FileAudio,
   FileCode2,
   FileText,
+  FileVideo,
   FolderGit2,
   GitBranch,
   Globe,
@@ -28,7 +31,6 @@ import {
   Maximize2,
   Minimize2,
   PanelRightClose,
-  Paperclip,
   Plus,
   RotateCcw,
   X,
@@ -276,25 +278,131 @@ function renderKindIcon(
   const iconClass = cn(sizeClass, 'shrink-0 text-ink-secondary');
   switch (item.kind) {
     case 'code':
-      return <FileCode2 className={iconClass} aria-hidden="true" />;
+      return (
+        <FileCode2
+          className={iconClass}
+          aria-hidden="true"
+          data-icon-kind="code"
+        />
+      );
     case 'html':
-      return <Globe className={iconClass} aria-hidden="true" />;
+      return item.language === 'svg' ? (
+        <ImageIcon
+          className={iconClass}
+          aria-hidden="true"
+          data-icon-kind="image"
+        />
+      ) : (
+        <FileCode2
+          className={iconClass}
+          aria-hidden="true"
+          data-icon-kind="code"
+        />
+      );
     case 'markdown':
-      return <FileText className={iconClass} aria-hidden="true" />;
+      return (
+        <FileText
+          className={iconClass}
+          aria-hidden="true"
+          data-icon-kind="document"
+        />
+      );
     case 'mermaid':
-      return <GitBranch className={iconClass} aria-hidden="true" />;
+      return (
+        <GitBranch
+          className={iconClass}
+          aria-hidden="true"
+          data-icon-kind="diagram"
+        />
+      );
     case 'file-tree':
-      return <FolderGit2 className={iconClass} aria-hidden="true" />;
+      return (
+        <FolderGit2
+          className={iconClass}
+          aria-hidden="true"
+          data-icon-kind="file-tree"
+        />
+      );
     case 'webview':
-      return <Globe className={iconClass} aria-hidden="true" />;
-    case 'file':
-      if (fileRoute?.kind === 'raster-image' || fileRoute?.kind === 'svg') {
-        return <ImageIcon className={iconClass} aria-hidden="true" />;
+      return (
+        <Globe
+          className={iconClass}
+          aria-hidden="true"
+          data-icon-kind="webview"
+        />
+      );
+    case 'file': {
+      switch (fileRoute?.kind) {
+        case 'raster-image':
+        case 'svg':
+          return (
+            <ImageIcon
+              className={iconClass}
+              aria-hidden="true"
+              data-icon-kind="image"
+            />
+          );
+        case 'pdf':
+          return (
+            <FileText
+              className={iconClass}
+              aria-hidden="true"
+              data-icon-kind="document"
+            />
+          );
+        case 'audio':
+          return (
+            <FileAudio
+              className={iconClass}
+              aria-hidden="true"
+              data-icon-kind="audio"
+            />
+          );
+        case 'video':
+          return (
+            <FileVideo
+              className={iconClass}
+              aria-hidden="true"
+              data-icon-kind="video"
+            />
+          );
+        case 'text':
+          if (fileRoute.subkind === 'markdown') {
+            return (
+              <FileText
+                className={iconClass}
+                aria-hidden="true"
+                data-icon-kind="document"
+              />
+            );
+          }
+          if (fileRoute.subkind === 'mermaid') {
+            return (
+              <GitBranch
+                className={iconClass}
+                aria-hidden="true"
+                data-icon-kind="diagram"
+              />
+            );
+          }
+          return (
+            <FileCode2
+              className={iconClass}
+              aria-hidden="true"
+              data-icon-kind="code"
+            />
+          );
+        case 'binary':
+        default:
+          return (
+            <File
+              className={iconClass}
+              aria-hidden="true"
+              data-icon-kind="file"
+            />
+          );
       }
-      if (fileRoute?.kind === 'text') {
-        return <FileCode2 className={iconClass} aria-hidden="true" />;
-      }
-      return <Paperclip className={iconClass} aria-hidden="true" />;
+    }
   }
 }
 

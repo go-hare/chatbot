@@ -448,4 +448,198 @@ describe('CanvasPreviewSidebar', () => {
       keepalive.querySelectorAll('[data-slot="browser-webview"]')
     ).toHaveLength(2);
   });
+
+  it('renders semantic file icons per tab subtype and restricts the webview globe icon to webview tabs only', () => {
+    const onClose = vi.fn();
+
+    const tabs: readonly PreviewTab[] = [
+      {
+        id: 'tab-html',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'html',
+          id: 'tab-html',
+          title: 'widget.html',
+          html: '<main>Hello</main>',
+        },
+        createdAt: 1,
+      },
+      {
+        id: 'tab-svg',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'html',
+          id: 'tab-svg',
+          title: 'diagram.svg',
+          html: '<svg></svg>',
+          language: 'svg',
+        },
+        createdAt: 2,
+      },
+      {
+        id: 'tab-file-md',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-md',
+          title: 'notes.md',
+          url: '/api/files/notes.md',
+          mimeType: 'text/markdown',
+        },
+        createdAt: 3,
+      },
+      {
+        id: 'tab-file-pdf',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-pdf',
+          title: 'spec.pdf',
+          url: '/api/files/spec.pdf',
+          mimeType: 'application/pdf',
+        },
+        createdAt: 4,
+      },
+      {
+        id: 'tab-file-ts',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-ts',
+          title: 'index.ts',
+          url: '/api/files/index.ts',
+          mimeType: 'text/plain',
+        },
+        createdAt: 5,
+      },
+      {
+        id: 'tab-file-png',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-png',
+          title: 'photo.png',
+          url: '/api/files/photo.png',
+          mimeType: 'image/png',
+        },
+        createdAt: 6,
+      },
+      {
+        id: 'tab-file-bin',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-bin',
+          title: 'archive.bin',
+          url: '/api/files/archive.bin',
+          mimeType: 'application/octet-stream',
+        },
+        createdAt: 7,
+      },
+      {
+        id: 'tab-file-audio',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-audio',
+          title: 'clip.mp3',
+          url: '/api/files/clip.mp3',
+          mimeType: 'audio/mpeg',
+        },
+        createdAt: 8,
+      },
+      {
+        id: 'tab-file-video',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-video',
+          title: 'demo.mp4',
+          url: '/api/files/demo.mp4',
+          mimeType: 'video/mp4',
+        },
+        createdAt: 9,
+      },
+      {
+        id: 'tab-file-mmd',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'file',
+          id: 'tab-file-mmd',
+          title: 'flow.mmd',
+          url: '/api/files/flow.mmd',
+          mimeType: 'text/plain',
+        },
+        createdAt: 10,
+      },
+      {
+        id: 'tab-code',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'code',
+          id: 'tab-code',
+          title: 'app.ts',
+          language: 'typescript',
+          code: 'export const ok = true;',
+        },
+        createdAt: 11,
+      },
+      {
+        id: 'tab-webview',
+        scopeId: 'scope-icons',
+        item: {
+          kind: 'webview',
+          id: 'tab-webview',
+          title: 'Docs',
+          url: 'https://docs.example.test',
+        },
+        faviconUrl: null,
+        createdAt: 12,
+      },
+    ];
+
+    render(
+      <CanvasPreviewSidebar
+        isOpen={true}
+        scopeId="scope-icons"
+        tabs={tabs}
+        activeTabId="tab-code"
+        onClose={onClose}
+      />
+    );
+
+    const tablist = screen.getByRole('tablist', { name: '预览标签页' });
+
+    const expectedIcons: ReadonlyArray<readonly [string, string]> = [
+      ['widget.html', 'code'],
+      ['diagram.svg', 'image'],
+      ['notes.md', 'document'],
+      ['spec.pdf', 'document'],
+      ['index.ts', 'code'],
+      ['photo.png', 'image'],
+      ['archive.bin', 'file'],
+      ['clip.mp3', 'audio'],
+      ['demo.mp4', 'video'],
+      ['flow.mmd', 'diagram'],
+      ['app.ts', 'code'],
+      ['Docs', 'webview'],
+    ];
+
+    for (const [tabName, expectedIconKind] of expectedIcons) {
+      const tabButton = within(tablist).getByRole('tab', { name: tabName });
+      const icon = tabButton.querySelector('[data-icon-kind]');
+      expect(icon?.getAttribute('data-icon-kind')).toBe(expectedIconKind);
+      if (expectedIconKind !== 'webview') {
+        expect(icon?.getAttribute('data-icon-kind')).not.toBe('webview');
+        expect(tabButton.querySelector('.lucide-globe')).toBeNull();
+      } else {
+        expect(tabButton.querySelector('.lucide-globe')).toBeTruthy();
+      }
+    }
+
+    expect(tablist.querySelectorAll('[data-icon-kind="webview"]')).toHaveLength(
+      1
+    );
+    expect(tablist.querySelectorAll('.lucide-globe')).toHaveLength(1);
+  });
 });
