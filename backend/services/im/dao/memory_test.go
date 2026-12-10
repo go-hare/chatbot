@@ -2,10 +2,12 @@ package dao_test
 
 import (
 	"context"
+	"net/http"
 	"slices"
 	"sync"
 	"testing"
 
+	"chatbot/backend/pkg/errno"
 	"chatbot/backend/services/im/dao"
 	"github.com/bytedance/gopkg/cloud/metainfo"
 )
@@ -322,5 +324,147 @@ func TestMemoryStoreCreateDirectGroupIdempotent(t *testing.T) {
 		if ids[i] == "" || ids[i] != ids[0] {
 			t.Fatalf("concurrent CreateGroup produced mismatched IDs: %v", ids)
 		}
+	}
+}
+
+func TestMemoryStoreRemoveWorkspaceMember(t *testing.T) {
+	ctx := context.Background()
+	store := dao.NewMemoryStore()
+
+	// 1. Missing workspace -> 404
+	if _, err := store.RemoveWorkspaceMember(ctx, "ws-nonexistent", "user-self", "user-zhou"); errno.Code(err) != http.StatusNotFound {
+		t.Fatalf("missing workspace err = %v, want 404", err)
+	}
+
+	// 2. Personal workspace -> 400
+	if _, err := store.RemoveWorkspaceMember(ctx, "ws-personal", "user-self", "user-self"); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("personal workspace err = %v, want 400", err)
+	}
+
+	// 3. Actor not a member -> 403
+	if _, err := store.RemoveWorkspaceMember(ctx, "ws-default", "user-suhang", "user-zhou"); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("non-member actor err = %v, want 403", err)
+	}
+
+	// 4. Target not a member -> 404
+	if _, err := store.RemoveWorkspaceMember(ctx, "ws-default", "user-self", "user-suhang"); errno.Code(err) != http.StatusNotFound {
+		t.Fatalf("non-member target err = %v, want 404", err)
+	}
+
+	// 5. Cannot remove owner (self or by another member) -> 400
+	if _, err := store.RemoveWorkspaceMember(ctx, "ws-default", "user-self", "user-self"); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("owner self-remove err = %v, want 400", err)
+	}
+	if _, err := store.RemoveWorkspaceMember(ctx, "ws-default", "user-zhou", "user-self"); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("member removing owner err = %v, want 400", err)
+	}
+
+	// Invite user-suhang into ws-default and ws-lab, and mount a suhang-owned agent into both.
+	invDef, err := store.CreateWorkspaceInvite(ctx, "ws-default")
+	if err != nil {
+		t.Fatalf("CreateWorkspaceInvite(ws-default) failed: %v", err)
+	}
+	if _, _, err := store.JoinWorkspace(ctx, "user-suhang", invDef.Code); err != nil {
+		t.Fatalf("JoinWorkspace(ws-default) failed: %v", err)
+	}
+	invLab, err := store.CreateWorkspaceInvite(ctx, "ws-lab")
+	if err != nil {
+		t.Fatalf("CreateWorkspaceInvite(ws-lab) failed: %v", err)
+	}
+	if _, _, err := store.JoinWorkspace(ctx, "user-suhang", invLab.Code); err != nil {
+		t.Fatalf("JoinWorkspace(ws-lab) failed: %v", err)
+	}
+	suhangAgent, err := store.CreateAgent(ctx, dao.CreateAgentInput{
+		OwnerID:  "user-suhang",
+		Name:     "Suhang Bot",
+		Platform: "claude",
+	})
+	if err != nil {
+		t.Fatalf("CreateAgent failed: %v", err)
+	}
+	if _, err := store.MountAgentToWorkspace(ctx, "ws-default", suhangAgent.ID); err != nil {
+		t.Fatalf("MountAgentToWorkspace(ws-default) failed: %v", err)
+	}
+	if _, err := store.MountAgentToWorkspace(ctx, "ws-lab", suhangAgent.ID); err != nil {
+		t.Fatalf("MountAgentToWorkspace(ws-lab) failed: %v", err)
+	}
+
+	// 6. Regular member cannot remove another regular member -> 403
+	if _, err := store.RemoveWorkspaceMember(ctx, "ws-default", "user-zhou", "user-suhang"); errno.Code(err) != http.StatusForbidden {
+		t.Fatalf("member removing member err = %v, want 403", err)
+	}
+
+	// 7. Admin (user-zhou in ws-lab) CAN remove regular member (user-suhang) and unmounts only ws-lab binding.
+	unmountedLab, err := store.RemoveWorkspaceMember(ctx, "ws-lab", "user-zhou", "user-suhang")
+	if err != nil {
+		t.Fatalf("admin removing member in ws-lab failed: %v", err)
+	}
+	if !slices.Equal(unmountedLab, []string{suhangAgent.ID}) {
+		t.Fatalf("unmountedLab = %v, want [%s]", unmountedLab, suhangAgent.ID)
+	}
+	if ok, err := store.IsWorkspaceMember(ctx, "ws-lab", "user-suhang"); err != nil || ok {
+		t.Fatalf("user-suhang should no longer be in ws-lab: ok=%v err=%v", ok, err)
+	}
+	labAgents, err := store.ListAgents(ctx, "ws-lab", "user-self")
+	if err != nil {
+		t.Fatalf("ListAgents(ws-lab) failed: %v", err)
+	}
+	for _, ag := range labAgents {
+		if ag.ID == suhangAgent.ID {
+			t.Fatalf("suhangAgent should be unmounted from ws-lab")
+		}
+	}
+	// ws-default binding must remain intact.
+	agAfterLab, err := store.GetAgent(ctx, "all", suhangAgent.ID)
+	if err != nil {
+		t.Fatalf("GetAgent failed: %v", err)
+	}
+	if !slices.Contains(agAfterLab.MountedWorkspaceIDs, "ws-default") || slices.Contains(agAfterLab.MountedWorkspaceIDs, "ws-lab") {
+		t.Fatalf("unexpected MountedWorkspaceIDs after ws-lab removal: %v", agAfterLab.MountedWorkspaceIDs)
+	}
+
+	// 8. Owner (user-self) removes teammate (user-zhou) from ws-default -> unmounts agent-kimi.
+	unmountedDef, err := store.RemoveWorkspaceMember(ctx, "ws-default", "user-self", "user-zhou")
+	if err != nil {
+		t.Fatalf("owner removing user-zhou from ws-default failed: %v", err)
+	}
+	if !slices.Equal(unmountedDef, []string{"agent-kimi"}) {
+		t.Fatalf("unmountedDef = %v, want [agent-kimi]", unmountedDef)
+	}
+	membersDef, err := store.ListWorkspaceMembers(ctx, "ws-default")
+	if err != nil {
+		t.Fatalf("ListWorkspaceMembers(ws-default) failed: %v", err)
+	}
+	for _, m := range membersDef {
+		if m.UserID == "user-zhou" {
+			t.Fatalf("user-zhou still present in ws-default members: %+v", membersDef)
+		}
+	}
+	defAgents, err := store.ListAgents(ctx, "ws-default", "user-self")
+	if err != nil {
+		t.Fatalf("ListAgents(ws-default) failed: %v", err)
+	}
+	for _, ag := range defAgents {
+		if ag.ID == "agent-kimi" {
+			t.Fatalf("agent-kimi should be unmounted from ws-default")
+		}
+	}
+
+	// 9. Self-leave by member (user-suhang in ws-default) -> succeeds and unmounts suhangAgent.
+	unmountedSelfLeave, err := store.RemoveWorkspaceMember(ctx, "ws-default", "user-suhang", "user-suhang")
+	if err != nil {
+		t.Fatalf("user-suhang self-leave from ws-default failed: %v", err)
+	}
+	if !slices.Equal(unmountedSelfLeave, []string{suhangAgent.ID}) {
+		t.Fatalf("unmountedSelfLeave = %v, want [%s]", unmountedSelfLeave, suhangAgent.ID)
+	}
+
+	// 10. Self-leave by admin with no mounted agents in ws-lab -> returns non-nil empty slice.
+	unmountedAdminLeave, err := store.RemoveWorkspaceMember(ctx, "ws-lab", "user-zhou", "user-zhou")
+	if err != nil {
+		t.Fatalf("admin self-leave from ws-lab failed: %v", err)
+	}
+	if unmountedAdminLeave == nil || len(unmountedAdminLeave) != 0 {
+		t.Fatalf("unmountedAdminLeave = %#v, want non-nil empty slice", unmountedAdminLeave)
 	}
 }

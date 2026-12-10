@@ -319,4 +319,62 @@ describe('MockChatTransport', () => {
       },
     ]);
   });
+
+  it('removes workspace members, unmounts their workspace agents, allows non-owner self leave, and rejects personal/owner removal', async () => {
+    const transport = new MockChatTransport();
+
+    // Reject personal workspace removal and owner removal
+    await expect(
+      transport.removeWorkspaceMember('ws-personal', 'human-self')
+    ).rejects.toThrow('个人空间不支持移出成员');
+    await expect(
+      transport.removeWorkspaceMember('ws-default', 'human-self')
+    ).rejects.toThrow('组织所有者不能被移出组织');
+
+    // Create and mount an agent as 周云 (admin), then switch back to 林深 (owner) to remove 周云
+    await transport.login('zhou@pachat.local', 'password123');
+    const yunAgent = await transport.createAgent({
+      name: '周云的助手',
+      platform: 'claude',
+    });
+    await transport.mountAgentToWorkspace('ws-default', yunAgent.id);
+    await transport.mountAgentToWorkspace('ws-design', yunAgent.id);
+
+    await transport.login('lin@pachat.local', 'password123');
+    const removeResult = await transport.removeWorkspaceMember(
+      'ws-default',
+      'human-yun'
+    );
+    expect(removeResult).toEqual({
+      workspaceId: 'ws-default',
+      removedUserId: 'human-yun',
+      unmountedAgentIds: [yunAgent.id],
+    });
+
+    const defaultMembersAfter = await transport.listWorkspaceMembers('ws-default');
+    expect(defaultMembersAfter.some((m) => m.userId === 'human-yun')).toBe(false);
+
+    // Agent is unmounted from ws-default only, still mounted in ws-design
+    const allAgents = await transport.listAvailableAgents('all');
+    const updatedYunAgent = allAgents.find((a) => a.id === yunAgent.id);
+    expect(updatedYunAgent?.mountedWorkspaceIds).toEqual(['ws-design']);
+
+    // Non-owner 周云 can leave ws-design themselves and ws-design is removed from their workspaces
+    await transport.login('zhou@pachat.local', 'password123');
+    const leaveResult = await transport.removeWorkspaceMember(
+      'ws-design',
+      'human-yun'
+    );
+    expect(leaveResult).toEqual({
+      workspaceId: 'ws-design',
+      removedUserId: 'human-yun',
+      unmountedAgentIds: [yunAgent.id],
+    });
+    const remainingWorkspaces = await transport.listWorkspaces();
+    expect(remainingWorkspaces.some((ws) => ws.id === 'ws-design')).toBe(false);
+    const agentAfterLeave = (await transport.listAvailableAgents('all')).find(
+      (a) => a.id === yunAgent.id
+    );
+    expect(agentAfterLeave?.mountedWorkspaceIds).toEqual([]);
+  });
 });

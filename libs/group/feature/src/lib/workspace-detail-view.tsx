@@ -58,6 +58,10 @@ export interface WorkspaceDetailViewProps {
     workspaceId: string,
     agentId: string
   ) => void | Promise<void>;
+  readonly onRemoveMember?: (
+    workspaceId: string,
+    userId: string
+  ) => Promise<void> | void;
   readonly onSelectAgent?: (agent: AgentSender) => void;
   readonly onSelectMember?: (member: HumanSender) => void;
 }
@@ -166,6 +170,7 @@ export function WorkspaceDetailView({
   onJoinWorkspace,
   onMountAgent,
   onUnmountAgent,
+  onRemoveMember,
   onSelectAgent,
   onSelectMember,
 }: WorkspaceDetailViewProps) {
@@ -196,6 +201,13 @@ export function WorkspaceDetailView({
   const [mountingAgentId, setMountingAgentId] = useState<string | null>(null);
   const [mountError, setMountError] = useState<string | null>(null);
   const mountRef = useRef<HTMLDivElement | null>(null);
+
+  // Remove / leave member state
+  const [confirmRemoveMemberId, setConfirmRemoveMemberId] = useState<
+    string | null
+  >(null);
+  const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   // Invites & join state
   const [invites, setInvites] = useState<readonly WorkspaceInvite[]>([]);
@@ -228,6 +240,19 @@ export function WorkspaceDetailView({
       void onSwitchWorkspace(teamWorkspaces[0].id);
     }
   }, [workspaces, activeWorkspaceId, teamWorkspaces, onSwitchWorkspace]);
+
+  useEffect(() => {
+    setConfirmRemoveMemberId(null);
+    setActionError(null);
+  }, [activeWorkspace?.id]);
+
+  const currentMemberRole = useMemo(
+    () =>
+      members
+        .find((m) => currentUser && m.userId === currentUser.id)
+        ?.role.toLowerCase(),
+    [members, currentUser]
+  );
 
   const workspaceInvites = useMemo(
     () =>
@@ -502,6 +527,34 @@ export function WorkspaceDetailView({
       );
     } finally {
       setMountingAgentId(null);
+    }
+  };
+
+  const handleConfirmRemoveMember = async (
+    userId: string,
+    isSelfLeave: boolean
+  ) => {
+    if (!activeWorkspace || !onRemoveMember || removingMemberId) {
+      return;
+    }
+    setRemovingMemberId(userId);
+    setActionError(null);
+    try {
+      await onRemoveMember(activeWorkspace.id, userId);
+      setConfirmRemoveMemberId((current) =>
+        current === userId ? null : current
+      );
+    } catch (err) {
+      setConfirmRemoveMemberId(null);
+      setActionError(
+        err instanceof Error
+          ? err.message
+          : isSelfLeave
+            ? '退出组织失败，请稍后重试'
+            : '移出成员失败，请稍后重试'
+      );
+    } finally {
+      setRemovingMemberId(null);
     }
   };
 
@@ -1128,6 +1181,22 @@ export function WorkspaceDetailView({
       </div>
 
       {/* Main Content Card List */}
+      {actionError ? (
+        <div
+          role="alert"
+          className="mx-6 mb-3 flex flex-none items-center justify-between gap-2 rounded-item border border-danger/20 bg-danger-bg px-3.5 py-2 text-ui-xs font-medium text-danger"
+        >
+          <span>{actionError}</span>
+          <button
+            type="button"
+            aria-label="关闭错误提示"
+            onClick={() => setActionError(null)}
+            className="flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-danger/70 hover:bg-danger/10 hover:text-danger"
+          >
+            <X className="h-3 w-3" />
+          </button>
+        </div>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
         {activeTab === 'invites' ? (
           <div className="space-y-4">
@@ -1279,33 +1348,69 @@ export function WorkspaceDetailView({
                   const isSelf = Boolean(
                     currentUser && member.userId === currentUser.id
                   );
+                  const memberRole = member.role.toLowerCase();
                   const roleMeta = resolveRoleMeta(member.role);
                   const humanSender = toHumanSender(member, currentUser);
+                  const canRemoveOther =
+                    !isSelf &&
+                    (currentMemberRole === 'owner' ||
+                      (currentMemberRole === 'admin' &&
+                        memberRole === 'member'));
+                  const canLeaveSelf = isSelf && memberRole !== 'owner';
+                  const canActOnMember = Boolean(
+                    onRemoveMember &&
+                      activeWorkspace &&
+                      activeWorkspace.kind !== 'personal' &&
+                      memberRole !== 'owner' &&
+                      (canRemoveOther || canLeaveSelf)
+                  );
+                  const isConfirming = confirmRemoveMemberId === member.userId;
+                  const isBusy = removingMemberId === member.userId;
 
-                  const rowContent = (
+                  const memberInfo = (
                     <>
-                      <div className="flex min-w-0 items-center gap-3">
-                        <AgentAvatar
-                          sender={humanSender}
-                          size="md"
-                          showStatusDot={false}
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-2">
-                            <span className="truncate text-ui-md font-semibold text-ink">
-                              {member.name}
+                      <AgentAvatar
+                        sender={humanSender}
+                        size="md"
+                        showStatusDot={false}
+                      />
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-ui-md font-semibold text-ink">
+                            {member.name}
+                          </span>
+                          {isSelf ? (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-bubble-self px-2 py-0.5 text-2xs font-semibold text-brand-human">
+                              你
                             </span>
-                            {isSelf ? (
-                              <span className="inline-flex shrink-0 items-center rounded-full bg-bubble-self px-2 py-0.5 text-2xs font-semibold text-brand-human">
-                                你
-                              </span>
-                            ) : null}
-                          </div>
-                          <div className="mt-0.5 text-2xs text-ink-muted tabular-nums">
-                            {formatJoinedDate(member.createdAt)}
-                          </div>
+                          ) : null}
+                        </div>
+                        <div className="mt-0.5 text-2xs text-ink-muted tabular-nums">
+                          {formatJoinedDate(member.createdAt)}
                         </div>
                       </div>
+                    </>
+                  );
+
+                  return (
+                    <div
+                      key={member.id}
+                      data-testid={`org-member-row-${member.userId}`}
+                      className="group flex w-full items-center justify-between gap-3 px-4 py-3.5 transition-colors hover:bg-surface-tint"
+                    >
+                      {onSelectMember ? (
+                        <button
+                          type="button"
+                          onClick={() => onSelectMember(humanSender)}
+                          className="flex min-w-0 flex-1 cursor-pointer items-center gap-3 text-left"
+                        >
+                          {memberInfo}
+                        </button>
+                      ) : (
+                        <div className="flex min-w-0 flex-1 items-center gap-3">
+                          {memberInfo}
+                        </div>
+                      )}
 
                       <div className="flex shrink-0 items-center gap-2">
                         <span
@@ -1321,25 +1426,51 @@ export function WorkspaceDetailView({
                           ) : null}
                           <span>{roleMeta.label}</span>
                         </span>
-                      </div>
-                    </>
-                  );
 
-                  return onSelectMember ? (
-                    <button
-                      key={member.id}
-                      type="button"
-                      onClick={() => onSelectMember(humanSender)}
-                      className="flex w-full cursor-pointer items-center justify-between gap-3 px-4 py-3.5 text-left transition-colors hover:bg-surface-tint"
-                    >
-                      {rowContent}
-                    </button>
-                  ) : (
-                    <div
-                      key={member.id}
-                      className="flex items-center justify-between gap-3 px-4 py-3.5"
-                    >
-                      {rowContent}
+                        {canActOnMember ? (
+                          isConfirming ? (
+                            <div className="flex items-center gap-1.5">
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() =>
+                                  void handleConfirmRemoveMember(
+                                    member.userId,
+                                    canLeaveSelf
+                                  )
+                                }
+                                className="cursor-pointer rounded-full border border-danger/30 bg-danger-bg px-2.5 py-1 text-2xs font-semibold text-danger transition-colors hover:bg-danger hover:text-white disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                {isBusy
+                                  ? '处理中…'
+                                  : canLeaveSelf
+                                    ? '确认退出'
+                                    : '确认移出'}
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isBusy}
+                                onClick={() => setConfirmRemoveMemberId(null)}
+                                className="cursor-pointer rounded-full border border-line bg-surface px-2.5 py-1 text-2xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                取消
+                              </button>
+                            </div>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={removingMemberId !== null}
+                              onClick={() => {
+                                setActionError(null);
+                                setConfirmRemoveMemberId(member.userId);
+                              }}
+                              className="cursor-pointer rounded-full border border-line bg-surface px-2.5 py-1 text-2xs font-medium text-ink-muted transition-colors hover:border-danger/30 hover:bg-danger-bg hover:text-danger disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              {canLeaveSelf ? '退出组织' : '移出组织'}
+                            </button>
+                          )
+                        ) : null}
+                      </div>
                     </div>
                   );
                 })

@@ -2,9 +2,12 @@ package im
 
 import (
 	"context"
+	"net/http"
+	"strings"
 
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/pkg/errno"
 	"chatbot/backend/pkg/response"
 	"github.com/cloudwego/hertz/pkg/app"
 )
@@ -84,6 +87,33 @@ func (h *Handler) ListWorkspaceMembers(ctx context.Context, c *app.RequestContex
 		members[i] = dto.FromWorkspaceMember(m)
 	}
 	response.Success(c, members)
+}
+
+func (h *Handler) RemoveWorkspaceMember(ctx context.Context, c *app.RequestContext) {
+	wsID := strings.TrimSpace(c.Param("id"))
+	targetUserID := strings.TrimSpace(c.Param("userId"))
+	uid := actorID(c)
+	if wsID == "" || targetUserID == "" {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "工作空间 ID 和成员 ID 不能为空"))
+		return
+	}
+	if h.workspaceMemberRemover == nil {
+		response.Reply(c, nil, errno.New(http.StatusNotImplemented, "NOT_IMPLEMENTED", "当前网关未启用移出组织成员能力"))
+		return
+	}
+	unmountedAgentIDs, err := h.workspaceMemberRemover.RemoveWorkspaceMember(ctx, wsID, uid, targetUserID)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	if unmountedAgentIDs == nil {
+		unmountedAgentIDs = []string{}
+	}
+	response.Success(c, map[string]any{
+		"workspaceId":       wsID,
+		"removedUserId":     targetUserID,
+		"unmountedAgentIds": unmountedAgentIDs,
+	})
 }
 
 func (h *Handler) CreateWorkspaceInvite(ctx context.Context, c *app.RequestContext) {

@@ -18,14 +18,19 @@ import (
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
+type WorkspaceMemberRemover interface {
+	RemoveWorkspaceMember(ctx context.Context, workspaceID, actorID, targetUserID string) ([]string, error)
+}
+
 type Handler struct {
-	client     imservice.Client
-	hub        *sse.EventHub
-	responder  *sse.AgentResponder
-	daemonHub  *daemonws.Hub
-	scheduler  *scheduler.Engine
-	jwtSecret  []byte
-	uploadsDir string
+	client                 imservice.Client
+	hub                    *sse.EventHub
+	responder              *sse.AgentResponder
+	daemonHub              *daemonws.Hub
+	scheduler              *scheduler.Engine
+	workspaceMemberRemover WorkspaceMemberRemover
+	jwtSecret              []byte
+	uploadsDir             string
 }
 
 func New(client imservice.Client, hub *sse.EventHub, responder *sse.AgentResponder, jwtSecret []byte) *Handler {
@@ -117,6 +122,13 @@ func (h *Handler) Scheduler() *scheduler.Engine {
 		return nil
 	}
 	return h.scheduler
+}
+
+func (h *Handler) SetWorkspaceMemberRemover(r WorkspaceMemberRemover) {
+	if h == nil {
+		return
+	}
+	h.workspaceMemberRemover = r
 }
 
 func workspaceID(c *app.RequestContext) string {

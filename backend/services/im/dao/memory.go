@@ -419,6 +419,85 @@ func (s *MemoryStore) JoinWorkspace(_ context.Context, actorID, code string) (mo
 	return ws, member, nil
 }
 
+func validateRemoveWorkspaceMember(wsKind, actorID, targetUserID string, actor, target *model.WorkspaceMember) error {
+	if wsKind == "personal" {
+		return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "个人空间不支持移出成员")
+	}
+	if actor == nil {
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该组织成员")
+	}
+	if target == nil {
+		return errno.New(http.StatusNotFound, "NOT_FOUND", "该成员不在当前组织中")
+	}
+	if target.Role == "owner" {
+		return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "不能移出组织所有者")
+	}
+	allowed := actorID == targetUserID ||
+		actor.Role == "owner" ||
+		(actor.Role == "admin" && target.Role == "member")
+	if !allowed {
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "仅组织所有者或管理员可移出其他成员")
+	}
+	return nil
+}
+
+func (s *MemoryStore) RemoveWorkspaceMember(_ context.Context, workspaceID, actorID, targetUserID string) ([]string, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	wsID := strings.TrimSpace(workspaceID)
+	actorID = strings.TrimSpace(actorID)
+	targetUserID = strings.TrimSpace(targetUserID)
+
+	ws, ok := s.workspaces[wsID]
+	if !ok {
+		return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "工作空间不存在")
+	}
+
+	members := s.workspaceMembers[ws.ID]
+	var actorMember, targetMember *model.WorkspaceMember
+	targetIdx := -1
+	for i := range members {
+		if members[i].UserID == actorID {
+			m := members[i]
+			actorMember = &m
+		}
+		if members[i].UserID == targetUserID {
+			m := members[i]
+			targetMember = &m
+			targetIdx = i
+		}
+	}
+
+	if err := validateRemoveWorkspaceMember(ws.Kind, actorID, targetUserID, actorMember, targetMember); err != nil {
+		return nil, err
+	}
+
+	s.workspaceMembers[ws.ID] = slices.Delete(slices.Clone(members), targetIdx, targetIdx+1)
+
+	unmountedAgentIDs := []string{}
+	for id, ag := range s.agents {
+		if ag.OwnerID != targetUserID {
+			continue
+		}
+		mountedIdx := slices.Index(ag.MountedWorkspaceIDs, ws.ID)
+		orderIdx := slices.Index(s.agentOrder[ws.ID], id)
+		if mountedIdx < 0 && orderIdx < 0 {
+			continue
+		}
+		if mountedIdx >= 0 {
+			ag.MountedWorkspaceIDs = slices.Delete(slices.Clone(ag.MountedWorkspaceIDs), mountedIdx, mountedIdx+1)
+			s.agents[id] = ag
+		}
+		if orderIdx >= 0 {
+			s.agentOrder[ws.ID] = slices.Delete(slices.Clone(s.agentOrder[ws.ID]), orderIdx, orderIdx+1)
+		}
+		unmountedAgentIDs = append(unmountedAgentIDs, id)
+	}
+	slices.Sort(unmountedAgentIDs)
+	return unmountedAgentIDs, nil
+}
+
 // ============================================================================
 // User & Settings
 // ============================================================================

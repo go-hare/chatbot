@@ -56,7 +56,11 @@ import {
   type WorkspaceInvite,
   type WorkspaceMember,
 } from '@chatbot/shared-util-domain';
-import type { ChatTransport, RealtimeEventListener } from './chat-transport';
+import type {
+  ChatTransport,
+  RealtimeEventListener,
+  RemoveWorkspaceMemberResult,
+} from './chat-transport';
 import {
   AVAILABLE_AGENTS,
   DEFAULT_WORKSPACE_ID,
@@ -611,6 +615,70 @@ export class MockChatTransport implements ChatTransport {
   async listWorkspaceMembers(workspaceId?: string): Promise<WorkspaceMember[]> {
     const wsId = workspaceId ?? this.workspaceId;
     return (this.membersByWorkspace[wsId] ?? []).map((m) => ({ ...m }));
+  }
+
+  async removeWorkspaceMember(
+    workspaceId: string,
+    userId: string
+  ): Promise<RemoveWorkspaceMemberResult> {
+    const ws = this.workspaces.find((item) => item.id === workspaceId);
+    if (!ws) {
+      throw new Error(`Unknown workspace: ${workspaceId}`);
+    }
+    if (ws.kind === 'personal') {
+      throw new Error('个人空间不支持移出成员');
+    }
+    const members = this.membersByWorkspace[workspaceId] ?? [];
+    const target = members.find((m) => m.userId === userId);
+    if (!target) {
+      throw new Error(`Member not found in workspace: ${userId}`);
+    }
+    const targetRole = target.role.toLowerCase();
+    if (targetRole === 'owner') {
+      throw new Error('组织所有者不能被移出组织');
+    }
+    if (userId !== this.currentUser.id) {
+      const actor = members.find((m) => m.userId === this.currentUser.id);
+      const actorRole = actor?.role.toLowerCase();
+      const canRemove =
+        actorRole === 'owner' ||
+        (actorRole === 'admin' && targetRole === 'member');
+      if (!canRemove) {
+        throw new Error('无权移出该组织成员');
+      }
+    }
+
+    this.membersByWorkspace[workspaceId] = members.filter(
+      (m) => m.userId !== userId
+    );
+    if (userId === this.currentUser.id) {
+      this.workspaces = this.workspaces.filter((item) => item.id !== workspaceId);
+    }
+
+    const unmountedAgentIds: string[] = [];
+    for (const agent of this.availableAgents) {
+      if (
+        agent.ownerId === userId &&
+        agent.mountedWorkspaceIds?.includes(workspaceId)
+      ) {
+        const nextMounted = agent.mountedWorkspaceIds.filter(
+          (id) => id !== workspaceId
+        );
+        const updated: AgentSender = {
+          ...agent,
+          mountedWorkspaceIds: nextMounted,
+        };
+        this.replaceAgent(updated);
+        this.emit({ type: 'agent.updated', agent: updated });
+        unmountedAgentIds.push(agent.id);
+      }
+    }
+
+    return {
+      workspaceId,
+      removedUserId: userId,
+      unmountedAgentIds,
+    };
   }
 
   async createWorkspaceInvite(workspaceId?: string): Promise<WorkspaceInvite> {

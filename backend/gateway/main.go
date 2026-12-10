@@ -18,7 +18,17 @@ import (
 	"chatbot/backend/gateway/sse"
 	"chatbot/backend/pkg/boot"
 	applog "chatbot/backend/pkg/log"
+	imdao "chatbot/backend/services/im/dao"
+	"gorm.io/gorm"
 )
+
+type pgWorkspaceMemberRemover struct {
+	db *gorm.DB
+}
+
+func (r pgWorkspaceMemberRemover) RemoveWorkspaceMember(ctx context.Context, workspaceID, actorID, targetUserID string) ([]string, error) {
+	return imdao.RemoveWorkspaceMemberWithDB(ctx, r.db, workspaceID, actorID, targetUserID)
+}
 
 func run() error {
 	path := boot.ConfigPathFlag("gateway/resources/config.example.yaml")
@@ -46,10 +56,12 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var schedDB boot.Database
 	var schedStore scheduler.Store
 	if strings.TrimSpace(os.Getenv("DATABASE_DSN")) != "" {
 		dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
-		schedDB, dbErr := boot.InitDB(dbCtx, boot.DatabaseFromEnv(boot.DatabaseConf{
+		var dbErr error
+		schedDB, dbErr = boot.InitDB(dbCtx, boot.DatabaseFromEnv(boot.DatabaseConf{
 			MaxOpenConns:           5,
 			MaxIdleConns:           2,
 			ConnMaxLifetimeSeconds: 300,
@@ -79,6 +91,9 @@ func run() error {
 	handler := imhandler.New(client, hub, responder, c.JWTSecret)
 	handler.SetDaemonHub(daemonHub)
 	handler.SetScheduler(schedulerEngine)
+	if schedDB != nil {
+		handler.SetWorkspaceMemberRemover(pgWorkspaceMemberRemover{db: schedDB.GORM()})
+	}
 	defer func() {
 		schedulerEngine.Stop()
 		daemonHub.Close()

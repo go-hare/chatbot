@@ -49,7 +49,11 @@ import type {
   WorkspaceInvite,
   WorkspaceMember,
 } from '@chatbot/shared-util-domain';
-import type { ChatTransport, RealtimeEventListener } from './chat-transport';
+import type {
+  ChatTransport,
+  RealtimeEventListener,
+  RemoveWorkspaceMemberResult,
+} from './chat-transport';
 import { DEFAULT_WORKSPACE_ID } from './mock-seed';
 
 const SSE_EVENT_SOURCE_CLOSED = 2;
@@ -645,6 +649,16 @@ export class HttpChatTransport implements ChatTransport {
     return this.request<WorkspaceMember[]>(
       'GET',
       `/api/v1/workspaces/${encodeURIComponent(id)}/members`
+    );
+  }
+
+  removeWorkspaceMember(
+    workspaceId: string,
+    userId: string
+  ): Promise<RemoveWorkspaceMemberResult> {
+    return this.request<RemoveWorkspaceMemberResult>(
+      'DELETE',
+      `/api/v1/workspaces/${encodeURIComponent(workspaceId)}/members/${encodeURIComponent(userId)}`
     );
   }
 

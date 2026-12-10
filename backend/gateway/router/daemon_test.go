@@ -84,11 +84,13 @@ func startGatewayForDaemonTest(t *testing.T) (addr string, sseHub *sse.EventHub,
 	}
 	sseHub = sse.NewEventHub()
 	daemonHub = daemonws.NewHub()
-	cli := &localIMClient{srv: imsvc.New(logic.New(dao.NewMemoryStore()))}
+	store := dao.NewMemoryStore()
+	cli := &localIMClient{srv: imsvc.New(logic.New(store))}
 	responder := sse.NewAgentResponder(cli, sseHub)
 	responder.SetDaemonHub(daemonHub)
 	handler := imhandler.New(cli, sseHub, responder, secret)
 	handler.SetDaemonHub(daemonHub)
+	handler.SetWorkspaceMemberRemover(store)
 	router.Register(h, handler, secret)
 
 	go func() {

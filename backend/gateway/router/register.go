@@ -144,6 +144,7 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.POST("/workspaces", handler.CreateWorkspace)
 	api.PATCH("/workspaces/:id", handler.UpdateWorkspace)
 	api.GET("/workspaces/:id/members", handler.ListWorkspaceMembers)
+	api.DELETE("/workspaces/:id/members/:userId", handler.RemoveWorkspaceMember)
 	api.POST("/workspaces/:id/invites", handler.CreateWorkspaceInvite)
 	api.POST("/workspaces/join", handler.JoinWorkspace)
 	api.POST("/workspaces/:id/agents/:agentId", handler.MountAgentToWorkspace)

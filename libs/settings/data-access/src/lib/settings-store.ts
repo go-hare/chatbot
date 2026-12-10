@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import {
   domainEventBus,
   getChatTransport,
+  type RemoveWorkspaceMemberResult,
 } from '@chatbot/shared-data-access-api';
 import {
   DEFAULT_USER_SETTINGS,
@@ -81,6 +82,10 @@ export interface SettingsStoreState {
     workspaceId?: string
   ) => Promise<WorkspaceInvite>;
   readonly joinWorkspace: (code: string) => Promise<JoinWorkspaceResponse>;
+  readonly removeWorkspaceMember: (
+    workspaceId: string,
+    userId: string
+  ) => Promise<RemoveWorkspaceMemberResult>;
   readonly setLoading: (isLoading: boolean) => void;
   readonly updateSettings: (partial: Partial<UserSettings>) => void;
   readonly updateUserProfile: (patch: UserProfilePatch) => void;
@@ -270,6 +275,28 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
     }));
 
     return joined;
+  },
+
+  async removeWorkspaceMember(workspaceId: string, userId: string) {
+    const transport = getChatTransport();
+    const result = await transport.removeWorkspaceMember(workspaceId, userId);
+
+    set((state) => {
+      const isSelf = state.currentUser?.id === userId;
+      return {
+        workspaces: isSelf
+          ? state.workspaces.filter((ws) => ws.id !== workspaceId)
+          : state.workspaces,
+        workspaceMembers:
+          state.activeWorkspaceId === workspaceId
+            ? state.workspaceMembers.filter((m) => m.userId !== userId)
+            : state.workspaceMembers.filter(
+                (m) => !(m.workspaceId === workspaceId && m.userId === userId)
+              ),
+      };
+    });
+
+    return result;
   },
 
   setLoading(isLoading: boolean) {

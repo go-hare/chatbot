@@ -224,4 +224,65 @@ describe('useSettingsStore', () => {
     expect(useSettingsStore.getState().daemonRuntimes).toEqual([]);
     expect(useSettingsStore.getState().daemonRuntimesLoading).toBe(false);
   });
+
+  it('removes another workspace member and removes workspace on self leave', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+
+    useSettingsStore.getState().hydrateSettings({ currentUser: SELF_USER });
+    useSettingsStore
+      .getState()
+      .hydrateWorkspaces(
+        createInitialWorkspaces(),
+        DEFAULT_WORKSPACE_ID,
+        createInitialWorkspaceMembers()
+      );
+
+    const removeResult = await useSettingsStore
+      .getState()
+      .removeWorkspaceMember(DEFAULT_WORKSPACE_ID, 'human-suhang');
+    expect(removeResult).toEqual({
+      workspaceId: DEFAULT_WORKSPACE_ID,
+      removedUserId: 'human-suhang',
+      unmountedAgentIds: [],
+    });
+    expect(
+      useSettingsStore
+        .getState()
+        .workspaceMembers.some((m) => m.userId === 'human-suhang')
+    ).toBe(false);
+    expect(
+      useSettingsStore
+        .getState()
+        .workspaces.some((ws) => ws.id === DEFAULT_WORKSPACE_ID)
+    ).toBe(true);
+
+    // Self leave as non-owner 周云 removes the workspace from workspaces list
+    const session = await transport.login('zhou@pachat.local', 'password123');
+    useSettingsStore
+      .getState()
+      .hydrateSettings({ currentUser: session.account.user });
+    useSettingsStore
+      .getState()
+      .hydrateWorkspaces(
+        await transport.listWorkspaces(),
+        DEFAULT_WORKSPACE_ID,
+        await transport.listWorkspaceMembers(DEFAULT_WORKSPACE_ID)
+      );
+
+    const leaveResult = await useSettingsStore
+      .getState()
+      .removeWorkspaceMember(DEFAULT_WORKSPACE_ID, session.account.user.id);
+    expect(leaveResult.removedUserId).toBe(session.account.user.id);
+    expect(
+      useSettingsStore
+        .getState()
+        .workspaceMembers.some((m) => m.userId === session.account.user.id)
+    ).toBe(false);
+    expect(
+      useSettingsStore
+        .getState()
+        .workspaces.some((ws) => ws.id === DEFAULT_WORKSPACE_ID)
+    ).toBe(false);
+  });
 });

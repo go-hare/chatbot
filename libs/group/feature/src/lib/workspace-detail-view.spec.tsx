@@ -400,4 +400,170 @@ describe('WorkspaceDetailView', () => {
       expect(onMountAgent).toHaveBeenCalledWith('ws-default', 'agent-kimi');
     });
   });
+
+  it('lets owner remove a teammate via two-step inline confirmation without blocking onSelectMember and surfaces errors', async () => {
+    const onRemoveMember = vi
+      .fn()
+      .mockResolvedValueOnce(undefined)
+      .mockRejectedValueOnce(new Error('后端拒绝移出该成员'));
+    const onSelectMember = vi.fn();
+
+    const membersWithZhou: WorkspaceMember[] = [
+      sampleMembers[0],
+      {
+        id: 'wm-zhou',
+        workspaceId: 'ws-default',
+        userId: 'user-zhou',
+        name: '周云',
+        role: 'admin',
+        createdAt: '2026-12-02T09:00:00.000Z',
+      },
+      sampleMembers[2],
+    ];
+
+    render(
+      <WorkspaceDetailView
+        currentUser={currentUser}
+        workspaces={sampleWorkspaces}
+        activeWorkspaceId="ws-default"
+        members={membersWithZhou}
+        agents={[]}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={vi.fn()}
+        onRemoveMember={onRemoveMember}
+        onSelectMember={onSelectMember}
+      />
+    );
+
+    const selfRow = screen.getByTestId('org-member-row-human-self');
+    const zhouRow = screen.getByTestId('org-member-row-user-zhou');
+    const suhangRow = screen.getByTestId('org-member-row-human-suhang');
+
+    // Owner cannot remove/leave self
+    expect(within(selfRow).queryByRole('button', { name: '移出组织' })).toBeNull();
+    expect(within(selfRow).queryByRole('button', { name: '退出组织' })).toBeNull();
+
+    // Clicking member info still triggers onSelectMember
+    fireEvent.click(within(zhouRow).getByRole('button', { name: /周云/ }));
+    expect(onSelectMember).toHaveBeenCalledWith({
+      kind: 'human',
+      id: 'user-zhou',
+      name: '周云',
+      avatar: undefined,
+      isSelf: false,
+    });
+
+    // Two-step confirmation: first click reveals 确认移出 + 取消 without calling handler
+    fireEvent.click(within(zhouRow).getByRole('button', { name: '移出组织' }));
+    expect(onRemoveMember).not.toHaveBeenCalled();
+    expect(within(zhouRow).getByRole('button', { name: '确认移出' })).toBeInTheDocument();
+    expect(within(zhouRow).getByRole('button', { name: '取消' })).toBeInTheDocument();
+
+    // Cancel returns to initial state
+    fireEvent.click(within(zhouRow).getByRole('button', { name: '取消' }));
+    expect(within(zhouRow).queryByRole('button', { name: '确认移出' })).toBeNull();
+    expect(within(zhouRow).getByRole('button', { name: '移出组织' })).toBeInTheDocument();
+
+    // Confirm invokes onRemoveMember
+    fireEvent.click(within(zhouRow).getByRole('button', { name: '移出组织' }));
+    fireEvent.click(within(zhouRow).getByRole('button', { name: '确认移出' }));
+    await waitFor(() => {
+      expect(onRemoveMember).toHaveBeenCalledWith('ws-default', 'user-zhou');
+    });
+
+    // Error from onRemoveMember clears confirm state and displays inline alert
+    fireEvent.click(within(suhangRow).getByRole('button', { name: '移出组织' }));
+    fireEvent.click(within(suhangRow).getByRole('button', { name: '确认移出' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('后端拒绝移出该成员');
+    });
+    expect(within(suhangRow).queryByRole('button', { name: '确认移出' })).toBeNull();
+  });
+
+  it('lets non-owner members leave via 退出组织 and enforces admin vs member permissions', async () => {
+    const onRemoveMember = vi.fn().mockResolvedValue(undefined);
+    const suhangUser: HumanSender = {
+      kind: 'human',
+      id: 'human-suhang',
+      name: '苏杭',
+      isSelf: true,
+    };
+
+    const { rerender } = render(
+      <WorkspaceDetailView
+        currentUser={suhangUser}
+        workspaces={sampleWorkspaces}
+        activeWorkspaceId="ws-default"
+        members={sampleMembers}
+        agents={[]}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={vi.fn()}
+        onRemoveMember={onRemoveMember}
+      />
+    );
+
+    const ownerRow = screen.getByTestId('org-member-row-human-self');
+    const adminRow = screen.getByTestId('org-member-row-human-yun');
+    const selfMemberRow = screen.getByTestId('org-member-row-human-suhang');
+
+    // Regular member does NOT see 移出组织 on owner or other members
+    expect(within(ownerRow).queryByRole('button', { name: '移出组织' })).toBeNull();
+    expect(within(adminRow).queryByRole('button', { name: '移出组织' })).toBeNull();
+
+    // Regular member sees 退出组织 on self and confirms with 确认退出
+    fireEvent.click(within(selfMemberRow).getByRole('button', { name: '退出组织' }));
+    expect(onRemoveMember).not.toHaveBeenCalled();
+    fireEvent.click(within(selfMemberRow).getByRole('button', { name: '确认退出' }));
+    await waitFor(() => {
+      expect(onRemoveMember).toHaveBeenCalledWith('ws-default', 'human-suhang');
+    });
+
+    // Admin can leave self and remove member, but cannot remove owner
+    const yunUser: HumanSender = {
+      kind: 'human',
+      id: 'human-yun',
+      name: '周云',
+      isSelf: true,
+    };
+    rerender(
+      <WorkspaceDetailView
+        currentUser={yunUser}
+        workspaces={sampleWorkspaces}
+        activeWorkspaceId="ws-default"
+        members={sampleMembers}
+        agents={[]}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={vi.fn()}
+        onRemoveMember={onRemoveMember}
+      />
+    );
+
+    expect(
+      within(screen.getByTestId('org-member-row-human-self')).queryByRole(
+        'button',
+        { name: '移出组织' }
+      )
+    ).toBeNull();
+    expect(
+      within(screen.getByTestId('org-member-row-human-yun')).getByRole(
+        'button',
+        { name: '退出组织' }
+      )
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByTestId('org-member-row-human-suhang')).getByRole(
+        'button',
+        { name: '移出组织' }
+      )
+    ).toBeInTheDocument();
+  });
 });

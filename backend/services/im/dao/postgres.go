@@ -666,6 +666,86 @@ func (s *PostgresStore) JoinWorkspace(ctx context.Context, actorID, code string)
 	return outWS, outMember, err
 }
 
+func RemoveWorkspaceMemberWithDB(ctx context.Context, db *gorm.DB, workspaceID, actorID, targetUserID string) ([]string, error) {
+	if db == nil {
+		return nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "数据库未初始化")
+	}
+
+	wsID := strings.TrimSpace(workspaceID)
+	actorID = strings.TrimSpace(actorID)
+	targetUserID = strings.TrimSpace(targetUserID)
+
+	unmountedAgentIDs := []string{}
+	err := db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var ws workspaceRow
+		if err := tx.Where("id = ?", wsID).First(&ws).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "工作空间不存在")
+			}
+			return err
+		}
+		if ws.Kind == "personal" {
+			return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "个人空间不支持移出成员")
+		}
+
+		userIDs := []string{actorID}
+		if targetUserID != actorID {
+			userIDs = append(userIDs, targetUserID)
+		}
+		var memberRows []workspaceMemberRow
+		if err := tx.Where("workspace_id = ? AND user_id IN ?", ws.ID, userIDs).Find(&memberRows).Error; err != nil {
+			return err
+		}
+		var actorMember, targetMember *model.WorkspaceMember
+		for _, r := range memberRows {
+			m := r.toModel()
+			if m.UserID == actorID {
+				mc := m
+				actorMember = &mc
+			}
+			if m.UserID == targetUserID {
+				mc := m
+				targetMember = &mc
+			}
+		}
+
+		if err := validateRemoveWorkspaceMember(ws.Kind, actorID, targetUserID, actorMember, targetMember); err != nil {
+			return err
+		}
+
+		if err := tx.Where("workspace_id = ? AND user_id = ?", ws.ID, targetUserID).Delete(&workspaceMemberRow{}).Error; err != nil {
+			return err
+		}
+
+		var agentIDs []string
+		if err := tx.Table("workspace_agent_bindings").
+			Select("workspace_agent_bindings.agent_id").
+			Joins("INNER JOIN agents ON agents.id = workspace_agent_bindings.agent_id").
+			Where("workspace_agent_bindings.workspace_id = ? AND agents.owner_id = ?", ws.ID, targetUserID).
+			Order("workspace_agent_bindings.agent_id ASC").
+			Pluck("workspace_agent_bindings.agent_id", &agentIDs).Error; err != nil {
+			return err
+		}
+		if len(agentIDs) > 0 {
+			if err := tx.Where("workspace_id = ? AND agent_id IN ?", ws.ID, agentIDs).
+				Delete(&workspaceAgentBindingRow{}).Error; err != nil {
+				return err
+			}
+			slices.Sort(agentIDs)
+			unmountedAgentIDs = agentIDs
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return unmountedAgentIDs, nil
+}
+
+func (s *PostgresStore) RemoveWorkspaceMember(ctx context.Context, workspaceID, actorID, targetUserID string) ([]string, error) {
+	return RemoveWorkspaceMemberWithDB(ctx, s.db, workspaceID, actorID, targetUserID)
+}
+
 // ============================================================================
 // User & Settings
 // ============================================================================

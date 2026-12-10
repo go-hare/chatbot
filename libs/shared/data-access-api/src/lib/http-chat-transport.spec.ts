@@ -1206,4 +1206,46 @@ describe('HttpChatTransport', () => {
     });
     expect(calls[3]?.body).toEqual({ enabled: false });
   });
+
+  it('removes a workspace member via DELETE /api/v1/workspaces/:id/members/:userId and returns unmountedAgentIds', async () => {
+    const calls: CapturedCall[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      calls.push({ url, method, headers, credentials: init?.credentials });
+
+      return createJsonResponse({
+        code: 200,
+        data: {
+          workspaceId: 'ws/alpha',
+          removedUserId: 'user/yun',
+          unmountedAgentIds: ['agent-yun-1', 'agent-yun-2'],
+        },
+      });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-default',
+      fetchImpl: fetchMock,
+    });
+
+    const result = await transport.removeWorkspaceMember(
+      'ws/alpha',
+      'user/yun'
+    );
+
+    expect(result).toEqual({
+      workspaceId: 'ws/alpha',
+      removedUserId: 'user/yun',
+      unmountedAgentIds: ['agent-yun-1', 'agent-yun-2'],
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.method).toBe('DELETE');
+    expect(calls[0]?.url).toBe(
+      'http://127.0.0.1:7900/api/v1/workspaces/ws%2Falpha/members/user%2Fyun'
+    );
+    expect(calls[0]?.credentials).toBe('include');
+  });
 });

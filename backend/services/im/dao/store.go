@@ -183,6 +183,7 @@ type Store interface {
 	IsWorkspaceMember(ctx context.Context, workspaceID, userID string) (bool, error)
 	CreateWorkspaceInvite(ctx context.Context, workspaceID string) (model.WorkspaceInvite, error)
 	JoinWorkspace(ctx context.Context, actorID, code string) (model.Workspace, model.WorkspaceMember, error)
+	RemoveWorkspaceMember(ctx context.Context, workspaceID, actorID, targetUserID string) ([]string, error)
 
 	// User & Settings
 	GetUser(ctx context.Context, userID string) (model.HumanSender, error)

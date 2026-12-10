@@ -409,6 +409,43 @@ export function App() {
       .unmountAgentFromWorkspace(workspaceId, agentId);
   };
 
+  const handleRemoveWorkspaceMember = async (
+    workspaceId: string,
+    userId: string
+  ) => {
+    const currentUser = useSettingsStore.getState().currentUser;
+    const result = await useSettingsStore
+      .getState()
+      .removeWorkspaceMember(workspaceId, userId);
+
+    if (result.unmountedAgentIds.length > 0) {
+      const unmountedSet = new Set(result.unmountedAgentIds);
+      const agentStore = useAgentStore.getState();
+      for (const agent of agentStore.availableAgents) {
+        if (!unmountedSet.has(agent.id)) {
+          continue;
+        }
+        const nextMounted = (agent.mountedWorkspaceIds ?? []).filter(
+          (id) => id !== workspaceId
+        );
+        agentStore.upsertAgent({
+          ...agent,
+          mountedWorkspaceIds: nextMounted,
+        });
+      }
+    }
+
+    if (currentUser && userId === currentUser.id) {
+      const remainingWorkspaces = useSettingsStore.getState().workspaces;
+      const nextWorkspace =
+        remainingWorkspaces.find((ws) => ws.kind !== 'personal') ??
+        remainingWorkspaces[0];
+      if (nextWorkspace) {
+        await handleSwitchWorkspace(nextWorkspace.id);
+      }
+    }
+  };
+
   const handleSelectWorkspaceAgent = (agent: AgentSender) => {
     const isOwn =
       agent.ownerId && view.currentUser
@@ -605,6 +642,7 @@ export function App() {
             onJoinWorkspace={handleJoinWorkspace}
             onMountAgent={handleMountAgent}
             onUnmountAgent={handleUnmountAgent}
+            onRemoveMember={handleRemoveWorkspaceMember}
             onSelectAgent={handleSelectWorkspaceAgent}
             onSelectMember={handleSelectWorkspaceMember}
           />

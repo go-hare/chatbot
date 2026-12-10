@@ -49,6 +49,12 @@ import type {
 
 export type RealtimeEventListener = (event: RealtimeEvent) => void;
 
+export interface RemoveWorkspaceMemberResult {
+  readonly workspaceId: string;
+  readonly removedUserId: string;
+  readonly unmountedAgentIds: readonly string[];
+}
+
 export interface ChatTransport {
   // Auth & Personal Access Tokens
   getAuthSession(): Promise<AuthSessionPayload | null>;
@@ -75,6 +81,10 @@ export interface ChatTransport {
     patch: UpdateWorkspaceInput
   ): Promise<Workspace>;
   listWorkspaceMembers(workspaceId?: string): Promise<WorkspaceMember[]>;
+  removeWorkspaceMember(
+    workspaceId: string,
+    userId: string
+  ): Promise<RemoveWorkspaceMemberResult>;
   createWorkspaceInvite(workspaceId?: string): Promise<WorkspaceInvite>;
   joinWorkspace(code: string): Promise<JoinWorkspaceResponse>;
 
