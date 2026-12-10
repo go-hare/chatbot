@@ -12,7 +12,10 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatThread } from './chat-thread';
 import { buildCodePreviewItem } from './markdown-text';
-import { buildMessageCustomMetadata } from './message-metadata';
+import {
+  buildMessageCustomMetadata,
+  type ReplyQuoteMetadata,
+} from './message-metadata';
 import { PreviewProvider } from './preview';
 
 if (typeof window !== 'undefined' && !window.ResizeObserver) {
@@ -39,10 +42,12 @@ const SELF_USER: HumanSender = {
 
 function ThreadHarness({
   message,
+  replyTo,
   currentUser = SELF_USER,
   onOpenPreview,
 }: {
   readonly message: ChatMessage;
+  readonly replyTo?: ReplyQuoteMetadata;
   readonly currentUser?: HumanSender;
   readonly onOpenPreview?: (item: PreviewItem) => void;
 }) {
@@ -71,7 +76,7 @@ function ThreadHarness({
           ? { type: 'running' }
           : { type: 'complete', reason: 'stop' },
       metadata: {
-        custom: buildMessageCustomMetadata(msg),
+        custom: buildMessageCustomMetadata(msg, replyTo),
       },
     }),
     onNew: async () => undefined,
@@ -377,10 +382,225 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
 
     render(<ThreadHarness message={message} />);
 
+    const group = screen.getByTestId('process-group');
+    expect(group.textContent).toContain('已完成 2 步操作');
+    expect(screen.queryAllByTestId('tool-call-card')).toHaveLength(0);
+
+    fireEvent.click(group.querySelector('button') as HTMLButtonElement);
+    expect(document.querySelector('[data-slot="process-timeline"]')).toBeTruthy();
     expect(screen.getAllByTestId('tool-call-card')).toHaveLength(2);
     expect(screen.queryByText('文件变更')).toBeNull();
     expect(screen.queryByText(/个文件变更/)).toBeNull();
     expect(document.querySelector('[data-slot="file-tree"]')).toBeNull();
+  });
+
+  it('collapses multi-step reasoning and tool runs into a vertical tool timeline ProcessGroup while keeping final text visible', () => {
+    const message: ChatMessage = {
+      id: 'm-multi-step-1',
+      groupId: 'grp-1',
+      seq: 8,
+      opKey: 'op-8',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '已完成所有检查，测试全部通过。',
+      parts: [
+        {
+          type: 'reasoning',
+          text: '先检查 git 状态和 package.json，再执行测试套件。',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-b1',
+          toolName: 'Bash',
+          argsText: JSON.stringify({ command: 'git status -s' }),
+          result: 'M libs/chat/ui/src/lib/tool-call-card.tsx',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-r1',
+          toolName: 'Read',
+          argsText: JSON.stringify({ file_path: 'package.json' }),
+          result: '{"name":"chatbot"}',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-r2',
+          toolName: 'Read',
+          argsText: JSON.stringify({
+            file_path: 'libs/chat/ui/src/lib/tool-call-card.tsx',
+          }),
+          result: 'export function ToolCallCard() {}',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-b2',
+          toolName: 'Bash',
+          argsText: JSON.stringify({ command: 'pnpm nx run chat-ui:typecheck' }),
+          result: 'Done',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-b3',
+          toolName: 'Bash',
+          argsText: JSON.stringify({ command: 'pnpm nx run chat-ui:test' }),
+          result: 'All tests passed',
+        },
+        {
+          type: 'text',
+          text: '已完成所有检查，测试全部通过。',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:07:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} />);
+
+    // Final answer text stays visible immediately while process group is collapsed
+    expect(screen.getByText('已完成所有检查，测试全部通过。')).toBeTruthy();
+
+    const group = screen.getByTestId('process-group');
+    expect(group.textContent).toContain('已完成 6 步操作');
+    expect(group.textContent).toContain('Bash ×3');
+    expect(group.textContent).toContain('Read ×2');
+    expect(group.textContent).toContain('思考 ×1');
+    expect(screen.queryAllByTestId('tool-call-card')).toHaveLength(0);
+
+    // Expanding opens the scrollable vertical tool timeline
+    fireEvent.click(group.querySelector('button') as HTMLButtonElement);
+    const timeline = document.querySelector('[data-slot="process-timeline"]');
+    expect(timeline).toBeTruthy();
+
+    const toolCards = screen.getAllByTestId('tool-call-card');
+    expect(toolCards).toHaveLength(5);
+    expect(
+      document.querySelectorAll('[data-slot="reasoning-block"]')
+    ).toHaveLength(1);
+    expect(timeline?.textContent).toContain('git status -s');
+    expect(timeline?.textContent).toContain('package.json');
+    expect(timeline?.textContent).toContain('pnpm nx run chat-ui:test');
+
+    // Expanding an individual timeline tool step reveals args and result
+    fireEvent.click(toolCards[0].querySelector('button') as HTMLButtonElement);
+    expect(screen.getByText('输入参数')).toBeTruthy();
+    expect(screen.getByText('执行结果')).toBeTruthy();
+    expect(toolCards[0].textContent).toContain('git status -s');
+    expect(toolCards[0].textContent).toContain(
+      'M libs/chat/ui/src/lib/tool-call-card.tsx'
+    );
+  });
+
+  it('keeps restricted tool arguments and summary hints hidden inside an expanded ProcessGroup timeline', () => {
+    const message: ChatMessage = {
+      id: 'm-restricted-group-1',
+      groupId: 'grp-1',
+      seq: 9,
+      opKey: 'op-9',
+      sender: {
+        kind: 'agent',
+        id: 'agent-suhang-glm',
+        ownerId: 'human-suhang',
+        name: '苏杭的 GLM',
+        platform: 'glm',
+        badge: 'GLM',
+        wakeState: 'online',
+        toolDetailsVisibility: 'restricted',
+      },
+      text: '内部巡检已完成',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-sec-1',
+          toolName: 'Bash',
+          argsText: JSON.stringify({ command: 'cat /etc/top-secret-token' }),
+          result: 'SECRET=xyz',
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-sec-2',
+          toolName: 'Read',
+          argsText: JSON.stringify({ file_path: 'secrets/api.key' }),
+          result: 'KEY=999',
+        },
+        { type: 'text', text: '内部巡检已完成' },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:08:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} />);
+
+    const group = screen.getByTestId('process-group');
+    fireEvent.click(group.querySelector('button') as HTMLButtonElement);
+
+    const restrictedCards = screen.getAllByTestId('tool-call-card-restricted');
+    expect(restrictedCards).toHaveLength(2);
+    expect(group.textContent).not.toContain('top-secret-token');
+    expect(group.textContent).not.toContain('api.key');
+    expect(group.textContent).not.toContain('SECRET=xyz');
+    expect(group.textContent).not.toContain('KEY=999');
+  });
+
+  it('omits bottom margin on reply quote while streaming with empty body and adds mb-2 once body text arrives', () => {
+    const replyTo: ReplyQuoteMetadata = {
+      seq: 1,
+      senderName: '林深',
+      excerpt: '帮我看一下这里的气泡对齐问题',
+    };
+    const baseMessage: ChatMessage = {
+      id: 'm-reply-align-1',
+      groupId: 'grp-1',
+      seq: 10,
+      opKey: 'op-10',
+      replyToSeq: 1,
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '',
+      parts: [],
+      attachments: [],
+      createdAt: '2026-12-09T10:09:00.000Z',
+      status: 'streaming',
+    };
+
+    const { rerender } = render(
+      <ThreadHarness message={baseMessage} replyTo={replyTo} />
+    );
+
+    const streamingQuote = screen.getByTestId('reply-quote');
+    expect(streamingQuote.className).not.toContain('mb-2');
+    expect(screen.getByTestId('bubble-streaming-dots')).toBeTruthy();
+
+    const populatedMessage: ChatMessage = {
+      ...baseMessage,
+      text: '好的，我马上核查并修复。',
+      parts: [{ type: 'text', text: '好的，我马上核查并修复。' }],
+      status: 'sent',
+    };
+
+    rerender(<ThreadHarness message={populatedMessage} replyTo={replyTo} />);
+
+    const populatedQuote = screen.getByTestId('reply-quote');
+    expect(populatedQuote.className).toContain('mb-2');
+    expect(screen.queryByTestId('bubble-streaming-dots')).toBeNull();
+    expect(screen.getByText('好的，我马上核查并修复。')).toBeTruthy();
   });
 
   it('renders fenced mermaid blocks via MermaidMarkdownBlock and triggers sidebar preview', async () => {

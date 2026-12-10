@@ -1,5 +1,9 @@
 import { useMemo } from 'react';
-import { MessagePrimitive } from '@assistant-ui/react';
+import {
+  MessagePrimitive,
+  groupPartByType,
+  type ToolCallMessagePartProps,
+} from '@assistant-ui/react';
 import {
   isSelfSender,
   type ChatMessage,
@@ -20,9 +24,29 @@ import { ToolCallCard } from '../tool-call-card';
 import { useChatMessageContext } from './message-context';
 import { MessageReactions, type ReactionEntry } from './message-reactions';
 import { MessageTldrCard } from './message-tldr-card';
+import { ProcessGroup } from './process-group';
+
+const PROCESS_GROUP_BY = groupPartByType<'group-process'>({
+  reasoning: ['group-process'],
+  'tool-call': ['group-process'],
+});
 
 function BubbleMarkdown() {
   return <MarkdownText />;
+}
+
+function BubbleStreamingDots() {
+  return (
+    <span
+      data-testid="bubble-streaming-dots"
+      aria-label="正在生成回复"
+      className="inline-flex shrink-0 items-center gap-1 py-0.5"
+    >
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-subtle/70" />
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-subtle/70 [animation-delay:150ms]" />
+      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-ink-subtle/70 [animation-delay:300ms]" />
+    </span>
+  );
 }
 
 export function resolveReadReceipts(
@@ -130,12 +154,22 @@ export function MessageBubble({
   const hasReadReceiptPeers = readMembers.length + unreadMembers.length > 0;
 
   const hasAttachments = Boolean(chatMessage && chatMessage.attachments.length > 0);
-  const hasTextBody = chatMessage
-    ? Boolean(chatMessage.text.trim()) ||
-      Boolean(replyTo) ||
-      Boolean(chatMessage.reasoning) ||
-      Boolean(chatMessage.parts && chatMessage.parts.length > 0)
-    : true;
+  const hasPrimaryBody = !chatMessage
+    ? true
+    : Boolean(chatMessage.text.trim()) ||
+      Boolean(chatMessage.reasoning?.trim()) ||
+      Boolean(
+        chatMessage.parts?.some(
+          (p) =>
+            p.type === 'tool-call' ||
+            (p.type === 'reasoning' && p.text.trim().length > 0) ||
+            (p.type === 'text' && p.text.trim().length > 0)
+        )
+      ) ||
+      touchedFiles.length > 0;
+  const isEmptyStreaming =
+    chatMessage?.status === 'streaming' && !hasPrimaryBody;
+  const hasTextBody = hasPrimaryBody || Boolean(replyTo) || isEmptyStreaming;
 
   const bubbleCornerClass = isRightAligned
     ? 'rounded-card rounded-tr-[6px]'
@@ -180,32 +214,68 @@ export function MessageBubble({
           >
             {replyTo ? (
               <div
+                data-testid="reply-quote"
                 className={cn(
-                  'mb-2 border-l-2 pl-2.5 text-ui-sm leading-snug text-ink-muted',
+                  'border-l-2 pl-2.5 text-ui-sm leading-snug text-ink-muted',
+                  hasPrimaryBody && 'mb-2',
+                  isEmptyStreaming && 'flex items-center gap-2',
                   isHumanSender ? 'border-emerald-500/40' : 'border-line-strong'
                 )}
               >
-                <span className="font-medium text-ink-secondary">
-                  {replyTo.senderName}:{' '}
-                </span>
-                <span className="break-words">{replyTo.excerpt}</span>
+                <div className={cn(isEmptyStreaming && 'min-w-0 flex-1')}>
+                  <span className="font-medium text-ink-secondary">
+                    {replyTo.senderName}:{' '}
+                  </span>
+                  <span className="break-words">{replyTo.excerpt}</span>
+                </div>
+                {isEmptyStreaming ? <BubbleStreamingDots /> : null}
+              </div>
+            ) : isEmptyStreaming ? (
+              <div className="flex items-center">
+                <BubbleStreamingDots />
               </div>
             ) : null}
 
-            {isCollapsibleLongMessage && chatMessage ? (
-              <MessageTldrCard
-                message={chatMessage}
-                isRightAligned={isRightAligned}
-              />
-            ) : (
-              <MessagePrimitive.Parts
-                components={{
-                  Text: BubbleMarkdown,
-                  Reasoning: ReasoningBlock,
-                  tools: { Fallback: ToolCallCard },
-                }}
-              />
-            )}
+            {hasPrimaryBody ? (
+              isCollapsibleLongMessage && chatMessage ? (
+                <MessageTldrCard
+                  message={chatMessage}
+                  isRightAligned={isRightAligned}
+                />
+              ) : (
+                <MessagePrimitive.GroupedParts
+                  groupBy={PROCESS_GROUP_BY}
+                  indicator="never"
+                >
+                  {({ part, children }) => {
+                    switch (part.type) {
+                      case 'group-process':
+                        if (part.indices.length <= 1) {
+                          return <>{children}</>;
+                        }
+                        return (
+                          <ProcessGroup part={part}>{children}</ProcessGroup>
+                        );
+                      case 'text':
+                        return <BubbleMarkdown />;
+                      case 'reasoning':
+                        return <ReasoningBlock {...part} />;
+                      case 'tool-call':
+                        return (
+                          <ToolCallCard
+                            {...(part as ToolCallMessagePartProps<
+                              Record<string, unknown>,
+                              unknown
+                            >)}
+                          />
+                        );
+                      default:
+                        return null;
+                    }
+                  }}
+                </MessagePrimitive.GroupedParts>
+              )
+            ) : null}
 
             {touchedFiles.length > 0 && chatMessage ? (
               <FileTree

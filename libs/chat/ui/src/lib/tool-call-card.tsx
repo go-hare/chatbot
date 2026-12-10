@@ -15,6 +15,165 @@ import {
 } from 'lucide-react';
 import { parseMessageCustomMetadata } from './message-metadata';
 import { useChatMessageContext } from './message/message-context';
+import { useIsInProcessTimeline } from './message/process-group';
+
+const MAX_HINT_LENGTH = 48;
+
+function truncateHint(raw: string, maxLen = MAX_HINT_LENGTH): string {
+  const collapsed = raw.replace(/\s+/g, ' ').trim();
+  if (!collapsed) {
+    return '';
+  }
+  return collapsed.length > maxLen
+    ? `${collapsed.slice(0, maxLen - 1)}…`
+    : collapsed;
+}
+
+function formatPathHint(rawPath: string): string {
+  const cleaned = rawPath.trim().replace(/[\\/]+$/, '');
+  if (!cleaned) {
+    return '';
+  }
+  if (cleaned.length <= MAX_HINT_LENGTH) {
+    return cleaned;
+  }
+  const segments = cleaned.split(/[\\/]/).filter(Boolean);
+  if (segments.length >= 2) {
+    return truncateHint(segments.slice(-2).join('/'));
+  }
+  return truncateHint(segments[segments.length - 1] ?? cleaned);
+}
+
+function parseArgsRecord(
+  args: Record<string, unknown> | undefined,
+  argsText: string | undefined
+): Record<string, unknown> | null {
+  if (args && typeof args === 'object' && Object.keys(args).length > 0) {
+    return args;
+  }
+  if (typeof argsText === 'string' && argsText.trim()) {
+    try {
+      const parsed: unknown = JSON.parse(argsText.trim());
+      if (
+        typeof parsed === 'object' &&
+        parsed !== null &&
+        !Array.isArray(parsed)
+      ) {
+        return parsed as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+  return null;
+}
+
+function pickFirstString(
+  record: Record<string, unknown>,
+  keys: readonly string[]
+): string | null {
+  for (const key of keys) {
+    const val = record[key];
+    if (typeof val === 'string' && val.trim().length > 0) {
+      return val;
+    }
+  }
+  return null;
+}
+
+export function extractToolSummaryHint(
+  toolName: string,
+  args: Record<string, unknown> | undefined,
+  argsText: string | undefined
+): string | null {
+  const record = parseArgsRecord(args, argsText);
+  if (!record) {
+    return null;
+  }
+
+  const lower = toolName.toLowerCase();
+
+  if (
+    lower === 'bash' ||
+    lower.includes('shell') ||
+    lower.includes('exec') ||
+    lower.includes('command')
+  ) {
+    const cmd = pickFirstString(record, ['command', 'cmd', 'script']);
+    return cmd ? truncateHint(cmd) : null;
+  }
+
+  if (
+    lower === 'read' ||
+    lower === 'edit' ||
+    lower === 'write' ||
+    lower === 'multiedit' ||
+    lower === 'notebookedit' ||
+    lower === 'read_file' ||
+    lower === 'write_file' ||
+    lower === 'edit_file' ||
+    lower === 'view_file'
+  ) {
+    const filePath = pickFirstString(record, [
+      'file_path',
+      'path',
+      'filePath',
+      'target_file',
+      'filename',
+    ]);
+    return filePath ? formatPathHint(filePath) : null;
+  }
+
+  if (
+    lower.startsWith('pachat_browser') ||
+    lower === 'webfetch' ||
+    lower.includes('browser') ||
+    lower.includes('fetch')
+  ) {
+    const url = pickFirstString(record, ['url', 'href', 'target_url']);
+    if (url) {
+      return truncateHint(url);
+    }
+    const target = pickFirstString(record, ['selector', 'text', 'query']);
+    return target ? truncateHint(target) : null;
+  }
+
+  if (
+    lower === 'grep' ||
+    lower === 'glob' ||
+    lower === 'websearch' ||
+    lower.includes('search') ||
+    lower.includes('find')
+  ) {
+    const pattern = pickFirstString(record, [
+      'pattern',
+      'query',
+      'q',
+      'regex',
+      'glob',
+    ]);
+    return pattern ? truncateHint(pattern) : null;
+  }
+
+  const fallbackPath = pickFirstString(record, [
+    'file_path',
+    'path',
+    'filePath',
+  ]);
+  if (fallbackPath) {
+    return formatPathHint(fallbackPath);
+  }
+
+  const fallback = pickFirstString(record, [
+    'command',
+    'url',
+    'pattern',
+    'query',
+    'title',
+    'name',
+  ]);
+  return fallback ? truncateHint(fallback) : null;
+}
 
 function formatStructuredPayload(value: unknown, fallbackText?: string): string {
   if (typeof value === 'string') {
@@ -52,6 +211,7 @@ export function ToolCallCard({
   const [expanded, setExpanded] = useState(false);
   const messageState = useAuiState((s) => s.message);
   const ctx = useChatMessageContext();
+  const inTimeline = useIsInProcessTimeline();
 
   const parsed = parseMessageCustomMetadata(
     messageState.metadata?.custom as Record<string, unknown> | undefined
@@ -69,6 +229,9 @@ export function ToolCallCard({
 
   const isRunning =
     status.type === 'running' || (result === undefined && !isError);
+  const summaryHint = isRestrictedToOwner
+    ? null
+    : extractToolSummaryHint(toolName, args, argsText);
   const formattedArgs = isRestrictedToOwner
     ? ''
     : formatStructuredPayload(argsText || args);
@@ -77,21 +240,159 @@ export function ToolCallCard({
     : formatStructuredPayload(result);
 
   const statusBadge = isRunning ? (
-    <span className="inline-flex items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-2xs font-medium text-ink-muted">
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-2xs font-medium text-ink-muted">
       <Loader2 className="h-3 w-3 animate-spin text-brand-violet" />
       <span>执行中</span>
     </span>
   ) : isError ? (
-    <span className="inline-flex items-center gap-1 rounded-full bg-danger-bg px-2 py-0.5 text-2xs font-medium text-danger">
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-danger-bg px-2 py-0.5 text-2xs font-medium text-danger">
       <XCircle className="h-3 w-3" />
       <span>失败</span>
     </span>
   ) : (
-    <span className="inline-flex items-center gap-1 rounded-full bg-status-online-bg px-2 py-0.5 text-2xs font-medium text-status-online-ink">
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-status-online-bg px-2 py-0.5 text-2xs font-medium text-status-online-ink">
       <CheckCircle2 className="h-3 w-3 text-status-online" />
       <span>已完成</span>
     </span>
   );
+
+  const timelineNodeIcon = (
+    <span
+      aria-hidden="true"
+      className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface-tint"
+    >
+      {isRunning ? (
+        <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-violet" />
+      ) : isError ? (
+        <XCircle className="h-3.5 w-3.5 text-danger" />
+      ) : (
+        <CheckCircle2 className="h-3.5 w-3.5 text-status-online" />
+      )}
+    </span>
+  );
+
+  const detailsContent = (
+    <>
+      {formattedArgs ? (
+        <div>
+          <div className="mb-1 font-medium text-ink-muted">输入参数</div>
+          <pre className="max-h-44 overflow-auto rounded-chip border border-line-subtle bg-surface-muted p-2 font-mono text-2xs leading-relaxed text-ink">
+            {formattedArgs}
+          </pre>
+        </div>
+      ) : null}
+
+      {formattedResult ? (
+        <div>
+          <div
+            className={cn(
+              'mb-1 font-medium',
+              isError ? 'text-danger' : 'text-ink-muted'
+            )}
+          >
+            {isError ? '错误输出' : '执行结果'}
+          </div>
+          <pre
+            className={cn(
+              'max-h-48 overflow-auto rounded-chip border p-2 font-mono text-2xs leading-relaxed',
+              isError
+                ? 'border-danger/20 bg-danger-bg text-danger'
+                : 'border-line-subtle bg-surface-muted text-ink'
+            )}
+          >
+            {formattedResult}
+          </pre>
+        </div>
+      ) : null}
+
+      {!formattedArgs && !formattedResult ? (
+        <div className="text-2xs text-ink-subtle">
+          {isRunning ? '正在等待工具返回结果…' : '无附加参数或输出'}
+        </div>
+      ) : null}
+    </>
+  );
+
+  if (inTimeline) {
+    if (isRestrictedToOwner) {
+      return (
+        <div
+          data-testid="tool-call-card-restricted"
+          data-timeline-step="tool-call"
+          className="relative pb-2.5 pl-5 last:pb-0 before:absolute before:top-[19px] before:-bottom-[4px] before:left-[7px] before:w-px before:bg-line last:before:hidden"
+        >
+          {timelineNodeIcon}
+          <div className="flex items-center gap-1.5 px-1.5 py-0.5 text-ui-xs text-ink-muted">
+            <span className="truncate font-mono font-medium text-ink">
+              {toolName}
+            </span>
+            {statusBadge}
+            <span className="ml-auto inline-flex shrink-0 items-center gap-1 text-2xs text-ink-subtle">
+              <Lock className="h-3 w-3" />
+              <span>工具明细仅归属人可见</span>
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    return (
+      <div
+        data-testid="tool-call-card"
+        data-timeline-step="tool-call"
+        className="relative pb-2.5 pl-5 last:pb-0 before:absolute before:top-[19px] before:-bottom-[4px] before:left-[7px] before:w-px before:bg-line last:before:hidden"
+      >
+        {timelineNodeIcon}
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((prev) => !prev)}
+          className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted/80"
+        >
+          <span
+            className={cn(
+              'font-mono font-medium text-ink',
+              summaryHint ? 'max-w-[45%] shrink-0 truncate' : 'truncate'
+            )}
+          >
+            {toolName}
+          </span>
+          {summaryHint ? (
+            <span
+              data-slot="tool-summary-hint"
+              className="min-w-0 flex-1 truncate font-mono text-2xs text-ink-subtle"
+            >
+              {summaryHint}
+            </span>
+          ) : null}
+          {statusBadge}
+          <ChevronRight
+            className={cn(
+              'h-3.5 w-3.5 shrink-0 text-ink-faint transition-transform duration-200',
+              !summaryHint && 'ml-auto',
+              expanded && 'rotate-90'
+            )}
+          />
+        </button>
+
+        <AnimatePresence initial={false}>
+          {expanded ? (
+            <motion.div
+              initial={{ height: 0, opacity: 0 }}
+              animate={{ height: 'auto', opacity: 1 }}
+              exit={{ height: 0, opacity: 0 }}
+              transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+              className="overflow-hidden"
+            >
+              <div className="mt-1.5 space-y-2 rounded-chip border border-line-subtle bg-surface px-2.5 py-2 text-ui-xs">
+                {detailsContent}
+              </div>
+            </motion.div>
+          ) : null}
+        </AnimatePresence>
+      </div>
+    );
+  }
 
   if (isRestrictedToOwner) {
     return (
@@ -124,13 +425,27 @@ export function ToolCallCard({
         className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted"
       >
         <Wrench className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
-        <span className="truncate font-mono font-medium text-ink">
+        <span
+          className={cn(
+            'font-mono font-medium text-ink',
+            summaryHint ? 'max-w-[45%] shrink-0 truncate' : 'truncate'
+          )}
+        >
           {toolName}
         </span>
+        {summaryHint ? (
+          <span
+            data-slot="tool-summary-hint"
+            className="min-w-0 flex-1 truncate font-mono text-2xs text-ink-subtle"
+          >
+            {summaryHint}
+          </span>
+        ) : null}
         {statusBadge}
         <ChevronRight
           className={cn(
-            'ml-auto h-3.5 w-3.5 shrink-0 text-ink-faint transition-transform duration-200',
+            'h-3.5 w-3.5 shrink-0 text-ink-faint transition-transform duration-200',
+            !summaryHint && 'ml-auto',
             expanded && 'rotate-90'
           )}
         />
@@ -146,45 +461,7 @@ export function ToolCallCard({
             className="overflow-hidden"
           >
             <div className="space-y-2 border-t border-line-subtle bg-surface-tint px-3 py-2.5 text-ui-xs">
-              {formattedArgs ? (
-                <div>
-                  <div className="mb-1 font-medium text-ink-muted">
-                    输入参数
-                  </div>
-                  <pre className="max-h-44 overflow-auto rounded-chip border border-line-subtle bg-surface-muted p-2 font-mono text-2xs leading-relaxed text-ink">
-                    {formattedArgs}
-                  </pre>
-                </div>
-              ) : null}
-
-              {formattedResult ? (
-                <div>
-                  <div
-                    className={cn(
-                      'mb-1 font-medium',
-                      isError ? 'text-danger' : 'text-ink-muted'
-                    )}
-                  >
-                    {isError ? '错误输出' : '执行结果'}
-                  </div>
-                  <pre
-                    className={cn(
-                      'max-h-48 overflow-auto rounded-chip border p-2 font-mono text-2xs leading-relaxed',
-                      isError
-                        ? 'border-danger/20 bg-danger-bg text-danger'
-                        : 'border-line-subtle bg-surface-muted text-ink'
-                    )}
-                  >
-                    {formattedResult}
-                  </pre>
-                </div>
-              ) : null}
-
-              {!formattedArgs && !formattedResult ? (
-                <div className="text-2xs text-ink-subtle">
-                  {isRunning ? '正在等待工具返回结果…' : '无附加参数或输出'}
-                </div>
-              ) : null}
+              {detailsContent}
             </div>
           </motion.div>
         ) : null}
