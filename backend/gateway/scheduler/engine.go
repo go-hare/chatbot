@@ -245,6 +245,39 @@ func (e *Engine) PublishScheduleDeleted(workspaceID, groupID, jobID string) {
 	})
 }
 
+// CleanupJobsForRemovedMember deletes scheduled jobs in workspaceID owned by removedUserID
+// or targeting any agent in unmountedAgentIDs, broadcasting schedule.deleted for each removed job.
+func (e *Engine) CleanupJobsForRemovedMember(ctx context.Context, workspaceID, removedUserID string, unmountedAgentIDs []string) error {
+	if e == nil || e.store == nil {
+		return nil
+	}
+	wsID := strings.TrimSpace(workspaceID)
+	if wsID == "" {
+		return nil
+	}
+	jobs, err := e.store.ListByWorkspace(ctx, wsID)
+	if err != nil {
+		return err
+	}
+	agentSet := make(map[string]bool, len(unmountedAgentIDs))
+	for _, id := range unmountedAgentIDs {
+		if trimmed := strings.TrimSpace(id); trimmed != "" {
+			agentSet[trimmed] = true
+		}
+	}
+	for _, job := range jobs {
+		if job.OwnerID != removedUserID && !agentSet[job.AgentID] {
+			continue
+		}
+		if err := e.store.Delete(ctx, job.GroupID, job.ID); err != nil {
+			slog.Warn("移除成员后清理定时任务失败", "workspace_id", wsID, "job_id", job.ID, "error", err)
+			continue
+		}
+		e.PublishScheduleDeleted(wsID, job.GroupID, job.ID)
+	}
+	return nil
+}
+
 func newRunID() string {
 	return "srun-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 }

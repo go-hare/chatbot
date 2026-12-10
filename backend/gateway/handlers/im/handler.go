@@ -216,6 +216,24 @@ func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 			ch, unsubscribe = h.hub.Subscribe(sse.GlobalScope)
 		}
 	} else {
+		if h.client != nil {
+			wsResp, err := h.client.ListWorkspaces(ctx)
+			if err != nil {
+				response.Reply(c, nil, err)
+				return
+			}
+			allowed := false
+			for _, w := range wsResp.GetWorkspaces() {
+				if w != nil && w.Id == scope {
+					allowed = true
+					break
+				}
+			}
+			if !allowed {
+				response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该工作空间成员"))
+				return
+			}
+		}
 		ch, unsubscribe = h.hub.Subscribe(scope)
 	}
 

@@ -46,6 +46,25 @@ func (s *MemoryStore) ListByGroup(_ context.Context, groupID string) ([]Schedule
 	return out, nil
 }
 
+func (s *MemoryStore) ListByWorkspace(_ context.Context, workspaceID string) ([]ScheduledJob, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	out := make([]ScheduledJob, 0)
+	for _, job := range s.jobs {
+		if job.WorkspaceID == workspaceID {
+			out = append(out, cloneJob(job))
+		}
+	}
+	slices.SortFunc(out, func(a, b ScheduledJob) int {
+		if c := b.CreatedAt.Compare(a.CreatedAt); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.ID, b.ID)
+	})
+	return out, nil
+}
+
 func (s *MemoryStore) Get(_ context.Context, jobID string) (ScheduledJob, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()

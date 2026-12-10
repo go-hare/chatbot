@@ -33,7 +33,7 @@ func (h *Handler) CreateWorkspace(ctx context.Context, req *im.CreateWorkspaceRe
 }
 
 func (h *Handler) UpdateWorkspace(ctx context.Context, req *im.UpdateWorkspaceRequest) (*im.Workspace, error) {
-	w, err := h.logic.UpdateWorkspace(ctx, req.GetWorkspaceId(), dao.UpdateWorkspacePatch{
+	w, err := h.logic.UpdateWorkspace(ctx, req.GetWorkspaceId(), actorFromContext(ctx), dao.UpdateWorkspacePatch{
 		Name:        req.Name,
 		Description: req.Description,
 		IssuePrefix: req.IssuePrefix,
@@ -45,7 +45,7 @@ func (h *Handler) UpdateWorkspace(ctx context.Context, req *im.UpdateWorkspaceRe
 }
 
 func (h *Handler) ListWorkspaceMembers(ctx context.Context, req *im.ListWorkspaceMembersRequest) (*im.ListWorkspaceMembersResponse, error) {
-	list, err := h.logic.ListWorkspaceMembers(ctx, req.GetWorkspaceId())
+	list, err := h.logic.ListWorkspaceMembers(ctx, req.GetWorkspaceId(), actorFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -57,7 +57,7 @@ func (h *Handler) ListWorkspaceMembers(ctx context.Context, req *im.ListWorkspac
 }
 
 func (h *Handler) CreateWorkspaceInvite(ctx context.Context, req *im.CreateWorkspaceInviteRequest) (*im.WorkspaceInvite, error) {
-	inv, err := h.logic.CreateWorkspaceInvite(ctx, req.GetWorkspaceId())
+	inv, err := h.logic.CreateWorkspaceInvite(ctx, req.GetWorkspaceId(), actorFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}

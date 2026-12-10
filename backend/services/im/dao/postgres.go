@@ -20,7 +20,15 @@ import (
 const pgSeedAdvisoryLockID int64 = 70421001
 
 type PostgresStore struct {
-	db *gorm.DB
+	db      *gorm.DB
+	nowFunc func() time.Time
+}
+
+func (s *PostgresStore) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
 }
 
 var _ Store = (*PostgresStore)(nil)
@@ -429,22 +437,35 @@ func appendMemberToGroupRow(row *groupRow, sender model.Sender) bool {
 }
 
 func removeMemberFromGroupRow(row *groupRow, memberID string) {
+	removeMembersFromGroupRow(row, map[string]bool{memberID: true})
+}
+
+func removeMembersFromGroupRow(row *groupRow, removeIDs map[string]bool) bool {
 	ids := unmarshalJSONSlice[string](row.MemberIDsJSON)
+	changed := false
 	nextIDs := make([]string, 0, len(ids))
 	for _, id := range ids {
-		if id != memberID {
-			nextIDs = append(nextIDs, id)
+		if removeIDs[id] {
+			changed = true
+			continue
 		}
+		nextIDs = append(nextIDs, id)
 	}
 	snaps := unmarshalJSONSlice[model.Sender](row.MemberSnapshotsJSON)
 	nextSnaps := make([]model.Sender, 0, len(snaps))
 	for _, sn := range snaps {
-		if sn.ID != memberID {
-			nextSnaps = append(nextSnaps, sn)
+		if removeIDs[sn.ID] {
+			changed = true
+			continue
 		}
+		nextSnaps = append(nextSnaps, sn)
+	}
+	if !changed {
+		return false
 	}
 	row.MemberIDsJSON = mustJSON(nextIDs, "[]")
 	row.MemberSnapshotsJSON = mustJSON(nextSnaps, "[]")
+	return true
 }
 
 // ============================================================================
@@ -610,7 +631,7 @@ func (s *PostgresStore) CreateWorkspaceInvite(ctx context.Context, workspaceID s
 	inv := workspaceInviteRow{
 		Code:        "INV-" + strings.ToUpper(shortID()[:6]),
 		WorkspaceID: ws.ID,
-		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano),
+		ExpiresAt:   s.now().Add(24 * time.Hour).Format(time.RFC3339Nano),
 	}
 	if err := tx.Create(&inv).Error; err != nil {
 		return model.WorkspaceInvite{}, err
@@ -628,6 +649,9 @@ func (s *PostgresStore) JoinWorkspace(ctx context.Context, actorID, code string)
 				return errno.New(http.StatusNotFound, "NOT_FOUND", "邀请码无效或已过期")
 			}
 			return err
+		}
+		if isExpiredTimestamp(inv.ExpiresAt, s.now()) {
+			return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "邀请码已过期")
 		}
 		ws, err := s.ensureWorkspace(tx, inv.WorkspaceID)
 		if err != nil {
@@ -733,6 +757,27 @@ func RemoveWorkspaceMemberWithDB(ctx context.Context, db *gorm.DB, workspaceID, 
 			}
 			slices.Sort(agentIDs)
 			unmountedAgentIDs = agentIDs
+		}
+
+		removeIDs := make(map[string]bool, 1+len(unmountedAgentIDs))
+		removeIDs[targetUserID] = true
+		for _, id := range unmountedAgentIDs {
+			removeIDs[id] = true
+		}
+		var groupRows []groupRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("workspace_id = ?", ws.ID).
+			Find(&groupRows).Error; err != nil {
+			return err
+		}
+		now := nowISO()
+		for i := range groupRows {
+			if removeMembersFromGroupRow(&groupRows[i], removeIDs) {
+				groupRows[i].UpdatedAt = now
+				if err := tx.Save(&groupRows[i]).Error; err != nil {
+					return err
+				}
+			}
 		}
 		return nil
 	})
@@ -1293,7 +1338,7 @@ func (s *PostgresStore) FinalizeStreamingMessage(ctx context.Context, in Finaliz
 	return out, err
 }
 
-func (s *PostgresStore) RecallMessage(ctx context.Context, workspaceID, groupID, viewerID string, seq int64) (model.ChatMessage, error) {
+func (s *PostgresStore) RecallMessage(ctx context.Context, workspaceID, groupID, actorID string, seq int64) (model.ChatMessage, error) {
 	var out model.ChatMessage
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
@@ -1307,6 +1352,10 @@ func (s *PostgresStore) RecallMessage(ctx context.Context, workspaceID, groupID,
 			}
 			return err
 		}
+		existing := mrow.toModel(actorID)
+		if existing.Sender.ID != actorID {
+			return errno.New(http.StatusForbidden, "FORBIDDEN", "仅消息发送者可撤回该消息")
+		}
 		mrow.Status = "recalled"
 		mrow.Text = ""
 		mrow.Reasoning = ""
@@ -1316,7 +1365,7 @@ func (s *PostgresStore) RecallMessage(ctx context.Context, workspaceID, groupID,
 		if err := tx.Save(&mrow).Error; err != nil {
 			return err
 		}
-		out = mrow.toModel(viewerID)
+		out = mrow.toModel(actorID)
 		return nil
 	})
 	return out, err

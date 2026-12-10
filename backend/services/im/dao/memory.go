@@ -22,7 +22,8 @@ type memoryPATRecord struct {
 }
 
 type MemoryStore struct {
-	mu sync.RWMutex
+	mu      sync.RWMutex
+	nowFunc func() time.Time
 
 	users            map[string]model.HumanSender
 	credentials      map[string]model.UserCredential
@@ -234,6 +235,13 @@ func (s *MemoryStore) resolveAgentLocked(workspaceID, agentID string) (model.Age
 	return ag, nil
 }
 
+func (s *MemoryStore) now() time.Time {
+	if s != nil && s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
+}
+
 func parseTimestamp(ts string) time.Time {
 	if t, err := time.Parse(time.RFC3339Nano, ts); err == nil {
 		return t
@@ -242,6 +250,18 @@ func parseTimestamp(ts string) time.Time {
 		return t
 	}
 	return time.Time{}
+}
+
+func isExpiredTimestamp(expiresAt string, now time.Time) bool {
+	trimmed := strings.TrimSpace(expiresAt)
+	if trimmed == "" {
+		return false
+	}
+	t := parseTimestamp(trimmed)
+	if t.IsZero() {
+		return false
+	}
+	return now.After(t)
 }
 
 func sortGroupsByUpdatedAtDesc(groups []model.ChatGroup) {
@@ -383,7 +403,7 @@ func (s *MemoryStore) CreateWorkspaceInvite(_ context.Context, workspaceID strin
 	inv := model.WorkspaceInvite{
 		Code:        code,
 		WorkspaceID: ws.ID,
-		ExpiresAt:   time.Now().UTC().Add(24 * time.Hour).Format(time.RFC3339Nano),
+		ExpiresAt:   s.now().Add(24 * time.Hour).Format(time.RFC3339Nano),
 	}
 	s.workspaceInvites[code] = inv
 	return inv, nil
@@ -395,6 +415,9 @@ func (s *MemoryStore) JoinWorkspace(_ context.Context, actorID, code string) (mo
 	inv, ok := s.workspaceInvites[strings.TrimSpace(code)]
 	if !ok {
 		return model.Workspace{}, model.WorkspaceMember{}, errno.New(http.StatusNotFound, "NOT_FOUND", "邀请码无效或已过期")
+	}
+	if isExpiredTimestamp(inv.ExpiresAt, s.now()) {
+		return model.Workspace{}, model.WorkspaceMember{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "邀请码已过期")
 	}
 	ws, err := s.ensureWorkspaceLocked(inv.WorkspaceID)
 	if err != nil {
@@ -495,6 +518,33 @@ func (s *MemoryStore) RemoveWorkspaceMember(_ context.Context, workspaceID, acto
 		unmountedAgentIDs = append(unmountedAgentIDs, id)
 	}
 	slices.Sort(unmountedAgentIDs)
+
+	removeIDs := make(map[string]bool, 1+len(unmountedAgentIDs))
+	removeIDs[targetUserID] = true
+	for _, id := range unmountedAgentIDs {
+		removeIDs[id] = true
+	}
+	now := nowISO()
+	for _, groupID := range s.groupOrder[ws.ID] {
+		g, exists := s.groups[groupID]
+		if !exists {
+			continue
+		}
+		next := make([]model.Sender, 0, len(g.Members))
+		changed := false
+		for _, m := range g.Members {
+			if removeIDs[m.ID] {
+				changed = true
+				continue
+			}
+			next = append(next, m)
+		}
+		if changed {
+			g.Members = next
+			g.UpdatedAt = now
+			s.groups[groupID] = g
+		}
+	}
 	return unmountedAgentIDs, nil
 }
 
@@ -1028,7 +1078,7 @@ func (s *MemoryStore) FinalizeStreamingMessage(_ context.Context, in FinalizeStr
 	return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
 }
 
-func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, viewerID string, seq int64) (model.ChatMessage, error) {
+func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, actorID string, seq int64) (model.ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, err := s.resolveGroupLocked(workspaceID, groupID); err != nil {
@@ -1037,6 +1087,9 @@ func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, vie
 	list := s.messages[groupID]
 	for i := range list {
 		if list[i].Seq == seq {
+			if list[i].Sender.ID != actorID {
+				return model.ChatMessage{}, errno.New(http.StatusForbidden, "FORBIDDEN", "仅消息发送者可撤回该消息")
+			}
 			list[i].Status = "recalled"
 			list[i].Text = ""
 			list[i].Reasoning = ""
@@ -1044,7 +1097,7 @@ func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, vie
 			list[i].Parts = nil
 			list[i].Attachments = nil
 			s.messages[groupID] = list
-			return cloneMessage(list[i], viewerID), nil
+			return cloneMessage(list[i], actorID), nil
 		}
 	}
 	return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "消息不存在")
@@ -2030,7 +2083,7 @@ func (s *MemoryStore) CreatePairingCode(_ context.Context, workspaceID, groupID 
 		Code:        code,
 		WorkspaceID: ws.ID,
 		GroupID:     groupID,
-		ExpiresAt:   time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano),
+		ExpiresAt:   s.now().Add(15 * time.Minute).Format(time.RFC3339Nano),
 		CommandHint: fmt.Sprintf("pachat pair --workspace %s --code %s", ws.ID, code),
 	}
 	s.pairCodes[code] = pc
@@ -2047,6 +2100,9 @@ func (s *MemoryStore) PairAgent(_ context.Context, workspaceID, actorID, code, n
 	pc, ok := s.pairCodes[strings.TrimSpace(code)]
 	if !ok || pc.WorkspaceID != ws.ID {
 		return model.AgentSender{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "配对码无效或已过期")
+	}
+	if isExpiredTimestamp(pc.ExpiresAt, s.now()) {
+		return model.AgentSender{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "配对码已过期")
 	}
 	delete(s.pairCodes, pc.Code)
 	owner := s.ensureUserLocked(actorID)

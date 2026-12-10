@@ -219,6 +219,21 @@ func (s *PostgresStore) ListByGroup(ctx context.Context, groupID string) ([]Sche
 	return out, nil
 }
 
+func (s *PostgresStore) ListByWorkspace(ctx context.Context, workspaceID string) ([]ScheduledJob, error) {
+	var rows []scheduledJobRow
+	if err := s.db.WithContext(ctx).
+		Where("workspace_id = ?", workspaceID).
+		Order("created_at DESC, id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	out := make([]ScheduledJob, len(rows))
+	for i, r := range rows {
+		out[i] = r.toDomain()
+	}
+	return out, nil
+}
+
 func (s *PostgresStore) Get(ctx context.Context, jobID string) (ScheduledJob, error) {
 	var row scheduledJobRow
 	err := s.db.WithContext(ctx).Where("id = ?", jobID).First(&row).Error

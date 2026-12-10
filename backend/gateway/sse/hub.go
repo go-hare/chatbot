@@ -51,9 +51,6 @@ func (h *EventHub) SubscribeMany(workspaceIDs []string) (<-chan Event, func()) {
 			topics = append(topics, t)
 		}
 	}
-	if len(topics) == 0 {
-		topics = []string{GlobalScope}
-	}
 
 	ch := make(chan Event, 64)
 	h.mu.Lock()

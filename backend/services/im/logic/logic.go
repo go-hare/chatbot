@@ -75,7 +75,23 @@ func (s *Service) CreateWorkspace(ctx context.Context, actorID, name, descriptio
 	return s.store.CreateWorkspace(ctx, normalizeActor(actorID), cleanName, strings.TrimSpace(description), prefix)
 }
 
-func (s *Service) UpdateWorkspace(ctx context.Context, workspaceID string, patch dao.UpdateWorkspacePatch) (model.Workspace, error) {
+func (s *Service) requireWorkspaceMember(ctx context.Context, workspaceID, actorID string) (string, error) {
+	wsID := normalizeWorkspace(workspaceID)
+	isMember, err := s.store.IsWorkspaceMember(ctx, wsID, normalizeActor(actorID))
+	if err != nil {
+		return "", err
+	}
+	if !isMember {
+		return "", errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该工作空间成员")
+	}
+	return wsID, nil
+}
+
+func (s *Service) UpdateWorkspace(ctx context.Context, workspaceID, actorID string, patch dao.UpdateWorkspacePatch) (model.Workspace, error) {
+	wsID, err := s.requireWorkspaceMember(ctx, workspaceID, actorID)
+	if err != nil {
+		return model.Workspace{}, err
+	}
 	if patch.Name != nil {
 		clean, err := requireNonEmpty(*patch.Name, "工作空间名称", 80)
 		if err != nil {
@@ -90,15 +106,23 @@ func (s *Service) UpdateWorkspace(ctx context.Context, workspaceID string, patch
 		}
 		patch.IssuePrefix = &prefix
 	}
-	return s.store.UpdateWorkspace(ctx, normalizeWorkspace(workspaceID), patch)
+	return s.store.UpdateWorkspace(ctx, wsID, patch)
 }
 
-func (s *Service) ListWorkspaceMembers(ctx context.Context, workspaceID string) ([]model.WorkspaceMember, error) {
-	return s.store.ListWorkspaceMembers(ctx, normalizeWorkspace(workspaceID))
+func (s *Service) ListWorkspaceMembers(ctx context.Context, workspaceID, actorID string) ([]model.WorkspaceMember, error) {
+	wsID, err := s.requireWorkspaceMember(ctx, workspaceID, actorID)
+	if err != nil {
+		return nil, err
+	}
+	return s.store.ListWorkspaceMembers(ctx, wsID)
 }
 
-func (s *Service) CreateWorkspaceInvite(ctx context.Context, workspaceID string) (model.WorkspaceInvite, error) {
-	return s.store.CreateWorkspaceInvite(ctx, normalizeWorkspace(workspaceID))
+func (s *Service) CreateWorkspaceInvite(ctx context.Context, workspaceID, actorID string) (model.WorkspaceInvite, error) {
+	wsID, err := s.requireWorkspaceMember(ctx, workspaceID, actorID)
+	if err != nil {
+		return model.WorkspaceInvite{}, err
+	}
+	return s.store.CreateWorkspaceInvite(ctx, wsID)
 }
 
 func (s *Service) JoinWorkspace(ctx context.Context, actorID, code string) (model.Workspace, model.WorkspaceMember, error) {

@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -108,6 +109,19 @@ func (h *Handler) RemoveWorkspaceMember(ctx context.Context, c *app.RequestConte
 	}
 	if unmountedAgentIDs == nil {
 		unmountedAgentIDs = []string{}
+	}
+	if h.scheduler != nil {
+		if cErr := h.scheduler.CleanupJobsForRemovedMember(ctx, wsID, targetUserID, unmountedAgentIDs); cErr != nil {
+			slog.Warn("移出成员后清理定时任务失败", "workspace_id", wsID, "removed_user_id", targetUserID, "error", cErr)
+		}
+	}
+	if h.hub != nil {
+		h.hub.Publish(wsID, "workspace.member.removed", map[string]any{
+			"type":              "workspace.member.removed",
+			"workspaceId":       wsID,
+			"removedUserId":     targetUserID,
+			"unmountedAgentIds": unmountedAgentIDs,
+		})
 	}
 	response.Success(c, map[string]any{
 		"workspaceId":       wsID,

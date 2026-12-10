@@ -289,19 +289,39 @@ func (h *Handler) DeleteIssue(ctx context.Context, c *app.RequestContext) {
 // Agents, Config & Three-Root Skills
 // ============================================================================
 
+func filterEnabledDTOSkills(skills []dto.SkillEntry) []dto.SkillEntry {
+	out := make([]dto.SkillEntry, 0, len(skills))
+	for _, sk := range skills {
+		if sk.Enabled {
+			out = append(out, sk)
+		}
+	}
+	return out
+}
+
+func redactAgentForBroadcast(ag dto.AgentSender) dto.AgentSender {
+	ag.MCPConfigJSON = ""
+	ag.MCPConfigRedacted = true
+	ag.CustomArgs = nil
+	ag.Skills = filterEnabledDTOSkills(ag.Skills)
+	ag.RuntimeSkills = filterEnabledDTOSkills(ag.RuntimeSkills)
+	return ag
+}
+
 func (h *Handler) publishAgentUpdated(ag dto.AgentSender, extraWS ...string) {
 	h.applyLivePresenceToAgent(&ag)
-	targets := make([]string, 0, len(ag.MountedWorkspaceIDs)+len(extraWS)+1)
-	targets = append(targets, ag.MountedWorkspaceIDs...)
+	redacted := redactAgentForBroadcast(ag)
+	targets := make([]string, 0, len(redacted.MountedWorkspaceIDs)+len(extraWS)+1)
+	targets = append(targets, redacted.MountedWorkspaceIDs...)
 	for _, ws := range extraWS {
 		if !isGlobalScopeParam(ws) {
 			targets = append(targets, ws)
 		}
 	}
-	if len(targets) == 0 && ag.WorkspaceID != "" {
-		targets = append(targets, ag.WorkspaceID)
+	if len(targets) == 0 && redacted.WorkspaceID != "" {
+		targets = append(targets, redacted.WorkspaceID)
 	}
-	h.hub.PublishMany(targets, "agent.updated", map[string]any{"type": "agent.updated", "agent": ag})
+	h.hub.PublishMany(targets, "agent.updated", map[string]any{"type": "agent.updated", "agent": redacted})
 }
 
 func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {

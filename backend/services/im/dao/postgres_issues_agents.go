@@ -1186,7 +1186,7 @@ func (s *PostgresStore) CreatePairingCode(ctx context.Context, workspaceID, grou
 		Code:        code,
 		WorkspaceID: ws.ID,
 		GroupID:     groupID,
-		ExpiresAt:   time.Now().UTC().Add(15 * time.Minute).Format(time.RFC3339Nano),
+		ExpiresAt:   s.now().Add(15 * time.Minute).Format(time.RFC3339Nano),
 		CommandHint: fmt.Sprintf("pachat pair --workspace %s --code %s", ws.ID, code),
 	}
 	if err := tx.Create(&row).Error; err != nil {
@@ -1211,6 +1211,9 @@ func (s *PostgresStore) PairAgent(ctx context.Context, workspaceID, actorID, cod
 		}
 		if pc.WorkspaceID != ws.ID {
 			return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "配对码无效或已过期")
+		}
+		if isExpiredTimestamp(pc.ExpiresAt, s.now()) {
+			return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "配对码已过期")
 		}
 		if err := tx.Where("code = ?", pc.Code).Delete(&pairingCodeRow{}).Error; err != nil {
 			return err

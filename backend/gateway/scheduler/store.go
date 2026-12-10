@@ -8,6 +8,7 @@ import (
 // Store persists scheduled jobs and their execution runs.
 type Store interface {
 	ListByGroup(ctx context.Context, groupID string) ([]ScheduledJob, error)
+	ListByWorkspace(ctx context.Context, workspaceID string) ([]ScheduledJob, error)
 	Get(ctx context.Context, jobID string) (ScheduledJob, error)
 	Create(ctx context.Context, job ScheduledJob) (ScheduledJob, error)
 	Update(ctx context.Context, job ScheduledJob) (ScheduledJob, error)

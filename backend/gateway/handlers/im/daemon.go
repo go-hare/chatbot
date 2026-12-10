@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -19,8 +20,27 @@ import (
 	"github.com/hertz-contrib/websocket"
 )
 
+func isAllowedDaemonWSOrigin(rawOrigin string) bool {
+	origin := strings.TrimSpace(rawOrigin)
+	if origin == "" {
+		return true
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "localhost" || host == "127.0.0.1" || host == "::1"
+}
+
 var daemonWSUpgrader = websocket.HertzUpgrader{
-	CheckOrigin: func(*app.RequestContext) bool { return true },
+	CheckOrigin: func(c *app.RequestContext) bool {
+		return isAllowedDaemonWSOrigin(string(c.GetHeader("Origin")))
+	},
 }
 
 type registerDaemonAgentItem struct {

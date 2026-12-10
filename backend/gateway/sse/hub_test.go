@@ -118,3 +118,34 @@ func TestEventHubGlobalAndMultiWorkspaceFanout(t *testing.T) {
 		t.Fatal("multi-workspace channel should be closed after unsubscribe")
 	}
 }
+
+func TestEventHubSubscribeManyEmptyReceivesZeroEvents(t *testing.T) {
+	hub := sse.NewEventHub()
+
+	chNil, unsubNil := hub.SubscribeMany(nil)
+	defer unsubNil()
+	chEmpty, unsubEmpty := hub.SubscribeMany([]string{})
+	defer unsubEmpty()
+
+	hub.Publish("ws-default", "message.created", map[string]any{"type": "message.created", "id": "m1"})
+	hub.Publish("ws-lab", "group.updated", map[string]any{"type": "group.updated", "id": "g1"})
+	hub.PublishMany([]string{"ws-personal", "ws-default", "ws-lab"}, "agent.updated", map[string]any{"type": "agent.updated"})
+
+	for name, ch := range map[string]<-chan sse.Event{"nil": chNil, "empty": chEmpty} {
+		select {
+		case ev := <-ch:
+			t.Fatalf("SubscribeMany(%s) unexpectedly received cross-tenant event: %+v", name, ev)
+		case <-time.After(40 * time.Millisecond):
+		}
+	}
+
+	unsubNil()
+	if _, open := <-chNil; open {
+		t.Fatal("SubscribeMany(nil) channel should close after unsubscribe")
+	}
+
+	hub.Close()
+	if _, open := <-chEmpty; open {
+		t.Fatal("SubscribeMany([]) channel should close after hub.Close()")
+	}
+}
