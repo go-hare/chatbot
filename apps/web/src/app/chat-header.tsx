@@ -10,9 +10,9 @@ import {
   BookOpen,
   Check,
   ChevronDown,
-  Globe,
   Kanban,
   MessageCircle,
+  PanelRight,
   Plus,
 } from 'lucide-react';
 import type { MainPaneTab } from './use-workspace-ui-state';
@@ -341,14 +341,14 @@ export function ChatHeader({
         {onToggleWebView ? (
           <button
             type="button"
-            aria-label="打开网页预览"
+            aria-label="切换侧边栏"
             aria-pressed={webViewOpen}
             title={
               webViewOpen
                 ? '收起侧边栏 (⇧⌘B)'
                 : previewTabCount > 0
-                  ? '展开已打开的预览标签 (⇧⌘B)'
-                  : '打开网页预览 (⇧⌘B)'
+                  ? '展开侧边栏 (⇧⌘B)'
+                  : '打开侧边栏 (⇧⌘B)'
             }
             onClick={onToggleWebView}
             className={cn(
@@ -358,7 +358,7 @@ export function ChatHeader({
                 : 'bg-surface-subtle text-ink hover:bg-surface-hover'
             )}
           >
-            <Globe className="h-[16px] w-[16px]" aria-hidden="true" />
+            <PanelRight className="h-[16px] w-[16px]" aria-hidden="true" />
             {!webViewOpen && previewTabCount > 0 ? (
               <span
                 data-slot="preview-tab-count-badge"

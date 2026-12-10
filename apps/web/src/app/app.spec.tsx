@@ -767,7 +767,7 @@ describe('App', () => {
       chatHeader.contains(screen.getByRole('button', { name: '添加成员' }))
     ).toBe(true);
     expect(
-      chatHeader.contains(screen.getByRole('button', { name: '打开网页预览' }))
+      chatHeader.contains(screen.getByRole('button', { name: '切换侧边栏' }))
     ).toBe(true);
     expect(
       chatHeader.contains(screen.getByRole('button', { name: '群信息' }))
@@ -1022,13 +1022,13 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭预览' }));
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
 
-    const webViewBtn = screen.getByRole('button', { name: '打开网页预览' });
+    const webViewBtn = screen.getByRole('button', { name: '切换侧边栏' });
     expect(webViewBtn).toHaveAttribute('aria-pressed', 'false');
     expect(
       webViewBtn.querySelector('[data-slot="preview-tab-count-badge"]')
     ).toHaveTextContent('3');
 
-    // Clicking 打开网页预览 re-opens the preserved multi-tab sidebar; clicking + opens a new BrowserWebView tab
+    // Clicking 切换侧边栏 re-opens the preserved multi-tab sidebar; clicking + opens a new BrowserWebView tab
     fireEvent.click(webViewBtn);
     const restoredSidebar = await screen.findByRole('complementary', {
       name: '内容预览',
@@ -1157,7 +1157,7 @@ describe('App', () => {
     resetWorkspaceStores();
   });
 
-  it('preserves multi-tab keep-alive state across tab creation, tab switching, collapsing, and re-opening via 打开网页预览', async () => {
+  it('preserves multi-tab keep-alive state across tab creation, tab switching, collapsing, and re-opening via 切换侧边栏', async () => {
     await bootstrapWorkspace(new MockChatTransport());
     render(<App />);
 
@@ -1167,9 +1167,9 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
 
-    const toggleBtn = screen.getByRole('button', { name: '打开网页预览' });
+    const toggleBtn = screen.getByRole('button', { name: '切换侧边栏' });
     expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
-    expect(toggleBtn).toHaveAttribute('title', '打开网页预览 (⇧⌘B)');
+    expect(toggleBtn).toHaveAttribute('title', '打开侧边栏 (⇧⌘B)');
     expect(
       toggleBtn.querySelector('[data-slot="preview-tab-count-badge"]')
     ).toBeNull();
@@ -1208,12 +1208,12 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭预览' }));
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
     expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
-    expect(toggleBtn).toHaveAttribute('title', '展开已打开的预览标签 (⇧⌘B)');
+    expect(toggleBtn).toHaveAttribute('title', '展开侧边栏 (⇧⌘B)');
     expect(
       toggleBtn.querySelector('[data-slot="preview-tab-count-badge"]')
     ).toHaveTextContent('2');
 
-    // Re-opening via 打开网页预览 restores both tabs and keeps the first tab selected
+    // Re-opening via 切换侧边栏 restores both tabs and keeps the first tab selected
     fireEvent.click(toggleBtn);
     const reopenedSidebar = await screen.findByRole('complementary', {
       name: '内容预览',

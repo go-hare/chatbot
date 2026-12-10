@@ -278,7 +278,6 @@ export function BrowserWebView({
       ? '仅支持 http:// 或 https:// 网页地址'
       : null
   );
-  const [viewport, setViewport] = useState<PreviewViewport>('desktop');
   const [copied, setCopied] = useState(false);
   const [hintDismissed, setHintDismissed] = useState(false);
   const [nativeState, setNativeState] = useState<DesktopWebViewState | null>(
@@ -301,7 +300,6 @@ export function BrowserWebView({
   const nativeVisibleRef = useRef(false);
   const lastSentUrlRef = useRef<string | null>(null);
   const isHiddenByOverlayRef = useRef(false);
-  const prevViewportRef = useRef<PreviewViewport>(viewport);
   const prevFindBarOpenRef = useRef(findBarOpen);
   const onMetaChangeRef = useRef(onMetaChange);
   const lastMetaRef = useRef<BrowserWebViewMetaPatch>({});
@@ -751,14 +749,12 @@ export function BrowserWebView({
     };
   }, [nativeWebView, resolvedTabKey, activeUrl, isVisible, applyNativeState]);
 
-  // Re-sync bounds when viewport preset or find bar layout changes.
+  // Re-sync bounds when find bar layout changes.
   useEffect(() => {
-    const viewportChanged = prevViewportRef.current !== viewport;
     const findBarChanged = prevFindBarOpenRef.current !== findBarOpen;
-    prevViewportRef.current = viewport;
     prevFindBarOpenRef.current = findBarOpen;
 
-    if (!viewportChanged && !findBarChanged) {
+    if (!findBarChanged) {
       return;
     }
     if (
@@ -774,7 +770,7 @@ export function BrowserWebView({
     if (bounds) {
       void nativeWebView.setBounds({ tabKey: resolvedTabKey, bounds });
     }
-  }, [nativeWebView, resolvedTabKey, activeUrl, isVisible, viewport, findBarOpen]);
+  }, [nativeWebView, resolvedTabKey, activeUrl, isVisible, findBarOpen]);
 
   // Global Cmd/Ctrl + F shortcut and Escape to dismiss find bar when visible.
   useEffect(() => {
@@ -1205,25 +1201,6 @@ export function BrowserWebView({
         </div>
       ) : null}
 
-      {/* Row 2: Viewport switcher & status */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface px-2.5 py-1.5">
-        <ViewportSwitcher value={viewport} onChange={setViewport} />
-        <div className="flex items-center gap-2">
-          {nativeWebView ? (
-            <span
-              data-slot="native-webview-badge"
-              title="桌面端原生 Chromium 视图，不受 X-Frame-Options 限制"
-              className="rounded-full bg-brand-violet-soft px-2 py-0.5 text-2xs font-medium text-brand-violet"
-            >
-              原生视图
-            </span>
-          ) : null}
-          <span className="font-mono text-2xs text-ink-muted tabular-nums">
-            {PREVIEW_VIEWPORT_WIDTHS[viewport]}
-          </span>
-        </div>
-      </div>
-
       {/* Main viewport / empty start panel */}
       {activeUrl ? (
         <div className="relative flex min-h-0 flex-1 flex-col bg-surface-tint">
@@ -1299,48 +1276,31 @@ export function BrowserWebView({
             </div>
           ) : null}
 
-          <div
-            className={cn(
-              'flex min-h-0 flex-1 justify-center overflow-auto',
-              viewport !== 'desktop' && 'p-3'
+          <div className="min-h-0 flex-1 bg-surface">
+            {nativeWebView ? (
+              <div
+                ref={nativeHostRef}
+                data-slot="native-webview-host"
+                aria-label={iframeTitle}
+                className="h-full w-full bg-surface"
+              />
+            ) : (
+              <iframe
+                key={`${activeUrl}-${nav.reloadKey}`}
+                data-slot="browser-webview-iframe"
+                data-reload-key={nav.reloadKey}
+                src={activeUrl}
+                title={iframeTitle}
+                sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
+                referrerPolicy="no-referrer"
+                onLoad={() =>
+                  setNav((prev) =>
+                    prev.isLoading ? { ...prev, isLoading: false } : prev
+                  )
+                }
+                className="block h-full w-full border-0 bg-surface"
+              />
             )}
-          >
-            <div
-              data-slot="browser-webview-viewport"
-              data-viewport={viewport}
-              style={{ width: PREVIEW_VIEWPORT_WIDTHS[viewport] }}
-              className={cn(
-                'h-full max-w-full bg-surface',
-                !nativeWebView && 'transition-[width] duration-150',
-                viewport !== 'desktop' &&
-                  'overflow-hidden rounded-item border border-line shadow-card'
-              )}
-            >
-              {nativeWebView ? (
-                <div
-                  ref={nativeHostRef}
-                  data-slot="native-webview-host"
-                  aria-label={iframeTitle}
-                  className="h-full min-h-[260px] w-full bg-surface"
-                />
-              ) : (
-                <iframe
-                  key={`${activeUrl}-${nav.reloadKey}`}
-                  data-slot="browser-webview-iframe"
-                  data-reload-key={nav.reloadKey}
-                  src={activeUrl}
-                  title={iframeTitle}
-                  sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-downloads"
-                  referrerPolicy="no-referrer"
-                  onLoad={() =>
-                    setNav((prev) =>
-                      prev.isLoading ? { ...prev, isLoading: false } : prev
-                    )
-                  }
-                  className="h-full min-h-[260px] w-full border-0 bg-surface"
-                />
-              )}
-            </div>
           </div>
 
           {!nativeWebView && !hintDismissed ? (

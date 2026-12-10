@@ -218,7 +218,7 @@ describe('BrowserWebView', () => {
     expect(externalLink.getAttribute('rel')).toBe('noopener noreferrer');
   });
 
-  it('navigates via URL bar, blocks dangerous schemes, supports history back/forward, reload, and viewport switching', () => {
+  it('navigates via URL bar, blocks dangerous schemes, supports history back/forward, reload, and renders full-bleed iframe without viewport switcher', () => {
     render(
       <BrowserWebView initialUrl="https://first.example.test" title="示例页" />
     );
@@ -289,24 +289,13 @@ describe('BrowserWebView', () => {
     expect(afterReload).not.toBe(beforeReload);
     expect(afterReload?.getAttribute('data-reload-key')).toBe('1');
 
-    // Viewport switcher updates container width across 桌面 / 平板 / 手机
-    const viewportFrame = document.querySelector(
-      '[data-slot="browser-webview-viewport"]'
-    ) as HTMLElement;
-    expect(viewportFrame.getAttribute('data-viewport')).toBe('desktop');
-    expect(viewportFrame.style.width).toBe('100%');
-
-    fireEvent.click(screen.getByRole('button', { name: '平板' }));
-    expect(viewportFrame.getAttribute('data-viewport')).toBe('tablet');
-    expect(viewportFrame.style.width).toBe('768px');
-
-    fireEvent.click(screen.getByRole('button', { name: '手机' }));
-    expect(viewportFrame.getAttribute('data-viewport')).toBe('mobile');
-    expect(viewportFrame.style.width).toBe('390px');
-
-    fireEvent.click(screen.getByRole('button', { name: '桌面' }));
-    expect(viewportFrame.getAttribute('data-viewport')).toBe('desktop');
-    expect(viewportFrame.style.width).toBe('100%');
+    // Renders full-bleed iframe without the viewport switcher row
+    expect(screen.queryByRole('group', { name: '视口尺寸' })).toBeNull();
+    expect(
+      document.querySelector('[data-slot="browser-webview-viewport"]')
+    ).toBeNull();
+    expect(afterReload?.className).toContain('h-full');
+    expect(afterReload?.className).toContain('w-full');
 
     // X-Frame-Options hint strip renders and can be dismissed
     expect(
@@ -337,15 +326,18 @@ describe('BrowserWebView', () => {
       '[data-slot="native-webview-host"]'
     ) as HTMLElement;
     expect(host).toBeTruthy();
+    expect(host.className).toContain('h-full');
+    expect(host.className).toContain('w-full');
     expect(
       document.querySelector('[data-slot="browser-webview-iframe"]')
     ).toBeNull();
     expect(
       document.querySelector('[data-slot="browser-webview-hint"]')
     ).toBeNull();
+    expect(screen.queryByRole('group', { name: '视口尺寸' })).toBeNull();
     expect(
       document.querySelector('[data-slot="native-webview-badge"]')
-    ).toBeTruthy();
+    ).toBeNull();
 
     await waitFor(() => {
       expect(harness.webView.show).toHaveBeenCalledWith({
@@ -457,8 +449,8 @@ describe('BrowserWebView', () => {
       'https://second.example.test/docs'
     );
 
-    // Viewport switch triggers keyed setBounds sync
-    fireEvent.click(screen.getByRole('button', { name: '平板' }));
+    // Toggling the find bar triggers keyed setBounds sync
+    fireEvent.click(screen.getByRole('button', { name: '页内查找' }));
     expect(harness.webView.setBounds).toHaveBeenCalledWith({
       tabKey,
       bounds: expect.objectContaining({
@@ -466,6 +458,7 @@ describe('BrowserWebView', () => {
         y: expect.any(Number),
       }),
     });
+    fireEvent.click(screen.getByRole('button', { name: '关闭页内查找' }));
 
     // Overlay safety guard hides native view when [role="dialog"] mounts and restores + resyncs bounds on dismiss
     const dialog = document.createElement('div');
