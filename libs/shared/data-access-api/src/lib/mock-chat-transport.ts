@@ -98,6 +98,42 @@ function slugify(value: string, fallback: string): string {
   return normalized || fallback;
 }
 
+function applyReadReceiptToMockMessages(
+  messages: readonly ChatMessage[],
+  readSeq: number,
+  readerId: string
+): readonly ChatMessage[] {
+  if (!readerId || messages.length === 0) {
+    return messages;
+  }
+  let changed = false;
+  const next = messages.map((message) => {
+    if (message.seq > readSeq) {
+      return message;
+    }
+    if (message.readByIds !== undefined) {
+      if (message.readByIds.includes(readerId)) {
+        return message;
+      }
+      changed = true;
+      return {
+        ...message,
+        readByIds: [...message.readByIds, readerId],
+      };
+    }
+    changed = true;
+    const nextReadByIds =
+      message.sender.id !== readerId
+        ? [message.sender.id, readerId]
+        : [readerId];
+    return {
+      ...message,
+      readByIds: nextReadByIds,
+    };
+  });
+  return changed ? next : messages;
+}
+
 function buildAgentResponse(
   agent: AgentSender,
   userMessage: ChatMessage
@@ -850,7 +886,12 @@ export class MockChatTransport implements ChatTransport {
   }
 
   async markGroupRead(groupId: string, readSeq: number): Promise<void> {
-    this.emit({ type: 'group.read', groupId, readSeq });
+    this.emit({
+      type: 'group.read',
+      groupId,
+      readSeq,
+      readerId: this.currentUser.id,
+    });
   }
 
   // ============================================================================
@@ -862,6 +903,7 @@ export class MockChatTransport implements ChatTransport {
       ...message,
       attachments: [...message.attachments],
       ...(message.parts ? { parts: [...message.parts] } : {}),
+      ...(message.readByIds ? { readByIds: [...message.readByIds] } : {}),
     }));
   }
 
@@ -1775,11 +1817,30 @@ export class MockChatTransport implements ChatTransport {
       this.messagesByGroup[groupId] = [
         ...applyRealtimeEventToMessages(current, event),
       ];
+    } else if (event.type === 'group.read') {
+      const readerId = event.readerId ?? this.currentUser.id;
+      const current = this.messagesByGroup[event.groupId];
+      if (current) {
+        const updated = applyReadReceiptToMockMessages(
+          current,
+          event.readSeq,
+          readerId
+        );
+        if (updated !== current) {
+          this.messagesByGroup[event.groupId] = [...updated];
+        }
+      }
     }
 
-    this.groups = [
-      ...applyRealtimeEventToGroups(this.groups, event, null),
-    ];
+    if (
+      event.type !== 'group.read' ||
+      !event.readerId ||
+      event.readerId === this.currentUser.id
+    ) {
+      this.groups = [
+        ...applyRealtimeEventToGroups(this.groups, event, null),
+      ];
+    }
 
     for (const listener of this.listeners) {
       listener(event);
@@ -1855,7 +1916,16 @@ export class MockChatTransport implements ChatTransport {
           return;
         }
         const latestGroup = this.groups.find((g) => g.id === group.id);
-        const seq = (latestGroup?.lastSeq ?? group.lastSeq) + 1;
+        const priorSeq = latestGroup?.lastSeq ?? group.lastSeq;
+        if (priorSeq > 0) {
+          this.emit({
+            type: 'group.read',
+            groupId: group.id,
+            readSeq: priorSeq,
+            readerId: agent.id,
+          });
+        }
+        const seq = priorSeq + 1;
         createdMessageId = `msg-${group.id}-${seq}-${++this.idCounter}`;
 
         const streamingMessage: ChatMessage = {

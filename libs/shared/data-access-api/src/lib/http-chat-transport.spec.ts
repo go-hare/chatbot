@@ -534,6 +534,53 @@ describe('HttpChatTransport', () => {
     });
   });
 
+  it('parses group.read SSE events with optional readerId', () => {
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'group.read',
+          groupId: 'grp-arch',
+          readSeq: 12,
+          readerId: 'agent-claude',
+        })
+      )
+    ).toEqual({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 12,
+      readerId: 'agent-claude',
+    });
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'group.read',
+          groupId: 'grp-arch',
+          readSeq: 12,
+        })
+      )
+    ).toEqual({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 12,
+    });
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'group.read',
+          groupId: 'grp-arch',
+          readSeq: 12,
+          readerId: '   ',
+        })
+      )
+    ).toEqual({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 12,
+    });
+  });
+
   it('uploads files via multipart FormData without manual Content-Type and unwraps UploadedFileResult', async () => {
     const captured: Array<{
       readonly url: string;

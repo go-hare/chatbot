@@ -14,6 +14,7 @@ import (
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/services/im/dao"
 	"chatbot/backend/services/im/model"
+	"github.com/bytedance/gopkg/cloud/metainfo"
 )
 
 func openTestPostgres(t *testing.T) boot.Database {
@@ -784,5 +785,109 @@ func TestPostgresStoreCreateAgent(t *testing.T) {
 	}
 	if !foundAfterRestart {
 		t.Fatalf("group membership for %s did not survive restart", withGroup.ID)
+	}
+}
+
+func TestPostgresStoreReadReceipts(t *testing.T) {
+	db := openTestPostgres(t)
+	resetAndApplySchema(t, db)
+	t.Cleanup(func() {
+		resetAndApplySchema(t, db)
+		_, _ = dao.NewPostgresStore(db)
+	})
+
+	ctx := context.Background()
+	stores, err := dao.Init("postgres", db)
+	if err != nil {
+		t.Fatalf("dao.Init(postgres) failed: %v", err)
+	}
+	store := stores.IM
+
+	grp, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Name:        "PG 已读回执群",
+		MemberIDs:   []string{"user-zhou"},
+		AgentIDs:    []string{"agent-claude", "agent-codex"},
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup failed: %v", err)
+	}
+
+	msg1, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		ActorID:     "user-self",
+		Text:        "PG 消息 1",
+		OpKey:       "pg-rr-1",
+	})
+	if err != nil || msg1.Seq != 1 {
+		t.Fatalf("SendMessage 1 failed: %+v %v", msg1, err)
+	}
+	msg2, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		ActorID:     "user-self",
+		Text:        "PG 消息 2",
+		OpKey:       "pg-rr-2",
+	})
+	if err != nil || msg2.Seq != 2 {
+		t.Fatalf("SendMessage 2 failed: %+v %v", msg2, err)
+	}
+
+	beforeGrp, err := store.GetGroup(ctx, "ws-default", grp.ID, "user-self")
+	if err != nil {
+		t.Fatalf("GetGroup before streaming failed: %v", err)
+	}
+	replyTo := msg2.Seq
+	streamMsg, err := store.CreateStreamingMessage(ctx, "ws-default", grp.ID, "agent-claude", "user-self", &replyTo)
+	if err != nil || streamMsg.Seq != 3 {
+		t.Fatalf("CreateStreamingMessage failed: %+v %v", streamMsg, err)
+	}
+	if !slices.Equal(streamMsg.ReadByIDs, []string{"agent-claude"}) {
+		t.Fatalf("streaming message ReadByIDs = %v, want [agent-claude]", streamMsg.ReadByIDs)
+	}
+	afterStreamGrp, err := store.GetGroup(ctx, "ws-default", grp.ID, "user-self")
+	if err != nil {
+		t.Fatalf("GetGroup after streaming failed: %v", err)
+	}
+	if afterStreamGrp.ReadSeq != beforeGrp.ReadSeq || afterStreamGrp.UnreadCount != beforeGrp.UnreadCount {
+		t.Fatalf("CreateStreamingMessage mutated group read state: before=(%d,%d) after=(%d,%d)",
+			beforeGrp.ReadSeq, beforeGrp.UnreadCount, afterStreamGrp.ReadSeq, afterStreamGrp.UnreadCount)
+	}
+
+	// Offline shell with skip_sender_read=1 does not mark prior messages read.
+	skipCtx := metainfo.WithPersistentValue(ctx, "skip_sender_read", "1")
+	if _, err := store.CreateStreamingMessage(skipCtx, "ws-default", grp.ID, "agent-codex", "user-self", &replyTo); err != nil {
+		t.Fatalf("offline CreateStreamingMessage failed: %v", err)
+	}
+
+	// MarkGroupRead twice for idempotency up to seq 3
+	if _, err := store.MarkGroupRead(ctx, "ws-default", grp.ID, "user-zhou", 3); err != nil {
+		t.Fatalf("MarkGroupRead(1st) failed: %v", err)
+	}
+	if _, err := store.MarkGroupRead(ctx, "ws-default", grp.ID, "user-zhou", 3); err != nil {
+		t.Fatalf("MarkGroupRead(2nd) failed: %v", err)
+	}
+
+	msgs, err := store.ListMessages(ctx, "ws-default", grp.ID, "user-self")
+	if err != nil || len(msgs) != 4 {
+		t.Fatalf("ListMessages failed: len=%d err=%v", len(msgs), err)
+	}
+	for _, idx := range []int{0, 1} {
+		if !slices.Contains(msgs[idx].ReadByIDs, "agent-claude") {
+			t.Fatalf("seq %d ReadByIDs = %v, expected agent-claude", msgs[idx].Seq, msgs[idx].ReadByIDs)
+		}
+	}
+	for _, idx := range []int{0, 1, 2} {
+		if slices.Contains(msgs[idx].ReadByIDs, "agent-codex") {
+			t.Fatalf("seq %d ReadByIDs = %v, must not contain offline agent-codex", msgs[idx].Seq, msgs[idx].ReadByIDs)
+		}
+		if got := countString(msgs[idx].ReadByIDs, "user-zhou"); got != 1 {
+			t.Fatalf("seq %d user-zhou count = %d (%v), want 1", msgs[idx].Seq, got, msgs[idx].ReadByIDs)
+		}
+	}
+	if slices.Contains(msgs[3].ReadByIDs, "user-zhou") {
+		t.Fatalf("seq 4 should not be marked read by user-zhou when readSeq=3: %v", msgs[3].ReadByIDs)
 	}
 }

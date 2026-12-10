@@ -325,4 +325,181 @@ describe('useMessageStore', () => {
       ).toHaveLength(1);
     });
   });
+
+  it('applies group.read with another readerId to message readByIds idempotently without emitting message.read-sync', async () => {
+    await hydrateArchGroup();
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    const store = useMessageStore.getState();
+    store.applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-self-read-1',
+        groupId: 'grp-arch',
+        seq: 50,
+        opKey: 'op-self-read-1',
+        sender: SELF_USER,
+        text: '请评审这份方案',
+        attachments: [],
+        readByIds: [SELF_USER.id],
+        createdAt: '2026-12-09T11:00:00.000Z',
+        status: 'sent',
+      },
+    });
+    store.applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-self-read-2',
+        groupId: 'grp-arch',
+        seq: 51,
+        opKey: 'op-self-read-2',
+        sender: SELF_USER,
+        text: '补充一条后续问题',
+        attachments: [],
+        createdAt: '2026-12-09T11:01:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    emitted.length = 0;
+
+    store.applyRealtimeEvent({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 50,
+      readerId: AGENT_CLAUDE.id,
+    });
+
+    const afterFirstRead =
+      useMessageStore.getState().messagesByGroup['grp-arch'] ?? [];
+    const msg50 = afterFirstRead.find((m) => m.id === 'msg-self-read-1');
+    const msg51 = afterFirstRead.find((m) => m.id === 'msg-self-read-2');
+    expect(msg50?.readByIds).toEqual([SELF_USER.id, AGENT_CLAUDE.id]);
+    expect(msg51?.readByIds).toBeUndefined();
+    expect(emitted.some((e) => e.type === 'message.read-sync')).toBe(false);
+
+    // Re-applying the same receipt is idempotent and preserves array reference
+    store.applyRealtimeEvent({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 50,
+      readerId: AGENT_CLAUDE.id,
+    });
+    expect(useMessageStore.getState().messagesByGroup['grp-arch']).toBe(
+      afterFirstRead
+    );
+
+    // Receipt on a message with undefined readByIds initializes [sender.id, readerId]
+    store.applyRealtimeEvent({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 51,
+      readerId: AGENT_CLAUDE.id,
+    });
+    const msg51After = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-self-read-2');
+    expect(msg51After?.readByIds).toEqual([SELF_USER.id, AGENT_CLAUDE.id]);
+    expect(emitted.some((e) => e.type === 'message.read-sync')).toBe(false);
+
+    // Duplicate message.created does not wipe out already recorded readByIds
+    store.applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-self-read-1',
+        groupId: 'grp-arch',
+        seq: 50,
+        opKey: 'op-self-read-1',
+        sender: SELF_USER,
+        text: '请评审这份方案',
+        attachments: [],
+        readByIds: [SELF_USER.id],
+        createdAt: '2026-12-09T11:00:00.000Z',
+        status: 'sent',
+      },
+    });
+    const msg50AfterDuplicate = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-self-read-1');
+    expect(msg50AfterDuplicate?.readByIds).toEqual([
+      SELF_USER.id,
+      AGENT_CLAUDE.id,
+    ]);
+  });
+
+  it('emits message.read-sync and updates readByIds when group.read is from self or omits readerId', async () => {
+    await hydrateArchGroup();
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    const store = useMessageStore.getState();
+    store.applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-agent-incoming-1',
+        groupId: 'grp-arch',
+        seq: 60,
+        opKey: 'op-agent-incoming-1',
+        sender: AGENT_CLAUDE,
+        text: '已完成检查',
+        attachments: [],
+        readByIds: [AGENT_CLAUDE.id],
+        createdAt: '2026-12-09T11:10:00.000Z',
+        status: 'sent',
+      },
+    });
+    store.applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-agent-incoming-2',
+        groupId: 'grp-arch',
+        seq: 61,
+        opKey: 'op-agent-incoming-2',
+        sender: AGENT_CLAUDE,
+        text: '第二条通知',
+        attachments: [],
+        readByIds: [AGENT_CLAUDE.id],
+        createdAt: '2026-12-09T11:11:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    emitted.length = 0;
+
+    // Self readerId updates readByIds and emits message.read-sync
+    store.applyRealtimeEvent({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 60,
+      readerId: SELF_USER.id,
+    });
+    const msg60 = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-agent-incoming-1');
+    expect(msg60?.readByIds).toEqual([AGENT_CLAUDE.id, SELF_USER.id]);
+    expect(emitted).toContainEqual({
+      type: 'message.read-sync',
+      groupId: 'grp-arch',
+      readSeq: 60,
+    });
+
+    emitted.length = 0;
+
+    // Omitted readerId falls back to self and emits message.read-sync
+    store.applyRealtimeEvent({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: 61,
+    });
+    const msg61 = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-agent-incoming-2');
+    expect(msg61?.readByIds).toEqual([AGENT_CLAUDE.id, SELF_USER.id]);
+    expect(emitted).toContainEqual({
+      type: 'message.read-sync',
+      groupId: 'grp-arch',
+      readSeq: 61,
+    });
+  });
 });

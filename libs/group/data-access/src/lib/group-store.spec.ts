@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AGENT_CLAUDE,
   AGENT_CODEX,
@@ -185,5 +185,73 @@ describe('useGroupStore', () => {
     expect(archAfterActivity?.lastMessagePreview).toBe('林深: [图片]');
     expect(archAfterActivity?.lastSeq).toBe(99);
     expect(archAfterActivity?.unreadCount).toBe(0);
+  });
+
+  it('persists markGroupRead when active group receives a new non-self message, without redundant calls', async () => {
+    const transport = await hydrateFromTransport();
+    const markSpy = vi.spyOn(transport, 'markGroupRead');
+
+    const activeId = useGroupStore.getState().activeGroupId;
+    expect(activeId).toBeTruthy();
+    const activeGroup = useGroupStore
+      .getState()
+      .groups.find((g) => g.id === activeId);
+    const inactiveGroup = useGroupStore
+      .getState()
+      .groups.find((g) => g.id !== activeId);
+    expect(activeGroup).toBeDefined();
+    expect(inactiveGroup).toBeDefined();
+
+    const nextSeq = (activeGroup?.lastSeq ?? 0) + 1;
+
+    // New non-self message in active group -> calls markGroupRead once
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: activeGroup!.id,
+      preview: 'Claude: 收到',
+      updatedAt: '2026-12-09T12:01:00.000Z',
+      seq: nextSeq,
+      incrementUnread: true,
+    });
+    expect(markSpy).toHaveBeenCalledTimes(1);
+    expect(markSpy).toHaveBeenCalledWith(activeGroup!.id, nextSeq);
+
+    // Duplicate activity at same seq -> no redundant markGroupRead
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: activeGroup!.id,
+      preview: 'Claude: 收到',
+      updatedAt: '2026-12-09T12:01:01.000Z',
+      seq: nextSeq,
+      incrementUnread: true,
+    });
+    expect(markSpy).toHaveBeenCalledTimes(1);
+
+    // Streaming delta / self activity (incrementUnread: false) -> no markGroupRead
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: activeGroup!.id,
+      preview: '林深: 好的',
+      updatedAt: '2026-12-09T12:02:00.000Z',
+      seq: nextSeq + 1,
+      incrementUnread: false,
+    });
+    expect(markSpy).toHaveBeenCalledTimes(1);
+
+    // Non-self message in inactive group -> increments unread, does NOT call markGroupRead
+    const inactiveNextSeq = (inactiveGroup?.lastSeq ?? 0) + 1;
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: inactiveGroup!.id,
+      preview: 'Claude: 后台消息',
+      updatedAt: '2026-12-09T12:03:00.000Z',
+      seq: inactiveNextSeq,
+      incrementUnread: true,
+    });
+    expect(markSpy).toHaveBeenCalledTimes(1);
+    const updatedInactive = useGroupStore
+      .getState()
+      .groups.find((g) => g.id === inactiveGroup!.id);
+    expect(updatedInactive?.unreadCount).toBeGreaterThan(0);
   });
 });

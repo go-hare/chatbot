@@ -499,6 +499,7 @@ export type RealtimeEvent =
       readonly type: 'group.read';
       readonly groupId: string;
       readonly readSeq: number;
+      readonly readerId?: string;
     }
   | {
       readonly type: 'group.updated';

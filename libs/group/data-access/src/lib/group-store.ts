@@ -528,6 +528,7 @@ export function ensureGroupStoreSubscriptions(): void {
       }
 
       case 'group.activity': {
+        let seqToMarkRead: number | null = null;
         useGroupStore.setState((state) => ({
           groups: state.groups.map((group) => {
             if (group.id !== event.groupId) {
@@ -537,8 +538,16 @@ export function ensureGroupStoreSubscriptions(): void {
               event.seq !== undefined
                 ? Math.max(group.lastSeq, event.seq)
                 : group.lastSeq;
-            const shouldMarkRead =
-              group.id === state.activeGroupId || !event.incrementUnread;
+            const isActiveGroup = group.id === state.activeGroupId;
+            if (
+              isActiveGroup &&
+              event.incrementUnread &&
+              event.seq !== undefined &&
+              nextLastSeq > group.readSeq
+            ) {
+              seqToMarkRead = nextLastSeq;
+            }
+            const shouldMarkRead = isActiveGroup || !event.incrementUnread;
             const nextReadSeq = shouldMarkRead
               ? Math.max(group.readSeq, nextLastSeq)
               : group.readSeq;
@@ -552,6 +561,11 @@ export function ensureGroupStoreSubscriptions(): void {
             };
           }),
         }));
+        if (seqToMarkRead !== null) {
+          void getChatTransport()
+            .markGroupRead(event.groupId, seqToMarkRead)
+            .catch(() => undefined);
+        }
         void getDesktopBridge().setBadgeCount(
           computeTotalUnread(useGroupStore.getState().groups)
         );

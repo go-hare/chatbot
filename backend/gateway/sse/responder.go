@@ -233,6 +233,7 @@ func (r *AgentResponder) sendOfflineNotice(
 		if requestID != "" {
 			rpcBase = metainfo.WithPersistentValue(rpcBase, "request_id", requestID)
 		}
+		rpcBase = metainfo.WithPersistentValue(rpcBase, "skip_sender_read", "1")
 
 		createCtx, createCancel := context.WithTimeout(rpcBase, 3*time.Second)
 		shell, err := r.client.CreateStreamingMessage(createCtx, &im.CreateStreamingMessageRequest{
@@ -338,6 +339,15 @@ func (r *AgentResponder) startDaemonStream(
 			"groupId":     group.ID,
 			"message":     shellDTO,
 		})
+		if shell.Seq > 1 {
+			r.hub.Publish(workspaceID, "group.read", map[string]any{
+				"type":        "group.read",
+				"workspaceId": workspaceID,
+				"groupId":     group.ID,
+				"readSeq":     shell.Seq - 1,
+				"readerId":    agent.ID,
+			})
+		}
 
 		// 3. Fetch recent group messages (last 10 non-empty messages) for history
 		var history []daemonws.HistoryMessage

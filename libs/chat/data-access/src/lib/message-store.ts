@@ -125,6 +125,61 @@ function normalizeMessages(
   });
 }
 
+function mergeReadByIds(
+  existing?: readonly string[],
+  incoming?: readonly string[]
+): readonly string[] | undefined {
+  if (!existing || existing.length === 0) {
+    return incoming;
+  }
+  if (!incoming || incoming.length === 0) {
+    return existing;
+  }
+  const merged = [...existing];
+  for (const id of incoming) {
+    if (!merged.includes(id)) {
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
+export function applyReadReceiptToMessages(
+  messages: readonly ChatMessage[],
+  readSeq: number,
+  readerId: string
+): readonly ChatMessage[] {
+  if (!readerId || messages.length === 0) {
+    return messages;
+  }
+  let changed = false;
+  const next = messages.map((message) => {
+    if (message.seq > readSeq) {
+      return message;
+    }
+    if (message.readByIds !== undefined) {
+      if (message.readByIds.includes(readerId)) {
+        return message;
+      }
+      changed = true;
+      return {
+        ...message,
+        readByIds: [...message.readByIds, readerId],
+      };
+    }
+    changed = true;
+    const nextReadByIds =
+      message.sender.id !== readerId
+        ? [message.sender.id, readerId]
+        : [readerId];
+    return {
+      ...message,
+      readByIds: nextReadByIds,
+    };
+  });
+  return changed ? next : messages;
+}
+
 const FALLBACK_SYSTEM_SENDER: HumanSender = {
   kind: 'human',
   id: 'system',
@@ -594,9 +649,50 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       let updatedMessages: readonly ChatMessage[] = [];
       set((state) => {
         const currentMessages = state.messagesByGroup[groupId] ?? [];
+        let eventToApply: RealtimeEvent = normalizedEvent;
+        if (normalizedEvent.type === 'message.created') {
+          const existing = currentMessages.find(
+            (m) =>
+              m.id === normalizedEvent.message.id ||
+              m.opKey === normalizedEvent.message.opKey
+          );
+          if (existing?.readByIds) {
+            const mergedReadByIds = mergeReadByIds(
+              existing.readByIds,
+              normalizedEvent.message.readByIds
+            );
+            eventToApply = {
+              ...normalizedEvent,
+              message: {
+                ...normalizedEvent.message,
+                readByIds: mergedReadByIds,
+              },
+            };
+          }
+        } else if (
+          normalizedEvent.type === 'message.completed' &&
+          normalizedEvent.message
+        ) {
+          const existing = currentMessages.find(
+            (m) => m.id === normalizedEvent.messageId
+          );
+          if (existing?.readByIds) {
+            const mergedReadByIds = mergeReadByIds(
+              existing.readByIds,
+              normalizedEvent.message.readByIds
+            );
+            eventToApply = {
+              ...normalizedEvent,
+              message: {
+                ...normalizedEvent.message,
+                readByIds: mergedReadByIds,
+              },
+            };
+          }
+        }
         updatedMessages = applyRealtimeEventToMessages(
           currentMessages,
-          normalizedEvent
+          eventToApply
         );
         return {
           messagesByGroup: {
@@ -649,11 +745,41 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     }
 
     if (normalizedEvent.type === 'group.read') {
-      domainEventBus.emit({
-        type: 'message.read-sync',
-        groupId: normalizedEvent.groupId,
-        readSeq: normalizedEvent.readSeq,
-      });
+      const effectiveReaderId = normalizedEvent.readerId ?? knownSelfUser?.id;
+      if (effectiveReaderId) {
+        set((state) => {
+          const currentMessages = state.messagesByGroup[normalizedEvent.groupId];
+          if (!currentMessages) {
+            return state;
+          }
+          const updatedMessages = applyReadReceiptToMessages(
+            currentMessages,
+            normalizedEvent.readSeq,
+            effectiveReaderId
+          );
+          if (updatedMessages === currentMessages) {
+            return state;
+          }
+          return {
+            messagesByGroup: {
+              ...state.messagesByGroup,
+              [normalizedEvent.groupId]: updatedMessages,
+            },
+          };
+        });
+      }
+
+      const isSelfRead =
+        !normalizedEvent.readerId ||
+        !knownSelfUser ||
+        normalizedEvent.readerId === knownSelfUser.id;
+      if (isSelfRead) {
+        domainEventBus.emit({
+          type: 'message.read-sync',
+          groupId: normalizedEvent.groupId,
+          readSeq: normalizedEvent.readSeq,
+        });
+      }
     }
   },
 

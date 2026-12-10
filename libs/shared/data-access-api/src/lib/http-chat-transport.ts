@@ -268,10 +268,16 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
       ) {
         return null;
       }
+      const readerId =
+        typeof parsed['readerId'] === 'string' &&
+        parsed['readerId'].trim().length > 0
+          ? parsed['readerId'].trim()
+          : undefined;
       return {
         type: 'group.read',
         groupId: parsed['groupId'],
         readSeq: parsed['readSeq'],
+        ...(readerId !== undefined ? { readerId } : {}),
       };
     }
 

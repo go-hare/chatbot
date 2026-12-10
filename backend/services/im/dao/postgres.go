@@ -963,6 +963,33 @@ func (s *PostgresStore) DissolveGroup(ctx context.Context, workspaceID, groupID 
 	})
 }
 
+func (s *PostgresStore) appendReaderToMessages(tx *gorm.DB, groupID string, maxSeq int64, readerID string) error {
+	readerID = strings.TrimSpace(readerID)
+	if readerID == "" || maxSeq <= 0 {
+		return nil
+	}
+	var rows []messageRow
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Where("group_id = ? AND seq <= ?", groupID, maxSeq).
+		Order("seq ASC").
+		Find(&rows).Error; err != nil {
+		return err
+	}
+	for _, mrow := range rows {
+		ids := unmarshalJSONSlice[string](mrow.ReadByIDsJSON)
+		nextIDs, changed := appendReadByID(ids, readerID)
+		if !changed {
+			continue
+		}
+		if err := tx.Model(&messageRow{}).
+			Where("id = ?", mrow.ID).
+			Update("read_by_ids_json", mustJSON(nextIDs, "[]")).Error; err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID, viewerID string, readSeq int64) (model.ChatGroup, error) {
 	var out model.ChatGroup
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
@@ -982,6 +1009,16 @@ func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID,
 		}
 		row.UnreadCount = int32(unread)
 		if err := tx.Save(&row).Error; err != nil {
+			return err
+		}
+		upToSeq := readSeq
+		if upToSeq > row.LastSeq {
+			upToSeq = row.LastSeq
+		}
+		if row.ReadSeq > upToSeq {
+			upToSeq = row.ReadSeq
+		}
+		if err := s.appendReaderToMessages(tx, row.ID, upToSeq, viewerID); err != nil {
 			return err
 		}
 		out, err = s.hydrateGroup(tx, row, viewerID)
@@ -1087,6 +1124,7 @@ func (s *PostgresStore) CreateStreamingMessage(ctx context.Context, workspaceID,
 		}
 		nextSeq := grp.LastSeq + 1
 		now := nowISO()
+		readByIDs, _ := appendReadByID(nil, sender.ID)
 		msg := model.ChatMessage{
 			ID:         "msg-" + shortID(),
 			GroupID:    grp.ID,
@@ -1095,8 +1133,14 @@ func (s *PostgresStore) CreateStreamingMessage(ctx context.Context, workspaceID,
 			Kind:       "message",
 			Sender:     sender,
 			ReplyToSeq: replyToSeq,
+			ReadByIDs:  readByIDs,
 			CreatedAt:  now,
 			Status:     "streaming",
+		}
+		if !skipSenderRead(ctx) && sender.ID != "" && nextSeq > 1 {
+			if err := s.appendReaderToMessages(tx, grp.ID, nextSeq-1, sender.ID); err != nil {
+				return err
+			}
 		}
 		mrow := messageRowFromModel(grp.WorkspaceID, msg)
 		if err := tx.Create(&mrow).Error; err != nil {

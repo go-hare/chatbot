@@ -12,6 +12,7 @@ import (
 
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/services/im/model"
+	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/google/uuid"
 )
 
@@ -694,6 +695,22 @@ func (s *MemoryStore) DissolveGroup(_ context.Context, workspaceID, groupID stri
 	return nil
 }
 
+func appendReadByID(ids []string, readerID string) ([]string, bool) {
+	readerID = strings.TrimSpace(readerID)
+	if readerID == "" || slices.Contains(ids, readerID) {
+		return ids, false
+	}
+	return append(ids, readerID), true
+}
+
+func skipSenderRead(ctx context.Context) bool {
+	if ctx == nil {
+		return false
+	}
+	v, ok := metainfo.GetPersistentValue(ctx, "skip_sender_read")
+	return ok && v == "1"
+}
+
 func (s *MemoryStore) MarkGroupRead(_ context.Context, workspaceID, groupID, viewerID string, readSeq int64) (model.ChatGroup, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -713,6 +730,23 @@ func (s *MemoryStore) MarkGroupRead(_ context.Context, workspaceID, groupID, vie
 	}
 	g.UnreadCount = int32(unread)
 	s.groups[groupID] = g
+
+	upToSeq := readSeq
+	if upToSeq > g.LastSeq {
+		upToSeq = g.LastSeq
+	}
+	if g.ReadSeq > upToSeq {
+		upToSeq = g.ReadSeq
+	}
+	if readerID := strings.TrimSpace(viewerID); readerID != "" && upToSeq > 0 {
+		list := s.messages[g.ID]
+		for i := range list {
+			if list[i].Seq <= upToSeq {
+				list[i].ReadByIDs, _ = appendReadByID(list[i].ReadByIDs, readerID)
+			}
+		}
+		s.messages[g.ID] = list
+	}
 	return cloneGroup(g, viewerID), nil
 }
 
@@ -793,7 +827,7 @@ func (s *MemoryStore) SendMessage(_ context.Context, in SendMessageInput) (model
 	return cloneMessage(msg, in.ActorID), nil
 }
 
-func (s *MemoryStore) CreateStreamingMessage(_ context.Context, workspaceID, groupID, senderID, viewerID string, replyToSeq *int64) (model.ChatMessage, error) {
+func (s *MemoryStore) CreateStreamingMessage(ctx context.Context, workspaceID, groupID, senderID, viewerID string, replyToSeq *int64) (model.ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, err := s.resolveGroupLocked(workspaceID, groupID)
@@ -806,21 +840,32 @@ func (s *MemoryStore) CreateStreamingMessage(_ context.Context, workspaceID, gro
 	}
 	nextSeq := g.LastSeq + 1
 	now := nowISO()
+	readByIDs, _ := appendReadByID(nil, sender.ID)
 	msg := model.ChatMessage{
 		ID:         "msg-" + shortID(),
-		GroupID:    groupID,
+		GroupID:    g.ID,
 		Seq:        nextSeq,
 		OpKey:      "stream-" + shortID(),
 		Kind:       "message",
 		Sender:     sender,
 		ReplyToSeq: replyToSeq,
+		ReadByIDs:  readByIDs,
 		CreatedAt:  now,
 		Status:     "streaming",
 	}
-	s.messages[groupID] = append(s.messages[groupID], msg)
+	if !skipSenderRead(ctx) && sender.ID != "" && nextSeq > 1 {
+		list := s.messages[g.ID]
+		for i := range list {
+			if list[i].Seq < nextSeq {
+				list[i].ReadByIDs, _ = appendReadByID(list[i].ReadByIDs, sender.ID)
+			}
+		}
+		s.messages[g.ID] = list
+	}
+	s.messages[g.ID] = append(s.messages[g.ID], msg)
 	g.LastSeq = nextSeq
 	g.UpdatedAt = now
-	s.groups[groupID] = g
+	s.groups[g.ID] = g
 	return cloneMessage(msg, viewerID), nil
 }
 

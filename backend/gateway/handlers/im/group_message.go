@@ -202,6 +202,7 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 		"workspaceId": g.WorkspaceID,
 		"groupId":     g.ID,
 		"readSeq":     g.ReadSeq,
+		"readerId":    actorID(c),
 	})
 	response.Success(c, g)
 }

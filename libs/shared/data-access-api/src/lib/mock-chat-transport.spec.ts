@@ -176,4 +176,57 @@ describe('MockChatTransport', () => {
       transport.mountAgentToWorkspace('ws-personal', 'agent-kimi')
     ).rejects.toThrow('个人空间不支持挂载组织 Agent');
   });
+
+  it('emits group.read with readerId and updates message readByIds for self reads and agent replies', async () => {
+    const transport = new MockChatTransport({
+      chunkDelayMs: 2,
+      thinkingDelayMs: 5,
+    });
+    const selfUser = await transport.getCurrentUser();
+    const events: RealtimeEvent[] = [];
+    const unsubscribe = transport.subscribe((event) => events.push(event));
+
+    const sent = await transport.sendMessage({
+      groupId: 'grp-arch',
+      text: '@Codex 请确认这条消息的已读回执',
+    });
+
+    await waitFor(() =>
+      events.some((event) => event.type === 'message.completed')
+    );
+
+    const agentReadEvent = events.find(
+      (event) => event.type === 'group.read' && event.readerId === 'agent-codex'
+    );
+    expect(agentReadEvent).toEqual({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: sent.seq,
+      readerId: 'agent-codex',
+    });
+
+    const messagesAfterAgentReply = await transport.listMessages('grp-arch');
+    const sentAfterReply = messagesAfterAgentReply.find(
+      (m) => m.id === sent.id
+    );
+    expect(sentAfterReply?.readByIds).toContain('agent-codex');
+
+    const latestSeq = messagesAfterAgentReply.at(-1)?.seq ?? sent.seq;
+    await transport.markGroupRead('grp-arch', latestSeq);
+    unsubscribe();
+
+    const selfReadEvent = events.find(
+      (event) => event.type === 'group.read' && event.readerId === selfUser.id
+    );
+    expect(selfReadEvent).toEqual({
+      type: 'group.read',
+      groupId: 'grp-arch',
+      readSeq: latestSeq,
+      readerId: selfUser.id,
+    });
+
+    const messagesAfterSelfRead = await transport.listMessages('grp-arch');
+    const agentMsg = messagesAfterSelfRead.at(-1);
+    expect(agentMsg?.readByIds).toContain(selfUser.id);
+  });
 });
