@@ -6,7 +6,7 @@ import {
   type AppendMessage,
 } from '@assistant-ui/react';
 import { useMessageStore } from '@chatbot/chat-data-access';
-import { ChatThread } from '@chatbot/chat-ui';
+import { ChatThread, type PreviewTabDragPayload } from '@chatbot/chat-ui';
 import {
   isAgentSender,
   type AgentSender,
@@ -38,6 +38,31 @@ export function formatQuotedComposerText(
   return currentText.trim().length > 0
     ? `${currentText.trimEnd()}\n\n${quoteBlock}`
     : quoteBlock;
+}
+
+export function formatPreviewTabReferenceText(
+  currentText: string,
+  tab: PreviewTabDragPayload
+): string {
+  const title = tab.title.trim();
+  const url = tab.url?.trim() ?? '';
+  let refToken = '';
+  if (tab.kind === 'webview' && url) {
+    const label = title || url;
+    refToken = `[${label}](${url})`;
+  } else if (title) {
+    refToken = `\`${title}\``;
+  } else if (url) {
+    refToken = url;
+  }
+  if (!refToken) {
+    return currentText;
+  }
+  if (currentText.length === 0) {
+    return `${refToken} `;
+  }
+  const needsSpace = !/\s$/.test(currentText);
+  return `${currentText}${needsSpace ? ' ' : ''}${refToken} `;
 }
 
 interface ChatWorkspaceInnerProps {
@@ -180,6 +205,17 @@ function ChatWorkspaceInner({
     void sendMessage(groupId, '');
   }, [groupId, sendMessage]);
 
+  const handleDropPreviewTab = useCallback(
+    (tab: PreviewTabDragPayload) => {
+      const current = aui.composer().getState().text;
+      const next = formatPreviewTabReferenceText(current, tab);
+      if (next !== current) {
+        aui.composer().setText(next);
+      }
+    },
+    [aui]
+  );
+
   return (
     <ChatThread
       groupName={activeGroup.name}
@@ -211,6 +247,7 @@ function ChatWorkspaceInner({
       isRecordingVoice={isRecordingVoice}
       onToggleVoice={handleToggleVoice}
       density={settings.density}
+      onDropPreviewTab={handleDropPreviewTab}
       mentionPopoverSlot={
         <MentionPopover
           open={mentionState.open}

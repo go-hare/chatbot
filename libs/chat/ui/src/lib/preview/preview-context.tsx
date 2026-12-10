@@ -14,15 +14,79 @@ import type {
 } from '@chatbot/shared-util-domain';
 
 export const DEFAULT_SIDE_PANEL_WIDTH = 480;
+export const AUTO_BROWSER_SIDE_PANEL_WIDTH = 560;
 export const MIN_SIDE_PANEL_WIDTH = 340;
 export const MAX_SIDE_PANEL_WIDTH = 720;
+
+export const PREVIEW_TAB_DRAG_MIME = 'application/x-pachat-preview-tab';
+
+export interface PreviewTabDragPayload {
+  readonly tabId: string;
+  readonly kind: PreviewItem['kind'];
+  readonly title: string;
+  readonly url?: string;
+}
+
+let activeDraggedPreviewTab: PreviewTabDragPayload | null = null;
+
+export function setActiveDraggedPreviewTab(
+  payload: PreviewTabDragPayload | null
+): void {
+  activeDraggedPreviewTab = payload;
+}
+
+export function getActiveDraggedPreviewTab(): PreviewTabDragPayload | null {
+  return activeDraggedPreviewTab;
+}
+
+export function serializePreviewTabDragPayload(
+  payload: PreviewTabDragPayload
+): string {
+  return JSON.stringify(payload);
+}
+
+export function parsePreviewTabDragPayload(
+  raw: string | null | undefined
+): PreviewTabDragPayload | null {
+  if (!raw || !raw.trim()) {
+    return null;
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    if (
+      typeof record.tabId !== 'string' ||
+      typeof record.kind !== 'string' ||
+      typeof record.title !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      tabId: record.tabId,
+      kind: record.kind as PreviewItem['kind'],
+      title: record.title,
+      ...(typeof record.url === 'string' && record.url.trim().length > 0
+        ? { url: record.url.trim() }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
 
 const DEFAULT_SCOPE_ID = 'global';
 const NEW_BROWSER_TAB_TITLE = '新标签页';
 const PLACEHOLDER_WEB_TITLES = new Set([NEW_BROWSER_TAB_TITLE, '网页预览']);
 
+export type CloseOtherTabsDirection = 'all' | 'left' | 'right';
+
 export interface OpenPreviewOptions {
   readonly background?: boolean;
+  readonly preview?: boolean;
+  readonly viewportWidth?: number;
 }
 
 export interface PreviewTabMetaPatch {
@@ -45,6 +109,15 @@ export interface PreviewContextValue {
   readonly closePreview: () => void;
   readonly selectTab: (tabId: string) => void;
   readonly closeTab: (tabId: string) => void;
+  readonly keepTabOpen: (tabId: string) => void;
+  readonly togglePinTab: (tabId: string) => void;
+  readonly reorderTabs: (orderedTabIds: readonly string[]) => void;
+  readonly closeOtherTabs: (
+    anchorTabId: string,
+    direction: CloseOtherTabsDirection
+  ) => void;
+  readonly selectNextTab: () => void;
+  readonly selectPreviousTab: () => void;
   readonly openNewBrowserTab: (
     url?: string,
     options?: OpenPreviewOptions
@@ -130,6 +203,83 @@ function allocateUniqueId(
   return candidate;
 }
 
+export function resolveAutoBrowserWidth(
+  panel: ScopeSidePanelState,
+  viewportWidth?: number
+): number {
+  if (panel.hasManualWidth) {
+    return panel.width;
+  }
+  const effectiveViewport =
+    viewportWidth !== undefined && Number.isFinite(viewportWidth)
+      ? viewportWidth
+      : typeof window !== 'undefined' && Number.isFinite(window.innerWidth)
+        ? window.innerWidth
+        : undefined;
+  const maxAllowedByViewport =
+    effectiveViewport !== undefined && effectiveViewport > 0
+      ? Math.max(
+          DEFAULT_SIDE_PANEL_WIDTH,
+          Math.round(effectiveViewport * 0.45)
+        )
+      : AUTO_BROWSER_SIDE_PANEL_WIDTH;
+  const targetWidth = Math.min(
+    AUTO_BROWSER_SIDE_PANEL_WIDTH,
+    maxAllowedByViewport
+  );
+  return clampSidePanelWidth(Math.max(panel.width, targetWidth));
+}
+
+function normalizePinnedOrder(
+  tabs: readonly PreviewTab[]
+): readonly PreviewTab[] {
+  const pinned: PreviewTab[] = [];
+  const unpinned: PreviewTab[] = [];
+  for (const tab of tabs) {
+    if (tab.isPinned) {
+      pinned.push(tab);
+    } else {
+      unpinned.push(tab);
+    }
+  }
+  if (pinned.length === 0 || unpinned.length === 0) {
+    return tabs;
+  }
+  return [...pinned, ...unpinned];
+}
+
+export interface ClosableOtherTabsState {
+  readonly all: boolean;
+  readonly left: boolean;
+  readonly right: boolean;
+}
+
+export function getClosableOtherTabsState(
+  tabs: readonly PreviewTab[],
+  index: number
+): ClosableOtherTabsState {
+  if (index < 0 || index >= tabs.length) {
+    return { all: false, left: false, right: false };
+  }
+  let left = false;
+  let right = false;
+  for (let i = 0; i < tabs.length; i += 1) {
+    if (i === index || tabs[i].isPinned) {
+      continue;
+    }
+    if (i < index) {
+      left = true;
+    } else {
+      right = true;
+    }
+  }
+  return {
+    all: left || right,
+    left,
+    right,
+  };
+}
+
 export interface OpenPreviewResult {
   readonly nextPanel: ScopeSidePanelState;
   readonly tabId: string;
@@ -147,6 +297,9 @@ export function openPreviewInScopePanel(
 
   if (item.kind === 'webview') {
     const trimmedUrl = item.url.trim();
+    const nextWidth = background
+      ? panel.width
+      : resolveAutoBrowserWidth(panel, options?.viewportWidth);
     if (trimmedUrl.length > 0 && !background) {
       const existingIndex = panel.tabs.findIndex(
         (tab) =>
@@ -172,6 +325,7 @@ export function openPreviewInScopePanel(
           nextPanel: {
             ...panel,
             isOpen: true,
+            width: nextWidth,
             activeTabId: existingTab.id,
             tabs,
           },
@@ -198,6 +352,7 @@ export function openPreviewInScopePanel(
       nextPanel: {
         ...panel,
         isOpen: background ? panel.isOpen : true,
+        width: nextWidth,
         activeTabId: background ? (panel.activeTabId ?? tabId) : tabId,
         tabs: [...panel.tabs, newTab],
       },
@@ -220,10 +375,17 @@ export function openPreviewInScopePanel(
 
   if (existingIndex >= 0) {
     const existingTab = panel.tabs[existingIndex];
-    const updatedTab: PreviewTab = {
-      ...existingTab,
-      item,
-    };
+    const shouldPromote = options?.preview === false && existingTab.isPreview;
+    const updatedTab: PreviewTab = shouldPromote
+      ? {
+          ...existingTab,
+          item,
+          isPreview: false,
+        }
+      : {
+          ...existingTab,
+          item,
+        };
     const tabs = panel.tabs.map((tab, index) =>
       index === existingIndex ? updatedTab : tab
     );
@@ -240,20 +402,36 @@ export function openPreviewInScopePanel(
     };
   }
 
-  const tabId = allocateUniqueId(panel.tabs, item.id, nextWebTabId);
+  const shouldBePreview = options?.preview !== false;
+  const previewIndex = shouldBePreview
+    ? panel.tabs.findIndex((tab) => Boolean(tab.isPreview) && !tab.isPinned)
+    : -1;
+
+  const tabsWithoutReplaced =
+    previewIndex >= 0
+      ? panel.tabs.filter((_, index) => index !== previewIndex)
+      : panel.tabs;
+  const tabId = allocateUniqueId(tabsWithoutReplaced, item.id, nextWebTabId);
   const newTab: PreviewTab = {
     id: tabId,
     scopeId,
     item,
+    ...(shouldBePreview ? { isPreview: true } : {}),
     createdAt: now,
   };
+
+  const nextTabs =
+    previewIndex >= 0
+      ? panel.tabs.map((tab, index) => (index === previewIndex ? newTab : tab))
+      : [...panel.tabs, newTab];
+
   return {
     tabId,
     nextPanel: {
       ...panel,
       isOpen: background ? panel.isOpen : true,
       activeTabId: background ? (panel.activeTabId ?? tabId) : tabId,
-      tabs: [...panel.tabs, newTab],
+      tabs: nextTabs,
     },
   };
 }
@@ -268,6 +446,9 @@ export function openNewBrowserTabInScopePanel(
 ): OpenPreviewResult {
   const background = Boolean(options?.background);
   const trimmedUrl = url.trim();
+  const nextWidth = background
+    ? panel.width
+    : resolveAutoBrowserWidth(panel, options?.viewportWidth);
   const tabId = allocateUniqueId(panel.tabs, '', nextWebTabId);
   const newTab: PreviewTab = {
     id: tabId,
@@ -286,6 +467,7 @@ export function openNewBrowserTabInScopePanel(
     nextPanel: {
       ...panel,
       isOpen: background ? panel.isOpen : true,
+      width: nextWidth,
       activeTabId: background ? (panel.activeTabId ?? tabId) : tabId,
       tabs: [...panel.tabs, newTab],
     },
@@ -294,18 +476,24 @@ export function openNewBrowserTabInScopePanel(
 
 export function selectTabInScopePanel(
   panel: ScopeSidePanelState,
-  tabId: string
+  tabId: string,
+  viewportWidth?: number
 ): ScopeSidePanelState {
-  const exists = panel.tabs.some((tab) => tab.id === tabId);
-  if (!exists) {
+  const target = panel.tabs.find((tab) => tab.id === tabId);
+  if (!target) {
     return panel;
   }
-  if (panel.isOpen && panel.activeTabId === tabId) {
+  const nextWidth =
+    target.item.kind === 'webview'
+      ? resolveAutoBrowserWidth(panel, viewportWidth)
+      : panel.width;
+  if (panel.isOpen && panel.activeTabId === tabId && panel.width === nextWidth) {
     return panel;
   }
   return {
     ...panel,
     isOpen: true,
+    width: nextWidth,
     activeTabId: tabId,
   };
 }
@@ -315,15 +503,23 @@ export interface CloseTabResult {
   readonly closedTab: PreviewTab | null;
 }
 
+export interface CloseTabOptions {
+  readonly force?: boolean;
+}
+
 export function closeTabInScopePanel(
   panel: ScopeSidePanelState,
-  tabId: string
+  tabId: string,
+  options?: CloseTabOptions
 ): CloseTabResult {
   const removedIndex = panel.tabs.findIndex((tab) => tab.id === tabId);
   if (removedIndex < 0) {
     return { nextPanel: panel, closedTab: null };
   }
   const closedTab = panel.tabs[removedIndex];
+  if (closedTab.isPinned && !options?.force) {
+    return { nextPanel: panel, closedTab: null };
+  }
   const remainingTabs = panel.tabs.filter((tab) => tab.id !== tabId);
 
   if (remainingTabs.length === 0) {
@@ -353,6 +549,150 @@ export function closeTabInScopePanel(
   };
 }
 
+export function keepTabOpenInScopePanel(
+  panel: ScopeSidePanelState,
+  tabId: string
+): ScopeSidePanelState {
+  const index = panel.tabs.findIndex((tab) => tab.id === tabId);
+  if (index < 0 || !panel.tabs[index].isPreview) {
+    return panel;
+  }
+  return {
+    ...panel,
+    tabs: panel.tabs.map((tab, i) =>
+      i === index ? { ...tab, isPreview: false } : tab
+    ),
+  };
+}
+
+export function togglePinTabInScopePanel(
+  panel: ScopeSidePanelState,
+  tabId: string
+): ScopeSidePanelState {
+  const index = panel.tabs.findIndex((tab) => tab.id === tabId);
+  if (index < 0) {
+    return panel;
+  }
+  const target = panel.tabs[index];
+  const nextPinned = !target.isPinned;
+  const updatedTabs = panel.tabs.map((tab, i) =>
+    i === index
+      ? {
+          ...tab,
+          isPinned: nextPinned,
+          ...(nextPinned && tab.isPreview ? { isPreview: false } : {}),
+        }
+      : tab
+  );
+  return {
+    ...panel,
+    tabs: normalizePinnedOrder(updatedTabs),
+  };
+}
+
+export function reorderTabsInScopePanel(
+  panel: ScopeSidePanelState,
+  orderedTabIds: readonly string[]
+): ScopeSidePanelState {
+  if (panel.tabs.length <= 1) {
+    return panel;
+  }
+  const byId = new Map(panel.tabs.map((tab) => [tab.id, tab] as const));
+  const nextOrder: PreviewTab[] = [];
+  const seen = new Set<string>();
+  for (const id of orderedTabIds) {
+    const tab = byId.get(id);
+    if (tab && !seen.has(id)) {
+      seen.add(id);
+      nextOrder.push(tab);
+    }
+  }
+  for (const tab of panel.tabs) {
+    if (!seen.has(tab.id)) {
+      nextOrder.push(tab);
+    }
+  }
+  const normalized = normalizePinnedOrder(nextOrder);
+  const unchanged =
+    normalized.length === panel.tabs.length &&
+    normalized.every((tab, idx) => tab.id === panel.tabs[idx].id);
+  if (unchanged) {
+    return panel;
+  }
+  return {
+    ...panel,
+    tabs: normalized,
+  };
+}
+
+export interface CloseOtherTabsResult {
+  readonly nextPanel: ScopeSidePanelState;
+  readonly closedTabs: readonly PreviewTab[];
+}
+
+export function closeOtherTabsInScopePanel(
+  panel: ScopeSidePanelState,
+  anchorTabId: string,
+  direction: CloseOtherTabsDirection
+): CloseOtherTabsResult {
+  const anchorIndex = panel.tabs.findIndex((tab) => tab.id === anchorTabId);
+  if (anchorIndex < 0) {
+    return { nextPanel: panel, closedTabs: [] };
+  }
+  const closedTabs: PreviewTab[] = [];
+  const remainingTabs: PreviewTab[] = [];
+
+  for (let i = 0; i < panel.tabs.length; i += 1) {
+    const tab = panel.tabs[i];
+    const inRange =
+      direction === 'all'
+        ? i !== anchorIndex
+        : direction === 'left'
+          ? i < anchorIndex
+          : i > anchorIndex;
+    if (inRange && !tab.isPinned) {
+      closedTabs.push(tab);
+    } else {
+      remainingTabs.push(tab);
+    }
+  }
+
+  if (closedTabs.length === 0) {
+    return { nextPanel: panel, closedTabs: [] };
+  }
+
+  const activeStillExists =
+    panel.activeTabId !== null &&
+    remainingTabs.some((tab) => tab.id === panel.activeTabId);
+
+  return {
+    closedTabs,
+    nextPanel: {
+      ...panel,
+      activeTabId: activeStillExists ? panel.activeTabId : anchorTabId,
+      tabs: remainingTabs,
+    },
+  };
+}
+
+export function cycleTabInScopePanel(
+  panel: ScopeSidePanelState,
+  delta: 1 | -1,
+  viewportWidth?: number
+): ScopeSidePanelState {
+  if (panel.tabs.length === 0) {
+    return panel;
+  }
+  const currentIndex = panel.activeTabId
+    ? panel.tabs.findIndex((tab) => tab.id === panel.activeTabId)
+    : 0;
+  const startIndex = currentIndex >= 0 ? currentIndex : 0;
+  const nextIndex =
+    (startIndex + delta + panel.tabs.length) % panel.tabs.length;
+  const nextTab = panel.tabs[nextIndex];
+  return selectTabInScopePanel(panel, nextTab.id, viewportWidth);
+}
+
 export function closeScopePanel(
   panel: ScopeSidePanelState
 ): ScopeSidePanelState {
@@ -365,18 +705,30 @@ export function closeScopePanel(
   };
 }
 
+export interface SetScopePanelWidthOptions {
+  readonly manual?: boolean;
+}
+
 export function setScopePanelWidth(
   panel: ScopeSidePanelState,
-  width: number
+  width: number,
+  options?: SetScopePanelWidthOptions
 ): ScopeSidePanelState {
   const clamped = clampSidePanelWidth(width);
-  if (panel.width === clamped) {
-    return panel;
+  const manual = options?.manual ?? true;
+  if (manual) {
+    if (panel.width === clamped && panel.hasManualWidth) {
+      return panel;
+    }
+    return {
+      ...panel,
+      width: clamped,
+      hasManualWidth: true,
+    };
   }
-  return {
-    ...panel,
-    width: clamped,
-  };
+  const next = { ...panel, width: clamped };
+  delete next.hasManualWidth;
+  return next;
 }
 
 export function updateTabMetaInScopePanel(
@@ -448,6 +800,12 @@ const DEFAULT_PREVIEW_CONTEXT: PreviewContextValue = {
   closePreview: () => undefined,
   selectTab: () => undefined,
   closeTab: () => undefined,
+  keepTabOpen: () => undefined,
+  togglePinTab: () => undefined,
+  reorderTabs: () => undefined,
+  closeOtherTabs: () => undefined,
+  selectNextTab: () => undefined,
+  selectPreviousTab: () => undefined,
   openNewBrowserTab: () => '',
   togglePanel: () => undefined,
   closePanel: () => undefined,
@@ -474,6 +832,15 @@ export interface PreviewProviderProps {
   readonly closePreview?: () => void;
   readonly selectTab?: (tabId: string) => void;
   readonly closeTab?: (tabId: string) => void;
+  readonly keepTabOpen?: (tabId: string) => void;
+  readonly togglePinTab?: (tabId: string) => void;
+  readonly reorderTabs?: (orderedTabIds: readonly string[]) => void;
+  readonly closeOtherTabs?: (
+    anchorTabId: string,
+    direction: CloseOtherTabsDirection
+  ) => void;
+  readonly selectNextTab?: () => void;
+  readonly selectPreviousTab?: () => void;
   readonly openNewBrowserTab?: (
     url?: string,
     options?: OpenPreviewOptions
@@ -516,6 +883,12 @@ export function PreviewProvider({
   closePreview: closePreviewProp,
   selectTab: selectTabProp,
   closeTab: closeTabProp,
+  keepTabOpen: keepTabOpenProp,
+  togglePinTab: togglePinTabProp,
+  reorderTabs: reorderTabsProp,
+  closeOtherTabs: closeOtherTabsProp,
+  selectNextTab: selectNextTabProp,
+  selectPreviousTab: selectPreviousTabProp,
   openNewBrowserTab: openNewBrowserTabProp,
   togglePanel: togglePanelProp,
   closePanel: closePanelProp,
@@ -663,6 +1036,77 @@ export function PreviewProvider({
     [closeTabProp, commitInternalPanel]
   );
 
+  const keepTabOpen = useCallback(
+    (tabId: string) => {
+      if (keepTabOpenProp) {
+        keepTabOpenProp(tabId);
+        return;
+      }
+      commitInternalPanel(
+        keepTabOpenInScopePanel(internalPanelRef.current, tabId)
+      );
+    },
+    [keepTabOpenProp, commitInternalPanel]
+  );
+
+  const togglePinTab = useCallback(
+    (tabId: string) => {
+      if (togglePinTabProp) {
+        togglePinTabProp(tabId);
+        return;
+      }
+      commitInternalPanel(
+        togglePinTabInScopePanel(internalPanelRef.current, tabId)
+      );
+    },
+    [togglePinTabProp, commitInternalPanel]
+  );
+
+  const reorderTabs = useCallback(
+    (orderedTabIds: readonly string[]) => {
+      if (reorderTabsProp) {
+        reorderTabsProp(orderedTabIds);
+        return;
+      }
+      commitInternalPanel(
+        reorderTabsInScopePanel(internalPanelRef.current, orderedTabIds)
+      );
+    },
+    [reorderTabsProp, commitInternalPanel]
+  );
+
+  const closeOtherTabs = useCallback(
+    (anchorTabId: string, direction: CloseOtherTabsDirection) => {
+      if (closeOtherTabsProp) {
+        closeOtherTabsProp(anchorTabId, direction);
+        return;
+      }
+      const { nextPanel } = closeOtherTabsInScopePanel(
+        internalPanelRef.current,
+        anchorTabId,
+        direction
+      );
+      commitInternalPanel(nextPanel);
+    },
+    [closeOtherTabsProp, commitInternalPanel]
+  );
+
+  const selectNextTab = useCallback(() => {
+    if (selectNextTabProp) {
+      selectNextTabProp();
+      return;
+    }
+    commitInternalPanel(cycleTabInScopePanel(internalPanelRef.current, 1));
+  }, [selectNextTabProp, commitInternalPanel]);
+
+  const selectPreviousTab = useCallback(() => {
+    if (selectPreviousTabProp) {
+      selectPreviousTabProp();
+      return;
+    }
+    commitInternalPanel(cycleTabInScopePanel(internalPanelRef.current, -1));
+  }, [selectPreviousTabProp, commitInternalPanel]);
+
   const closePanel = useCallback(() => {
     if (closePanelProp) {
       closePanelProp();
@@ -728,6 +1172,12 @@ export function PreviewProvider({
       closePreview: closePanel,
       selectTab,
       closeTab,
+      keepTabOpen,
+      togglePinTab,
+      reorderTabs,
+      closeOtherTabs,
+      selectNextTab,
+      selectPreviousTab,
       openNewBrowserTab,
       togglePanel,
       closePanel,
@@ -744,6 +1194,12 @@ export function PreviewProvider({
       closePanel,
       selectTab,
       closeTab,
+      keepTabOpen,
+      togglePinTab,
+      reorderTabs,
+      closeOtherTabs,
+      selectNextTab,
+      selectPreviousTab,
       openNewBrowserTab,
       togglePanel,
       updateTabMeta,

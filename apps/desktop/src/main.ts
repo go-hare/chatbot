@@ -6,30 +6,50 @@ import {
   type DesktopCapabilities,
   type DesktopNotificationPayload,
   type DesktopPlatform,
+  type DesktopWebViewAgentActionRequest,
   type DesktopWebViewBounds,
   type DesktopWindowState,
   type LocalAgentConsentResult,
 } from '@chatbot/shared-util-desktop';
 import {
-  BrowserWindow,
+  BaseWindow,
   Menu,
   Notification,
+  View,
   WebContentsView,
   app,
   clipboard,
   dialog,
   ipcMain,
+  session,
   shell,
+  type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
 import { DaemonManager } from './daemon-manager';
+import { DeviceChooserController } from './device-chooser';
+import { GuestDialogController } from './guest-dialog-controller';
+import { GuestFileChooserController } from './guest-file-chooser-controller';
+import { GuestWebMcpController } from './guest-webmcp-controller';
 import { IPC_CHANNELS } from './ipc-channels';
+import {
+  parseAgentActionRequest,
+  startSidebarAgentBridgeServer,
+  type SidebarAgentBridgeHandle,
+} from './sidebar-agent-bridge-server';
+import { SidebarBrowserAgentDriver } from './sidebar-browser-agent';
 import {
   startLocalProxyServer,
   type LocalProxyServerHandle,
 } from './static-server';
 import { createDesktopTray, type DesktopTrayController } from './tray';
+import {
+  OPAQUE_SURFACE_COLOR,
+  WcvZOrderController,
+} from './wcv-zorder-controller';
 import { WEBVIEW_PARTITION, WebViewRegistry } from './webview-controller';
+import { WebViewDownloadRouter } from './webview-download-routing';
+import { isProtectedAutomationUrl } from './webview-upload-validation';
 
 function resolveDesktopPlatform(): DesktopPlatform {
   switch (process.platform) {
@@ -87,11 +107,15 @@ function parseBoundsArg(value: unknown): DesktopWebViewBounds {
   const { x, y, width, height } = value;
   if (
     typeof x !== 'number' ||
+    !Number.isFinite(x) ||
     typeof y !== 'number' ||
+    !Number.isFinite(y) ||
     typeof width !== 'number' ||
-    typeof height !== 'number'
+    !Number.isFinite(width) ||
+    typeof height !== 'number' ||
+    !Number.isFinite(height)
   ) {
-    throw new Error('WebView bounds coordinates must be numbers');
+    throw new Error('WebView bounds coordinates must be finite numbers');
   }
   return { x, y, width, height };
 }
@@ -125,8 +149,24 @@ function parseConfigureDaemonArg(value: unknown): ConfigureDaemonOptions {
 function setupApplicationMenu(isDevMode: boolean, onQuit: () => void): void {
   const isMac = process.platform === 'darwin';
   const viewSubmenu: MenuItemConstructorOptions[] = [
-    { role: 'reload' },
-    { role: 'forceReload' },
+    {
+      label: '重新加载',
+      accelerator: 'CommandOrControl+R',
+      click: () => {
+        if (hubView && !hubView.webContents.isDestroyed()) {
+          hubView.webContents.reload();
+        }
+      },
+    },
+    {
+      label: '强制重新加载',
+      accelerator: 'CommandOrControl+Shift+R',
+      click: () => {
+        if (hubView && !hubView.webContents.isDestroyed()) {
+          hubView.webContents.reloadIgnoringCache();
+        }
+      },
+    },
     { type: 'separator' },
     { role: 'resetZoom' },
     { role: 'zoomIn' },
@@ -136,7 +176,21 @@ function setupApplicationMenu(isDevMode: boolean, onQuit: () => void): void {
   ];
 
   if (isDevMode || process.env.PACHAT_DESKTOP_DEVTOOLS === '1') {
-    viewSubmenu.push({ type: 'separator' }, { role: 'toggleDevTools' });
+    viewSubmenu.push(
+      { type: 'separator' },
+      {
+        label: '切换开发者工具',
+        accelerator:
+          process.platform === 'darwin'
+            ? 'Alt+Command+I'
+            : 'Control+Shift+I',
+        click: () => {
+          if (hubView && !hubView.webContents.isDestroyed()) {
+            hubView.webContents.toggleDevTools();
+          }
+        },
+      }
+    );
   }
 
   const template: MenuItemConstructorOptions[] = [
@@ -199,8 +253,25 @@ if (!singleInstanceLock) {
   app.quit();
 }
 
-let mainWindow: BrowserWindow | null = null;
+function parseAgentActionRequestArg(
+  raw: unknown
+): DesktopWebViewAgentActionRequest {
+  return parseAgentActionRequest(raw);
+}
+
+let mainWindow: BaseWindow | null = null;
+let hubView: WebContentsView | null = null;
+let zOrderController: WcvZOrderController | null = null;
 let webViewRegistry: WebViewRegistry | null = null;
+let guestDialogController: GuestDialogController | null = null;
+let deviceChooserController: DeviceChooserController | null = null;
+let downloadRouter: WebViewDownloadRouter | null = null;
+let cleanupGuestSessionHandlers: (() => void) | null = null;
+let guestFileChooserController: GuestFileChooserController | null = null;
+let guestWebMcpController: GuestWebMcpController | null = null;
+let sidebarBrowserAgent: SidebarBrowserAgentDriver | null = null;
+let sidebarAgentBridgeServer: SidebarAgentBridgeHandle | null = null;
+let registeredGuestPreload = false;
 let trayController: DesktopTrayController | null = null;
 let staticServer: LocalProxyServerHandle | null = null;
 let resolvedStartUrl: string | null = null;
@@ -208,16 +279,31 @@ let isQuitting = false;
 let cleanupStarted = false;
 let currentBadgeCount = 0;
 
+function assertHubSender(event: IpcMainInvokeEvent): void {
+  if (
+    !hubView ||
+    hubView.webContents.isDestroyed() ||
+    event.sender !== hubView.webContents
+  ) {
+    throw new Error('Unauthorized IPC sender');
+  }
+}
+
 const daemonManager = new DaemonManager({
   resourcesPath: process.resourcesPath,
   workspaceRoot: resolveWorkspaceRoot(),
 });
 
 function sendToRenderer(channel: string, payload: unknown): void {
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (
+    !mainWindow ||
+    mainWindow.isDestroyed() ||
+    !hubView ||
+    hubView.webContents.isDestroyed()
+  ) {
     return;
   }
-  mainWindow.webContents.send(channel, payload);
+  hubView.webContents.send(channel, payload);
 }
 
 function broadcastWindowState(): void {
@@ -264,14 +350,14 @@ function requestAppQuit(): void {
   app.quit();
 }
 
-function createMainWindow(): BrowserWindow {
+function createMainWindow(): BaseWindow {
   const isMac = process.platform === 'darwin';
-  const win = new BrowserWindow({
+  const win = new BaseWindow({
     width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 640,
-    backgroundColor: '#ffffff',
+    backgroundColor: OPAQUE_SURFACE_COLOR,
     title: 'Pachat',
     ...(isMac
       ? {
@@ -279,20 +365,210 @@ function createMainWindow(): BrowserWindow {
           trafficLightPosition: { x: 16, y: 18 },
         }
       : {}),
+  });
+
+  const clipLayer = new View();
+  clipLayer.setBackgroundColor(OPAQUE_SURFACE_COLOR);
+
+  const primaryHubView = new WebContentsView({
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
       webSecurity: true,
+      transparent: true,
     },
   });
+  primaryHubView.setBackgroundColor(OPAQUE_SURFACE_COLOR);
 
-  win.webContents.setWindowOpenHandler(({ url }) => {
+  win.contentView.addChildView(clipLayer);
+  win.contentView.addChildView(primaryHubView);
+
+  const syncHubLayerBounds = (): void => {
+    if (win.isDestroyed() || primaryHubView.webContents.isDestroyed()) {
+      return;
+    }
+    const [width, height] = win.getContentSize();
+    if (width <= 0 || height <= 0) {
+      return;
+    }
+    const rect = { x: 0, y: 0, width, height };
+    clipLayer.setBounds(rect);
+    primaryHubView.setBounds(rect);
+  };
+  syncHubLayerBounds();
+  win.on('resize', syncHubLayerBounds);
+  win.contentView.on('bounds-changed', syncHubLayerBounds);
+
+  Object.defineProperty(win, 'webContents', {
+    get: () => primaryHubView.webContents,
+    configurable: true,
+  });
+
+  hubView = primaryHubView;
+
+  primaryHubView.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalHttpUrl(url)) {
       void shell.openExternal(url.trim());
     }
     return { action: 'deny' };
+  });
+
+  const guestSession = session.fromPartition(WEBVIEW_PARTITION);
+  if (
+    !registeredGuestPreload &&
+    typeof guestSession.registerPreloadScript === 'function'
+  ) {
+    registeredGuestPreload = true;
+    try {
+      guestSession.registerPreloadScript({
+        type: 'frame',
+        filePath: path.join(__dirname, 'webview-prompt-preload.cjs'),
+      });
+    } catch (error) {
+      console.warn('[desktop] Failed to register guest prompt preload:', error);
+    }
+  }
+
+  zOrderController = new WcvZOrderController({
+    parentWindow: win,
+    hubView: primaryHubView,
+    clipView: clipLayer,
+    onZOrderChange: (tabKey, zOrder) => {
+      webViewRegistry?.handleZOrderChange(tabKey, zOrder);
+    },
+  });
+
+  const resolveGuestById = (webContentsId: number) =>
+    webViewRegistry?.getGuestSummaryByWebContentsId(webContentsId) ?? null;
+
+  guestDialogController = new GuestDialogController({
+    resolveGuestByWebContentsId: resolveGuestById,
+    sendDialogRequest: (request) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_DIALOG_REQUEST, request);
+    },
+    onPromptOpenChange: (tabKey, open) => {
+      zOrderController?.setPromptOpen(tabKey, 'dialog', open);
+    },
+  });
+
+  deviceChooserController = new DeviceChooserController({
+    resolveGuestByWebContentsId: resolveGuestById,
+    sendDeviceChooserEvent: (event) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_DEVICE_CHOOSER_EVENT, event);
+    },
+    onChooserOpenChange: (tabKey, open) => {
+      zOrderController?.setPromptOpen(tabKey, 'device', open);
+    },
+  });
+  const cleanupDeviceChooserSession =
+    deviceChooserController.configureSession(guestSession);
+
+  guestSession.setPermissionCheckHandler(
+    (_wc, permission, requestingOrigin) => {
+      if (
+        permission === 'hid' ||
+        permission === 'usb' ||
+        permission === 'serial'
+      ) {
+        return (
+          isSafeExternalHttpUrl(requestingOrigin) &&
+          !isProtectedAutomationUrl(requestingOrigin)
+        );
+      }
+      return true;
+    }
+  );
+
+  guestSession.setDevicePermissionHandler((details) => {
+    if (
+      !isSafeExternalHttpUrl(details.origin) ||
+      isProtectedAutomationUrl(details.origin)
+    ) {
+      return false;
+    }
+    const deviceId =
+      'portId' in details.device
+        ? details.device.portId
+        : details.device.deviceId;
+    return (
+      deviceChooserController?.hasDevicePermission(
+        details.deviceType,
+        details.origin,
+        deviceId
+      ) ?? false
+    );
+  });
+
+  let fallbackDownloadsDir: string | undefined;
+  let downloadSettingsPath: string | undefined;
+  try {
+    fallbackDownloadsDir = app.getPath('downloads');
+    downloadSettingsPath = path.join(
+      app.getPath('userData'),
+      'browser-download-settings.json'
+    );
+  } catch {
+    fallbackDownloadsDir = undefined;
+    downloadSettingsPath = undefined;
+  }
+
+  downloadRouter = new WebViewDownloadRouter({
+    defaultDownloadDir: fallbackDownloadsDir,
+    settingsFilePath: downloadSettingsPath,
+    resolveGuestByWebContentsId: resolveGuestById,
+    promptSavePath: async (defaultPath) => {
+      const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const result = targetWin
+        ? await dialog.showSaveDialog(targetWin, { defaultPath })
+        : await dialog.showSaveDialog({ defaultPath });
+      return result.canceled ? null : (result.filePath ?? null);
+    },
+    promptDownloadDir: async (currentDir) => {
+      const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const opts = {
+        defaultPath: currentDir,
+        properties: ['openDirectory' as const, 'createDirectory' as const],
+      };
+      const result = targetWin
+        ? await dialog.showOpenDialog(targetWin, opts)
+        : await dialog.showOpenDialog(opts);
+      return result.canceled ? null : (result.filePaths[0] ?? null);
+    },
+    showItemInFolder: (savePath) => {
+      shell.showItemInFolder(savePath);
+      return true;
+    },
+    onDownloadStateChange: (item) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_DOWNLOAD_STATE, item);
+    },
+  });
+  const cleanupDownloadSession = downloadRouter.configureSession(guestSession);
+
+  cleanupGuestSessionHandlers?.();
+  cleanupGuestSessionHandlers = () => {
+    cleanupDeviceChooserSession();
+    cleanupDownloadSession();
+    guestSession.setPermissionCheckHandler(null);
+    guestSession.setDevicePermissionHandler(null);
+  };
+
+  guestFileChooserController = new GuestFileChooserController({
+    isSuppressed: (tabKey) => webViewRegistry?.isTabSuppressed(tabKey) ?? false,
+    openFileDialog: async ({ multiple }) => {
+      const targetWin = mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const properties: ('openFile' | 'multiSelections')[] = multiple
+        ? ['openFile', 'multiSelections']
+        : ['openFile'];
+      const result = targetWin
+        ? await dialog.showOpenDialog(targetWin, { properties })
+        : await dialog.showOpenDialog({ properties });
+      return result.canceled ? null : result.filePaths;
+    },
+    onUploadNotice: (notice) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_UPLOAD_NOTICE, notice);
+    },
   });
 
   webViewRegistry = new WebViewRegistry({
@@ -305,6 +581,7 @@ function createMainWindow(): BrowserWindow {
           contextIsolation: true,
           nodeIntegration: false,
           webSecurity: true,
+          enableBlinkFeatures: 'WebMCP',
         },
       }),
     openExternal: (url) => shell.openExternal(url),
@@ -329,6 +606,29 @@ function createMainWindow(): BrowserWindow {
     onShortcutAction: (action) => {
       sendToRenderer(IPC_CHANNELS.WEBVIEW_SHORTCUT_ACTION, action);
     },
+    zOrderController,
+    guestDialogController,
+    deviceChooserController,
+    guestFileChooserController,
+  });
+
+  guestWebMcpController = new GuestWebMcpController();
+  sidebarBrowserAgent = new SidebarBrowserAgentDriver({
+    getTargetByTabKey: (tabKey) =>
+      webViewRegistry?.getAgentTargetByTabKey(tabKey) ?? null,
+    navigateTab: async (tabKey, url) => {
+      if (!webViewRegistry) {
+        return;
+      }
+      await webViewRegistry.navigate({ tabKey, url });
+    },
+    setAgentControlled: (tabKey, active) => {
+      zOrderController?.setAgentControlled(tabKey, active);
+    },
+    onAgentStateChange: (state) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_AGENT_STATE, state);
+    },
+    webMcpController: guestWebMcpController,
   });
 
   win.on('close', (event) => {
@@ -341,8 +641,24 @@ function createMainWindow(): BrowserWindow {
   });
 
   win.on('closed', () => {
+    cleanupGuestSessionHandlers?.();
+    cleanupGuestSessionHandlers = null;
+    sidebarBrowserAgent?.dispose();
+    sidebarBrowserAgent = null;
+    guestWebMcpController?.dispose();
+    guestWebMcpController = null;
+    guestDialogController?.dispose();
+    guestDialogController = null;
+    deviceChooserController?.dispose();
+    deviceChooserController = null;
+    downloadRouter?.dispose();
+    downloadRouter = null;
+    guestFileChooserController = null;
     webViewRegistry?.destroyAll();
     webViewRegistry = null;
+    zOrderController?.dispose();
+    zOrderController = null;
+    hubView = null;
     mainWindow = null;
   });
 
@@ -359,13 +675,14 @@ function createMainWindow(): BrowserWindow {
   win.on('leave-full-screen', () => broadcastWindowState());
   win.on('focus', () => broadcastWindowState());
   win.on('blur', () => broadcastWindowState());
-  win.webContents.on('did-finish-load', () => broadcastWindowState());
+  primaryHubView.webContents.on('did-finish-load', () => broadcastWindowState());
 
   return win;
 }
 
 function registerIpcHandlers(): void {
-  ipcMain.handle(IPC_CHANNELS.GET_CAPABILITIES, () => {
+  ipcMain.handle(IPC_CHANNELS.GET_CAPABILITIES, (event) => {
+    assertHubSender(event);
     const isFullscreen =
       mainWindow && !mainWindow.isDestroyed()
         ? mainWindow.isFullScreen()
@@ -373,7 +690,8 @@ function registerIpcHandlers(): void {
     return buildCapabilities(isFullscreen);
   });
 
-  ipcMain.handle(IPC_CHANNELS.SHOW_NOTIFICATION, (_event, rawPayload: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.SHOW_NOTIFICATION, (event, rawPayload: unknown) => {
+    assertHubSender(event);
     if (!Notification.isSupported()) {
       return;
     }
@@ -391,7 +709,8 @@ function registerIpcHandlers(): void {
     notification.show();
   });
 
-  ipcMain.handle(IPC_CHANNELS.SET_BADGE_COUNT, (_event, rawCount: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.SET_BADGE_COUNT, (event, rawCount: unknown) => {
+    assertHubSender(event);
     const count =
       typeof rawCount === 'number' && Number.isFinite(rawCount)
         ? Math.max(0, Math.floor(rawCount))
@@ -403,7 +722,8 @@ function registerIpcHandlers(): void {
     trayController?.update({ badgeCount: count });
   });
 
-  ipcMain.handle(IPC_CHANNELS.COPY_TEXT, (_event, rawText: unknown): boolean => {
+  ipcMain.handle(IPC_CHANNELS.COPY_TEXT, (event, rawText: unknown): boolean => {
+    assertHubSender(event);
     if (typeof rawText !== 'string') {
       return false;
     }
@@ -417,7 +737,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.OPEN_EXTERNAL,
-    async (_event, rawUrl: unknown): Promise<boolean> => {
+    async (event, rawUrl: unknown): Promise<boolean> => {
+      assertHubSender(event);
       if (typeof rawUrl !== 'string' || !isSafeExternalHttpUrl(rawUrl)) {
         return false;
       }
@@ -432,7 +753,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.REQUEST_LOCAL_AGENT_CONSENT,
-    async (_event, rawAgentId: unknown): Promise<LocalAgentConsentResult> => {
+    async (event, rawAgentId: unknown): Promise<LocalAgentConsentResult> => {
+      assertHubSender(event);
       const agentId =
         typeof rawAgentId === 'string' && rawAgentId.trim().length > 0
           ? rawAgentId.trim()
@@ -463,7 +785,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_SHOW,
-    async (_event, rawOptions: unknown) => {
+    async (event, rawOptions: unknown) => {
+      assertHubSender(event);
       if (!webViewRegistry) {
         throw new Error('Desktop window is not ready');
       }
@@ -478,7 +801,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_SET_BOUNDS,
-    (_event, rawOptions: unknown) => {
+    (event, rawOptions: unknown) => {
+      assertHubSender(event);
       if (!isObjectRecord(rawOptions)) {
         throw new Error('Invalid WebView setBounds options');
       }
@@ -490,7 +814,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_SET_VISIBLE,
-    (_event, rawOptions: unknown) => {
+    (event, rawOptions: unknown) => {
+      assertHubSender(event);
       if (
         !isObjectRecord(rawOptions) ||
         typeof rawOptions.visible !== 'boolean'
@@ -502,13 +827,33 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_HIDE_ALL, () => {
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_SET_OVERLAY_ACTIVE,
+    (event, rawOptions: unknown) => {
+      assertHubSender(event);
+      if (
+        !isObjectRecord(rawOptions) ||
+        typeof rawOptions.overlayActive !== 'boolean'
+      ) {
+        throw new Error('Invalid WebView setOverlayActive options');
+      }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      webViewRegistry?.setOverlayActive({
+        tabKey,
+        overlayActive: rawOptions.overlayActive,
+      });
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_HIDE_ALL, (event) => {
+    assertHubSender(event);
     webViewRegistry?.hideAll();
   });
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_NAVIGATE,
-    async (_event, rawOptions: unknown) => {
+    async (event, rawOptions: unknown) => {
+      assertHubSender(event);
       if (!webViewRegistry) {
         throw new Error('Desktop window is not ready');
       }
@@ -520,32 +865,37 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_GO_BACK, (_event, rawTabKey: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_GO_BACK, (event, rawTabKey: unknown) => {
+    assertHubSender(event);
     const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
     webViewRegistry?.goBack(tabKey);
   });
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_GO_FORWARD,
-    (_event, rawTabKey: unknown) => {
+    (event, rawTabKey: unknown) => {
+      assertHubSender(event);
       const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
       webViewRegistry?.goForward(tabKey);
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_RELOAD, (_event, rawTabKey: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_RELOAD, (event, rawTabKey: unknown) => {
+    assertHubSender(event);
     const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
     webViewRegistry?.reload(tabKey);
   });
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_DESTROY, (_event, rawTabKey: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_DESTROY, (event, rawTabKey: unknown) => {
+    assertHubSender(event);
     const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
     webViewRegistry?.destroy(tabKey);
   });
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_DESTROY_SCOPE,
-    (_event, rawScopeId: unknown) => {
+    (event, rawScopeId: unknown) => {
+      assertHubSender(event);
       const scopeId = parseNonEmptyStringArg(rawScopeId, 'WebView scopeId');
       webViewRegistry?.destroyScope(scopeId);
     }
@@ -553,7 +903,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_FIND_IN_PAGE,
-    (_event, rawOptions: unknown): number => {
+    (event, rawOptions: unknown): number => {
+      assertHubSender(event);
       if (!isObjectRecord(rawOptions) || typeof rawOptions.text !== 'string') {
         throw new Error('Invalid WebView findInPage options');
       }
@@ -583,7 +934,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_STOP_FIND_IN_PAGE,
-    (_event, rawTabKey: unknown) => {
+    (event, rawTabKey: unknown) => {
+      assertHubSender(event);
       const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
       webViewRegistry?.stopFindInPage(tabKey);
     }
@@ -591,7 +943,8 @@ function registerIpcHandlers(): void {
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_CAPTURE_PAGE,
-    async (_event, rawTabKey: unknown) => {
+    async (event, rawTabKey: unknown) => {
+      assertHubSender(event);
       if (!webViewRegistry) {
         throw new Error('Desktop window is not ready');
       }
@@ -600,18 +953,192 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.DAEMON_GET_STATUS, () => {
+  ipcMain.on(IPC_CHANNELS.WEBVIEW_DIALOG_SYNC, (event, rawPayload: unknown) => {
+    if (!guestDialogController) {
+      event.returnValue = { accepted: false, value: null };
+      return;
+    }
+    guestDialogController.handleSyncIpc(event, rawPayload);
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_DIALOG_RESPOND,
+    (event, rawResponse: unknown) => {
+      assertHubSender(event);
+      if (
+        !isObjectRecord(rawResponse) ||
+        typeof rawResponse.requestId !== 'string' ||
+        typeof rawResponse.accepted !== 'boolean'
+      ) {
+        throw new Error('Invalid WebView dialog response payload');
+      }
+      guestDialogController?.respond({
+        requestId: rawResponse.requestId,
+        accepted: rawResponse.accepted,
+        promptValue:
+          typeof rawResponse.promptValue === 'string'
+            ? rawResponse.promptValue
+            : null,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_DEVICE_CHOOSER_RESPOND,
+    (event, rawResponse: unknown) => {
+      assertHubSender(event);
+      if (
+        !isObjectRecord(rawResponse) ||
+        typeof rawResponse.requestId !== 'string'
+      ) {
+        throw new Error('Invalid WebView device chooser response payload');
+      }
+      deviceChooserController?.respond({
+        requestId: rawResponse.requestId,
+        deviceId:
+          typeof rawResponse.deviceId === 'string'
+            ? rawResponse.deviceId
+            : null,
+      });
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_DOWNLOAD_GET_DIR, (event) => {
+    assertHubSender(event);
+    return downloadRouter?.getDownloadDir() ?? '';
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_DOWNLOAD_CHOOSE_DIR, async (event) => {
+    assertHubSender(event);
+    return (await downloadRouter?.chooseDownloadDir()) ?? null;
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_DOWNLOAD_RESPOND,
+    async (event, rawResponse: unknown) => {
+      assertHubSender(event);
+      if (
+        !isObjectRecord(rawResponse) ||
+        typeof rawResponse.downloadId !== 'string' ||
+        (rawResponse.action !== 'allow' &&
+          rawResponse.action !== 'save-as' &&
+          rawResponse.action !== 'cancel')
+      ) {
+        throw new Error('Invalid WebView download response payload');
+      }
+      await downloadRouter?.respond({
+        downloadId: rawResponse.downloadId,
+        action: rawResponse.action,
+      });
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_DOWNLOAD_SHOW_ITEM,
+    (event, rawSavePath: unknown): boolean => {
+      assertHubSender(event);
+      if (typeof rawSavePath !== 'string') {
+        return false;
+      }
+      return downloadRouter?.showDownloadedItem(rawSavePath) ?? false;
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_AGENT_EXECUTE,
+    async (event, rawRequest: unknown) => {
+      assertHubSender(event);
+      const request = parseAgentActionRequestArg(rawRequest);
+      if (!sidebarBrowserAgent) {
+        return {
+          ok: false,
+          tabKey: request.tabKey,
+          errorCode: 'NOT_READY',
+          error: 'Sidebar browser agent driver is not ready.',
+        };
+      }
+      return sidebarBrowserAgent.execute(request);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_AGENT_TAKEOVER,
+    (event, rawTabKey: unknown) => {
+      assertHubSender(event);
+      const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+      sidebarBrowserAgent?.takeOverControl(tabKey);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_WEBMCP_LIST,
+    async (event, rawOptions: unknown) => {
+      assertHubSender(event);
+      if (!isObjectRecord(rawOptions)) {
+        throw new Error('Invalid WebMCP list options');
+      }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      const target = webViewRegistry?.getAgentTargetByTabKey(tabKey);
+      if (!target || !guestWebMcpController) {
+        return {
+          ok: false,
+          nativeAvailable: false,
+          tools: [],
+          errorCode: 'TAB_NOT_FOUND',
+          error: 'Sidebar browser tab not found.',
+        };
+      }
+      return guestWebMcpController.listTools(target.view.webContents);
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_WEBMCP_CALL,
+    async (event, rawOptions: unknown) => {
+      assertHubSender(event);
+      if (
+        !isObjectRecord(rawOptions) ||
+        typeof rawOptions.name !== 'string' ||
+        typeof rawOptions.argsJson !== 'string'
+      ) {
+        throw new Error('Invalid WebMCP call options');
+      }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      const target = webViewRegistry?.getAgentTargetByTabKey(tabKey);
+      if (!target || !guestWebMcpController) {
+        return {
+          ok: false,
+          errorCode: 'TAB_NOT_FOUND',
+          error: 'Sidebar browser tab not found.',
+        };
+      }
+      return guestWebMcpController.callTool(target.view.webContents, {
+        name: rawOptions.name,
+        argsJson: rawOptions.argsJson,
+        timeoutMs:
+          typeof rawOptions.timeoutMs === 'number' &&
+          Number.isFinite(rawOptions.timeoutMs)
+            ? rawOptions.timeoutMs
+            : undefined,
+      });
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.DAEMON_GET_STATUS, (event) => {
+    assertHubSender(event);
     return daemonManager.getStatus();
   });
 
   ipcMain.handle(
     IPC_CHANNELS.DAEMON_CONFIGURE_AND_START,
-    (_event, rawOptions: unknown) => {
+    (event, rawOptions: unknown) => {
+      assertHubSender(event);
       return daemonManager.configureAndStart(parseConfigureDaemonArg(rawOptions));
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.DAEMON_START, (_event, rawOptions: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.DAEMON_START, (event, rawOptions: unknown) => {
+    assertHubSender(event);
     const workdir =
       isObjectRecord(rawOptions) && typeof rawOptions.workdir === 'string'
         ? rawOptions.workdir
@@ -619,15 +1146,18 @@ function registerIpcHandlers(): void {
     return daemonManager.start(workdir ? { workdir } : undefined);
   });
 
-  ipcMain.handle(IPC_CHANNELS.DAEMON_STOP, () => {
+  ipcMain.handle(IPC_CHANNELS.DAEMON_STOP, (event) => {
+    assertHubSender(event);
     return daemonManager.stop();
   });
 
-  ipcMain.handle(IPC_CHANNELS.DAEMON_RESTART, () => {
+  ipcMain.handle(IPC_CHANNELS.DAEMON_RESTART, (event) => {
+    assertHubSender(event);
     return daemonManager.restart();
   });
 
-  ipcMain.handle(IPC_CHANNELS.DAEMON_PROBE, () => {
+  ipcMain.handle(IPC_CHANNELS.DAEMON_PROBE, (event) => {
+    assertHubSender(event);
     return daemonManager.probe();
   });
 }
@@ -652,9 +1182,11 @@ async function openOrRecreateMainWindow(): Promise<void> {
   if (!resolvedStartUrl) {
     return;
   }
-  if (!mainWindow || mainWindow.isDestroyed()) {
+  if (!mainWindow || mainWindow.isDestroyed() || !hubView) {
     mainWindow = createMainWindow();
-    await mainWindow.loadURL(resolvedStartUrl);
+    if (hubView) {
+      await hubView.webContents.loadURL(resolvedStartUrl);
+    }
     trayController?.update({ windowVisible: true });
     return;
   }
@@ -669,6 +1201,55 @@ async function bootstrap(): Promise<void> {
   setupApplicationMenu(isDevMode, requestAppQuit);
 
   mainWindow = createMainWindow();
+
+  sidebarAgentBridgeServer = await startSidebarAgentBridgeServer({
+    listTabs: () => webViewRegistry?.listTabSummaries() ?? [],
+    executeAction: async (request) =>
+      sidebarBrowserAgent
+        ? sidebarBrowserAgent.execute(request)
+        : {
+            ok: false,
+            tabKey: request.tabKey,
+            errorCode: 'NOT_READY',
+            error: 'Sidebar browser agent is not ready.',
+          },
+    takeOver: (tabKey) => {
+      sidebarBrowserAgent?.takeOverControl(tabKey);
+    },
+    listWebMcpTools: async (tabKey) => {
+      const target = webViewRegistry?.getAgentTargetByTabKey(tabKey);
+      if (!target || !guestWebMcpController) {
+        return {
+          ok: false,
+          nativeAvailable: false,
+          tools: [],
+          errorCode: 'TAB_NOT_FOUND',
+          error: 'Sidebar browser tab not found.',
+        };
+      }
+      return guestWebMcpController.listTools(target.view.webContents);
+    },
+    callWebMcpTool: async ({ tabKey, name, argsJson, timeoutMs }) => {
+      const target = webViewRegistry?.getAgentTargetByTabKey(tabKey);
+      if (!target || !guestWebMcpController) {
+        return {
+          ok: false,
+          errorCode: 'TAB_NOT_FOUND',
+          error: 'Sidebar browser tab not found.',
+        };
+      }
+      return guestWebMcpController.callTool(target.view.webContents, {
+        name,
+        argsJson,
+        timeoutMs,
+      });
+    },
+  });
+
+  daemonManager.setExtraEnv({
+    PACHAT_SIDEBAR_BROWSER_URL: sidebarAgentBridgeServer.url,
+    PACHAT_SIDEBAR_BROWSER_TOKEN: sidebarAgentBridgeServer.token,
+  });
 
   trayController = createDesktopTray(
     {
@@ -696,7 +1277,7 @@ async function bootstrap(): Promise<void> {
     sendToRenderer(IPC_CHANNELS.DAEMON_STATUS_CHANGED, status);
   });
 
-  await mainWindow.loadURL(url);
+  await hubView?.webContents.loadURL(url);
   void daemonManager.autoStartIfConfigured();
 }
 
@@ -724,14 +1305,38 @@ if (singleInstanceLock) {
     event.preventDefault();
 
     void (async () => {
-      webViewRegistry?.destroyAll();
-      webViewRegistry = null;
-      trayController?.destroy();
-      trayController = null;
-      await daemonManager.dispose();
-      await staticServer?.close();
-      staticServer = null;
-      app.exit(0);
+      try {
+        cleanupGuestSessionHandlers?.();
+        cleanupGuestSessionHandlers = null;
+        sidebarBrowserAgent?.dispose();
+        sidebarBrowserAgent = null;
+        guestWebMcpController?.dispose();
+        guestWebMcpController = null;
+        guestDialogController?.dispose();
+        guestDialogController = null;
+        deviceChooserController?.dispose();
+        deviceChooserController = null;
+        downloadRouter?.dispose();
+        downloadRouter = null;
+        guestFileChooserController = null;
+        webViewRegistry?.destroyAll();
+        webViewRegistry = null;
+        zOrderController?.dispose();
+        zOrderController = null;
+        trayController?.destroy();
+        trayController = null;
+        await Promise.allSettled([
+          sidebarAgentBridgeServer?.close(),
+          daemonManager.dispose(),
+          staticServer?.close(),
+        ]);
+      } catch (error) {
+        console.error('[desktop] Error during before-quit cleanup:', error);
+      } finally {
+        sidebarAgentBridgeServer = null;
+        staticServer = null;
+        app.exit(0);
+      }
     })();
   });
 

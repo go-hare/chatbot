@@ -5,13 +5,25 @@ import type {
   DesktopDaemonBridge,
   DesktopNotificationPayload,
   DesktopPlatform,
+  DesktopWebViewAgentActionRequest,
+  DesktopWebViewAgentActionResult,
+  DesktopWebViewAgentState,
   DesktopWebViewBounds,
   DesktopWebViewBridge,
   DesktopWebViewCaptureResult,
   DesktopWebViewContextMenuAction,
+  DesktopWebViewDeviceChooserEvent,
+  DesktopWebViewDeviceChooserResponse,
+  DesktopWebViewDialogRequest,
+  DesktopWebViewDialogResponse,
+  DesktopWebViewDownloadItemState,
+  DesktopWebViewDownloadResponse,
   DesktopWebViewFindResult,
   DesktopWebViewShortcutAction,
   DesktopWebViewState,
+  DesktopWebViewUploadNotice,
+  DesktopWebViewWebMcpCallResult,
+  DesktopWebViewWebMcpListResult,
   DesktopWindowState,
   LocalAgentConsentResult,
   ManagedDaemonStatus,
@@ -75,6 +87,12 @@ const webViewBridge: DesktopWebViewBridge = {
   }): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_SET_VISIBLE, options);
   },
+  setOverlayActive(options: {
+    readonly tabKey: string;
+    readonly overlayActive: boolean;
+  }): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_SET_OVERLAY_ACTIVE, options);
+  },
   hideAll(): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_HIDE_ALL);
   },
@@ -113,6 +131,50 @@ const webViewBridge: DesktopWebViewBridge = {
   capturePage(tabKey: string): Promise<DesktopWebViewCaptureResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_CAPTURE_PAGE, tabKey);
   },
+  respondToDialog(response: DesktopWebViewDialogResponse): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DIALOG_RESPOND, response);
+  },
+  respondToDeviceChooser(
+    response: DesktopWebViewDeviceChooserResponse
+  ): Promise<void> {
+    return ipcRenderer.invoke(
+      IPC_CHANNELS.WEBVIEW_DEVICE_CHOOSER_RESPOND,
+      response
+    );
+  },
+  getDownloadDir(): Promise<string> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DOWNLOAD_GET_DIR);
+  },
+  chooseDownloadDir(): Promise<string | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DOWNLOAD_CHOOSE_DIR);
+  },
+  respondToDownload(response: DesktopWebViewDownloadResponse): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DOWNLOAD_RESPOND, response);
+  },
+  showDownloadedItem(savePath: string): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DOWNLOAD_SHOW_ITEM, savePath);
+  },
+  agentExecute(
+    request: DesktopWebViewAgentActionRequest
+  ): Promise<DesktopWebViewAgentActionResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_AGENT_EXECUTE, request);
+  },
+  takeOverFromAgent(tabKey: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_AGENT_TAKEOVER, tabKey);
+  },
+  listWebMcpTools(options: {
+    readonly tabKey: string;
+  }): Promise<DesktopWebViewWebMcpListResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_WEBMCP_LIST, options);
+  },
+  callWebMcpTool(options: {
+    readonly tabKey: string;
+    readonly name: string;
+    readonly argsJson: string;
+    readonly timeoutMs?: number;
+  }): Promise<DesktopWebViewWebMcpCallResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_WEBMCP_CALL, options);
+  },
   onStateChange(listener: (state: DesktopWebViewState) => void): () => void {
     return subscribeChannel<DesktopWebViewState>(
       IPC_CHANNELS.WEBVIEW_STATE_CHANGED,
@@ -140,6 +202,46 @@ const webViewBridge: DesktopWebViewBridge = {
   ): () => void {
     return subscribeChannel<DesktopWebViewShortcutAction>(
       IPC_CHANNELS.WEBVIEW_SHORTCUT_ACTION,
+      listener
+    );
+  },
+  onDialogRequest(
+    listener: (request: DesktopWebViewDialogRequest) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewDialogRequest>(
+      IPC_CHANNELS.WEBVIEW_DIALOG_REQUEST,
+      listener
+    );
+  },
+  onDeviceChooserEvent(
+    listener: (event: DesktopWebViewDeviceChooserEvent) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewDeviceChooserEvent>(
+      IPC_CHANNELS.WEBVIEW_DEVICE_CHOOSER_EVENT,
+      listener
+    );
+  },
+  onDownloadStateChange(
+    listener: (item: DesktopWebViewDownloadItemState) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewDownloadItemState>(
+      IPC_CHANNELS.WEBVIEW_DOWNLOAD_STATE,
+      listener
+    );
+  },
+  onUploadNotice(
+    listener: (notice: DesktopWebViewUploadNotice) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewUploadNotice>(
+      IPC_CHANNELS.WEBVIEW_UPLOAD_NOTICE,
+      listener
+    );
+  },
+  onAgentStateChange(
+    listener: (state: DesktopWebViewAgentState) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewAgentState>(
+      IPC_CHANNELS.WEBVIEW_AGENT_STATE,
       listener
     );
   },

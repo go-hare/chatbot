@@ -17,6 +17,13 @@ import {
   ChatMessageItem,
 } from './chat-message-item';
 import { MentionDirectoryProvider } from './markdown-text';
+import {
+  PREVIEW_TAB_DRAG_MIME,
+  getActiveDraggedPreviewTab,
+  parsePreviewTabDragPayload,
+  setActiveDraggedPreviewTab,
+  type PreviewTabDragPayload,
+} from './preview/preview-context';
 
 const THREAD_MESSAGE_COMPONENTS = {
   UserMessage: ChatMessageItem,
@@ -52,6 +59,7 @@ export interface ChatThreadProps {
   readonly isRecordingVoice?: boolean;
   readonly onToggleVoice?: () => void;
   readonly density?: 'comfortable' | 'compact';
+  readonly onDropPreviewTab?: (tab: PreviewTabDragPayload) => void;
 }
 
 export function ChatThread({
@@ -83,6 +91,7 @@ export function ChatThread({
   isRecordingVoice,
   onToggleVoice,
   density = 'comfortable',
+  onDropPreviewTab,
 }: ChatThreadProps) {
   const messageContextValue = useMemo(
     () => ({
@@ -108,24 +117,44 @@ export function ChatThread({
   );
 
   const dragCounterRef = useRef(0);
-  const [isDraggingFiles, setIsDraggingFiles] = useState(false);
+  const [dragKind, setDragKind] = useState<'files' | 'preview-tab' | null>(null);
 
-  const hasDraggedFiles = (event: DragEvent<HTMLDivElement>): boolean => {
+  const detectDragKind = (
+    event: DragEvent<HTMLDivElement>
+  ): 'files' | 'preview-tab' | null => {
     const types = Array.from(event.dataTransfer?.types ?? []);
-    return types.includes('Files') || (event.dataTransfer?.files?.length ?? 0) > 0;
+    if (types.includes('Files') || (event.dataTransfer?.files?.length ?? 0) > 0) {
+      return 'files';
+    }
+    if (
+      onDropPreviewTab &&
+      (types.includes(PREVIEW_TAB_DRAG_MIME) ||
+        getActiveDraggedPreviewTab() !== null)
+    ) {
+      return 'preview-tab';
+    }
+    return null;
   };
 
   const handleDragEnter = (event: DragEvent<HTMLDivElement>) => {
-    if (viewingAgent || !hasDraggedFiles(event)) {
+    if (viewingAgent) {
+      return;
+    }
+    const nextKind = detectDragKind(event);
+    if (!nextKind) {
       return;
     }
     event.preventDefault();
     dragCounterRef.current += 1;
-    setIsDraggingFiles(true);
+    setDragKind(nextKind);
   };
 
   const handleDragOver = (event: DragEvent<HTMLDivElement>) => {
-    if (viewingAgent || !hasDraggedFiles(event)) {
+    if (viewingAgent) {
+      return;
+    }
+    const nextKind = detectDragKind(event);
+    if (!nextKind) {
       return;
     }
     event.preventDefault();
@@ -135,13 +164,13 @@ export function ChatThread({
   };
 
   const handleDragLeave = (event: DragEvent<HTMLDivElement>) => {
-    if (viewingAgent) {
+    if (viewingAgent || dragCounterRef.current === 0) {
       return;
     }
     event.preventDefault();
     dragCounterRef.current = Math.max(0, dragCounterRef.current - 1);
     if (dragCounterRef.current === 0) {
-      setIsDraggingFiles(false);
+      setDragKind(null);
     }
   };
 
@@ -149,12 +178,29 @@ export function ChatThread({
     if (viewingAgent) {
       return;
     }
+    const droppedFiles = event.dataTransfer?.files;
+    const rawPreviewTab =
+      typeof event.dataTransfer?.getData === 'function'
+        ? event.dataTransfer.getData(PREVIEW_TAB_DRAG_MIME)
+        : '';
+    const droppedPreviewTab =
+      parsePreviewTabDragPayload(rawPreviewTab) ?? getActiveDraggedPreviewTab();
+    if (
+      (!droppedFiles || droppedFiles.length === 0) &&
+      (!droppedPreviewTab || !onDropPreviewTab)
+    ) {
+      return;
+    }
     event.preventDefault();
     dragCounterRef.current = 0;
-    setIsDraggingFiles(false);
-    const droppedFiles = event.dataTransfer?.files;
+    setDragKind(null);
+    setActiveDraggedPreviewTab(null);
     if (droppedFiles && droppedFiles.length > 0) {
       onAddFiles(droppedFiles);
+      return;
+    }
+    if (droppedPreviewTab && onDropPreviewTab) {
+      onDropPreviewTab(droppedPreviewTab);
     }
   };
 
@@ -168,14 +214,18 @@ export function ChatThread({
           onDrop={handleDrop}
           className="relative flex h-full min-h-0 flex-1 flex-col bg-surface"
         >
-        {!viewingAgent && isDraggingFiles ? (
+        {!viewingAgent && dragKind ? (
           <div
             role="status"
-            aria-label="拖拽上传区域"
+            aria-label={
+              dragKind === 'preview-tab' ? '拖拽引用区域' : '拖拽上传区域'
+            }
             className="pointer-events-none absolute inset-3 z-40 flex items-center justify-center rounded-panel border-2 border-dashed border-line-ink/30 bg-surface/88 backdrop-blur-sm"
           >
             <div className="px-4 text-center text-[14.5px] font-medium text-ink">
-              释放以添加图片或文件（最多 {MAX_MESSAGE_ATTACHMENTS} 个）
+              {dragKind === 'preview-tab'
+                ? '释放以在对话中引用该标签页'
+                : `释放以添加图片或文件（最多 ${MAX_MESSAGE_ATTACHMENTS} 个）`}
             </div>
           </div>
         ) : null}

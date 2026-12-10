@@ -9,6 +9,8 @@ import {
 import type {
   DesktopBridge,
   DesktopWebViewBridge,
+  DesktopWebViewDeviceChooserEvent,
+  DesktopWebViewDialogRequest,
   DesktopWebViewFindResult,
   DesktopWebViewShortcutAction,
   DesktopWebViewState,
@@ -18,6 +20,10 @@ import {
   BrowserWebView,
   normalizeWebViewUrl,
 } from './browser-webview';
+import {
+  NativeDeviceChooserOverlay,
+  NativeJsDialogOverlay,
+} from './webview-native-overlays';
 
 interface NativeWebViewHarness {
   readonly webView: DesktopWebViewBridge;
@@ -787,5 +793,479 @@ describe('BrowserWebView', () => {
     unmount();
     expect(cancelRafSpy).toHaveBeenCalledTimes(1);
     expect(rafCallbacks.size).toBe(0);
+  });
+
+  it('uses Z-order overlay demotion without hiding and renders hosted JS dialog, device chooser, download bar, and upload notice', async () => {
+    const tabKey = 'scope-5:tab-hosted';
+    const harness = installNativeDesktopBridge();
+    const dialogListeners = new Set<
+      (req: {
+        requestId: string;
+        tabKey: string;
+        kind: 'alert' | 'confirm' | 'prompt' | 'beforeunload';
+        message: string;
+        defaultValue: string;
+        origin: string;
+      }) => void
+    >();
+    const deviceListeners = new Set<
+      (ev: {
+        type: 'open' | 'update' | 'close';
+        requestId: string;
+        tabKey?: string;
+        kind?: 'hid' | 'usb' | 'serial' | 'bluetooth';
+        origin?: string;
+        devices?: readonly { id: string; label: string }[];
+      }) => void
+    >();
+    const downloadListeners = new Set<
+      (item: {
+        downloadId: string;
+        tabKey: string;
+        filename: string;
+        url: string;
+        savePath: string;
+        mimeType: string;
+        receivedBytes: number;
+        totalBytes: number;
+        isExecutable: boolean;
+        state:
+          | 'awaiting-approval'
+          | 'progressing'
+          | 'completed'
+          | 'cancelled'
+          | 'interrupted';
+      }) => void
+    >();
+    const uploadListeners = new Set<
+      (notice: { tabKey: string; reason: string }) => void
+    >();
+
+    const setOverlayActive = vi.fn().mockResolvedValue(undefined);
+    const respondToDialog = vi.fn().mockResolvedValue(undefined);
+    const respondToDeviceChooser = vi.fn().mockResolvedValue(undefined);
+    const respondToDownload = vi.fn().mockResolvedValue(undefined);
+    const takeOverFromAgent = vi.fn().mockResolvedValue(undefined);
+    const agentListeners = new Set<
+      (state: {
+        tabKey: string;
+        active: boolean;
+        actionLabel?: string;
+        cursorX?: number;
+        cursorY?: number;
+        cursorAction?: string;
+      }) => void
+    >();
+
+    Object.assign(harness.webView, {
+      setOverlayActive,
+      respondToDialog,
+      respondToDeviceChooser,
+      respondToDownload,
+      takeOverFromAgent,
+      getDownloadDir: vi.fn().mockResolvedValue('/tmp/downloads'),
+      chooseDownloadDir: vi.fn().mockResolvedValue('/tmp/custom-downloads'),
+      showDownloadedItem: vi.fn().mockResolvedValue(true),
+      onDialogRequest: vi.fn((cb) => {
+        dialogListeners.add(cb);
+        return () => dialogListeners.delete(cb);
+      }),
+      onDeviceChooserEvent: vi.fn((cb) => {
+        deviceListeners.add(cb);
+        return () => deviceListeners.delete(cb);
+      }),
+      onDownloadStateChange: vi.fn((cb) => {
+        downloadListeners.add(cb);
+        return () => downloadListeners.delete(cb);
+      }),
+      onUploadNotice: vi.fn((cb) => {
+        uploadListeners.add(cb);
+        return () => uploadListeners.delete(cb);
+      }),
+      onAgentStateChange: vi.fn((cb) => {
+        agentListeners.add(cb);
+        return () => agentListeners.delete(cb);
+      }),
+    });
+
+    render(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://app.example.test"
+        title="Hosted App"
+        isVisible={true}
+      />
+    );
+
+    await waitFor(() => {
+      expect(harness.webView.show).toHaveBeenCalledTimes(1);
+    });
+    expect(document.body.dataset.hasBrowserHole).toBe('true');
+
+    // Hosted prompt opens -> renders role="alertdialog" and demotes via setOverlayActive without calling setVisible(false)
+    act(() => {
+      for (const listener of dialogListeners) {
+        listener({
+          requestId: 'dlg-1',
+          tabKey,
+          kind: 'prompt',
+          message: 'Project name?',
+          defaultValue: 'pachat',
+          origin: 'https://app.example.test',
+        });
+      }
+    });
+
+    await waitFor(() => {
+      expect(setOverlayActive).toHaveBeenCalledWith({
+        tabKey,
+        overlayActive: true,
+      });
+    });
+    expect(harness.webView.setVisible).not.toHaveBeenCalledWith({
+      tabKey,
+      visible: false,
+    });
+
+    const input = screen.getByLabelText('网页输入内容') as HTMLInputElement;
+    fireEvent.change(input, { target: { value: 'chatbot-v2' } });
+    fireEvent.click(screen.getByRole('button', { name: '确定' }));
+    expect(respondToDialog).toHaveBeenCalledWith({
+      requestId: 'dlg-1',
+      accepted: true,
+      promptValue: 'chatbot-v2',
+    });
+
+    // Hosted USB device chooser
+    act(() => {
+      for (const listener of deviceListeners) {
+        listener({
+          type: 'open',
+          requestId: 'dev-1',
+          tabKey,
+          kind: 'usb',
+          origin: 'https://app.example.test',
+          devices: [{ id: 'u1', label: 'Debugger Probe (1234:5678)' }],
+        });
+      }
+    });
+    fireEvent.click(screen.getByRole('button', { name: '配对连接' }));
+    expect(respondToDeviceChooser).toHaveBeenCalledWith({
+      requestId: 'dev-1',
+      deviceId: 'u1',
+    });
+
+    // Hosted executable download approval + upload notice banner
+    act(() => {
+      for (const listener of downloadListeners) {
+        listener({
+          downloadId: 'dl-1',
+          tabKey,
+          filename: 'agent-setup.dmg',
+          url: 'https://app.example.test/agent-setup.dmg',
+          savePath: '/tmp/downloads/agent-setup.dmg',
+          mimeType: 'application/x-apple-diskimage',
+          receivedBytes: 0,
+          totalBytes: 1024,
+          isExecutable: true,
+          state: 'awaiting-approval',
+        });
+      }
+      for (const listener of uploadListeners) {
+        listener({
+          tabKey,
+          reason: '文件超过单文件 50 MiB 上限。',
+        });
+      }
+    });
+
+    expect(screen.getByText('文件超过单文件 50 MiB 上限。')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '允许' }));
+    expect(respondToDownload).toHaveBeenCalledWith({
+      downloadId: 'dl-1',
+      action: 'allow',
+    });
+
+    // Hosted Agent control overlay + virtual cursor + user takeover button
+    act(() => {
+      for (const listener of agentListeners) {
+        listener({
+          tabKey,
+          active: true,
+          actionLabel: '点击元素 #submit',
+          cursorX: 88,
+          cursorY: 144,
+          cursorAction: 'click',
+        });
+      }
+    });
+    expect(screen.getByText('点击元素 #submit')).toBeTruthy();
+    expect(
+      document.querySelector('[data-slot="webview-agent-cursor"]')
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '暂停并接管' }));
+    expect(takeOverFromAgent).toHaveBeenCalledWith(tabKey);
+  });
+
+  it('syncs data-has-browser-hole on both document.documentElement and document.body and cleans up when hidden or unmounted', async () => {
+    const harness = installNativeDesktopBridge();
+    const setOverlayActive = vi.fn().mockResolvedValue(undefined);
+    Object.assign(harness.webView, { setOverlayActive });
+
+    const { rerender, unmount } = render(
+      <>
+        <BrowserWebView
+          tabKey="hole:tab-1"
+          initialUrl="https://one.example.test"
+          title="Tab 1"
+          isVisible={true}
+        />
+        <BrowserWebView
+          tabKey="hole:tab-2"
+          initialUrl="https://two.example.test"
+          title="Tab 2"
+          isVisible={false}
+        />
+      </>
+    );
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.hasBrowserHole).toBe('true');
+      expect(document.body.dataset.hasBrowserHole).toBe('true');
+    });
+
+    // Hiding the only visible tab removes data-has-browser-hole from both html and body
+    rerender(
+      <>
+        <BrowserWebView
+          tabKey="hole:tab-1"
+          initialUrl="https://one.example.test"
+          title="Tab 1"
+          isVisible={false}
+        />
+        <BrowserWebView
+          tabKey="hole:tab-2"
+          initialUrl="https://two.example.test"
+          title="Tab 2"
+          isVisible={false}
+        />
+      </>
+    );
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.hasBrowserHole).toBeUndefined();
+      expect(document.body.dataset.hasBrowserHole).toBeUndefined();
+    });
+
+    // Showing both tabs and then hiding one keeps the attribute until both are gone
+    rerender(
+      <>
+        <BrowserWebView
+          tabKey="hole:tab-1"
+          initialUrl="https://one.example.test"
+          title="Tab 1"
+          isVisible={true}
+        />
+        <BrowserWebView
+          tabKey="hole:tab-2"
+          initialUrl="https://two.example.test"
+          title="Tab 2"
+          isVisible={true}
+        />
+      </>
+    );
+
+    await waitFor(() => {
+      expect(document.documentElement.dataset.hasBrowserHole).toBe('true');
+      expect(document.body.dataset.hasBrowserHole).toBe('true');
+    });
+
+    rerender(
+      <>
+        <BrowserWebView
+          tabKey="hole:tab-1"
+          initialUrl="https://one.example.test"
+          title="Tab 1"
+          isVisible={false}
+        />
+        <BrowserWebView
+          tabKey="hole:tab-2"
+          initialUrl="https://two.example.test"
+          title="Tab 2"
+          isVisible={true}
+        />
+      </>
+    );
+
+    expect(document.documentElement.dataset.hasBrowserHole).toBe('true');
+    expect(document.body.dataset.hasBrowserHole).toBe('true');
+
+    unmount();
+    expect(document.documentElement.dataset.hasBrowserHole).toBeUndefined();
+    expect(document.body.dataset.hasBrowserHole).toBeUndefined();
+  });
+
+  it('demotes native WebView overlay when a [role="listbox"] element mounts and restores on removal', async () => {
+    const tabKey = 'scope-6:tab-listbox';
+    const harness = installNativeDesktopBridge();
+    const setOverlayActive = vi.fn().mockResolvedValue(undefined);
+    Object.assign(harness.webView, { setOverlayActive });
+
+    render(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://listbox.example.test"
+        title="Listbox Overlay"
+        isVisible={true}
+      />
+    );
+
+    await waitFor(() => {
+      expect(harness.webView.show).toHaveBeenCalledTimes(1);
+    });
+
+    setOverlayActive.mockClear();
+    const listbox = document.createElement('div');
+    listbox.setAttribute('role', 'listbox');
+    document.body.appendChild(listbox);
+
+    try {
+      await waitFor(() => {
+        expect(setOverlayActive).toHaveBeenCalledWith({
+          tabKey,
+          overlayActive: true,
+        });
+      });
+      expect(harness.webView.setVisible).not.toHaveBeenCalledWith({
+        tabKey,
+        visible: false,
+      });
+
+      document.body.removeChild(listbox);
+
+      await waitFor(() => {
+        expect(setOverlayActive).toHaveBeenCalledWith({
+          tabKey,
+          overlayActive: false,
+        });
+      });
+    } finally {
+      if (listbox.parentNode) {
+        listbox.parentNode.removeChild(listbox);
+      }
+    }
+  });
+
+  it('handles Escape and Enter keyboard shortcuts for NativeJsDialogOverlay alert/confirm and NativeDeviceChooserOverlay', () => {
+    const bubbleEscapeSpy = vi.fn();
+    const onBubbleEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        bubbleEscapeSpy();
+      }
+    };
+    window.addEventListener('keydown', onBubbleEscape);
+
+    try {
+      // Alert: Enter confirms, Escape dismisses without propagating to bubble listeners
+      const alertDialog: DesktopWebViewDialogRequest = {
+        requestId: 'alert-1',
+        tabKey: 'tab-kbd',
+        kind: 'alert',
+        message: 'Saved successfully',
+        defaultValue: '',
+        origin: 'https://kbd.example.test',
+      };
+      const onAlertRespond = vi.fn();
+      const { rerender, unmount } = render(
+        <NativeJsDialogOverlay
+          dialog={alertDialog}
+          onRespond={onAlertRespond}
+        />
+      );
+
+      fireEvent.keyDown(window, { key: 'Enter' });
+      expect(onAlertRespond).toHaveBeenLastCalledWith(true, undefined);
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onAlertRespond).toHaveBeenLastCalledWith(true);
+      expect(bubbleEscapeSpy).not.toHaveBeenCalled();
+
+      // Confirm: Enter confirms (true), Escape cancels (false)
+      const confirmDialog: DesktopWebViewDialogRequest = {
+        requestId: 'confirm-1',
+        tabKey: 'tab-kbd',
+        kind: 'confirm',
+        message: 'Delete draft?',
+        defaultValue: '',
+        origin: 'https://kbd.example.test',
+      };
+      const onConfirmRespond = vi.fn();
+      rerender(
+        <NativeJsDialogOverlay
+          dialog={confirmDialog}
+          onRespond={onConfirmRespond}
+        />
+      );
+
+      fireEvent.keyDown(window, { key: 'Enter' });
+      expect(onConfirmRespond).toHaveBeenLastCalledWith(true, undefined);
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onConfirmRespond).toHaveBeenLastCalledWith(false);
+      expect(bubbleEscapeSpy).not.toHaveBeenCalled();
+
+      unmount();
+
+      // Device chooser: Escape cancels (null), Enter confirms selected device
+      const chooserWithDevices: DesktopWebViewDeviceChooserEvent = {
+        type: 'open',
+        requestId: 'chooser-1',
+        tabKey: 'tab-kbd',
+        kind: 'usb',
+        origin: 'https://kbd.example.test',
+        devices: [
+          { id: 'dev-a', label: 'Sensor A' },
+          { id: 'dev-b', label: 'Sensor B' },
+        ],
+      };
+      const onChooserRespond = vi.fn();
+      const chooserRender = render(
+        <NativeDeviceChooserOverlay
+          chooser={chooserWithDevices}
+          onRespond={onChooserRespond}
+        />
+      );
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onChooserRespond).toHaveBeenLastCalledWith(null);
+      expect(bubbleEscapeSpy).not.toHaveBeenCalled();
+
+      fireEvent.click(screen.getByRole('button', { name: 'Sensor B' }));
+      fireEvent.keyDown(window, { key: 'Enter' });
+      expect(onChooserRespond).toHaveBeenLastCalledWith('dev-b');
+
+      // Device chooser with empty list: Enter is a no-op, Escape cancels
+      onChooserRespond.mockClear();
+      chooserRender.rerender(
+        <NativeDeviceChooserOverlay
+          chooser={{
+            ...chooserWithDevices,
+            requestId: 'chooser-empty',
+            devices: [],
+          }}
+          onRespond={onChooserRespond}
+        />
+      );
+
+      fireEvent.keyDown(window, { key: 'Enter' });
+      expect(onChooserRespond).not.toHaveBeenCalled();
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(onChooserRespond).toHaveBeenCalledWith(null);
+
+      chooserRender.unmount();
+    } finally {
+      window.removeEventListener('keydown', onBubbleEscape);
+    }
   });
 });

@@ -971,7 +971,7 @@ describe('App', () => {
     // Initially no preview sidebar is shown
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
 
-    // Clicking a Markdown code block 预览 button opens CanvasPreviewSidebar with kind: 'code'
+    // Clicking a Markdown code block 预览 button opens CanvasPreviewSidebar with kind: 'code' in temporary preview mode
     const codePreviewButtons = screen.getAllByRole('button', {
       name: '在侧边栏预览',
     });
@@ -991,13 +991,25 @@ describe('App', () => {
     expect(mainEl.querySelector('header')?.className).toContain('h-[56px]');
     expect(codeSidebar.querySelector('header')?.className).toContain('h-[56px]');
 
-    // Clicking a sent chat file attachment card switches CanvasPreviewSidebar to kind: 'file'
+    // Double-clicking the preview tab promotes it so subsequent file clicks keep it open
+    fireEvent.doubleClick(screen.getByRole('tab', { name: 'CSS 代码' }));
+
+    // Clicking a sent chat file attachment card opens CanvasPreviewSidebar with kind: 'file'
     fireEvent.click(screen.getByText('cloudwego-gateway-spec.md'));
     const sidebar = await screen.findByRole('complementary', {
       name: '内容预览',
     });
     expect(sidebar).toHaveAttribute('data-kind', 'file');
     expect(sidebar).toHaveTextContent('cloudwego-gateway-spec.md');
+
+    // Keep cloudwego-gateway-spec.md open via context menu Keep Open, then open knowledge file
+    fireEvent.contextMenu(
+      screen
+        .getByRole('tab', { name: 'cloudwego-gateway-spec.md' })
+        .closest('[data-tab-id]') as HTMLElement,
+      { clientX: 120, clientY: 24 }
+    );
+    fireEvent.click(screen.getByRole('menuitem', { name: '保持打开' }));
 
     // Opening the group info members drawer automatically dismisses the preview sidebar
     fireEvent.click(screen.getByRole('button', { name: '群信息' }));
@@ -1575,6 +1587,63 @@ describe('App', () => {
         })
       );
     });
+
+    resetWorkspaceStores();
+  });
+
+  it('renders single-row header for non-webview tabs, supports dragging tabs into chat composer, and keeps sidebar open across issues/workspace views', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Open a non-webview file tab and verify single-row header (no Row 2 subtoolbar)
+    fireEvent.click(screen.getByText('cloudwego-gateway-spec.md'));
+    const sidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(sidebar).toHaveAttribute('data-kind', 'file');
+    expect(
+      document.querySelector('[data-slot="canvas-preview-subtoolbar"]')
+    ).toBeNull();
+    const header = sidebar.querySelector('header') as HTMLElement;
+    expect(within(header).getByRole('button', { name: '下载' })).toBeInTheDocument();
+
+    // Drag the file tab from CanvasPreviewSidebar into ChatThread to insert a reference into composer
+    const fileTabWrapper = screen
+      .getByRole('tab', { name: 'cloudwego-gateway-spec.md' })
+      .closest('[data-tab-id]') as HTMLElement;
+    expect(fileTabWrapper.getAttribute('draggable')).toBe('true');
+
+    const threadRoot = document.querySelector('[data-aui-thread-root]') as HTMLElement;
+    fireEvent.dragStart(fileTabWrapper);
+    fireEvent.dragEnter(threadRoot);
+    expect(screen.getByRole('status', { name: '拖拽引用区域' })).toBeInTheDocument();
+    fireEvent.drop(threadRoot);
+
+    const composer = screen.getByPlaceholderText(
+      '以你自己的身份说点什么'
+    ) as HTMLTextAreaElement;
+    expect(composer.value).toBe('`cloudwego-gateway-spec.md` ');
+
+    // Open a browser tab too and switch to issues & workspace views: sidebar stays mounted and visible!
+    fireEvent.click(screen.getByRole('button', { name: '新建网页标签' }));
+    expect(sidebar).toHaveAttribute('data-kind', 'webview');
+
+    fireEvent.click(screen.getByRole('button', { name: '看板' }));
+    expect(screen.getByRole('region', { name: '团队任务看板' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('complementary', { name: '内容预览' })
+    ).toHaveAttribute('data-kind', 'webview');
+
+    fireEvent.click(screen.getByRole('button', { name: '组织' }));
+    expect(
+      screen.getByRole('complementary', { name: '内容预览' })
+    ).toHaveAttribute('data-kind', 'webview');
 
     resetWorkspaceStores();
   });

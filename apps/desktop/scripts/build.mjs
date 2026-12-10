@@ -30,4 +30,9 @@ await Promise.all([
     entryPoints: [resolve(appRoot, 'src/preload.ts')],
     outfile: resolve(distDir, 'preload.cjs'),
   }),
+  esbuild.build({
+    ...sharedOptions,
+    entryPoints: [resolve(appRoot, 'src/webview-prompt-preload.ts')],
+    outfile: resolve(distDir, 'webview-prompt-preload.cjs'),
+  }),
 ]);

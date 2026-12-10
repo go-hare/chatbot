@@ -45,11 +45,12 @@ type runtimeBinding struct {
 // Daemon coordinates CLI probing, registration, WebSocket wakeups/RPC,
 // task claiming, execution via pkg/agent, event streaming, and graceful shutdown.
 type Daemon struct {
-	cfg      Config
-	client   *Client
-	logger   *slog.Logger
-	warmPool *agent.WarmSessionPool
-	wsRPC    *wsRPCClient
+	cfg            Config
+	client         *Client
+	sidebarBrowser *SidebarBrowserClient
+	logger         *slog.Logger
+	warmPool       *agent.WarmSessionPool
+	wsRPC          *wsRPCClient
 
 	slots      chan int
 	pollWakeup chan struct{}
@@ -104,9 +105,17 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		slots <- i
 	}
 
+	sidebarBrowser, bridgeErr := CaptureSidebarBrowserClientFromEnv()
+	if bridgeErr != nil {
+		logger.Warn("sidebar browser bridge disabled due to invalid configuration", "error", bridgeErr)
+	} else if sidebarBrowser != nil {
+		logger.Info("sidebar browser bridge configured", "url", sidebarBrowser.BaseURL())
+	}
+
 	return &Daemon{
 		cfg:            cfg,
 		client:         NewClient(cfg.ServerURL, cfg.Token),
+		sidebarBrowser: sidebarBrowser,
 		logger:         logger,
 		warmPool:       agent.NewWarmSessionPool(agent.WarmSessionPoolConfig{Logger: logger}),
 		wsRPC:          newWSRPCClient(wsRPCResponseGrace),
@@ -119,6 +128,12 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		scanSkillsFn:   ScanLocalSkills,
 		backendFactory: agent.ResolveBackend,
 	}, nil
+}
+
+// SidebarBrowser returns the configured Electron sidebar browser bridge client,
+// or nil when running standalone without Electron's loopback bridge.
+func (d *Daemon) SidebarBrowser() *SidebarBrowserClient {
+	return d.sidebarBrowser
 }
 
 // Run probes local CLIs, registers with the gateway, connects WebSocket, and

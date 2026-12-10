@@ -8,10 +8,22 @@ import {
 } from 'react';
 import {
   getDesktopBridge,
+  type DesktopWebViewAgentState,
   type DesktopWebViewBounds,
+  type DesktopWebViewDeviceChooserEvent,
+  type DesktopWebViewDialogRequest,
+  type DesktopWebViewDownloadItemState,
   type DesktopWebViewState,
+  type DesktopWebViewUploadNotice,
 } from '@chatbot/shared-util-desktop';
 import { cn } from '@chatbot/shared-ui';
+import {
+  NativeAgentControlOverlay,
+  NativeDeviceChooserOverlay,
+  NativeDownloadBar,
+  NativeJsDialogOverlay,
+  NativeUploadNoticeBanner,
+} from './webview-native-overlays';
 import {
   ArrowLeft,
   ArrowRight,
@@ -79,6 +91,28 @@ export const WEBVIEW_QUICK_PRESETS: readonly WebViewQuickPreset[] = [
 
 const DEFAULT_TAB_KEY = 'default:webview';
 const FIND_DEBOUNCE_MS = 120;
+const activeBrowserHoleTabKeys = new Set<string>();
+
+function syncDocumentBrowserHoleAttribute(): void {
+  if (typeof document === 'undefined') {
+    return;
+  }
+  const hasHole = activeBrowserHoleTabKeys.size > 0;
+  if (document.documentElement) {
+    if (hasHole) {
+      document.documentElement.dataset.hasBrowserHole = 'true';
+    } else {
+      delete document.documentElement.dataset.hasBrowserHole;
+    }
+  }
+  if (document.body) {
+    if (hasHole) {
+      document.body.dataset.hasBrowserHole = 'true';
+    } else {
+      delete document.body.dataset.hasBrowserHole;
+    }
+  }
+}
 
 const LOCAL_HOST_PATTERN =
   /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|\?|#|$)/i;
@@ -210,7 +244,7 @@ function createInitialNavState(
 }
 
 const OVERLAY_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [role="menu"]';
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
 
 function readHostBounds(
   element: HTMLElement | null
@@ -289,6 +323,18 @@ export function BrowserWebView({
   const [captureStatus, setCaptureStatus] = useState<
     'idle' | 'capturing' | 'done'
   >('idle');
+  const [nativeDialog, setNativeDialog] =
+    useState<DesktopWebViewDialogRequest | null>(null);
+  const [deviceChooser, setDeviceChooser] =
+    useState<DesktopWebViewDeviceChooserEvent | null>(null);
+  const [downloads, setDownloads] = useState<
+    readonly DesktopWebViewDownloadItemState[]
+  >([]);
+  const [downloadDir, setDownloadDir] = useState<string | null>(null);
+  const [uploadNotice, setUploadNotice] =
+    useState<DesktopWebViewUploadNotice | null>(null);
+  const [agentState, setAgentState] =
+    useState<DesktopWebViewAgentState | null>(null);
 
   const copyTimerRef = useRef<number | null>(null);
   const captureTimerRef = useRef<number | null>(null);
@@ -519,7 +565,10 @@ export function BrowserWebView({
     }
   }, [isVisible, findBarOpen, closeFindBar]);
 
-  // Subscribe to per-tabKey native WebView state, find-in-page, and shortcut events.
+  const supportsThreeLayerStack = Boolean(nativeWebView?.setOverlayActive);
+
+  // Subscribe to per-tabKey native WebView state, find-in-page, shortcuts,
+  // and hosted native events (dialogs, device choosers, downloads, uploads).
   useEffect(() => {
     if (!nativeWebView) {
       return;
@@ -551,10 +600,69 @@ export function BrowserWebView({
         closeFindBar();
       }
     });
+    const unsubDialog = nativeWebView.onDialogRequest?.((request) => {
+      if (request.tabKey !== resolvedTabKey) {
+        return;
+      }
+      setNativeDialog(request);
+    });
+    const unsubDevice = nativeWebView.onDeviceChooserEvent?.((event) => {
+      if (event.tabKey && event.tabKey !== resolvedTabKey) {
+        return;
+      }
+      if (event.type === 'close') {
+        setDeviceChooser((prev) =>
+          prev && prev.requestId === event.requestId ? null : prev
+        );
+        return;
+      }
+      setDeviceChooser(event);
+    });
+    const unsubDownload = nativeWebView.onDownloadStateChange?.((item) => {
+      if (item.tabKey !== resolvedTabKey) {
+        return;
+      }
+      setDownloads((prev) => {
+        const idx = prev.findIndex((d) => d.downloadId === item.downloadId);
+        if (idx >= 0) {
+          const next = [...prev];
+          next[idx] = item;
+          return next;
+        }
+        return [item, ...prev].slice(0, 3);
+      });
+    });
+    const unsubUpload = nativeWebView.onUploadNotice?.((notice) => {
+      if (notice.tabKey !== resolvedTabKey) {
+        return;
+      }
+      setUploadNotice(notice);
+    });
+    const unsubAgent = nativeWebView.onAgentStateChange?.((nextAgentState) => {
+      if (nextAgentState.tabKey !== resolvedTabKey) {
+        return;
+      }
+      setAgentState(nextAgentState.active ? nextAgentState : null);
+    });
+
+    void nativeWebView
+      .getDownloadDir?.()
+      .then((dir) => {
+        if (dir) {
+          setDownloadDir(dir);
+        }
+      })
+      .catch(() => undefined);
+
     return () => {
       unsubState();
       unsubFind();
       unsubShortcut?.();
+      unsubDialog?.();
+      unsubDevice?.();
+      unsubDownload?.();
+      unsubUpload?.();
+      unsubAgent?.();
     };
   }, [nativeWebView, resolvedTabKey, applyNativeState, openFindBar, closeFindBar]);
 
@@ -601,7 +709,7 @@ export function BrowserWebView({
     const blocked = hasBlockingOverlay();
     isHiddenByOverlayRef.current = blocked;
 
-    if (!isVisible || blocked) {
+    if (!isVisible || (blocked && !supportsThreeLayerStack)) {
       if (
         nativeShownKeyRef.current === resolvedTabKey &&
         nativeVisibleRef.current
@@ -638,6 +746,12 @@ export function BrowserWebView({
           if (!cancelled && state && state.tabKey === resolvedTabKey) {
             applyNativeState(state);
           }
+          if (!cancelled && supportsThreeLayerStack) {
+            void nativeWebView.setOverlayActive?.({
+              tabKey: resolvedTabKey,
+              overlayActive: hasBlockingOverlay(),
+            });
+          }
         })
         .catch(() => {
           // Native errors are surfaced through onStateChange.
@@ -650,10 +764,21 @@ export function BrowserWebView({
           if (!cancelled && state && state.tabKey === resolvedTabKey) {
             applyNativeState(state);
           }
+          if (!cancelled && supportsThreeLayerStack) {
+            void nativeWebView.setOverlayActive?.({
+              tabKey: resolvedTabKey,
+              overlayActive: hasBlockingOverlay(),
+            });
+          }
         })
         .catch(() => {
           // Native errors are surfaced through onStateChange.
         });
+    } else if (supportsThreeLayerStack) {
+      void nativeWebView.setOverlayActive?.({
+        tabKey: resolvedTabKey,
+        overlayActive: blocked,
+      });
     }
 
     return () => {
@@ -710,6 +835,19 @@ export function BrowserWebView({
         return;
       }
       isHiddenByOverlayRef.current = blocked;
+
+      if (supportsThreeLayerStack) {
+        if (nativeShownKeyRef.current === resolvedTabKey) {
+          void nativeWebView.setOverlayActive?.({
+            tabKey: resolvedTabKey,
+            overlayActive: blocked,
+          });
+          if (!blocked) {
+            syncBounds();
+          }
+        }
+        return;
+      }
 
       if (blocked) {
         if (
@@ -1060,11 +1198,94 @@ export function BrowserWebView({
   const iframeTitle = title?.trim() || effectiveUrl || '网页预览';
   const showFindBar = Boolean(findBarOpen && nativeWebView && activeUrl);
   const hasFindQuery = findQuery.trim().length > 0;
+  const hasBrowserHole = Boolean(
+    supportsThreeLayerStack && activeUrl && isVisible && !nativeError
+  );
+
+  useEffect(() => {
+    if (!hasBrowserHole) {
+      activeBrowserHoleTabKeys.delete(resolvedTabKey);
+      syncDocumentBrowserHoleAttribute();
+      return;
+    }
+    activeBrowserHoleTabKeys.add(resolvedTabKey);
+    syncDocumentBrowserHoleAttribute();
+    return () => {
+      activeBrowserHoleTabKeys.delete(resolvedTabKey);
+      syncDocumentBrowserHoleAttribute();
+    };
+  }, [hasBrowserHole, resolvedTabKey]);
+
+  const handleRespondDialog = useCallback(
+    (accepted: boolean, promptValue?: string) => {
+      if (!nativeDialog || !nativeWebView?.respondToDialog) {
+        setNativeDialog(null);
+        return;
+      }
+      const requestId = nativeDialog.requestId;
+      setNativeDialog(null);
+      void nativeWebView.respondToDialog({
+        requestId,
+        accepted,
+        promptValue: promptValue ?? null,
+      });
+    },
+    [nativeDialog, nativeWebView]
+  );
+
+  const handleRespondDeviceChooser = useCallback(
+    (deviceId: string | null) => {
+      if (!deviceChooser || !nativeWebView?.respondToDeviceChooser) {
+        setDeviceChooser(null);
+        return;
+      }
+      const requestId = deviceChooser.requestId;
+      setDeviceChooser(null);
+      void nativeWebView.respondToDeviceChooser({
+        requestId,
+        deviceId,
+      });
+    },
+    [deviceChooser, nativeWebView]
+  );
+
+  const handleChooseDownloadDir = useCallback(() => {
+    if (!nativeWebView?.chooseDownloadDir) {
+      return;
+    }
+    void nativeWebView
+      .chooseDownloadDir()
+      .then((dir) => {
+        if (dir) {
+          setDownloadDir(dir);
+        }
+      })
+      .catch(() => undefined);
+  }, [nativeWebView]);
+
+  const handleRespondDownload = useCallback(
+    (downloadId: string, action: 'allow' | 'save-as' | 'cancel') => {
+      void nativeWebView?.respondToDownload?.({ downloadId, action });
+    },
+    [nativeWebView]
+  );
+
+  const handleShowDownloadedItem = useCallback(
+    (savePath: string) => {
+      void nativeWebView?.showDownloadedItem?.(savePath);
+    },
+    [nativeWebView]
+  );
+
+  const handleDismissDownloadItem = useCallback((downloadId: string) => {
+    setDownloads((prev) => prev.filter((item) => item.downloadId !== downloadId));
+  }, []);
 
   return (
     <div
       data-slot="browser-webview"
       data-tab-key={resolvedTabKey}
+      data-browser-hole-transparent={hasBrowserHole ? 'true' : undefined}
       className={cn(
         'flex h-full min-h-[320px] flex-col overflow-hidden rounded-item border border-line bg-surface',
         className
@@ -1252,9 +1473,20 @@ export function BrowserWebView({
         </div>
       ) : null}
 
+      {/* Upload validation notice */}
+      {uploadNotice ? (
+        <NativeUploadNoticeBanner
+          notice={uploadNotice}
+          onDismiss={() => setUploadNotice(null)}
+        />
+      ) : null}
+
       {/* Main viewport / empty start panel */}
       {activeUrl ? (
-        <div className="relative flex min-h-0 flex-1 flex-col bg-surface-tint">
+        <div
+          data-browser-hole-transparent={hasBrowserHole ? 'true' : undefined}
+          className="relative flex min-h-0 flex-1 flex-col bg-surface-tint"
+        >
           {isLoading ? (
             <div
               data-slot="browser-webview-loading"
@@ -1327,11 +1559,17 @@ export function BrowserWebView({
             </div>
           ) : null}
 
-          <div className="min-h-0 flex-1 bg-surface">
+          <div
+            data-browser-hole-transparent={hasBrowserHole ? 'true' : undefined}
+            className="relative min-h-0 flex-1 bg-surface"
+          >
             {nativeWebView ? (
               <div
                 ref={nativeHostRef}
                 data-slot="native-webview-host"
+                data-browser-hole-transparent={
+                  hasBrowserHole ? 'true' : undefined
+                }
                 aria-label={iframeTitle}
                 className="h-full w-full bg-surface"
               />
@@ -1352,7 +1590,44 @@ export function BrowserWebView({
                 className="block h-full w-full border-0 bg-surface"
               />
             )}
+
+            {agentState?.active ? (
+              <NativeAgentControlOverlay
+                agentState={agentState}
+                onTakeOver={() => {
+                  setAgentState(null);
+                  void nativeWebView?.takeOverFromAgent?.(resolvedTabKey);
+                }}
+              />
+            ) : null}
           </div>
+
+          <NativeDownloadBar
+            downloads={downloads}
+            downloadDir={downloadDir}
+            onChooseDownloadDir={
+              nativeWebView?.chooseDownloadDir
+                ? handleChooseDownloadDir
+                : undefined
+            }
+            onRespondDownload={handleRespondDownload}
+            onShowDownloadedItem={handleShowDownloadedItem}
+            onDismissItem={handleDismissDownloadItem}
+          />
+
+          {nativeDialog ? (
+            <NativeJsDialogOverlay
+              dialog={nativeDialog}
+              onRespond={handleRespondDialog}
+            />
+          ) : null}
+
+          {deviceChooser ? (
+            <NativeDeviceChooserOverlay
+              chooser={deviceChooser}
+              onRespond={handleRespondDeviceChooser}
+            />
+          ) : null}
 
           {!nativeWebView && !hintDismissed ? (
             <div

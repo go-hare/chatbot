@@ -393,7 +393,7 @@ describe('CanvasPreviewSidebar', () => {
     fireEvent.pointerUp(window);
     expect(body.className).not.toContain('pointer-events-none');
 
-    // Switching active tab to code shows contextual Row 2 sub-toolbar and preserves webview iframe DOM node hidden
+    // Switching active tab to code keeps single-row header (no Row 2 sub-toolbar) and moves 复制/下载 into header while preserving webview iframe DOM node hidden
     rerender(
       <CanvasPreviewSidebar
         isOpen={true}
@@ -410,6 +410,13 @@ describe('CanvasPreviewSidebar', () => {
     );
     expect(
       document.querySelector('[data-slot="canvas-preview-subtoolbar"]')
+    ).toBeNull();
+    const headerAfterSwitch = aside.querySelector('header') as HTMLElement;
+    expect(
+      within(headerAfterSwitch).getByRole('button', { name: '复制内容' })
+    ).toBeTruthy();
+    expect(
+      within(headerAfterSwitch).getByRole('button', { name: '下载' })
     ).toBeTruthy();
     expect(screen.getByText('export const route = "/home";')).toBeTruthy();
     const webPane1AfterSwitch = document.querySelector(
@@ -641,5 +648,137 @@ describe('CanvasPreviewSidebar', () => {
       1
     );
     expect(tablist.querySelectorAll('.lucide-globe')).toHaveLength(1);
+  });
+
+  it('supports italic preview tabs, double-click keep-open, middle-click close, pin button, context menu, and drag reorder', () => {
+    const onSelectTab = vi.fn();
+    const onCloseTab = vi.fn();
+    const onKeepTabOpen = vi.fn();
+    const onTogglePinTab = vi.fn();
+    const onReorderTabs = vi.fn();
+    const onCloseOtherTabs = vi.fn();
+    const onClose = vi.fn();
+
+    const tabs: PreviewTab[] = [
+      {
+        id: 'tab-pinned',
+        scopeId: 'scope-int',
+        isPinned: true,
+        item: {
+          kind: 'code',
+          id: 'tab-pinned',
+          title: 'pinned.ts',
+          language: 'typescript',
+          code: 'export const p = 1;',
+        },
+        createdAt: 1,
+      },
+      {
+        id: 'tab-regular',
+        scopeId: 'scope-int',
+        item: {
+          kind: 'markdown',
+          id: 'tab-regular',
+          title: 'notes.md',
+          markdown: '# Notes',
+        },
+        createdAt: 2,
+      },
+      {
+        id: 'tab-preview',
+        scopeId: 'scope-int',
+        isPreview: true,
+        item: {
+          kind: 'code',
+          id: 'tab-preview',
+          title: 'temp.ts',
+          language: 'typescript',
+          code: 'export const t = 2;',
+        },
+        createdAt: 3,
+      },
+    ];
+
+    render(
+      <CanvasPreviewSidebar
+        isOpen={true}
+        scopeId="scope-int"
+        tabs={tabs}
+        activeTabId="tab-preview"
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onKeepTabOpen={onKeepTabOpen}
+        onTogglePinTab={onTogglePinTab}
+        onReorderTabs={onReorderTabs}
+        onCloseOtherTabs={onCloseOtherTabs}
+        onClose={onClose}
+      />
+    );
+
+    const previewTabButton = screen.getByRole('tab', { name: 'temp.ts' });
+    const previewTitleSpan = previewTabButton.querySelector('span');
+    expect(previewTitleSpan?.className).toContain('italic');
+
+    // Double-click promotes temporary preview tab
+    fireEvent.doubleClick(previewTabButton);
+    expect(onKeepTabOpen).toHaveBeenCalledWith('tab-preview');
+
+    // Pinned tab shows unpin button instead of close button and ignores middle-click
+    const pinnedWrapper = document.querySelector(
+      '[data-tab-id="tab-pinned"]'
+    ) as HTMLElement;
+    expect(pinnedWrapper).toBeTruthy();
+    const unpinBtn = screen.getByRole('button', { name: '取消固定 pinned.ts' });
+    fireEvent.click(unpinBtn);
+    expect(onTogglePinTab).toHaveBeenCalledWith('tab-pinned');
+
+    fireEvent(
+      pinnedWrapper,
+      new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+    );
+    expect(onCloseTab).not.toHaveBeenCalled();
+
+    // Middle-click on unpinned regular tab closes it
+    const regularWrapper = document.querySelector(
+      '[data-tab-id="tab-regular"]'
+    ) as HTMLElement;
+    fireEvent(
+      regularWrapper,
+      new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 })
+    );
+    expect(onCloseTab).toHaveBeenCalledWith('tab-regular');
+
+    // Right-click on preview tab opens ContextMenu with Antigravity-style actions
+    const previewWrapper = document.querySelector(
+      '[data-tab-id="tab-preview"]'
+    ) as HTMLElement;
+    fireEvent.contextMenu(previewWrapper, { clientX: 200, clientY: 32 });
+
+    const menu = screen.getByRole('menu');
+    expect(within(menu).getByRole('menuitem', { name: '保持打开' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '固定标签' })).toBeTruthy();
+    expect(within(menu).getByRole('menuitem', { name: '关闭标签' })).toBeTruthy();
+    expect(
+      within(menu).getByRole('menuitem', { name: '关闭其他标签' })
+    ).toBeTruthy();
+    const closeRightItem = within(menu).getByRole('menuitem', {
+      name: '关闭右侧标签',
+    }) as HTMLButtonElement;
+    expect(closeRightItem.disabled).toBe(true);
+
+    fireEvent.click(
+      within(menu).getByRole('menuitem', { name: '关闭左侧标签' })
+    );
+    expect(onCloseOtherTabs).toHaveBeenCalledWith('tab-preview', 'left');
+
+    // Dragging tab-preview onto tab-regular triggers onReorderTabs
+    fireEvent.dragStart(previewWrapper);
+    fireEvent.dragOver(regularWrapper);
+    fireEvent.drop(regularWrapper);
+    expect(onReorderTabs).toHaveBeenCalledWith([
+      'tab-pinned',
+      'tab-preview',
+      'tab-regular',
+    ]);
   });
 });

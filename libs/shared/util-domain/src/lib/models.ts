@@ -668,12 +668,15 @@ export interface PreviewTab {
   readonly scopeId: string;
   readonly item: PreviewItem;
   readonly faviconUrl?: string | null;
+  readonly isPreview?: boolean;
+  readonly isPinned?: boolean;
   readonly createdAt: number;
 }
 
 export interface ScopeSidePanelState {
   readonly isOpen: boolean;
   readonly width: number;
+  readonly hasManualWidth?: boolean;
   readonly activeTabId: string | null;
   readonly tabs: readonly PreviewTab[];
 }

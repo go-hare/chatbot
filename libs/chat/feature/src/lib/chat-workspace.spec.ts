@@ -1,5 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import { formatQuotedComposerText } from './chat-workspace';
+import {
+  formatPreviewTabReferenceText,
+  formatQuotedComposerText,
+} from './chat-workspace';
 
 describe('formatQuotedComposerText', () => {
   it('formats a single-line quote with source URL for an empty composer', () => {
@@ -43,5 +46,29 @@ describe('formatQuotedComposerText', () => {
     });
 
     expect(result).toBe('已有输入');
+  });
+});
+
+describe('formatPreviewTabReferenceText', () => {
+  it('formats a webview tab with URL as a Markdown link reference', () => {
+    expect(
+      formatPreviewTabReferenceText('', {
+        tabId: 'tab-web-1',
+        kind: 'webview',
+        title: 'Electron Docs',
+        url: 'https://www.electronjs.org/docs',
+      })
+    ).toBe('[Electron Docs](https://www.electronjs.org/docs) ');
+  });
+
+  it('formats non-webview file/code tabs as inline code tokens without triggering @mentions', () => {
+    expect(
+      formatPreviewTabReferenceText('请检查一下', {
+        tabId: 'tab-file-1',
+        kind: 'file',
+        title: 'cloudwego-gateway-spec.md',
+        url: 'https://cdn.example.test/spec.md',
+      })
+    ).toBe('请检查一下 `cloudwego-gateway-spec.md` ');
   });
 });

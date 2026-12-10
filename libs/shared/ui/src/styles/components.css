@@ -91,3 +91,14 @@
     -webkit-app-region: no-drag;
   }
 }
+
+html:has(body[data-has-browser-hole='true']),
+html[data-has-browser-hole='true'],
+body[data-has-browser-hole='true'],
+body[data-has-browser-hole='true'] #root {
+  background-color: transparent !important;
+}
+
+body[data-has-browser-hole='true'] [data-browser-hole-transparent='true'] {
+  background-color: transparent !important;
+}

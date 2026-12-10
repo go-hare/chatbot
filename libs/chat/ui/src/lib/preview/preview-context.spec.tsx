@@ -285,4 +285,102 @@ describe('PreviewContext', () => {
     expect(legacyClose).toHaveBeenCalledTimes(1);
     rerender();
   });
+
+  it('supports preview-tab reuse, keepTabOpen, pin/unpin ordering, reorderTabs, closeOtherTabs, and tab cycling', () => {
+    const { result } = renderHook(() => usePreview(), {
+      wrapper: createWrapper({ scopeId: 'grp-antigravity' }),
+    });
+
+    const fileA: PreviewItem = {
+      kind: 'code',
+      id: 'file-a',
+      title: 'a.ts',
+      language: 'ts',
+      code: 'const a = 1;',
+    };
+    const fileB: PreviewItem = {
+      kind: 'markdown',
+      id: 'file-b',
+      title: 'b.md',
+      markdown: '# B',
+    };
+    const fileC: PreviewItem = {
+      kind: 'code',
+      id: 'file-c',
+      title: 'c.ts',
+      language: 'ts',
+      code: 'const c = 3;',
+    };
+
+    // Opening non-webview items defaults to temporary preview mode (reuses single preview tab)
+    act(() => {
+      result.current.openPreview(fileA);
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.tabs[0].isPreview).toBe(true);
+
+    act(() => {
+      result.current.openPreview(fileB);
+    });
+    expect(result.current.tabs).toHaveLength(1);
+    expect(result.current.activeTabId).toBe('file-b');
+    expect(result.current.tabs[0].isPreview).toBe(true);
+
+    // Promote file-b via keepTabOpen, then open file-c as new preview tab
+    act(() => {
+      result.current.keepTabOpen('file-b');
+      result.current.openPreview(fileC);
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.tabs[0]).toMatchObject({ id: 'file-b', isPreview: false });
+    expect(result.current.tabs[1]).toMatchObject({ id: 'file-c', isPreview: true });
+
+    // Explicit preview: false appends permanently without replacing preview tab
+    act(() => {
+      result.current.openPreview(fileA, { preview: false });
+    });
+    expect(result.current.tabs.map((t) => t.id)).toEqual(['file-b', 'file-c', 'file-a']);
+    expect(result.current.tabs[2].isPreview).toBeUndefined();
+
+    // Pinning file-a moves it to front, clears preview if set, and blocks closeTab
+    act(() => {
+      result.current.togglePinTab('file-a');
+    });
+    expect(result.current.tabs.map((t) => t.id)).toEqual(['file-a', 'file-b', 'file-c']);
+    expect(result.current.tabs[0].isPinned).toBe(true);
+
+    act(() => {
+      result.current.closeTab('file-a');
+    });
+    expect(result.current.tabs).toHaveLength(3);
+
+    // Reorder keeps pinned tabs at front even if unpinned id is listed first
+    act(() => {
+      result.current.reorderTabs(['file-c', 'file-a', 'file-b']);
+    });
+    expect(result.current.tabs.map((t) => t.id)).toEqual(['file-a', 'file-c', 'file-b']);
+
+    // Cycle next/previous wraps across tabs
+    act(() => {
+      result.current.selectTab('file-a');
+      result.current.selectPreviousTab();
+    });
+    expect(result.current.activeTabId).toBe('file-b');
+    act(() => {
+      result.current.selectNextTab();
+    });
+    expect(result.current.activeTabId).toBe('file-a');
+
+    // closeOtherTabs skips pinned tabs
+    act(() => {
+      result.current.closeOtherTabs('file-c', 'right');
+    });
+    expect(result.current.tabs.map((t) => t.id)).toEqual(['file-a', 'file-c']);
+
+    act(() => {
+      result.current.togglePinTab('file-a');
+      result.current.closeOtherTabs('file-c', 'left');
+    });
+    expect(result.current.tabs.map((t) => t.id)).toEqual(['file-c']);
+  });
 });

@@ -207,10 +207,10 @@ export function App() {
   useLayoutEffect(() => {
     const scopeChanged = prevScopeIdRef.current !== ui.activeScopeId;
     prevScopeIdRef.current = ui.activeScopeId;
-    if (scopeChanged || ui.activeView !== 'chats') {
+    if (scopeChanged) {
       void getDesktopBridge().webView?.hideAll();
     }
-  }, [ui.activeScopeId, ui.activeView]);
+  }, [ui.activeScopeId]);
 
   const handleLogout = async () => {
     for (const scopeId of Object.keys(ui.sidePanelByScope)) {
@@ -370,6 +370,12 @@ export function App() {
         closePreview={ui.closePanel}
         selectTab={ui.selectTab}
         closeTab={ui.closeTab}
+        keepTabOpen={ui.keepTabOpen}
+        togglePinTab={ui.togglePinTab}
+        reorderTabs={ui.reorderTabs}
+        closeOtherTabs={ui.closeOtherTabs}
+        selectNextTab={ui.selectNextTab}
+        selectPreviousTab={ui.selectPreviousTab}
         openNewBrowserTab={ui.openNewBrowserTab}
         togglePanel={ui.togglePanel}
         closePanel={ui.closePanel}
@@ -377,6 +383,7 @@ export function App() {
       >
         <div
           data-find={ui.activeView === 'find' ? '' : undefined}
+          data-browser-hole-transparent="true"
           className="flex h-screen w-screen overflow-hidden bg-surface text-ink select-none"
         >
         <IdentityRail
@@ -539,22 +546,28 @@ export function App() {
               ) : null}
             </AnimatePresence>
 
-            <CanvasPreviewSidebar
-              isOpen={ui.activeSidePanel.isOpen}
-              scopeId={ui.activeScopeId}
-              tabs={ui.activeSidePanel.tabs}
-              activeTabId={ui.activeSidePanel.activeTabId}
-              width={ui.activeSidePanel.width}
-              onWidthChange={ui.setSidePanelWidth}
-              onSelectTab={ui.selectTab}
-              onCloseTab={ui.closeTab}
-              onOpenNewBrowserTab={() => ui.openNewBrowserTab('')}
-              onClose={ui.closePanel}
-              onUpdateTabMeta={ui.updateTabMeta}
-              onCaptureToChat={handleCaptureWebViewToChat}
-            />
           </>
         )}
+
+        <CanvasPreviewSidebar
+          isOpen={ui.activeSidePanel.isOpen}
+          scopeId={ui.activeScopeId}
+          tabs={ui.activeSidePanel.tabs}
+          activeTabId={ui.activeSidePanel.activeTabId}
+          width={ui.activeSidePanel.width}
+          onWidthChange={ui.setSidePanelWidth}
+          onWidthReset={ui.resetSidePanelWidth}
+          onSelectTab={ui.selectTab}
+          onCloseTab={ui.closeTab}
+          onKeepTabOpen={ui.keepTabOpen}
+          onTogglePinTab={ui.togglePinTab}
+          onReorderTabs={ui.reorderTabs}
+          onCloseOtherTabs={ui.closeOtherTabs}
+          onOpenNewBrowserTab={() => ui.openNewBrowserTab('')}
+          onClose={ui.closePanel}
+          onUpdateTabMeta={ui.updateTabMeta}
+          onCaptureToChat={handleCaptureWebViewToChat}
+        />
 
         <WorkspaceModals
           ui={ui}

@@ -117,15 +117,20 @@ describe('daemon-manager helpers', () => {
     expect(JSON.stringify(summary)).not.toContain('pat_super_secret_token_value');
   });
 
-  it('strips ANSI sequences and redacts pat_ tokens and --token flags', () => {
+  it('strips ANSI sequences and redacts pat_ tokens, --token flags, bridge tokens, and Bearer headers', () => {
     const raw =
-      '\u001b[32mINFO\u001b[0m connected with pat_abc123_XYZ and --token secret_val_99';
+      '\u001b[32mINFO\u001b[0m connected with pat_abc123_XYZ --token secret_val_99 PACHAT_SIDEBAR_BROWSER_TOKEN=bridge_hex_998877 Authorization: Bearer header_secret_42';
     const cleaned = stripAnsiAndRedactSecrets(raw);
     expect(cleaned).toBe(
-      'INFO connected with pat_[REDACTED] and --token [REDACTED]'
+      'INFO connected with pat_[REDACTED] --token [REDACTED] PACHAT_SIDEBAR_BROWSER_TOKEN=[REDACTED] Authorization: Bearer [REDACTED]'
     );
     expect(cleaned).not.toContain('pat_abc123_XYZ');
     expect(cleaned).not.toContain('secret_val_99');
+    expect(cleaned).not.toContain('bridge_hex_998877');
+    expect(cleaned).not.toContain('header_secret_42');
+    expect(
+      stripAnsiAndRedactSecrets('authorization: bearer lower_case_tok')
+    ).toBe('authorization: bearer [REDACTED]');
   });
 
   it('parses pachat-daemon probe tabular output', () => {

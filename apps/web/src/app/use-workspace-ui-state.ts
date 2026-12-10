@@ -2,15 +2,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import {
   buildPreviewTabKey,
+  closeOtherTabsInScopePanel,
   closeScopePanel,
   closeTabInScopePanel,
+  cycleTabInScopePanel,
   DEFAULT_SIDE_PANEL_WIDTH,
   EMPTY_SCOPE_SIDE_PANEL,
+  keepTabOpenInScopePanel,
   openNewBrowserTabInScopePanel,
   openPreviewInScopePanel,
+  reorderTabsInScopePanel,
   selectTabInScopePanel,
   setScopePanelWidth,
+  togglePinTabInScopePanel,
   updateTabMetaInScopePanel,
+  type CloseOtherTabsDirection,
   type OpenPreviewOptions,
   type PreviewTabMetaPatch,
 } from '@chatbot/chat-ui';
@@ -296,7 +302,7 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     (width: number) => {
       const prev = sidePanelByScopeRef.current;
       const current = getScopeSidePanelState(prev, activeScopeId);
-      const nextPanel = setScopePanelWidth(current, width);
+      const nextPanel = setScopePanelWidth(current, width, { manual: true });
       if (nextPanel === current) {
         return;
       }
@@ -307,6 +313,131 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     },
     [activeScopeId, commitSidePanelByScope]
   );
+
+  const resetSidePanelWidth = useCallback(() => {
+    const prev = sidePanelByScopeRef.current;
+    const current = getScopeSidePanelState(prev, activeScopeId);
+    const nextPanel = setScopePanelWidth(current, DEFAULT_SIDE_PANEL_WIDTH, {
+      manual: false,
+    });
+    if (nextPanel === current) {
+      return;
+    }
+    commitSidePanelByScope({
+      ...prev,
+      [activeScopeId]: nextPanel,
+    });
+  }, [activeScopeId, commitSidePanelByScope]);
+
+  const keepTabOpen = useCallback(
+    (tabId: string, scopeIdOverride?: string) => {
+      const targetScope = scopeIdOverride ?? activeScopeId;
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const nextPanel = keepTabOpenInScopePanel(current, tabId);
+      if (nextPanel === current) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+    },
+    [activeScopeId, commitSidePanelByScope]
+  );
+
+  const togglePinTab = useCallback(
+    (tabId: string, scopeIdOverride?: string) => {
+      const targetScope = scopeIdOverride ?? activeScopeId;
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const nextPanel = togglePinTabInScopePanel(current, tabId);
+      if (nextPanel === current) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+    },
+    [activeScopeId, commitSidePanelByScope]
+  );
+
+  const reorderTabs = useCallback(
+    (orderedTabIds: readonly string[], scopeIdOverride?: string) => {
+      const targetScope = scopeIdOverride ?? activeScopeId;
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const nextPanel = reorderTabsInScopePanel(current, orderedTabIds);
+      if (nextPanel === current) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+    },
+    [activeScopeId, commitSidePanelByScope]
+  );
+
+  const closeOtherTabs = useCallback(
+    (
+      anchorTabId: string,
+      direction: CloseOtherTabsDirection,
+      scopeIdOverride?: string
+    ) => {
+      const targetScope = scopeIdOverride ?? activeScopeId;
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const { nextPanel, closedTabs } = closeOtherTabsInScopePanel(
+        current,
+        anchorTabId,
+        direction
+      );
+      if (closedTabs.length === 0) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+      const webView = getDesktopBridge().webView;
+      if (webView) {
+        for (const tab of closedTabs) {
+          if (tab.item.kind === 'webview') {
+            void webView.destroy(buildPreviewTabKey(targetScope, tab.id));
+          }
+        }
+      }
+    },
+    [activeScopeId, commitSidePanelByScope]
+  );
+
+  const selectNextTab = useCallback(() => {
+    const prev = sidePanelByScopeRef.current;
+    const current = getScopeSidePanelState(prev, activeScopeId);
+    const nextPanel = cycleTabInScopePanel(current, 1);
+    if (nextPanel === current) {
+      return;
+    }
+    commitSidePanelByScope({
+      ...prev,
+      [activeScopeId]: nextPanel,
+    });
+  }, [activeScopeId, commitSidePanelByScope]);
+
+  const selectPreviousTab = useCallback(() => {
+    const prev = sidePanelByScopeRef.current;
+    const current = getScopeSidePanelState(prev, activeScopeId);
+    const nextPanel = cycleTabInScopePanel(current, -1);
+    if (nextPanel === current) {
+      return;
+    }
+    commitSidePanelByScope({
+      ...prev,
+      [activeScopeId]: nextPanel,
+    });
+  }, [activeScopeId, commitSidePanelByScope]);
 
   const updateTabMeta = useCallback(
     (
@@ -360,7 +491,6 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
         return;
       }
       if (
-        activeView === 'chats' &&
         (event.metaKey || event.ctrlKey) &&
         event.shiftKey &&
         !event.altKey &&
@@ -368,11 +498,67 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
       ) {
         event.preventDefault();
         togglePanel();
+        return;
+      }
+      const current = getScopeSidePanelState(
+        sidePanelByScopeRef.current,
+        activeScopeId
+      );
+      if (!current.isOpen || current.tabs.length <= 1) {
+        return;
+      }
+      if (
+        event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        event.key === 'Tab'
+      ) {
+        event.preventDefault();
+        if (event.shiftKey) {
+          selectPreviousTab();
+        } else {
+          selectNextTab();
+        }
+        return;
+      }
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        event.altKey &&
+        !event.shiftKey &&
+        (event.key === 'ArrowRight' || event.key === 'ArrowLeft')
+      ) {
+        event.preventDefault();
+        if (event.key === 'ArrowRight') {
+          selectNextTab();
+        } else {
+          selectPreviousTab();
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [activeView, togglePanel]);
+  }, [activeScopeId, togglePanel, selectNextTab, selectPreviousTab]);
+
+  useEffect(() => {
+    const webView = getDesktopBridge().webView;
+    const unsub = webView?.onShortcutAction?.((action) => {
+      const current = getScopeSidePanelState(
+        sidePanelByScopeRef.current,
+        activeScopeId
+      );
+      if (!current.isOpen || current.tabs.length <= 1) {
+        return;
+      }
+      if (action.type === 'next-tab') {
+        selectNextTab();
+      } else if (action.type === 'prev-tab') {
+        selectPreviousTab();
+      }
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [activeScopeId, selectNextTab, selectPreviousTab]);
 
   useEffect(() => {
     setAddMembersAnchor(null);
@@ -443,19 +629,16 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
 
   const openFindPeople = useCallback(() => {
     updateMembersDrawerOpen(false);
-    void getDesktopBridge().webView?.hideAll();
     setActiveView('find');
   }, [updateMembersDrawerOpen]);
 
   const openIssues = useCallback(() => {
     updateMembersDrawerOpen(false);
-    void getDesktopBridge().webView?.hideAll();
     setActiveView('issues');
   }, [updateMembersDrawerOpen]);
 
   const openWorkspace = useCallback(() => {
     updateMembersDrawerOpen(false);
-    void getDesktopBridge().webView?.hideAll();
     setActiveView('workspace');
   }, [updateMembersDrawerOpen]);
 
@@ -552,10 +735,17 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     openNewBrowserTab,
     selectTab,
     closeTab,
+    keepTabOpen,
+    togglePinTab,
+    reorderTabs,
+    closeOtherTabs,
+    selectNextTab,
+    selectPreviousTab,
     closePanel,
     closePreview: closePanel,
     togglePanel,
     setSidePanelWidth,
+    resetSidePanelWidth,
     updateTabMeta,
     destroyScopePanel,
     clearAllSidePanels,

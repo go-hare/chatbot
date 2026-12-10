@@ -267,7 +267,7 @@ describe('useWorkspaceUiState multi-tab per-scope side panel', () => {
     expect(result.current.activeSidePanel.isOpen).toBe(false);
   });
 
-  it('toggles panel via togglePanel and Cmd/Ctrl+Shift+B shortcut only in chats view', () => {
+  it('toggles panel via togglePanel and Cmd/Ctrl+Shift+B across chats and non-chat views without hiding', () => {
     const { result } = renderHook(() => useWorkspaceUiState('grp-a'));
 
     // Shortcut when empty opens a new blank browser tab
@@ -289,28 +289,29 @@ describe('useWorkspaceUiState multi-tab per-scope side panel', () => {
       url: '',
     });
 
-    // Shortcut again collapses panel while preserving tab
-    act(() => {
-      window.dispatchEvent(
-        new KeyboardEvent('keydown', {
-          key: 'b',
-          ctrlKey: true,
-          shiftKey: true,
-          cancelable: true,
-        })
-      );
-    });
-    expect(result.current.activeSidePanel.isOpen).toBe(false);
-    expect(result.current.activeSidePanel.tabs).toHaveLength(1);
-    expect(mockBridge.hideAll).toHaveBeenCalledTimes(1);
-
-    // Switching to issues view hides webview without deleting tabs, and shortcut does not fire
+    // Switching to issues view keeps panel open and preserves tabs without calling hideAll
     act(() => {
       result.current.openIssues();
     });
     expect(result.current.activeView).toBe('issues');
+    expect(result.current.activeSidePanel.isOpen).toBe(true);
     expect(result.current.activeSidePanel.tabs).toHaveLength(1);
-    expect(mockBridge.hideAll).toHaveBeenCalledTimes(2);
+    expect(mockBridge.hideAll).not.toHaveBeenCalled();
+
+    // Cmd/Ctrl+Shift+B also works in issues view to collapse and reopen panel
+    act(() => {
+      const event = new KeyboardEvent('keydown', {
+        key: 'b',
+        ctrlKey: true,
+        shiftKey: true,
+        cancelable: true,
+      });
+      window.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    });
+    expect(result.current.activeSidePanel.isOpen).toBe(false);
+    expect(result.current.activeSidePanel.tabs).toHaveLength(1);
+    expect(mockBridge.hideAll).toHaveBeenCalledTimes(1);
 
     act(() => {
       const event = new KeyboardEvent('keydown', {
@@ -320,16 +321,14 @@ describe('useWorkspaceUiState multi-tab per-scope side panel', () => {
         cancelable: true,
       });
       window.dispatchEvent(event);
-      expect(event.defaultPrevented).toBe(false);
+      expect(event.defaultPrevented).toBe(true);
     });
-    expect(result.current.activeSidePanel.isOpen).toBe(false);
+    expect(result.current.activeSidePanel.isOpen).toBe(true);
+    expect(result.current.activeSidePanel.tabs).toHaveLength(1);
 
-    // Return to chats and togglePanel reopens preserved tab
+    // Return to chats keeps preserved tab open
     act(() => {
       result.current.setActiveView('chats');
-    });
-    act(() => {
-      result.current.togglePanel();
     });
     expect(result.current.activeSidePanel.isOpen).toBe(true);
     expect(result.current.activeSidePanel.tabs).toHaveLength(1);
@@ -352,13 +351,13 @@ describe('useWorkspaceUiState multi-tab per-scope side panel', () => {
     expect(result.current.activeSidePanel.tabs).toHaveLength(1);
     expect(mockBridge.hideAll).toHaveBeenCalledTimes(1);
 
-    // openFindPeople & openWorkspace also keep tabs alive and call hideAll
+    // openFindPeople & openWorkspace keep tabs intact without forcing hideAll
     act(() => {
       result.current.openFindPeople();
       result.current.openWorkspace();
     });
     expect(result.current.activeSidePanel.tabs).toHaveLength(1);
-    expect(mockBridge.hideAll).toHaveBeenCalledTimes(3);
+    expect(mockBridge.hideAll).toHaveBeenCalledTimes(1);
 
     // destroyScopePanel removes scope state and calls destroyScope(scopeId)
     act(() => {
@@ -430,5 +429,105 @@ describe('useWorkspaceUiState multi-tab per-scope side panel', () => {
       result.current.consumeQuoteRequest();
     });
     expect(result.current.pendingQuoteRequest).toBeNull();
+  });
+
+  it('auto-widens side panel for browser tabs unless manually resized, supports keepTabOpen/pin/reorder/closeOtherTabs, and cycles tabs via shortcuts', () => {
+    let shortcutListener:
+      | ((action: { readonly type: string; readonly tabKey: string }) => void)
+      | undefined;
+    const prevInnerWidth = window.innerWidth;
+    Object.defineProperty(window, 'innerWidth', {
+      configurable: true,
+      writable: true,
+      value: 1440,
+    });
+    (
+      mockBridge.bridge.webView as unknown as {
+        onShortcutAction: (
+          fn: (action: { readonly type: string; readonly tabKey: string }) => void
+        ) => () => void;
+      }
+    ).onShortcutAction = vi.fn((fn) => {
+      shortcutListener = fn;
+      return () => undefined;
+    });
+
+    try {
+      const { result } = renderHook(() => useWorkspaceUiState('grp-auto'));
+
+      // Non-webview opens at default width (480) in preview mode
+      let firstCodeId = '';
+      act(() => {
+        firstCodeId = result.current.openPreview({
+          kind: 'code',
+          id: 'code-a',
+          title: 'a.ts',
+          language: 'ts',
+          code: 'const a = 1;',
+        });
+        result.current.keepTabOpen(firstCodeId);
+      });
+      expect(result.current.activeSidePanel.width).toBe(480);
+
+      // Opening a browser tab auto-widens to 560 on 1440px viewport
+      let web1 = '';
+      let web2 = '';
+      act(() => {
+        web1 = result.current.openNewBrowserTab('https://one.example.com');
+      });
+      expect(result.current.activeSidePanel.width).toBe(560);
+
+      // Manual resize locks width against auto-widen; resetSidePanelWidth unlocks it
+      act(() => {
+        result.current.setSidePanelWidth(420);
+        web2 = result.current.openNewBrowserTab('https://two.example.com');
+      });
+      expect(result.current.activeSidePanel.width).toBe(420);
+      expect(result.current.activeSidePanel.hasManualWidth).toBe(true);
+
+      act(() => {
+        result.current.resetSidePanelWidth();
+        result.current.selectTab(web1);
+      });
+      expect(result.current.activeSidePanel.width).toBe(560);
+
+      // Ctrl+Tab & Ctrl+Shift+Tab cycle tabs; guest WebContentsView next-tab/prev-tab also cycle
+      expect(result.current.activeSidePanel.activeTabId).toBe(web1);
+      act(() => {
+        window.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Tab',
+            ctrlKey: true,
+            cancelable: true,
+          })
+        );
+      });
+      expect(result.current.activeSidePanel.activeTabId).toBe(web2);
+
+      act(() => {
+        shortcutListener?.({
+          type: 'prev-tab',
+          tabKey: `grp-auto:${web2}`,
+        });
+      });
+      expect(result.current.activeSidePanel.activeTabId).toBe(web1);
+
+      // closeOtherTabs destroys closed webview tabs cleanly while sparing pinned tabs
+      act(() => {
+        result.current.togglePinTab(firstCodeId);
+        result.current.closeOtherTabs(web1, 'all');
+      });
+      expect(mockBridge.destroy).toHaveBeenCalledWith(`grp-auto:${web2}`);
+      expect(result.current.activeSidePanel.tabs.map((t) => t.id)).toEqual([
+        firstCodeId,
+        web1,
+      ]);
+    } finally {
+      Object.defineProperty(window, 'innerWidth', {
+        configurable: true,
+        writable: true,
+        value: prevInnerWidth,
+      });
+    }
   });
 });

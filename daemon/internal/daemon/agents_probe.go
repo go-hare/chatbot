@@ -246,6 +246,7 @@ func resolveAgentsViaLoginShell(names []string) map[string]string {
 	defer cancel()
 
 	cmd := exec.CommandContext(ctx, shell, args...)
+	cmd.Env = agent.SanitizedEnviron()
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = nil

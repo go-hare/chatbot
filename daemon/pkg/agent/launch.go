@@ -183,7 +183,7 @@ func (c Command) miseVersionProbeEnv(ctx context.Context) ([]string, error) {
 	env := []string{"MISE_OFFLINE=true", "MISE_AUTO_INSTALL=false", "MISE_NOT_FOUND_AUTO_INSTALL=false"}
 	manager := Command{Path: target, probeDir: c.probeDir, logger: c.logger}
 	cmd := manager.exec(ctx, "which", "--", name)
-	cmd.Env = append(cmd.Environ(), env...)
+	cmd.Env = append(SanitizeChildEnv(cmd.Environ()), env...)
 	if err := runOwned(cmd, c.logger); err != nil {
 		return nil, fmt.Errorf("mise could not resolve an installed %s: %w", name, err)
 	}
@@ -207,6 +207,9 @@ func (c Command) miseVersionProbeEnv(ctx context.Context) ([]string, error) {
 // its own cmd.Cancel after construction and wins; claude, dsh and deveco do,
 // because they drive SIGTERM → grace → SIGKILL themselves.
 func newRuntimeCmd(cmd *exec.Cmd) *exec.Cmd {
+	if cmd.Env == nil {
+		cmd.Env = SanitizedEnviron()
+	}
 	configureProcessGroup(cmd)
 	cmd.Cancel = func() error {
 		signalProcessGroup(cmd, syscall.SIGKILL)

@@ -6,9 +6,10 @@ import {
   type DesktopWebViewFindResult,
   type DesktopWebViewShortcutAction,
   type DesktopWebViewState,
+  type DesktopWebViewZOrder,
 } from '@chatbot/shared-util-desktop';
 import type {
-  BrowserWindow,
+  BaseWindow,
   ContextMenuParams,
   Event as ElectronEvent,
   Input,
@@ -16,6 +17,10 @@ import type {
   Result as FoundInPageResult,
   WebContentsView,
 } from 'electron';
+import type { DeviceChooserController } from './device-chooser';
+import type { GuestDialogController } from './guest-dialog-controller';
+import type { GuestFileChooserController } from './guest-file-chooser-controller';
+import type { WcvZOrderController } from './wcv-zorder-controller';
 
 export const WEBVIEW_PARTITION = 'persist:pachat-browser-preview';
 export const MAX_ACTIVE_VIEWS = 8;
@@ -202,13 +207,13 @@ export function buildWebViewContextMenuTemplate(
 }
 
 export interface WebViewRegistryDeps {
-  readonly mainWindow: BrowserWindow;
+  readonly mainWindow: BaseWindow;
   readonly createView: () => WebContentsView;
   readonly openExternal: (url: string) => Promise<void>;
   readonly copyText: (text: string) => void;
   readonly showContextMenu: (
     template: MenuItemConstructorOptions[],
-    mainWindow: BrowserWindow
+    mainWindow: BaseWindow
   ) => void;
   readonly onStateChange: (state: DesktopWebViewState) => void;
   readonly onFoundInPage: (result: DesktopWebViewFindResult) => void;
@@ -216,6 +221,10 @@ export interface WebViewRegistryDeps {
     action: DesktopWebViewContextMenuAction
   ) => void;
   readonly onShortcutAction: (action: DesktopWebViewShortcutAction) => void;
+  readonly zOrderController?: WcvZOrderController;
+  readonly guestDialogController?: GuestDialogController;
+  readonly deviceChooserController?: DeviceChooserController;
+  readonly guestFileChooserController?: GuestFileChooserController;
   readonly maxActiveViews?: number;
   readonly now?: () => number;
 }
@@ -267,6 +276,109 @@ export class WebViewRegistry {
     return entry ? { ...entry.state } : null;
   }
 
+  getGuestSummaryByWebContentsId(webContentsId: number): {
+    readonly tabKey: string;
+    readonly url: string;
+    readonly visible: boolean;
+  } | null {
+    for (const entry of this.entries.values()) {
+      if (
+        !entry.view.webContents.isDestroyed() &&
+        entry.view.webContents.id === webContentsId
+      ) {
+        return {
+          tabKey: entry.tabKey,
+          url: entry.view.webContents.getURL() || entry.state.url,
+          visible: entry.visible,
+        };
+      }
+    }
+    return null;
+  }
+
+  isTabSuppressed(tabKey: string): boolean {
+    const entry = this.entries.get(tabKey);
+    if (!entry || !entry.visible) {
+      return true;
+    }
+    return this.deps.zOrderController?.isNonElevated(tabKey) ?? false;
+  }
+
+  getAgentTargetByTabKey(tabKey: string): {
+    readonly view: WebContentsView;
+    readonly visible: boolean;
+    readonly url: string;
+  } | null {
+    const normalized = sanitizeTabKey(tabKey);
+    const entry = this.entries.get(normalized);
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return null;
+    }
+    return {
+      view: entry.view,
+      visible: entry.visible,
+      url: entry.view.webContents.getURL() || entry.state.url,
+    };
+  }
+
+  listTabSummaries(): ReadonlyArray<{
+    readonly tabKey: string;
+    readonly url: string;
+    readonly title: string;
+    readonly visible: boolean;
+  }> {
+    const items: Array<{
+      readonly tabKey: string;
+      readonly url: string;
+      readonly title: string;
+      readonly visible: boolean;
+    }> = [];
+    for (const entry of this.entries.values()) {
+      if (entry.view.webContents.isDestroyed()) {
+        continue;
+      }
+      items.push({
+        tabKey: entry.tabKey,
+        url: entry.view.webContents.getURL() || entry.state.url,
+        title: entry.view.webContents.getTitle() || entry.state.title,
+        visible: entry.visible,
+      });
+    }
+    return items;
+  }
+
+  setOverlayActive(options: {
+    readonly tabKey: string;
+    readonly overlayActive: boolean;
+  }): void {
+    const tabKey = sanitizeTabKey(options.tabKey);
+    const entry = this.entries.get(tabKey);
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return;
+    }
+    if (this.deps.zOrderController) {
+      const zOrder = this.deps.zOrderController.setOverlayActive(
+        tabKey,
+        options.overlayActive
+      );
+      this.syncZOrderState(entry, zOrder);
+      return;
+    }
+    // Fallback when running without Z-order stack (for legacy mocks).
+    entry.view.setVisible(!options.overlayActive && entry.visible);
+  }
+
+  handleZOrderChange(tabKey: string, zOrder: DesktopWebViewZOrder): void {
+    const entry = this.entries.get(tabKey);
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return;
+    }
+    if (entry.state.zOrder === zOrder) {
+      return;
+    }
+    this.updateEntryState(entry, { zOrder });
+  }
+
   async show(options: {
     readonly tabKey: string;
     readonly url: string;
@@ -292,6 +404,7 @@ export class WebViewRegistry {
       existing.view.setVisible(true);
       existing.visible = true;
       existing.lastActiveAt = this.nextTimestamp();
+      this.syncGuestZOrder(existing);
       this.broadcastState(existing);
       return { ...existing.state };
     }
@@ -316,6 +429,7 @@ export class WebViewRegistry {
     entry.view.setVisible(true);
     entry.visible = true;
     entry.lastActiveAt = this.nextTimestamp();
+    this.syncGuestZOrder(entry);
 
     await this.loadUrlIntoEntry(entry, targetUrl);
     return { ...entry.state };
@@ -351,10 +465,12 @@ export class WebViewRegistry {
       entry.view.setVisible(true);
       entry.visible = true;
       entry.lastActiveAt = this.nextTimestamp();
+      this.syncGuestZOrder(entry);
       return;
     }
     entry.view.setVisible(false);
     entry.visible = false;
+    this.syncGuestZOrder(entry);
   }
 
   hideAll(): void {
@@ -364,6 +480,7 @@ export class WebViewRegistry {
           entry.view.setVisible(false);
         }
         entry.visible = false;
+        this.syncGuestZOrder(entry);
       }
     }
   }
@@ -390,6 +507,7 @@ export class WebViewRegistry {
       entry = this.createEntry(tabKey, { x: 0, y: 0, width: 0, height: 0 });
       entry.view.setVisible(true);
       entry.visible = true;
+      this.syncGuestZOrder(entry);
     }
 
     entry.lastActiveAt = this.nextTimestamp();
@@ -518,7 +636,34 @@ export class WebViewRegistry {
         entry.view.setVisible(false);
       }
       entry.visible = false;
+      this.syncGuestZOrder(entry);
     }
+  }
+
+  private syncGuestZOrder(entry: WebViewEntry): void {
+    if (!this.deps.zOrderController) {
+      return;
+    }
+    const zOrder = this.deps.zOrderController.registerOrSyncGuest({
+      tabKey: entry.tabKey,
+      view: entry.view,
+      visible: entry.visible,
+      attached: entry.attached,
+    });
+    this.syncZOrderState(entry, zOrder);
+  }
+
+  private syncZOrderState(
+    entry: WebViewEntry,
+    zOrder: 0 | 1
+  ): void {
+    if (entry.state.zOrder === zOrder) {
+      return;
+    }
+    entry.state = {
+      ...entry.state,
+      zOrder,
+    };
   }
 
   private evictLeastRecentlyUsedEntry(): void {
@@ -592,6 +737,7 @@ export class WebViewRegistry {
     }
 
     entry.cleanupListeners();
+    this.deps.zOrderController?.unregisterGuest(tabKey);
 
     if (entry.attached && !this.deps.mainWindow.isDestroyed()) {
       try {
@@ -762,6 +908,32 @@ export class WebViewRegistry {
         return;
       }
       if (
+        input.control &&
+        !input.meta &&
+        !input.alt &&
+        input.key === 'Tab'
+      ) {
+        event.preventDefault();
+        this.deps.onShortcutAction({
+          type: input.shift ? 'prev-tab' : 'next-tab',
+          tabKey,
+        });
+        return;
+      }
+      if (
+        (input.meta || input.control) &&
+        input.alt &&
+        !input.shift &&
+        (input.key === 'ArrowLeft' || input.key === 'ArrowRight')
+      ) {
+        event.preventDefault();
+        this.deps.onShortcutAction({
+          type: input.key === 'ArrowRight' ? 'next-tab' : 'prev-tab',
+          tabKey,
+        });
+        return;
+      }
+      if (
         !input.meta &&
         !input.control &&
         !input.alt &&
@@ -783,7 +955,22 @@ export class WebViewRegistry {
     wc.on('context-menu', onContextMenu);
     wc.on('before-input-event', onBeforeInputEvent);
 
+    const cleanupDialog =
+      this.deps.guestDialogController?.attachGuestWebContents(wc, tabKey) ??
+      (() => undefined);
+    const cleanupDeviceChooser =
+      this.deps.deviceChooserController?.attachGuestWebContents(wc, tabKey) ??
+      (() => undefined);
+    const cleanupFileChooser =
+      this.deps.guestFileChooserController?.attachGuestWebContents(
+        wc,
+        tabKey
+      ) ?? (() => undefined);
+
     return () => {
+      cleanupDialog();
+      cleanupDeviceChooser();
+      cleanupFileChooser();
       if (wc.isDestroyed() || typeof wc.removeListener !== 'function') {
         return;
       }

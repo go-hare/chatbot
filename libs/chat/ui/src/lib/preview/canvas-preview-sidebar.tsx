@@ -4,6 +4,8 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
+  type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
 } from 'react';
 import {
@@ -11,7 +13,12 @@ import {
   type PreviewItem,
   type PreviewTab,
 } from '@chatbot/shared-util-domain';
-import { FileTypeBadge, cn } from '@chatbot/shared-ui';
+import {
+  ContextMenu,
+  FileTypeBadge,
+  cn,
+  type ContextMenuItem,
+} from '@chatbot/shared-ui';
 import {
   AlertCircle,
   Check,
@@ -31,6 +38,8 @@ import {
   Maximize2,
   Minimize2,
   PanelRightClose,
+  Pin,
+  PinOff,
   Plus,
   RotateCcw,
   X,
@@ -44,8 +53,15 @@ import {
   DEFAULT_SIDE_PANEL_WIDTH,
   MAX_SIDE_PANEL_WIDTH,
   MIN_SIDE_PANEL_WIDTH,
+  PREVIEW_TAB_DRAG_MIME,
   buildPreviewTabKey,
   clampSidePanelWidth,
+  getClosableOtherTabsState,
+  parsePreviewTabDragPayload,
+  serializePreviewTabDragPayload,
+  setActiveDraggedPreviewTab,
+  type CloseOtherTabsDirection,
+  type PreviewTabDragPayload,
   type PreviewTabMetaPatch,
 } from './preview-context';
 import { ShikiCodeBlock } from './shiki-code-block';
@@ -451,8 +467,16 @@ export interface CanvasPreviewSidebarProps {
   readonly activeTabId?: string | null;
   readonly width?: number;
   readonly onWidthChange?: (width: number) => void;
+  readonly onWidthReset?: () => void;
   readonly onSelectTab?: (tabId: string) => void;
   readonly onCloseTab?: (tabId: string) => void;
+  readonly onKeepTabOpen?: (tabId: string) => void;
+  readonly onTogglePinTab?: (tabId: string) => void;
+  readonly onReorderTabs?: (orderedTabIds: readonly string[]) => void;
+  readonly onCloseOtherTabs?: (
+    anchorTabId: string,
+    direction: CloseOtherTabsDirection
+  ) => void;
   readonly onOpenNewBrowserTab?: () => void;
   readonly onClose: () => void;
   readonly onUpdateTabMeta?: (
@@ -463,6 +487,12 @@ export interface CanvasPreviewSidebarProps {
   readonly className?: string;
 }
 
+interface TabContextMenuState {
+  readonly tabId: string;
+  readonly x: number;
+  readonly y: number;
+}
+
 export function CanvasPreviewSidebar({
   item = null,
   isOpen: isOpenProp,
@@ -471,8 +501,13 @@ export function CanvasPreviewSidebar({
   activeTabId: activeTabIdProp,
   width: widthProp,
   onWidthChange,
+  onWidthReset,
   onSelectTab,
   onCloseTab,
+  onKeepTabOpen,
+  onTogglePinTab,
+  onReorderTabs,
+  onCloseOtherTabs,
   onOpenNewBrowserTab,
   onClose,
   onUpdateTabMeta,
@@ -535,10 +570,15 @@ export function CanvasPreviewSidebar({
   const [copied, setCopied] = useState(false);
   const [fetchOutcome, setFetchOutcome] = useState<FetchOutcome | null>(null);
   const [retryToken, setRetryToken] = useState(0);
+  const [tabContextMenu, setTabContextMenu] =
+    useState<TabContextMenuState | null>(null);
+  const [draggedTabId, setDraggedTabId] = useState<string | null>(null);
+  const [dragOverTabId, setDragOverTabId] = useState<string | null>(null);
 
   const asideRef = useRef<HTMLElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
+  const draggedTabIdRef = useRef<string | null>(null);
 
   const baseWidth =
     widthProp !== undefined ? clampSidePanelWidth(widthProp) : internalWidth;
@@ -590,6 +630,11 @@ export function CanvasPreviewSidebar({
     }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape' && !event.defaultPrevented) {
+        if (tabContextMenu) {
+          event.preventDefault();
+          setTabContextMenu(null);
+          return;
+        }
         event.preventDefault();
         onClose();
       }
@@ -598,7 +643,7 @@ export function CanvasPreviewSidebar({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [effectiveIsOpen, activeTab, onClose]);
+  }, [effectiveIsOpen, activeTab, tabContextMenu, onClose]);
 
   useEffect(() => {
     if (!fetchKey || !activeItem || activeItem.kind !== 'file') {
@@ -679,8 +724,223 @@ export function CanvasPreviewSidebar({
 
   const handleResizeDoubleClick = useCallback(() => {
     setIsExpanded(false);
-    updateWidth(DEFAULT_SIDE_PANEL_WIDTH);
-  }, [updateWidth]);
+    if (onWidthReset) {
+      onWidthReset();
+    } else {
+      updateWidth(DEFAULT_SIDE_PANEL_WIDTH);
+    }
+  }, [onWidthReset, updateWidth]);
+
+  const closeTabOrPanel = useCallback(
+    (tabId: string) => {
+      if (onCloseTab) {
+        onCloseTab(tabId);
+      } else {
+        onClose();
+      }
+    },
+    [onCloseTab, onClose]
+  );
+
+  const handleTabDragStart = useCallback(
+    (tabId: string, event: ReactDragEvent<HTMLDivElement>) => {
+      const targetTab = effectiveTabs.find((tab) => tab.id === tabId);
+      if (!targetTab || !isMultiTabMode) {
+        return;
+      }
+      const tabTitle = resolveTabTitle(targetTab.item);
+      const tabUrl =
+        targetTab.item.kind === 'webview'
+          ? targetTab.item.url.trim() || undefined
+          : targetTab.item.kind === 'file'
+            ? targetTab.item.url.trim() || undefined
+            : undefined;
+      const payload: PreviewTabDragPayload = {
+        tabId: targetTab.id,
+        kind: targetTab.item.kind,
+        title: tabTitle,
+        ...(tabUrl ? { url: tabUrl } : {}),
+      };
+      draggedTabIdRef.current = tabId;
+      setDraggedTabId(tabId);
+      setActiveDraggedPreviewTab(payload);
+      if (event.dataTransfer) {
+        event.dataTransfer.effectAllowed = 'copyMove';
+        if (typeof event.dataTransfer.setData === 'function') {
+          event.dataTransfer.setData(
+            PREVIEW_TAB_DRAG_MIME,
+            serializePreviewTabDragPayload(payload)
+          );
+          event.dataTransfer.setData('text/plain', tabUrl || tabTitle);
+        }
+      }
+    },
+    [effectiveTabs, isMultiTabMode]
+  );
+
+  const handleTabDragOver = useCallback(
+    (targetTabId: string, event: ReactDragEvent<HTMLDivElement>) => {
+      const sourceId = draggedTabIdRef.current;
+      if (!sourceId || sourceId === targetTabId || !onReorderTabs) {
+        return;
+      }
+      event.preventDefault();
+      if (event.dataTransfer) {
+        event.dataTransfer.dropEffect = 'move';
+      }
+      if (dragOverTabId !== targetTabId) {
+        setDragOverTabId(targetTabId);
+      }
+    },
+    [dragOverTabId, onReorderTabs]
+  );
+
+  const handleTabDrop = useCallback(
+    (targetTabId: string, event: ReactDragEvent<HTMLDivElement>) => {
+      event.preventDefault();
+      const hasGetData = typeof event.dataTransfer?.getData === 'function';
+      const rawPayload = hasGetData
+        ? event.dataTransfer.getData(PREVIEW_TAB_DRAG_MIME)
+        : '';
+      const parsedPayload = parsePreviewTabDragPayload(rawPayload);
+      const sourceId =
+        draggedTabIdRef.current ||
+        parsedPayload?.tabId ||
+        (hasGetData ? event.dataTransfer.getData('text/plain') : '') ||
+        '';
+      draggedTabIdRef.current = null;
+      setDraggedTabId(null);
+      setDragOverTabId(null);
+      setActiveDraggedPreviewTab(null);
+      if (!sourceId || sourceId === targetTabId || !onReorderTabs) {
+        return;
+      }
+      const ids = effectiveTabs.map((t) => t.id);
+      const fromIndex = ids.indexOf(sourceId);
+      const toIndex = ids.indexOf(targetTabId);
+      if (fromIndex < 0 || toIndex < 0 || fromIndex === toIndex) {
+        return;
+      }
+      const reordered = [...ids];
+      const [moved] = reordered.splice(fromIndex, 1);
+      reordered.splice(toIndex, 0, moved);
+      onReorderTabs(reordered);
+    },
+    [effectiveTabs, onReorderTabs]
+  );
+
+  const handleTabDragEnd = useCallback(() => {
+    draggedTabIdRef.current = null;
+    setDraggedTabId(null);
+    setDragOverTabId(null);
+    setActiveDraggedPreviewTab(null);
+  }, []);
+
+  const handleTabContextMenu = useCallback(
+    (tabId: string, event: ReactMouseEvent<HTMLDivElement>) => {
+      if (!isMultiTabMode) {
+        return;
+      }
+      event.preventDefault();
+      const maxX =
+        typeof window !== 'undefined' && Number.isFinite(window.innerWidth)
+          ? Math.max(8, window.innerWidth - 196)
+          : event.clientX;
+      const maxY =
+        typeof window !== 'undefined' && Number.isFinite(window.innerHeight)
+          ? Math.max(8, window.innerHeight - 260)
+          : event.clientY;
+      setTabContextMenu({
+        tabId,
+        x: Math.min(Math.max(8, event.clientX), maxX),
+        y: Math.min(Math.max(8, event.clientY), maxY),
+      });
+    },
+    [isMultiTabMode]
+  );
+
+  const contextMenuItems = useMemo<readonly ContextMenuItem[]>(() => {
+    if (!tabContextMenu) {
+      return [];
+    }
+    const targetIndex = effectiveTabs.findIndex(
+      (t) => t.id === tabContextMenu.tabId
+    );
+    if (targetIndex < 0) {
+      return [];
+    }
+    const targetTab = effectiveTabs[targetIndex];
+    const closable = getClosableOtherTabsState(effectiveTabs, targetIndex);
+    const items: ContextMenuItem[] = [];
+
+    if (targetTab.isPreview && onKeepTabOpen) {
+      items.push({
+        id: 'keep-open',
+        label: '保持打开',
+        icon: <Eye className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => onKeepTabOpen(targetTab.id),
+      });
+    }
+
+    if (onTogglePinTab) {
+      items.push({
+        id: targetTab.isPinned ? 'unpin-tab' : 'pin-tab',
+        label: targetTab.isPinned ? '取消固定' : '固定标签',
+        icon: targetTab.isPinned ? (
+          <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+        ),
+        onSelect: () => onTogglePinTab(targetTab.id),
+      });
+    }
+
+    items.push({
+      id: 'close-tab',
+      label: '关闭标签',
+      icon: <X className="h-3.5 w-3.5" aria-hidden="true" />,
+      disabled: Boolean(targetTab.isPinned),
+      onSelect: () => closeTabOrPanel(targetTab.id),
+    });
+
+    if (onCloseOtherTabs) {
+      items.push(
+        {
+          id: 'close-other-tabs',
+          label: '关闭其他标签',
+          disabled: !closable.all,
+          onSelect: () => onCloseOtherTabs(targetTab.id, 'all'),
+        },
+        {
+          id: 'close-tabs-left',
+          label: '关闭左侧标签',
+          disabled: !closable.left,
+          onSelect: () => onCloseOtherTabs(targetTab.id, 'left'),
+        },
+        {
+          id: 'close-tabs-right',
+          label: '关闭右侧标签',
+          disabled: !closable.right,
+          onSelect: () => onCloseOtherTabs(targetTab.id, 'right'),
+        }
+      );
+    }
+
+    return items;
+  }, [
+    tabContextMenu,
+    effectiveTabs,
+    onKeepTabOpen,
+    onTogglePinTab,
+    onCloseOtherTabs,
+    closeTabOrPanel,
+  ]);
+
+  const contextMenuOpen = Boolean(
+    tabContextMenu &&
+      effectiveTabs.some((tab) => tab.id === tabContextMenu.tabId) &&
+      contextMenuItems.length > 0
+  );
 
   // Scheme A keep-alive: when panel is collapsed, keep open webview tabs mounted hidden.
   if (!effectiveIsOpen || !activeTab || !activeItem) {
@@ -1245,6 +1505,9 @@ export function CanvasPreviewSidebar({
       data-slot="canvas-preview-sidebar"
       data-kind={activeItem.kind}
       data-expanded={isExpanded ? 'true' : 'false'}
+      data-browser-hole-transparent={
+        activeItem.kind === 'webview' ? 'true' : undefined
+      }
       style={isExpanded ? undefined : { width: baseWidth }}
       className={cn(
         'relative flex h-full shrink-0 flex-col border-l border-line bg-surface',
@@ -1303,12 +1566,32 @@ export function CanvasPreviewSidebar({
               {effectiveTabs.map((tab) => {
                 const isTabActive = tab.id === activeTab.id;
                 const tabTitle = resolveTabTitle(tab.item);
+                const isPinned = Boolean(tab.isPinned);
+                const isPreview = Boolean(tab.isPreview) && !isPinned;
+                const isDragged = draggedTabId === tab.id;
+                const isDragOver = dragOverTabId === tab.id;
                 return (
                   <div
                     key={tab.id}
                     data-tab-id={tab.id}
+                    data-preview-tab={isPreview ? 'true' : undefined}
+                    data-pinned-tab={isPinned ? 'true' : undefined}
+                    draggable={isMultiTabMode}
+                    onDragStart={(event) => handleTabDragStart(tab.id, event)}
+                    onDragOver={(event) => handleTabDragOver(tab.id, event)}
+                    onDrop={(event) => handleTabDrop(tab.id, event)}
+                    onDragEnd={handleTabDragEnd}
+                    onContextMenu={(event) => handleTabContextMenu(tab.id, event)}
+                    onAuxClick={(event) => {
+                      if (event.button === 1 && !isPinned) {
+                        event.preventDefault();
+                        closeTabOrPanel(tab.id);
+                      }
+                    }}
                     className={cn(
                       'group/tab relative flex shrink-0 items-center rounded-[10px] transition-colors',
+                      isDragged && 'opacity-50',
+                      isDragOver && 'ring-1 ring-brand-violet',
                       isTabActive
                         ? 'bg-surface-subtle text-ink shadow-2xs'
                         : 'text-ink-muted hover:bg-surface-hover/70 hover:text-ink'
@@ -1320,34 +1603,55 @@ export function CanvasPreviewSidebar({
                       aria-selected={isTabActive}
                       title={tabTitle}
                       onClick={() => onSelectTab?.(tab.id)}
+                      onDoubleClick={() => {
+                        if (isPreview) {
+                          onKeepTabOpen?.(tab.id);
+                        }
+                      }}
                       className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] py-1 pr-1.5 pl-2.5 text-left focus:outline-none"
                     >
                       <TabLeadingIcon tab={tab} />
-                      <span className="max-w-[148px] truncate text-ui-xs font-medium">
+                      <span
+                        className={cn(
+                          'max-w-[148px] truncate text-ui-xs font-medium',
+                          isPreview && 'italic'
+                        )}
+                      >
                         {tabTitle}
                       </span>
                     </button>
-                    <button
-                      type="button"
-                      aria-label={`关闭标签 ${tabTitle}`}
-                      title={`关闭标签 ${tabTitle}`}
-                      onClick={(event) => {
-                        event.stopPropagation();
-                        if (onCloseTab) {
-                          onCloseTab(tab.id);
-                        } else {
-                          onClose();
-                        }
-                      }}
-                      className={cn(
-                        'mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-opacity hover:bg-surface-hover hover:text-ink',
-                        isTabActive
-                          ? 'opacity-80 hover:opacity-100'
-                          : 'opacity-0 group-hover/tab:opacity-80 focus:opacity-100 hover:opacity-100'
-                      )}
-                    >
-                      <X className="h-3 w-3" aria-hidden="true" />
-                    </button>
+                    {isPinned ? (
+                      <button
+                        type="button"
+                        aria-label={`取消固定 ${tabTitle}`}
+                        title={`取消固定 ${tabTitle}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          onTogglePinTab?.(tab.id);
+                        }}
+                        className="mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted opacity-80 transition-opacity hover:bg-surface-hover hover:text-ink hover:opacity-100"
+                      >
+                        <Pin className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        aria-label={`关闭标签 ${tabTitle}`}
+                        title={`关闭标签 ${tabTitle}`}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          closeTabOrPanel(tab.id);
+                        }}
+                        className={cn(
+                          'mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-opacity hover:bg-surface-hover hover:text-ink',
+                          isTabActive
+                            ? 'opacity-80 hover:opacity-100'
+                            : 'opacity-0 group-hover/tab:opacity-80 focus:opacity-100 hover:opacity-100'
+                        )}
+                      >
+                        <X className="h-3 w-3" aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 );
               })}
@@ -1367,6 +1671,7 @@ export function CanvasPreviewSidebar({
           </div>
 
           <div className="desktop-no-drag flex shrink-0 items-center gap-1">
+            {activeItem.kind !== 'webview' ? renderContentActionControls() : null}
             {renderPanelControls()}
           </div>
         </header>
@@ -1391,29 +1696,6 @@ export function CanvasPreviewSidebar({
           </div>
         </header>
       )}
-
-      {/* Row 2: Compact contextual sub-toolbar for non-webview tabs in multi-tab mode */}
-      {isMultiTabMode && activeItem.kind !== 'webview' ? (
-        <div
-          data-slot="canvas-preview-subtoolbar"
-          className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface px-3"
-        >
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-2xs font-medium text-ink-secondary">
-              {typePill}
-            </span>
-            <span
-              title={headerTitle}
-              className="truncate text-ui-xs font-medium text-ink-secondary"
-            >
-              {headerTitle}
-            </span>
-          </div>
-          <div className="flex shrink-0 items-center gap-1">
-            {renderContentActionControls()}
-          </div>
-        </div>
-      ) : null}
 
       {/* Body with drag-shield during pointer resize and Scheme A keep-alive for webview tabs */}
       <div
@@ -1450,6 +1732,14 @@ export function CanvasPreviewSidebar({
         })}
         {activeItem.kind !== 'webview' ? renderNonWebViewBody() : null}
       </div>
+
+      <ContextMenu
+        open={contextMenuOpen}
+        x={tabContextMenu?.x ?? 0}
+        y={tabContextMenu?.y ?? 0}
+        items={contextMenuItems}
+        onClose={() => setTabContextMenu(null)}
+      />
     </aside>
   );
 }

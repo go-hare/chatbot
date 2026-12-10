@@ -139,9 +139,9 @@ func (c *hermesClient) acpTerminalCreate(params json.RawMessage) (map[string]any
 		cwd = "."
 	}
 
-	env := append([]string(nil), c.terminalEnv...)
+	env := SanitizeChildEnv(c.terminalEnv)
 	for _, item := range p.Env {
-		if item.Name == "" {
+		if item.Name == "" || IsDeniedChildEnvKey(item.Name) {
 			continue
 		}
 		env = append(env, item.Name+"="+item.Value)

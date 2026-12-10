@@ -28,6 +28,8 @@ const ANSI_OSC_REGEX = new RegExp(
 );
 const PAT_TOKEN_REGEX = /\bpat_[A-Za-z0-9_-]+/g;
 const CLI_TOKEN_ARG_REGEX = /(--token(?:=|\s+))(\S+)/g;
+const SIDEBAR_TOKEN_ENV_REGEX = /(PACHAT_SIDEBAR_BROWSER_TOKEN=)(\S+)/g;
+const AUTH_BEARER_REGEX = /(Authorization:\s*Bearer\s+)(\S+)/gi;
 
 export interface DaemonConfigSummary {
   readonly configured: boolean;
@@ -57,7 +59,9 @@ export function stripAnsiAndRedactSecrets(input: string): string {
     .replace(ANSI_OSC_REGEX, '')
     .replace(ANSI_CSI_REGEX, '')
     .replace(PAT_TOKEN_REGEX, 'pat_[REDACTED]')
-    .replace(CLI_TOKEN_ARG_REGEX, '$1[REDACTED]');
+    .replace(CLI_TOKEN_ARG_REGEX, '$1[REDACTED]')
+    .replace(SIDEBAR_TOKEN_ENV_REGEX, '$1[REDACTED]')
+    .replace(AUTH_BEARER_REGEX, '$1[REDACTED]');
 }
 
 export function parseProbeOutput(stdout: string): string[] {
@@ -308,6 +312,7 @@ export class DaemonManager {
   private stoppingManaged = false;
   private workdir: string;
   private lastError: string | null = null;
+  private extraEnv: Readonly<Record<string, string>> = {};
   private detectedClis: string[] = [];
   private recentLogs: string[] = [];
   private readonly listeners = new Set<(status: ManagedDaemonStatus) => void>();
@@ -495,6 +500,10 @@ export class DaemonManager {
     return this.start({ workdir: this.workdir });
   }
 
+  setExtraEnv(env: Readonly<Record<string, string>>): void {
+    this.extraEnv = { ...env };
+  }
+
   async start(options?: {
     readonly workdir?: string;
   }): Promise<ManagedDaemonStatus> {
@@ -546,7 +555,7 @@ export class DaemonManager {
     this.emitStatus();
 
     const child = spawn(binaryPath, ['start', '--workdir', this.workdir], {
-      env: buildDaemonEnv(this.env, configPath),
+      env: buildDaemonEnv({ ...this.env, ...this.extraEnv }, configPath),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });

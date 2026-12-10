@@ -1704,7 +1704,7 @@ func resolveSessionID(requestedResume, emitted string, failed bool, texts ...str
 }
 
 func buildEnv(extra map[string]string) []string {
-	return mergeEnv(os.Environ(), extra)
+	return mergeEnv(SanitizedEnviron(), extra)
 }
 
 func claudeRootSudoPreflight(args, env []string) error {
@@ -1752,12 +1752,15 @@ func mergeEnv(base []string, extra map[string]string) []string {
 		// MULTICA_* in the daemon's own environment is not task context. Drop
 		// the inherited namespace for every backend and append only the values
 		// daemon.go explicitly assembled for this task below.
-		if isFilteredChildEnvKey(key) || strings.HasPrefix(strings.ToUpper(key), "MULTICA_") {
+		if isFilteredChildEnvKey(key) || IsDeniedChildEnvKey(key) || strings.HasPrefix(strings.ToUpper(key), "MULTICA_") {
 			continue
 		}
 		env = append(env, entry)
 	}
 	for k, v := range extra {
+		if IsDeniedChildEnvKey(k) {
+			continue
+		}
 		env = append(env, k+"="+v)
 	}
 	return env
@@ -2008,7 +2011,7 @@ func versionProbeRejectedArgs(ctx context.Context, err error) bool {
 func runVersionProbe(ctx context.Context, runtimeCmd Command, args, env []string) (string, error) {
 	cmd := runtimeCmd.exec(ctx, args...)
 	if len(env) > 0 {
-		cmd.Env = append(cmd.Environ(), env...)
+		cmd.Env = append(SanitizeChildEnv(cmd.Environ()), env...)
 	}
 	hideAgentWindow(cmd)
 	cmd.WaitDelay = probeWaitDelay

@@ -822,4 +822,101 @@ describe('WebViewRegistry', () => {
       { type: 'escape', tabKey: 'grp-1:esc' },
     ]);
   });
+
+  it('forwards Ctrl+Tab / Ctrl+Shift+Tab and Cmd/Ctrl+Alt+Arrow tab-cycling shortcuts from guest WebContentsView', async () => {
+    const harness = createHarness();
+    await harness.registry.show({
+      tabKey: 'grp-1:cycle',
+      url: 'https://example.com/tabs',
+      bounds: { x: 0, y: 0, width: 500, height: 400 },
+    });
+    const view = harness.createdViews[0];
+
+    const preventNextTab = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventNextTab },
+      {
+        type: 'keyDown',
+        key: 'Tab',
+        meta: false,
+        control: true,
+        alt: false,
+        shift: false,
+      }
+    );
+    const preventPrevTab = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventPrevTab },
+      {
+        type: 'keyDown',
+        key: 'Tab',
+        meta: false,
+        control: true,
+        alt: false,
+        shift: true,
+      }
+    );
+    const preventAltRight = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventAltRight },
+      {
+        type: 'keyDown',
+        key: 'ArrowRight',
+        meta: true,
+        control: false,
+        alt: true,
+        shift: false,
+      }
+    );
+    const preventAltLeft = vi.fn();
+    view.emit(
+      'before-input-event',
+      { preventDefault: preventAltLeft },
+      {
+        type: 'keyDown',
+        key: 'ArrowLeft',
+        meta: false,
+        control: true,
+        alt: true,
+        shift: false,
+      }
+    );
+
+    expect(preventNextTab).toHaveBeenCalledTimes(1);
+    expect(preventPrevTab).toHaveBeenCalledTimes(1);
+    expect(preventAltRight).toHaveBeenCalledTimes(1);
+    expect(preventAltLeft).toHaveBeenCalledTimes(1);
+    expect(harness.shortcutActions).toEqual([
+      { type: 'next-tab', tabKey: 'grp-1:cycle' },
+      { type: 'prev-tab', tabKey: 'grp-1:cycle' },
+      { type: 'next-tab', tabKey: 'grp-1:cycle' },
+      { type: 'prev-tab', tabKey: 'grp-1:cycle' },
+    ]);
+  });
+
+  it('updates and broadcasts DesktopWebViewState.zOrder via handleZOrderChange', async () => {
+    const harness = createHarness();
+    await harness.registry.show({
+      tabKey: 'grp-1:z',
+      url: 'https://example.com/z',
+      bounds: { x: 0, y: 0, width: 500, height: 400 },
+    });
+
+    const initialCount = harness.states.length;
+    harness.registry.handleZOrderChange('grp-1:z', 0);
+    expect(harness.registry.getState('grp-1:z')?.zOrder).toBe(0);
+    expect(harness.states).toHaveLength(initialCount + 1);
+    expect(harness.states.at(-1)?.zOrder).toBe(0);
+
+    // No-op when zOrder has not changed
+    harness.registry.handleZOrderChange('grp-1:z', 0);
+    expect(harness.states).toHaveLength(initialCount + 1);
+
+    harness.registry.handleZOrderChange('grp-1:z', 1);
+    expect(harness.registry.getState('grp-1:z')?.zOrder).toBe(1);
+    expect(harness.states.at(-1)?.zOrder).toBe(1);
+  });
 });

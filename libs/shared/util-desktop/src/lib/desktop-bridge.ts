@@ -40,6 +40,8 @@ export interface DesktopWebViewBounds {
   readonly height: number;
 }
 
+export type DesktopWebViewZOrder = 0 | 1;
+
 export interface DesktopWebViewState {
   readonly tabKey: string;
   readonly url: string;
@@ -49,6 +51,160 @@ export interface DesktopWebViewState {
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly error?: string | null;
+  readonly zOrder?: DesktopWebViewZOrder;
+}
+
+export type DesktopWebViewDialogKind =
+  | 'alert'
+  | 'confirm'
+  | 'prompt'
+  | 'beforeunload';
+
+export interface DesktopWebViewDialogRequest {
+  readonly requestId: string;
+  readonly tabKey: string;
+  readonly kind: DesktopWebViewDialogKind;
+  readonly message: string;
+  readonly defaultValue: string;
+  readonly origin: string;
+}
+
+export interface DesktopWebViewDialogResponse {
+  readonly requestId: string;
+  readonly accepted: boolean;
+  readonly promptValue?: string | null;
+}
+
+export type DesktopWebViewDeviceKind = 'hid' | 'usb' | 'serial' | 'bluetooth';
+
+export interface DesktopWebViewDeviceItem {
+  readonly id: string;
+  readonly label: string;
+}
+
+export interface DesktopWebViewDeviceChooserEvent {
+  readonly type: 'open' | 'update' | 'close';
+  readonly requestId: string;
+  readonly tabKey?: string;
+  readonly kind?: DesktopWebViewDeviceKind;
+  readonly origin?: string;
+  readonly devices?: readonly DesktopWebViewDeviceItem[];
+}
+
+export interface DesktopWebViewDeviceChooserResponse {
+  readonly requestId: string;
+  readonly deviceId?: string | null;
+}
+
+export type DesktopWebViewDownloadProgressState =
+  | 'awaiting-approval'
+  | 'progressing'
+  | 'completed'
+  | 'cancelled'
+  | 'interrupted';
+
+export interface DesktopWebViewDownloadItemState {
+  readonly downloadId: string;
+  readonly tabKey: string;
+  readonly filename: string;
+  readonly url: string;
+  readonly savePath: string;
+  readonly mimeType: string;
+  readonly receivedBytes: number;
+  readonly totalBytes: number;
+  readonly isExecutable: boolean;
+  readonly state: DesktopWebViewDownloadProgressState;
+  readonly error?: string;
+}
+
+export interface DesktopWebViewDownloadResponse {
+  readonly downloadId: string;
+  readonly action: 'allow' | 'save-as' | 'cancel';
+}
+
+export interface DesktopWebViewUploadNotice {
+  readonly tabKey: string;
+  readonly reason: string;
+}
+
+export type DesktopWebViewAgentActionKind =
+  | 'navigate'
+  | 'snapshot'
+  | 'click'
+  | 'type'
+  | 'press-key'
+  | 'scroll'
+  | 'capture';
+
+export interface DesktopWebViewAgentState {
+  readonly tabKey: string;
+  readonly active: boolean;
+  readonly actionLabel?: string;
+  readonly cursorX?: number;
+  readonly cursorY?: number;
+  readonly cursorAction?: string;
+}
+
+export interface DesktopWebViewAgentActionRequest {
+  readonly tabKey: string;
+  readonly kind: DesktopWebViewAgentActionKind;
+  readonly url?: string;
+  readonly x?: number;
+  readonly y?: number;
+  readonly selector?: string;
+  readonly text?: string;
+  readonly key?: string;
+  readonly modifiers?: number;
+  readonly deltaX?: number;
+  readonly deltaY?: number;
+  readonly clearFirst?: boolean;
+  readonly includeScreenshot?: boolean;
+}
+
+export interface DesktopWebViewInteractiveElement {
+  readonly index: number;
+  readonly tag: string;
+  readonly role: string;
+  readonly label: string;
+  readonly selector: string;
+  readonly x: number;
+  readonly y: number;
+  readonly width: number;
+  readonly height: number;
+}
+
+export interface DesktopWebViewAgentActionResult {
+  readonly ok: boolean;
+  readonly tabKey: string;
+  readonly url?: string;
+  readonly title?: string;
+  readonly textSnapshot?: string;
+  readonly elements?: readonly DesktopWebViewInteractiveElement[];
+  readonly screenshotBase64?: string;
+  readonly errorCode?: string;
+  readonly error?: string;
+}
+
+export interface DesktopWebViewWebMcpTool {
+  readonly name: string;
+  readonly description: string;
+  readonly inputSchema?: Readonly<Record<string, unknown>>;
+  readonly readOnlyHint?: boolean;
+}
+
+export interface DesktopWebViewWebMcpListResult {
+  readonly ok: boolean;
+  readonly nativeAvailable: boolean;
+  readonly tools: readonly DesktopWebViewWebMcpTool[];
+  readonly errorCode?: string;
+  readonly error?: string;
+}
+
+export interface DesktopWebViewWebMcpCallResult {
+  readonly ok: boolean;
+  readonly resultJson?: string;
+  readonly errorCode?: string;
+  readonly error?: string;
 }
 
 export interface DesktopWebViewFindResult {
@@ -84,7 +240,9 @@ export type DesktopWebViewContextMenuAction =
 
 export type DesktopWebViewShortcutAction =
   | { readonly type: 'find'; readonly tabKey: string }
-  | { readonly type: 'escape'; readonly tabKey: string };
+  | { readonly type: 'escape'; readonly tabKey: string }
+  | { readonly type: 'next-tab'; readonly tabKey: string }
+  | { readonly type: 'prev-tab'; readonly tabKey: string };
 
 export interface DesktopWebViewBridge {
   show(options: {
@@ -99,6 +257,10 @@ export interface DesktopWebViewBridge {
   setVisible(options: {
     readonly tabKey: string;
     readonly visible: boolean;
+  }): Promise<void>;
+  setOverlayActive?(options: {
+    readonly tabKey: string;
+    readonly overlayActive: boolean;
   }): Promise<void>;
   hideAll(): Promise<void>;
   navigate(options: {
@@ -118,6 +280,27 @@ export interface DesktopWebViewBridge {
   }): Promise<number>;
   stopFindInPage(tabKey: string): Promise<void>;
   capturePage(tabKey: string): Promise<DesktopWebViewCaptureResult>;
+  respondToDialog?(response: DesktopWebViewDialogResponse): Promise<void>;
+  respondToDeviceChooser?(
+    response: DesktopWebViewDeviceChooserResponse
+  ): Promise<void>;
+  getDownloadDir?(): Promise<string>;
+  chooseDownloadDir?(): Promise<string | null>;
+  respondToDownload?(response: DesktopWebViewDownloadResponse): Promise<void>;
+  showDownloadedItem?(savePath: string): Promise<boolean>;
+  agentExecute?(
+    request: DesktopWebViewAgentActionRequest
+  ): Promise<DesktopWebViewAgentActionResult>;
+  takeOverFromAgent?(tabKey: string): Promise<void>;
+  listWebMcpTools?(options: {
+    readonly tabKey: string;
+  }): Promise<DesktopWebViewWebMcpListResult>;
+  callWebMcpTool?(options: {
+    readonly tabKey: string;
+    readonly name: string;
+    readonly argsJson: string;
+    readonly timeoutMs?: number;
+  }): Promise<DesktopWebViewWebMcpCallResult>;
   onStateChange(listener: (state: DesktopWebViewState) => void): () => void;
   onFoundInPage(
     listener: (result: DesktopWebViewFindResult) => void
@@ -127,6 +310,21 @@ export interface DesktopWebViewBridge {
   ): () => void;
   onShortcutAction?(
     listener: (action: DesktopWebViewShortcutAction) => void
+  ): () => void;
+  onDialogRequest?(
+    listener: (request: DesktopWebViewDialogRequest) => void
+  ): () => void;
+  onDeviceChooserEvent?(
+    listener: (event: DesktopWebViewDeviceChooserEvent) => void
+  ): () => void;
+  onDownloadStateChange?(
+    listener: (item: DesktopWebViewDownloadItemState) => void
+  ): () => void;
+  onUploadNotice?(
+    listener: (notice: DesktopWebViewUploadNotice) => void
+  ): () => void;
+  onAgentStateChange?(
+    listener: (state: DesktopWebViewAgentState) => void
   ): () => void;
 }
 
