@@ -21,8 +21,5 @@
     "@chatbot/issue-data-access": "workspace:*",
     "@chatbot/shared-ui": "workspace:*",
     "@chatbot/shared-util-domain": "workspace:*"
-  },
-  "devDependencies": {
-    "@chatbot/shared-data-access-api": "workspace:*"
   }
 }

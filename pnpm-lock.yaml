@@ -366,10 +366,6 @@ importers:
       '@chatbot/shared-util-domain':
         specifier: workspace:*
         version: link:../../shared/util-domain
-    devDependencies:
-      '@chatbot/shared-data-access-api':
-        specifier: workspace:*
-        version: link:../../shared/data-access-api
 
   libs/knowledge/data-access:
     dependencies:

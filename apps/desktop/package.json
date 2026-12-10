@@ -4,11 +4,6 @@
   "private": true,
   "type": "commonjs",
   "main": "dist/main.cjs",
-  "nx": {
-    "name": "desktop",
-    "projectType": "application",
-    "tags": ["scope:desktop", "type:app"]
-  },
   "dependencies": {
     "@chatbot/shared-util-desktop": "workspace:*"
   }
