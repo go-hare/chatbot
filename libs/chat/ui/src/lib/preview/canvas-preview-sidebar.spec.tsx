@@ -226,4 +226,28 @@ describe('CanvasPreviewSidebar', () => {
     ).toBeTruthy();
     expect(screen.getByRole('heading', { name: '变更概要' })).toBeTruthy();
   });
+
+  it('renders BrowserWebView with WEBVIEW badge and fallback title for kind: webview', () => {
+    const onClose = vi.fn();
+
+    const emptyTitleItem: PreviewItem = {
+      kind: 'webview',
+      id: 'web-1',
+      title: '',
+      url: 'https://www.assistant-ui.com',
+    };
+
+    render(<CanvasPreviewSidebar item={emptyTitleItem} onClose={onClose} />);
+
+    const aside = screen.getByRole('complementary', { name: '内容预览' });
+    expect(aside.getAttribute('data-kind')).toBe('webview');
+    expect(screen.getByRole('heading', { name: '网页预览' })).toBeTruthy();
+    expect(screen.getByText('WEBVIEW')).toBeTruthy();
+
+    const iframe = document.querySelector(
+      '[data-slot="browser-webview-iframe"]'
+    ) as HTMLIFrameElement;
+    expect(iframe).toBeTruthy();
+    expect(iframe.getAttribute('src')).toBe('https://www.assistant-ui.com/');
+  });
 });

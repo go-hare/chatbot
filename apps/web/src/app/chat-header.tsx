@@ -10,6 +10,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Globe,
   Kanban,
   MessageCircle,
   Plus,
@@ -25,6 +26,7 @@ export interface ChatHeaderProps {
   readonly activePaneTab: MainPaneTab;
   readonly addMembersOpen: boolean;
   readonly membersDrawerOpen: boolean;
+  readonly webViewOpen?: boolean;
   readonly boundIssue?: TeamIssue | null;
   readonly issueStatuses?: readonly IssueStatusEntry[];
   readonly onUpdateIssueStatus?: (
@@ -32,6 +34,7 @@ export interface ChatHeaderProps {
     statusKey: string
   ) => void | Promise<void>;
   readonly onOpenIssuesBoard?: () => void;
+  readonly onToggleWebView?: () => void;
   readonly onSelectDirectPartner: (partner: Sender) => void;
   readonly onToggleMembersDrawer: () => void;
   readonly onToggleAddMembers: (anchorRect: DOMRect) => void;
@@ -47,10 +50,12 @@ export function ChatHeader({
   activePaneTab,
   addMembersOpen,
   membersDrawerOpen,
+  webViewOpen = false,
   boundIssue = null,
   issueStatuses = [],
   onUpdateIssueStatus,
   onOpenIssuesBoard,
+  onToggleWebView,
   onSelectDirectPartner,
   onToggleMembersDrawer,
   onToggleAddMembers,
@@ -189,6 +194,24 @@ export function ChatHeader({
         </div>
 
         <div className="flex shrink-0 items-center gap-2">
+          {onToggleWebView ? (
+            <button
+              type="button"
+              aria-label="打开网页预览"
+              aria-pressed={webViewOpen}
+              title="网页预览"
+              onClick={onToggleWebView}
+              className={cn(
+                'inline-flex h-[38px] w-[38px] flex-none cursor-pointer items-center justify-center rounded-full transition-colors active:scale-[0.97]',
+                webViewOpen
+                  ? 'bg-brand-violet-soft text-brand-violet hover:opacity-90'
+                  : 'bg-surface-subtle text-ink hover:bg-surface-hover'
+              )}
+            >
+              <Globe className="h-[18px] w-[18px]" aria-hidden="true" />
+            </button>
+          ) : null}
+
           {activeGroup && !activeGroup.isDirect ? (
             <button
               type="button"

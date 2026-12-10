@@ -164,6 +164,19 @@ export function App() {
     await refreshGlobalInbox();
   };
 
+  const handleToggleWebView = () => {
+    if (ui.previewItem?.kind === 'webview') {
+      ui.closePreview();
+      return;
+    }
+    ui.openPreview({
+      kind: 'webview',
+      id: 'webview-browser',
+      title: '网页预览',
+      url: '',
+    });
+  };
+
   const onboardingBanner =
     !ui.bannerDismissed && view.activeGroup && view.selectedRailAgent === null ? (
       <OnboardingBanner availableAgents={view.availableAgents} onOpenPairing={ui.openPairingPick} onDismiss={ui.dismissBanner} />
@@ -287,10 +300,12 @@ export function App() {
                 activePaneTab={ui.activePaneTab}
                 addMembersOpen={ui.addMembersAnchor !== null}
                 membersDrawerOpen={ui.membersDrawerOpen}
+                webViewOpen={ui.previewItem?.kind === 'webview'}
                 boundIssue={view.boundIssue}
                 issueStatuses={view.issueStatuses}
                 onUpdateIssueStatus={handleUpdateIssueStatus}
                 onOpenIssuesBoard={ui.openIssues}
+                onToggleWebView={handleToggleWebView}
                 onSelectDirectPartner={ui.openMemberProfile}
                 onToggleMembersDrawer={ui.toggleMembersDrawer}
                 onToggleAddMembers={ui.toggleAddMembersAnchor}

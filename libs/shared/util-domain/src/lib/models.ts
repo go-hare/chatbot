@@ -655,4 +655,10 @@ export type PreviewItem =
       readonly title: string;
       readonly files: readonly FileTreeChangeNode[];
       readonly summary?: string;
+    }
+  | {
+      readonly kind: 'webview';
+      readonly id: string;
+      readonly title: string;
+      readonly url: string;
     };

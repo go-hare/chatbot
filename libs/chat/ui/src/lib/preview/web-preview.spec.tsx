@@ -61,4 +61,25 @@ describe('WebPreview', () => {
     expect(srcDoc).toContain('<circle cx="5" cy="5" r="4" />');
     expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
   });
+
+  it('switches desktop, tablet, and mobile viewports in preview mode while keeping strict sandbox', () => {
+    render(<WebPreview html="<div>Responsive</div>" title="响应式预览" />);
+
+    const viewportFrame = document.querySelector(
+      '[data-slot="web-preview-viewport"]'
+    ) as HTMLElement;
+    expect(viewportFrame.getAttribute('data-viewport')).toBe('desktop');
+    expect(viewportFrame.style.width).toBe('100%');
+
+    fireEvent.click(screen.getByRole('button', { name: '平板' }));
+    expect(viewportFrame.getAttribute('data-viewport')).toBe('tablet');
+    expect(viewportFrame.style.width).toBe('768px');
+
+    fireEvent.click(screen.getByRole('button', { name: '手机' }));
+    expect(viewportFrame.getAttribute('data-viewport')).toBe('mobile');
+    expect(viewportFrame.style.width).toBe('390px');
+
+    const iframe = screen.getByTitle('响应式预览');
+    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+  });
 });

@@ -23,6 +23,7 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
+import { BrowserWebView } from './browser-webview';
 import { FileTree } from './file-tree';
 import { MermaidDiagram } from './mermaid-diagram';
 import { ShikiCodeBlock } from './shiki-code-block';
@@ -212,6 +213,8 @@ function resolveTypePill(
       return 'Mermaid';
     case 'file-tree':
       return '文件树';
+    case 'webview':
+      return 'WEBVIEW';
     case 'file': {
       if (!fileRoute) {
         return '文件';
@@ -257,6 +260,8 @@ function renderKindIcon(
       return <GitBranch className="h-4 w-4 shrink-0 text-ink-secondary" />;
     case 'file-tree':
       return <FolderGit2 className="h-4 w-4 shrink-0 text-ink-secondary" />;
+    case 'webview':
+      return <Globe className="h-4 w-4 shrink-0 text-ink-secondary" />;
     case 'file':
       if (fileRoute?.kind === 'raster-image' || fileRoute?.kind === 'svg') {
         return <ImageIcon className="h-4 w-4 shrink-0 text-ink-secondary" />;
@@ -463,6 +468,7 @@ export function CanvasPreviewSidebar({
       case 'file':
         return activeFetch?.status === 'ready' ? activeFetch.text : null;
       case 'file-tree':
+      case 'webview':
         return null;
     }
   })();
@@ -500,6 +506,8 @@ export function CanvasPreviewSidebar({
   };
 
   const typePill = resolveTypePill(item, fileRoute);
+  const headerTitle =
+    item.kind === 'webview' ? item.title || '网页预览' : item.title;
 
   const renderFileBody = () => {
     if (item.kind !== 'file' || !fileRoute) {
@@ -815,6 +823,14 @@ export function CanvasPreviewSidebar({
             />
           </div>
         );
+      case 'webview':
+        return (
+          <BrowserWebView
+            initialUrl={item.url}
+            title={item.title}
+            className="h-full rounded-none border-0"
+          />
+        );
       case 'file':
         return renderFileBody();
     }
@@ -869,10 +885,10 @@ export function CanvasPreviewSidebar({
         <div className="flex min-w-0 items-center gap-2">
           {renderKindIcon(item, fileRoute)}
           <h2
-            title={item.title}
+            title={headerTitle}
             className="truncate text-ui-md font-semibold text-ink"
           >
-            {item.title}
+            {headerTitle}
           </h2>
           <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-2xs font-medium text-ink-secondary">
             {typePill}

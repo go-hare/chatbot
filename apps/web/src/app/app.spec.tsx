@@ -970,6 +970,24 @@ describe('App', () => {
     fireEvent.click(screen.getByRole('button', { name: '关闭预览' }));
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
 
+    // Clicking 打开网页预览 in ChatHeader opens the right-side BrowserWebView sidebar and toggles closed
+    const webViewBtn = screen.getByRole('button', { name: '打开网页预览' });
+    expect(webViewBtn).toHaveAttribute('aria-pressed', 'false');
+    fireEvent.click(webViewBtn);
+
+    const webViewSidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(webViewSidebar).toHaveAttribute('data-kind', 'webview');
+    expect(webViewSidebar).toHaveTextContent('WEBVIEW');
+    expect(screen.getByLabelText('网页地址')).toBeInTheDocument();
+    expect(screen.getByText('输入网址开始网页预览')).toBeInTheDocument();
+    expect(webViewBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(webViewBtn);
+    expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
+    expect(webViewBtn).toHaveAttribute('aria-pressed', 'false');
+
     resetWorkspaceStores();
   });
 });

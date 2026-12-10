@@ -383,4 +383,58 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
       })
     );
   });
+
+  it('opens http(s) links in MarkdownText inside PreviewProvider on plain click and leaves Cmd/Ctrl+Click native', () => {
+    const onOpenPreview = vi.fn<(item: PreviewItem) => void>();
+    const message: ChatMessage = {
+      id: 'm-link-1',
+      groupId: 'grp-1',
+      seq: 6,
+      opKey: 'op-6',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '请参考 [assistant-ui 文档](https://www.assistant-ui.com/docs) 与本地服务。',
+      parts: [
+        {
+          type: 'text',
+          text: '请参考 [assistant-ui 文档](https://www.assistant-ui.com/docs) 与本地服务。',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:05:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} onOpenPreview={onOpenPreview} />);
+
+    const link = screen.getByRole('link', { name: 'assistant-ui 文档' });
+    expect(link.getAttribute('href')).toBe('https://www.assistant-ui.com/docs');
+    expect(link.getAttribute('target')).toBe('_blank');
+
+    // Cmd+Click and Ctrl+Click do not intercept into sidebar WebView
+    const metaClickAllowed = fireEvent.click(link, { metaKey: true });
+    const ctrlClickAllowed = fireEvent.click(link, { ctrlKey: true });
+    expect(metaClickAllowed).toBe(true);
+    expect(ctrlClickAllowed).toBe(true);
+    expect(onOpenPreview).not.toHaveBeenCalled();
+
+    // Plain left-click prevents default navigation and opens kind: 'webview'
+    const plainClickAllowed = fireEvent.click(link);
+    expect(plainClickAllowed).toBe(false);
+    expect(onOpenPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'webview',
+        title: 'assistant-ui 文档',
+        url: 'https://www.assistant-ui.com/docs',
+      })
+    );
+  });
 });

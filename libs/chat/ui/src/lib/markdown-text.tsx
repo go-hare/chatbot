@@ -2,10 +2,12 @@ import {
   Children,
   Fragment,
   createContext,
+  isValidElement,
   useContext,
   useMemo,
   useState,
   type ComponentPropsWithoutRef,
+  type MouseEvent,
   type ReactNode,
 } from 'react';
 import { useAuiState } from '@assistant-ui/react';
@@ -19,7 +21,11 @@ import type { PreviewItem, Sender } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
 import { Check, Copy, PanelRightOpen } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
-import { MermaidDiagram, usePreview } from './preview';
+import {
+  MermaidDiagram,
+  useHasPreviewProvider,
+  usePreview,
+} from './preview';
 
 export interface MentionDirectory {
   readonly agentTokens: readonly string[];
@@ -308,6 +314,95 @@ function MarkdownCode({
   );
 }
 
+function isHttpWebUrl(href: string | undefined): href is string {
+  if (!href) {
+    return false;
+  }
+  try {
+    const parsed = new URL(href);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function extractNodeText(node: ReactNode): string {
+  if (typeof node === 'string' || typeof node === 'number') {
+    return String(node);
+  }
+  if (Array.isArray(node)) {
+    return node.map(extractNodeText).join('');
+  }
+  if (isValidElement<{ readonly children?: ReactNode }>(node)) {
+    return extractNodeText(node.props.children);
+  }
+  return '';
+}
+
+function resolveLinkPreviewTitle(href: string, children: ReactNode): string {
+  const label = extractNodeText(children).trim();
+  if (label && label !== href) {
+    return label;
+  }
+  try {
+    return new URL(href).host || '网页预览';
+  } catch {
+    return '网页预览';
+  }
+}
+
+function MarkdownLink({
+  className,
+  href,
+  children,
+  onClick,
+  ...props
+}: ComponentPropsWithoutRef<'a'>) {
+  const hasPreviewProvider = useHasPreviewProvider();
+  const { openPreview } = usePreview();
+
+  const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
+    onClick?.(event);
+    if (event.defaultPrevented) {
+      return;
+    }
+    if (
+      !hasPreviewProvider ||
+      !isHttpWebUrl(href) ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey ||
+      event.button !== 0
+    ) {
+      return;
+    }
+    event.preventDefault();
+    openPreview({
+      kind: 'webview',
+      id: `web-${hashPreviewKey(href)}`,
+      title: resolveLinkPreviewTitle(href, children),
+      url: href,
+    });
+  };
+
+  return (
+    <a
+      {...props}
+      href={href}
+      target="_blank"
+      rel="noreferrer"
+      onClick={handleClick}
+      className={cn(
+        'text-sky-600 underline decoration-sky-600/40 underline-offset-2 transition-opacity hover:opacity-75',
+        className
+      )}
+    >
+      {children}
+    </a>
+  );
+}
+
 export function MarkdownText() {
   const mentionDirectory = useContext(MentionDirectoryContext);
 
@@ -397,17 +492,7 @@ export function MarkdownText() {
         />
       ),
       code: MarkdownCode,
-      a: ({ className, ...props }: ComponentPropsWithoutRef<'a'>) => (
-        <a
-          {...props}
-          target="_blank"
-          rel="noreferrer"
-          className={cn(
-            'text-sky-600 underline decoration-sky-600/40 underline-offset-2 transition-opacity hover:opacity-75',
-            className
-          )}
-        />
-      ),
+      a: MarkdownLink,
     }),
     [mentionDirectory]
   );

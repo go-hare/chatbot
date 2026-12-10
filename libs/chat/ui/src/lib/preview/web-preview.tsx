@@ -1,6 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { cn } from '@chatbot/shared-ui';
 import { Check, Code2, Copy, Eye, RotateCw } from 'lucide-react';
+import {
+  PREVIEW_VIEWPORT_WIDTHS,
+  ViewportSwitcher,
+  type PreviewViewport,
+} from './browser-webview';
 import { ShikiCodeBlock } from './shiki-code-block';
 
 export function buildWebPreviewDocument(
@@ -40,6 +45,7 @@ export function WebPreview({
   className,
 }: WebPreviewProps) {
   const [mode, setMode] = useState<'preview' | 'source'>('preview');
+  const [viewport, setViewport] = useState<PreviewViewport>('desktop');
   const [reloadKey, setReloadKey] = useState(0);
   const [copied, setCopied] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
@@ -119,17 +125,20 @@ export function WebPreview({
           </button>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex items-center gap-1.5">
           {mode === 'preview' ? (
-            <button
-              type="button"
-              aria-label="刷新预览"
-              onClick={() => setReloadKey((prev) => prev + 1)}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
-            >
-              <RotateCw className="h-3 w-3" />
-              <span>刷新</span>
-            </button>
+            <>
+              <ViewportSwitcher value={viewport} onChange={setViewport} />
+              <button
+                type="button"
+                aria-label="刷新预览"
+                onClick={() => setReloadKey((prev) => prev + 1)}
+                className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <RotateCw className="h-3 w-3" />
+                <span>刷新</span>
+              </button>
+            </>
           ) : null}
 
           <button
@@ -153,15 +162,33 @@ export function WebPreview({
       </div>
 
       {mode === 'preview' ? (
-        <iframe
-          key={reloadKey}
-          data-slot="web-preview-iframe"
-          data-reload-key={reloadKey}
-          title={title ?? (language === 'svg' ? 'SVG 预览' : 'HTML 预览')}
-          sandbox="allow-scripts"
-          srcDoc={preparedDoc}
-          className="h-full min-h-[260px] w-full flex-1 border-0 bg-surface"
-        />
+        <div
+          className={cn(
+            'flex min-h-0 flex-1 justify-center overflow-auto bg-surface-tint',
+            viewport !== 'desktop' && 'p-3'
+          )}
+        >
+          <div
+            data-slot="web-preview-viewport"
+            data-viewport={viewport}
+            style={{ width: PREVIEW_VIEWPORT_WIDTHS[viewport] }}
+            className={cn(
+              'h-full max-w-full bg-surface transition-[width] duration-150',
+              viewport !== 'desktop' &&
+                'overflow-hidden rounded-item border border-line shadow-card'
+            )}
+          >
+            <iframe
+              key={reloadKey}
+              data-slot="web-preview-iframe"
+              data-reload-key={reloadKey}
+              title={title ?? (language === 'svg' ? 'SVG 预览' : 'HTML 预览')}
+              sandbox="allow-scripts"
+              srcDoc={preparedDoc}
+              className="h-full min-h-[260px] w-full border-0 bg-surface"
+            />
+          </div>
+        </div>
       ) : (
         <ShikiCodeBlock
           code={html}
