@@ -15,6 +15,7 @@ export type DomainEvent =
       readonly groupId: string;
       readonly text: string;
       readonly actor?: Sender | null;
+      readonly message?: ChatMessage;
     }
   | {
       readonly type: 'agent.updated';

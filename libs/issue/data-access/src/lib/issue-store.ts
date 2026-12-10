@@ -150,6 +150,7 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
           groupId: result.systemMessage.groupId,
           text: result.systemMessage.text,
           actor: result.systemMessage.sender,
+          message: result.systemMessage,
         });
       }
 

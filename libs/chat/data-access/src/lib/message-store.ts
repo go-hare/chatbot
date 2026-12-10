@@ -38,6 +38,8 @@ interface PendingUploadEntry {
 
 let attachmentCounter = 1;
 let systemMessageCounter = 1;
+const loadedHistoryGroupIds = new Set<string>();
+const loadingHistoryGroupIds = new Set<string>();
 let knownSelfUser: HumanSender | null = null;
 const knownAgentsById = new Map<string, AgentSender>();
 const pendingUploadsById = new Map<string, PendingUploadEntry>();
@@ -227,9 +229,12 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       }
     }
 
+    loadedHistoryGroupIds.clear();
+    loadingHistoryGroupIds.clear();
     const normalizedByGroup: Record<string, readonly ChatMessage[]> = {};
     for (const [groupId, messages] of Object.entries(input.messagesByGroup)) {
       normalizedByGroup[groupId] = normalizeMessages(messages);
+      loadedHistoryGroupIds.add(groupId);
     }
 
     set({
@@ -242,16 +247,42 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
   },
 
   async loadGroupMessages(groupId: string) {
-    if (get().messagesByGroup[groupId]) {
+    if (
+      loadedHistoryGroupIds.has(groupId) ||
+      loadingHistoryGroupIds.has(groupId)
+    ) {
       return;
     }
-    const fetched = await getChatTransport().listMessages(groupId);
-    set((state) => ({
-      messagesByGroup: {
-        ...state.messagesByGroup,
-        [groupId]: normalizeMessages(fetched),
-      },
-    }));
+    loadingHistoryGroupIds.add(groupId);
+    try {
+      const fetched = await getChatTransport().listMessages(groupId);
+      loadedHistoryGroupIds.add(groupId);
+      set((state) => {
+        const normalizedFetched = normalizeMessages(fetched);
+        const existing = state.messagesByGroup[groupId] ?? [];
+        const merged = [...normalizedFetched];
+        for (const item of existing) {
+          const alreadyPresent = merged.some(
+            (m) =>
+              m.id === item.id ||
+              (item.opKey && m.opKey === item.opKey) ||
+              (item.seq > 0 && m.seq === item.seq)
+          );
+          if (!alreadyPresent) {
+            merged.push(item);
+          }
+        }
+        merged.sort((a, b) => a.seq - b.seq);
+        return {
+          messagesByGroup: {
+            ...state.messagesByGroup,
+            [groupId]: merged,
+          },
+        };
+      });
+    } finally {
+      loadingHistoryGroupIds.delete(groupId);
+    }
   },
 
   async sendMessage(groupId: string, text: string) {
@@ -632,6 +663,8 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     for (const entry of pendingUploadsById.values()) {
       revokeBlobUrl(entry.previewUrl);
     }
+    loadedHistoryGroupIds.clear();
+    loadingHistoryGroupIds.clear();
     pendingUploadsById.clear();
     resolvedUploadsById.clear();
     probedDimensionsById.clear();
@@ -649,9 +682,16 @@ export function ensureMessageStoreSubscriptions(): void {
   unsubscribeMessageBus = domainEventBus.subscribe((event) => {
     switch (event.type) {
       case 'system.notice': {
-        useMessageStore
-          .getState()
-          .appendSystemMessage(event.groupId, event.text, event.actor);
+        if (event.message) {
+          useMessageStore.getState().applyRealtimeEvent({
+            type: 'message.created',
+            message: event.message,
+          });
+        } else {
+          useMessageStore
+            .getState()
+            .appendSystemMessage(event.groupId, event.text, event.actor);
+        }
         break;
       }
 
@@ -667,13 +707,14 @@ export function ensureMessageStoreSubscriptions(): void {
             },
           }));
         }
-        if (!useMessageStore.getState().messagesByGroup[event.groupId]) {
+        if (!loadedHistoryGroupIds.has(event.groupId)) {
           void useMessageStore.getState().loadGroupMessages(event.groupId);
         }
         break;
       }
 
       case 'group.created': {
+        loadedHistoryGroupIds.add(event.group.id);
         useMessageStore.setState((state) => ({
           messagesByGroup: {
             ...state.messagesByGroup,
@@ -684,6 +725,7 @@ export function ensureMessageStoreSubscriptions(): void {
       }
 
       case 'group.joined': {
+        loadedHistoryGroupIds.add(event.group.id);
         useMessageStore.setState((state) => ({
           messagesByGroup: {
             ...state.messagesByGroup,
@@ -694,6 +736,8 @@ export function ensureMessageStoreSubscriptions(): void {
       }
 
       case 'group.removed': {
+        loadedHistoryGroupIds.delete(event.groupId);
+        loadingHistoryGroupIds.delete(event.groupId);
         useMessageStore.setState((state) => {
           const nextMessages = { ...state.messagesByGroup };
           const nextUnread = { ...state.unreadBoundaryByGroup };

@@ -265,4 +265,64 @@ describe('useMessageStore', () => {
       '/api/v1/uploads/upl-photo-99/photo.png'
     );
   });
+
+  it('deduplicates persisted system.notice against SSE message.created and still loads full history for unopened groups', async () => {
+    const transport = await hydrateArchGroup();
+    const groups = await transport.listGroups();
+    const unopened = groups.find((g) => g.id !== 'grp-arch');
+    expect(unopened).toBeDefined();
+    const targetGroupId = unopened?.id ?? 'grp-dm-claude';
+    const user = await transport.getCurrentUser();
+
+    const persistedSysMsg = {
+      id: 'msg-sys-status-1',
+      groupId: targetGroupId,
+      seq: 99,
+      opKey: 'op-sys-status-1',
+      kind: 'system' as const,
+      sender: user,
+      text: '林深 将 TASK-1 状态更新为「评审中」',
+      attachments: [],
+      createdAt: new Date().toISOString(),
+      status: 'sent' as const,
+    };
+
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: persistedSysMsg,
+    });
+    domainEventBus.emit({
+      type: 'system.notice',
+      groupId: targetGroupId,
+      text: persistedSysMsg.text,
+      actor: user,
+      message: persistedSysMsg,
+    });
+
+    const beforeSelect =
+      useMessageStore.getState().messagesByGroup[targetGroupId] ?? [];
+    expect(
+      beforeSelect.filter((m) => m.text === persistedSysMsg.text)
+    ).toHaveLength(1);
+
+    const listSpy = vi.spyOn(transport, 'listMessages');
+    domainEventBus.emit({
+      type: 'group.selected',
+      groupId: targetGroupId,
+      prevReadSeq: 0,
+      unreadCount: 0,
+      lastSeq: 99,
+    });
+    await vi.waitFor(() => {
+      expect(listSpy).toHaveBeenCalledWith(targetGroupId);
+    });
+    await vi.waitFor(() => {
+      const msgs =
+        useMessageStore.getState().messagesByGroup[targetGroupId] ?? [];
+      expect(msgs.length).toBeGreaterThan(1);
+      expect(
+        msgs.filter((m) => m.text === persistedSysMsg.text)
+      ).toHaveLength(1);
+    });
+  });
 });
