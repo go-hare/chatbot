@@ -7,6 +7,12 @@ import type {
   Sender,
 } from '@chatbot/shared-util-domain';
 
+export interface OptionSelectionSubmitPayload {
+  readonly message: ChatMessage;
+  readonly toolCallId: string;
+  readonly formattedText: string;
+}
+
 export interface ChatMessageActionsProps {
   readonly currentUser?: HumanSender | null;
   readonly viewingAgent?: AgentSender | null;
@@ -16,6 +22,10 @@ export interface ChatMessageActionsProps {
   readonly onReply?: (message: ChatMessage) => void;
   readonly onRecall?: (message: ChatMessage) => void;
   readonly onSelectSender?: (sender: Sender) => void;
+  readonly onSubmitOptionSelection?: (
+    payload: OptionSelectionSubmitPayload
+  ) => Promise<void>;
+  readonly findReplyMessageForSeq?: (seq: number) => ChatMessage | undefined;
 }
 
 const ChatMessageContext = createContext<ChatMessageActionsProps | null>(null);

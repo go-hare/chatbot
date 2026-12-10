@@ -154,3 +154,52 @@ func TestBuildChatPromptWithSidebarBrowserOptions(t *testing.T) {
 		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
 	}
 }
+
+func TestBuildChatPromptWithAskOptions(t *testing.T) {
+	t.Parallel()
+
+	ownerTask := protocol.DaemonTask{
+		GroupName:   "Product",
+		SenderName:  "Alice",
+		Prompt:      "Help me pick a database.",
+		IsOwnerTurn: true,
+	}
+
+	withAsk := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		AskOptionsEnabled:     true,
+		SidebarBrowserEnabled: false,
+	})
+	for _, want := range []string{
+		"pachat_ask_options",
+		"interactive option card",
+		"description",
+		"recommended: true",
+		"without repeating the options in plain text",
+	} {
+		if !strings.Contains(withAsk, want) {
+			t.Errorf("owner ask-options prompt missing %q:\n%s", want, withAsk)
+		}
+	}
+	if strings.Contains(withAsk, "pachat_browser_open_tab") {
+		t.Errorf("interaction-only prompt must not mention sidebar browser tools:\n%s", withAsk)
+	}
+
+	withoutAsk := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		AskOptionsEnabled: false,
+	})
+	if strings.Contains(withoutAsk, "pachat_ask_options") {
+		t.Errorf("prompt with AskOptionsEnabled=false must not mention pachat_ask_options:\n%s", withoutAsk)
+	}
+
+	nonOwnerTask := ownerTask
+	nonOwnerTask.IsOwnerTurn = false
+	nonOwnerPrompt := BuildChatPromptWithOptions(nonOwnerTask, BuildChatPromptOptions{
+		AskOptionsEnabled: true,
+	})
+	if strings.Contains(nonOwnerPrompt, "pachat_ask_options") {
+		t.Errorf("non-owner prompt must never include pachat_ask_options even if option is true:\n%s", nonOwnerPrompt)
+	}
+	if !strings.Contains(nonOwnerPrompt, "non-owner chat participant") {
+		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
+	}
+}

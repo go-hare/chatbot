@@ -6,7 +6,11 @@ import {
   type AppendMessage,
 } from '@assistant-ui/react';
 import { useMessageStore } from '@chatbot/chat-data-access';
-import { ChatThread, type PreviewTabDragPayload } from '@chatbot/chat-ui';
+import {
+  ChatThread,
+  type OptionSelectionSubmitPayload,
+  type PreviewTabDragPayload,
+} from '@chatbot/chat-ui';
 import {
   isAgentSender,
   type AgentSender,
@@ -219,6 +223,28 @@ function ChatWorkspaceInner({
     void sendMessage(groupId, '');
   }, [groupId, sendMessage]);
 
+  const handleSubmitOptionSelection = useCallback(
+    async (payload: OptionSelectionSubmitPayload) => {
+      await sendMessage(groupId, payload.formattedText, {
+        replyToSeq: payload.message.seq,
+        includePendingAttachments: false,
+      });
+    },
+    [groupId, sendMessage]
+  );
+
+  const findReplyMessageForSeq = useCallback(
+    (seq: number) =>
+      messages.find(
+        (msg) =>
+          msg.seq > seq &&
+          msg.replyToSeq === seq &&
+          msg.status !== 'recalled' &&
+          msg.sender.kind === 'human'
+      ),
+    [messages]
+  );
+
   const handleDropPreviewTab = useCallback(
     (tab: PreviewTabDragPayload) => {
       const current = aui.composer().getState().text;
@@ -247,6 +273,8 @@ function ChatWorkspaceInner({
       onReplyMessage={handleReplyMessage}
       onRecallMessage={handleRecallMessage}
       onSelectSender={onSelectSender}
+      onSubmitOptionSelection={handleSubmitOptionSelection}
+      findReplyMessageForSeq={findReplyMessageForSeq}
       pendingAttachments={pendingAttachmentsByGroup[groupId] ?? []}
       onAddFiles={(files) => {
         addPendingAttachments(groupId, files);

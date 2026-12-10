@@ -224,6 +224,11 @@ export function appendSystemMessageToMap(
   };
 }
 
+export interface SendMessageOptions {
+  readonly replyToSeq?: number;
+  readonly includePendingAttachments?: boolean;
+}
+
 export interface MessageStoreState {
   readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
   readonly unreadBoundaryByGroup: Readonly<
@@ -236,7 +241,11 @@ export interface MessageStoreState {
   readonly attachmentErrorByGroup: Readonly<Record<string, string | null>>;
   readonly hydrateMessages: (input: HydrateMessagesInput) => void;
   readonly loadGroupMessages: (groupId: string) => Promise<void>;
-  readonly sendMessage: (groupId: string, text: string) => Promise<void>;
+  readonly sendMessage: (
+    groupId: string,
+    text: string,
+    options?: SendMessageOptions
+  ) => Promise<void>;
   readonly recallMessage: (groupId: string, seq: number) => Promise<void>;
   readonly cancelResponse: (groupId: string) => Promise<void>;
   readonly setReplyTarget: (
@@ -340,79 +349,105 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     }
   },
 
-  async sendMessage(groupId: string, text: string) {
+  async sendMessage(
+    groupId: string,
+    text: string,
+    options?: SendMessageOptions
+  ) {
     const trimmed = text.trim();
-    const pendingAttachments = get().pendingAttachmentsByGroup[groupId] ?? [];
+    const includePendingAttachments =
+      options?.includePendingAttachments ?? true;
+    const hasExplicitReplyToSeq = options?.replyToSeq !== undefined;
+    const pendingAttachments = includePendingAttachments
+      ? (get().pendingAttachmentsByGroup[groupId] ?? [])
+      : [];
     if (!trimmed && pendingAttachments.length === 0) {
       return;
     }
 
-    const replyTarget = get().replyTargetByGroup[groupId] ?? null;
+    const replyToSeq = hasExplicitReplyToSeq
+      ? options.replyToSeq
+      : get().replyTargetByGroup[groupId]?.seq;
 
-    const resolvedAttachments: MessageAttachment[] = await Promise.all(
-      pendingAttachments.map(async (att) => {
-        const pendingUpload = pendingUploadsById.get(att.id);
-        const alreadyResolved = resolvedUploadsById.get(att.id);
-        const uploaded =
-          alreadyResolved ??
-          (pendingUpload ? await pendingUpload.promise : undefined);
-        const dims = probedDimensionsById.get(att.id);
-        const width = dims?.width ?? att.width;
-        const height = dims?.height ?? att.height;
+    const resolvedAttachments: MessageAttachment[] = includePendingAttachments
+      ? await Promise.all(
+          pendingAttachments.map(async (att) => {
+            const pendingUpload = pendingUploadsById.get(att.id);
+            const alreadyResolved = resolvedUploadsById.get(att.id);
+            const uploaded =
+              alreadyResolved ??
+              (pendingUpload ? await pendingUpload.promise : undefined);
+            const dims = probedDimensionsById.get(att.id);
+            const width = dims?.width ?? att.width;
+            const height = dims?.height ?? att.height;
 
-        if (!uploaded) {
-          return width !== undefined && height !== undefined
-            ? { ...att, width, height }
-            : att;
-        }
+            if (!uploaded) {
+              return width !== undefined && height !== undefined
+                ? { ...att, width, height }
+                : att;
+            }
 
-        if (pendingUpload?.previewUrl && pendingUpload.previewUrl !== uploaded.url) {
-          revokeBlobUrl(pendingUpload.previewUrl);
-        }
+            if (
+              pendingUpload?.previewUrl &&
+              pendingUpload.previewUrl !== uploaded.url
+            ) {
+              revokeBlobUrl(pendingUpload.previewUrl);
+            }
 
-        return {
-          id: uploaded.id || att.id,
-          name: uploaded.name || att.name,
-          mimeType: uploaded.mimeType || att.mimeType,
-          size: uploaded.size,
-          url: uploaded.url,
-          ...(width !== undefined && height !== undefined
-            ? { width, height }
-            : {}),
-        };
-      })
-    );
+            return {
+              id: uploaded.id || att.id,
+              name: uploaded.name || att.name,
+              mimeType: uploaded.mimeType || att.mimeType,
+              size: uploaded.size,
+              url: uploaded.url,
+              ...(width !== undefined && height !== undefined
+                ? { width, height }
+                : {}),
+            };
+          })
+        )
+      : [];
 
-    for (const att of pendingAttachments) {
-      pendingUploadsById.delete(att.id);
-      resolvedUploadsById.delete(att.id);
-      probedDimensionsById.delete(att.id);
+    if (includePendingAttachments) {
+      for (const att of pendingAttachments) {
+        pendingUploadsById.delete(att.id);
+        resolvedUploadsById.delete(att.id);
+        probedDimensionsById.delete(att.id);
+      }
     }
 
     set((state) => ({
-      replyTargetByGroup: {
-        ...state.replyTargetByGroup,
-        [groupId]: null,
-      },
+      ...(hasExplicitReplyToSeq
+        ? {}
+        : {
+            replyTargetByGroup: {
+              ...state.replyTargetByGroup,
+              [groupId]: null,
+            },
+          }),
       unreadBoundaryByGroup: {
         ...state.unreadBoundaryByGroup,
         [groupId]: undefined,
       },
-      pendingAttachmentsByGroup: {
-        ...state.pendingAttachmentsByGroup,
-        [groupId]: [],
-      },
-      attachmentErrorByGroup: {
-        ...state.attachmentErrorByGroup,
-        [groupId]: null,
-      },
+      ...(includePendingAttachments
+        ? {
+            pendingAttachmentsByGroup: {
+              ...state.pendingAttachmentsByGroup,
+              [groupId]: [],
+            },
+            attachmentErrorByGroup: {
+              ...state.attachmentErrorByGroup,
+              [groupId]: null,
+            },
+          }
+        : {}),
     }));
 
     const sent = await getChatTransport().sendMessage({
       groupId,
       text: trimmed,
       attachments: resolvedAttachments,
-      replyToSeq: replyTarget?.seq,
+      replyToSeq,
     });
 
     const alreadyRecorded = (get().messagesByGroup[groupId] ?? []).some(

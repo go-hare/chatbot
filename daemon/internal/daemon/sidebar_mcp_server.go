@@ -31,11 +31,13 @@ const (
 )
 
 // SidebarMcpScope binds a daemon-issued MCP bearer token to a single chat group
-// scope and agent identity so cross-group tabs cannot be observed or controlled.
+// scope, agent identity, and capability set so cross-group tabs cannot be
+// observed or controlled and browser tools stay gated to capable sessions.
 type SidebarMcpScope struct {
-	ScopeID   string
-	AgentID   string
-	AgentName string
+	ScopeID      string
+	AgentID      string
+	AgentName    string
+	AllowBrowser bool
 }
 
 func normalizeSidebarMcpScope(scope SidebarMcpScope) SidebarMcpScope {
@@ -48,7 +50,8 @@ func normalizeSidebarMcpScope(scope SidebarMcpScope) SidebarMcpScope {
 	return scope
 }
 
-// SidebarBrowserMcpServer exposes Daemon.SidebarBrowser() to local agent CLIs
+// SidebarBrowserMcpServer exposes local Pachat MCP tools (interactive option
+// cards and, when configured, Electron's sidebar browser) to local agent CLIs
 // over a scoped, loopback-only MCP Streamable HTTP endpoint (/mcp).
 //
 // Electron's master PACHAT_SIDEBAR_BROWSER_TOKEN stays strictly inside client
@@ -70,11 +73,10 @@ type SidebarBrowserMcpServer struct {
 }
 
 // NewSidebarBrowserMcpServer starts a loopback-only MCP Streamable HTTP server
-// bound to 127.0.0.1:0 that proxies scoped browser tool calls to client.
+// bound to 127.0.0.1:0. When client is non-nil, scoped browser tool calls are
+// proxied to Electron's sidebar browser bridge; when client is nil, the server
+// still serves non-browser interactive tools such as pachat_ask_options.
 func NewSidebarBrowserMcpServer(client *SidebarBrowserClient, logger *slog.Logger) (*SidebarBrowserMcpServer, error) {
-	if client == nil {
-		return nil, errors.New("sidebar browser client is required")
-	}
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -129,7 +131,7 @@ func (s *SidebarBrowserMcpServer) EndpointURL() string {
 }
 
 // IssueScope returns the loopback endpoint URL and a stable 32-byte random hex
-// bearer token for the given (ScopeID, AgentID, AgentName) tuple.
+// bearer token for the given (ScopeID, AgentID, AgentName, AllowBrowser) tuple.
 //
 // Stability within a server instance keeps WarmSessionPool fingerprints
 // identical across turns in the same group while isolating different scopes.
@@ -138,6 +140,9 @@ func (s *SidebarBrowserMcpServer) IssueScope(scope SidebarMcpScope) (endpointURL
 		return "", ""
 	}
 	norm := normalizeSidebarMcpScope(scope)
+	if s.client == nil {
+		norm.AllowBrowser = false
+	}
 
 	s.mu.RLock()
 	if existing, ok := s.scopesByKey[norm]; ok {
@@ -429,7 +434,7 @@ func (s *SidebarBrowserMcpServer) handleJSONRPC(w http.ResponseWriter, r *http.R
 			JSONRPC: "2.0",
 			ID:      trimmedID,
 			Result: map[string]any{
-				"tools": sidebarMcpToolDefinitions(),
+				"tools": sidebarMcpToolDefinitions(s.browserAllowed(scope)),
 			},
 		})
 
@@ -470,6 +475,20 @@ func (s *SidebarBrowserMcpServer) handleJSONRPC(w http.ResponseWriter, r *http.R
 	}
 }
 
+func (s *SidebarBrowserMcpServer) browserAllowed(scope SidebarMcpScope) bool {
+	return s != nil && s.client != nil && scope.AllowBrowser
+}
+
+func (s *SidebarBrowserMcpServer) requireBrowserAccess(scope SidebarMcpScope) *mcpToolCallResult {
+	if s.client == nil {
+		return mcpToolError("BROWSER_UNAVAILABLE", "sidebar browser is not available in this session", "", "", "")
+	}
+	if !scope.AllowBrowser {
+		return mcpToolError("BROWSER_FORBIDDEN", "sidebar browser tools are not enabled for this scope", "", "", "")
+	}
+	return nil
+}
+
 func (s *SidebarBrowserMcpServer) callTool(
 	ctx context.Context,
 	scope SidebarMcpScope,
@@ -477,21 +496,163 @@ func (s *SidebarBrowserMcpServer) callTool(
 	rawArgs json.RawMessage,
 ) (*mcpToolCallResult, *mcpJSONRPCError) {
 	switch name {
-	case "pachat_browser_open_tab":
-		return s.toolOpenTab(ctx, scope, rawArgs), nil
-	case "pachat_browser_list_tabs":
-		return s.toolListTabs(ctx, scope), nil
-	case "pachat_browser_action":
-		return s.toolAction(ctx, scope, rawArgs), nil
-	case "pachat_browser_webmcp_list":
-		return s.toolWebMcpList(ctx, scope, rawArgs), nil
-	case "pachat_browser_webmcp_call":
-		return s.toolWebMcpCall(ctx, scope, rawArgs), nil
-	case "pachat_browser_release":
-		return s.toolRelease(ctx, scope, rawArgs), nil
-	default:
-		return nil, &mcpJSONRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
+	case "pachat_ask_options":
+		return s.toolAskOptions(rawArgs), nil
+	case "pachat_browser_open_tab",
+		"pachat_browser_list_tabs",
+		"pachat_browser_action",
+		"pachat_browser_webmcp_list",
+		"pachat_browser_webmcp_call",
+		"pachat_browser_release":
+		if errRes := s.requireBrowserAccess(scope); errRes != nil {
+			return errRes, nil
+		}
+		switch name {
+		case "pachat_browser_open_tab":
+			return s.toolOpenTab(ctx, scope, rawArgs), nil
+		case "pachat_browser_list_tabs":
+			return s.toolListTabs(ctx, scope), nil
+		case "pachat_browser_action":
+			return s.toolAction(ctx, scope, rawArgs), nil
+		case "pachat_browser_webmcp_list":
+			return s.toolWebMcpList(ctx, scope, rawArgs), nil
+		case "pachat_browser_webmcp_call":
+			return s.toolWebMcpCall(ctx, scope, rawArgs), nil
+		case "pachat_browser_release":
+			return s.toolRelease(ctx, scope, rawArgs), nil
+		}
 	}
+	return nil, &mcpJSONRPCError{Code: -32602, Message: fmt.Sprintf("unknown tool: %s", name)}
+}
+
+const askOptionsPresentedInstruction = "The interactive option card has been shown to the user in chat. End this turn now with at most one brief sentence (do not repeat the options in plain text) and wait for the user's selection."
+
+type askOptionItem struct {
+	ID          string `json:"id,omitempty"`
+	Label       string `json:"label"`
+	Description string `json:"description,omitempty"`
+	Recommended bool   `json:"recommended,omitempty"`
+}
+
+type askOptionsQuestion struct {
+	ID            string          `json:"id,omitempty"`
+	Question      string          `json:"question"`
+	Options       []askOptionItem `json:"options"`
+	SelectionMode string          `json:"selectionMode,omitempty"`
+	AllowCustom   *bool           `json:"allowCustom,omitempty"`
+	MinSelections *int            `json:"minSelections,omitempty"`
+	MaxSelections *int            `json:"maxSelections,omitempty"`
+}
+
+type askOptionsArgs struct {
+	Question      string               `json:"question,omitempty"`
+	Options       []askOptionItem      `json:"options,omitempty"`
+	SelectionMode string               `json:"selectionMode,omitempty"`
+	AllowCustom   *bool                `json:"allowCustom,omitempty"`
+	MinSelections *int                 `json:"minSelections,omitempty"`
+	MaxSelections *int                 `json:"maxSelections,omitempty"`
+	Questions     []askOptionsQuestion `json:"questions,omitempty"`
+}
+
+type askOptionsToolResult struct {
+	OK            bool   `json:"ok"`
+	Status        string `json:"status"`
+	QuestionCount int    `json:"questionCount"`
+	Instruction   string `json:"instruction"`
+}
+
+func validateAskOptionsArgs(rawArgs json.RawMessage) ([]askOptionsQuestion, error) {
+	var args askOptionsArgs
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return nil, err
+	}
+
+	var questions []askOptionsQuestion
+	if len(args.Questions) > 0 {
+		questions = make([]askOptionsQuestion, len(args.Questions))
+		copy(questions, args.Questions)
+	} else if strings.TrimSpace(args.Question) != "" || len(args.Options) > 0 {
+		questions = []askOptionsQuestion{
+			{
+				Question:      args.Question,
+				Options:       args.Options,
+				SelectionMode: args.SelectionMode,
+				AllowCustom:   args.AllowCustom,
+				MinSelections: args.MinSelections,
+				MaxSelections: args.MaxSelections,
+			},
+		}
+	} else {
+		return nil, errors.New("must provide either a non-empty questions array or question with options")
+	}
+
+	for qi := range questions {
+		q := &questions[qi]
+		q.ID = strings.TrimSpace(q.ID)
+		if q.ID == "" {
+			q.ID = fmt.Sprintf("question_%d", qi+1)
+		}
+		q.Question = strings.TrimSpace(q.Question)
+		if q.Question == "" {
+			return nil, fmt.Errorf("questions[%d].question must be non-empty", qi)
+		}
+
+		mode := strings.TrimSpace(q.SelectionMode)
+		if mode == "" {
+			mode = "single"
+		}
+		if mode != "single" && mode != "multi" {
+			return nil, fmt.Errorf("questions[%d].selectionMode must be \"single\" or \"multi\", got %q", qi, q.SelectionMode)
+		}
+		q.SelectionMode = mode
+
+		if q.MinSelections != nil && *q.MinSelections < 0 {
+			return nil, fmt.Errorf("questions[%d].minSelections must be >= 0", qi)
+		}
+		if q.MaxSelections != nil && *q.MaxSelections < 1 {
+			return nil, fmt.Errorf("questions[%d].maxSelections must be >= 1", qi)
+		}
+		if q.MinSelections != nil && q.MaxSelections != nil && *q.MinSelections > *q.MaxSelections {
+			return nil, fmt.Errorf("questions[%d].minSelections (%d) cannot exceed maxSelections (%d)", qi, *q.MinSelections, *q.MaxSelections)
+		}
+
+		if len(q.Options) < 2 {
+			return nil, fmt.Errorf("questions[%d].options must contain at least 2 options", qi)
+		}
+		normalizedOpts := make([]askOptionItem, len(q.Options))
+		for oi, opt := range q.Options {
+			label := strings.TrimSpace(opt.Label)
+			if label == "" {
+				return nil, fmt.Errorf("questions[%d].options[%d].label must be non-empty", qi, oi)
+			}
+			id := strings.TrimSpace(opt.ID)
+			if id == "" {
+				id = fmt.Sprintf("option_%d", oi+1)
+			}
+			normalizedOpts[oi] = askOptionItem{
+				ID:          id,
+				Label:       label,
+				Description: strings.TrimSpace(opt.Description),
+				Recommended: opt.Recommended,
+			}
+		}
+		q.Options = normalizedOpts
+	}
+
+	return questions, nil
+}
+
+func (s *SidebarBrowserMcpServer) toolAskOptions(rawArgs json.RawMessage) *mcpToolCallResult {
+	questions, err := validateAskOptionsArgs(rawArgs)
+	if err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+	return mcpToolJSONSuccess(askOptionsToolResult{
+		OK:            true,
+		Status:        "presented_to_user",
+		QuestionCount: len(questions),
+		Instruction:   askOptionsPresentedInstruction,
+	})
 }
 
 func (s *SidebarBrowserMcpServer) toolOpenTab(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
@@ -909,7 +1070,98 @@ type mcpToolDefinition struct {
 	InputSchema map[string]any `json:"inputSchema"`
 }
 
-func sidebarMcpToolDefinitions() []mcpToolDefinition {
+func askOptionItemSchema() map[string]any {
+	return map[string]any{
+		"type": "object",
+		"properties": map[string]any{
+			"id": map[string]any{
+				"type":        "string",
+				"description": "Stable option identifier (auto-derived from index if omitted).",
+			},
+			"label": map[string]any{
+				"type":        "string",
+				"description": "Short, clear display label for the option.",
+			},
+			"description": map[string]any{
+				"type":        "string",
+				"description": "Optional brief explanation or tradeoff for this option.",
+			},
+			"recommended": map[string]any{
+				"type":        "boolean",
+				"description": "Set true on the recommended option when you have a clear recommendation.",
+			},
+		},
+		"required": []string{"label"},
+	}
+}
+
+func askQuestionSchemaProperties(includeID bool) map[string]any {
+	props := map[string]any{
+		"question": map[string]any{
+			"type":        "string",
+			"description": "The question shown above the selectable options.",
+		},
+		"options": map[string]any{
+			"type":        "array",
+			"items":       askOptionItemSchema(),
+			"minItems":    2,
+			"description": "At least 2 selectable options.",
+		},
+		"selectionMode": map[string]any{
+			"type":        "string",
+			"enum":        []string{"single", "multi"},
+			"description": "Selection mode: \"single\" (default) or \"multi\".",
+		},
+		"allowCustom": map[string]any{
+			"type":        "boolean",
+			"description": "Whether the user may enter a custom \"Other\" response. Defaults to true.",
+		},
+		"minSelections": map[string]any{
+			"type":        "integer",
+			"minimum":     0,
+			"description": "Optional minimum number of selections when selectionMode is \"multi\".",
+		},
+		"maxSelections": map[string]any{
+			"type":        "integer",
+			"minimum":     1,
+			"description": "Optional maximum number of selections when selectionMode is \"multi\".",
+		},
+	}
+	if includeID {
+		props["id"] = map[string]any{
+			"type":        "string",
+			"description": "Optional stable identifier for this question.",
+		}
+	}
+	return props
+}
+
+func askOptionsToolDefinition() mcpToolDefinition {
+	topProps := askQuestionSchemaProperties(false)
+	topProps["questions"] = map[string]any{
+		"type":     "array",
+		"minItems": 1,
+		"items": map[string]any{
+			"type":       "object",
+			"properties": askQuestionSchemaProperties(true),
+			"required":   []string{"question", "options"},
+		},
+		"description": "Multi-question form. Provide either this non-empty questions array OR top-level question + options.",
+	}
+	return mcpToolDefinition{
+		Name:        "pachat_ask_options",
+		Description: "Render an interactive single-select, multi-select, custom-other, or multi-question option card in Pachat chat so the user can click to answer. Returns immediately; end your turn briefly after calling it and wait for the user's reply.",
+		InputSchema: map[string]any{
+			"type":       "object",
+			"properties": topProps,
+		},
+	}
+}
+
+func sidebarMcpToolDefinitions(includeBrowser bool) []mcpToolDefinition {
+	if !includeBrowser {
+		return []mcpToolDefinition{askOptionsToolDefinition()}
+	}
 	return []mcpToolDefinition{
 		{
 			Name:        "pachat_browser_open_tab",
@@ -1054,5 +1306,6 @@ func sidebarMcpToolDefinitions() []mcpToolDefinition {
 				"required": []string{"tabKey"},
 			},
 		},
+		askOptionsToolDefinition(),
 	}
 }

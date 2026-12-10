@@ -662,4 +662,68 @@ describe('useMessageStore', () => {
       readSeq: 61,
     });
   });
+
+  it('preserves pending attachments and composer replyTarget when sendMessage receives explicit replyToSeq and includePendingAttachments: false', async () => {
+    const transport = await hydrateArchGroup();
+    const sendSpy = vi.spyOn(transport, 'sendMessage');
+
+    const existingMessages =
+      useMessageStore.getState().messagesByGroup['grp-arch'] ?? [];
+    const composerReplyTarget = existingMessages[0];
+    expect(composerReplyTarget).toBeDefined();
+    if (!composerReplyTarget) {
+      return;
+    }
+
+    const draftFile = new File(['draft-notes'], 'draft.md', {
+      type: 'text/markdown',
+    });
+    useMessageStore
+      .getState()
+      .addPendingAttachments('grp-arch', [draftFile]);
+    useMessageStore
+      .getState()
+      .setReplyTarget('grp-arch', composerReplyTarget);
+
+    await useMessageStore
+      .getState()
+      .sendMessage('grp-arch', '@Claude 架构师 我选择：**Redis 集中缓存**', {
+        replyToSeq: 999,
+        includePendingAttachments: false,
+      });
+
+    expect(sendSpy).toHaveBeenCalledWith({
+      groupId: 'grp-arch',
+      text: '@Claude 架构师 我选择：**Redis 集中缓存**',
+      attachments: [],
+      replyToSeq: 999,
+    });
+
+    // Composer replyTarget and pending attachments remain intact
+    expect(useMessageStore.getState().replyTargetByGroup['grp-arch']).toEqual(
+      composerReplyTarget
+    );
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toHaveLength(1);
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']?.[0]
+        ?.name
+    ).toBe('draft.md');
+
+    // Subsequent standard sendMessage still uses and clears the preserved draft state
+    await useMessageStore.getState().sendMessage('grp-arch', '附上草稿文档');
+    expect(sendSpy).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        groupId: 'grp-arch',
+        text: '附上草稿文档',
+        replyToSeq: composerReplyTarget.seq,
+        attachments: [expect.objectContaining({ name: 'draft.md' })],
+      })
+    );
+    expect(useMessageStore.getState().replyTargetByGroup['grp-arch']).toBeNull();
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toEqual([]);
+  });
 });

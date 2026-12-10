@@ -15,6 +15,7 @@ import { ChatComposer } from './chat-composer';
 import {
   ChatMessageContextProvider,
   ChatMessageItem,
+  type OptionSelectionSubmitPayload,
 } from './chat-message-item';
 import { MentionDirectoryProvider } from './markdown-text';
 import {
@@ -46,6 +47,10 @@ export interface ChatThreadProps {
   readonly onReplyMessage: (message: ChatMessage) => void;
   readonly onRecallMessage: (message: ChatMessage) => void;
   readonly onSelectSender?: (sender: Sender) => void;
+  readonly onSubmitOptionSelection?: (
+    payload: OptionSelectionSubmitPayload
+  ) => Promise<void>;
+  readonly findReplyMessageForSeq?: (seq: number) => ChatMessage | undefined;
   readonly pendingAttachments: readonly MessageAttachment[];
   readonly onAddFiles: (files: FileList | readonly File[]) => void;
   readonly onRemoveAttachment: (id: string) => void;
@@ -78,6 +83,8 @@ export function ChatThread({
   onReplyMessage,
   onRecallMessage,
   onSelectSender,
+  onSubmitOptionSelection,
+  findReplyMessageForSeq,
   pendingAttachments,
   onAddFiles,
   onRemoveAttachment,
@@ -103,6 +110,8 @@ export function ChatThread({
       onReply: onReplyMessage,
       onRecall: onRecallMessage,
       onSelectSender,
+      onSubmitOptionSelection,
+      findReplyMessageForSeq,
     }),
     [
       currentUser,
@@ -113,6 +122,8 @@ export function ChatThread({
       onReplyMessage,
       onRecallMessage,
       onSelectSender,
+      onSubmitOptionSelection,
+      findReplyMessageForSeq,
     ]
   );
 

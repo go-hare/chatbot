@@ -23,6 +23,7 @@ import { ToolCallCard } from '../tool-call-card';
 import { useChatMessageContext } from './message-context';
 import { MessageReactions, type ReactionEntry } from './message-reactions';
 import { MessageTldrCard } from './message-tldr-card';
+import { OptionListCard, isOptionListToolName } from './option-list-card';
 import { ProcessGroup } from './process-group';
 import {
   SubagentCard,
@@ -37,6 +38,9 @@ const MESSAGE_PARTS_GROUP_BY: MessagePrimitive.GroupedParts.Props<
     return ['group-process'];
   }
   if (part.type === 'tool-call') {
+    if (isOptionListToolName(part.toolName)) {
+      return null;
+    }
     return isSubagentToolName(part.toolName)
       ? ['group-subagent']
       : ['group-process'];
@@ -149,12 +153,18 @@ export function MessageBubble({
       files: touchedFiles,
     });
   };
+  const hasOptionListPart = Boolean(
+    chatMessage?.parts?.some(
+      (p) => p.type === 'tool-call' && isOptionListToolName(p.toolName)
+    )
+  );
   const isCollapsibleLongMessage = Boolean(
     chatMessage &&
       chatMessage.sender.kind === 'agent' &&
       chatMessage.status !== 'streaming' &&
       (Boolean(chatMessage.summary) || chatMessage.text.length >= 160) &&
-      !autoExpandLongMessages
+      !autoExpandLongMessages &&
+      !hasOptionListPart
   );
 
   const showReadReceipt = Boolean(
@@ -297,6 +307,9 @@ export function MessageBubble({
                           Record<string, unknown>,
                           unknown
                         >;
+                        if (isOptionListToolName(toolProps.toolName)) {
+                          return <OptionListCard {...toolProps} />;
+                        }
                         return isSubagentToolName(toolProps.toolName) ? (
                           <SubagentCard {...toolProps} />
                         ) : (

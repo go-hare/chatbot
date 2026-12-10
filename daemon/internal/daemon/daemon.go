@@ -116,13 +116,15 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 	}
 
 	var sidebarMcp *SidebarBrowserMcpServer
-	if sidebarBrowser != nil {
-		mcpSrv, mcpErr := NewSidebarBrowserMcpServer(sidebarBrowser, logger)
-		if mcpErr != nil {
-			logger.Warn("sidebar browser MCP server failed to start; sidebar browser tools disabled", "error", mcpErr)
+	mcpSrv, mcpErr := NewSidebarBrowserMcpServer(sidebarBrowser, logger)
+	if mcpErr != nil {
+		logger.Warn("local pachat MCP server failed to start; interactive and sidebar browser tools disabled", "error", mcpErr)
+	} else {
+		sidebarMcp = mcpSrv
+		if sidebarBrowser != nil {
+			logger.Info("local pachat MCP server listening", "url", mcpSrv.EndpointURL(), "sidebar_browser", true)
 		} else {
-			sidebarMcp = mcpSrv
-			logger.Info("sidebar browser MCP server listening", "url", mcpSrv.EndpointURL())
+			logger.Info("local pachat MCP server listening (interaction-only)", "url", mcpSrv.EndpointURL(), "sidebar_browser", false)
 		}
 	}
 
@@ -533,8 +535,10 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 
 	sidebarBrowserEnabled := false
-	// Security boundary: only owner turns receive access to the owner's
-	// persistent Electron sidebar browser session and cookies.
+	askOptionsEnabled := false
+	// Security boundary: only owner turns receive access to local daemon MCP
+	// tools (interactive option cards and, when available, the owner's
+	// persistent Electron sidebar browser session and cookies).
 	if d.sidebarMcp != nil && task.IsOwnerTurn {
 		scopeID := strings.TrimSpace(task.GroupID)
 		if scopeID == "" {
@@ -552,19 +556,22 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			agentName = strings.TrimSpace(platform)
 		}
 
+		allowBrowser := d.sidebarBrowser != nil
 		endpointURL, scopeToken := d.sidebarMcp.IssueScope(SidebarMcpScope{
-			ScopeID:   scopeID,
-			AgentID:   agentID,
-			AgentName: agentName,
+			ScopeID:      scopeID,
+			AgentID:      agentID,
+			AgentName:    agentName,
+			AllowBrowser: allowBrowser,
 		})
 		if endpointURL != "" && scopeToken != "" {
 			merged, mergeErr := MergeSidebarBrowserMcpConfig(mcpConfig, endpointURL, scopeToken)
 			if mergeErr != nil {
-				taskLog.Warn("existing mcp_config was invalid JSON; falling back to sidebar browser MCP config", "error", mergeErr)
+				taskLog.Warn("existing mcp_config was invalid JSON; falling back to local pachat MCP config", "error", mergeErr)
 			}
 			if len(merged) > 0 {
 				mcpConfig = merged
-				sidebarBrowserEnabled = true
+				askOptionsEnabled = true
+				sidebarBrowserEnabled = allowBrowser
 			}
 		}
 	}
@@ -623,6 +630,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	prompt := BuildChatPromptWithOptions(task, BuildChatPromptOptions{
 		LocalAttachments:      localAttachments,
 		SidebarBrowserEnabled: sidebarBrowserEnabled,
+		AskOptionsEnabled:     askOptionsEnabled,
 	})
 	observer := &taskOutputObserver{}
 	observer.begin()

@@ -19,6 +19,7 @@ import {
   ChatMessageContextProvider,
   useChatMessageContext,
   type ChatMessageActionsProps,
+  type OptionSelectionSubmitPayload,
 } from './message-context';
 import { MessageHeader } from './message-header';
 import { toggleReactionEntry, type ReactionEntry } from './message-reactions';
@@ -32,6 +33,7 @@ export {
   ChatMessageContextProvider,
   useChatMessageContext,
   type ChatMessageActionsProps,
+  type OptionSelectionSubmitPayload,
 };
 
 function SenderAvatarSlot({

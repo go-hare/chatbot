@@ -20,12 +20,18 @@ const (
 - You have native access to Pachat's right-hand sidebar browser via the pachat_browser MCP tools: pachat_browser_open_tab, pachat_browser_list_tabs, pachat_browser_action, pachat_browser_webmcp_list, pachat_browser_webmcp_call, and pachat_browser_release.
 - When the user asks to open, view, search, or interact with a web page in the sidebar browser, call pachat_browser_open_tab directly (do NOT search local source code or run Bash to find a browser entry).
 - If a tab returns TAB_LOCKED, open a dedicated new tab with pachat_browser_open_tab to work in parallel without disturbing other agents. Call pachat_browser_release when finished automating a tab.`
+
+	askOptionsCapabilitySection = `Interactive Option Cards (MCP tool: pachat_ask_options):
+- When you need the user to choose between options, confirm preferences, or clarify requirements, call pachat_ask_options to render an interactive option card in chat instead of writing a plain numbered list.
+- Keep labels short, include description for tradeoffs, and set recommended: true when you have a clear recommendation.
+- After calling pachat_ask_options, end your turn briefly without repeating the options in plain text and wait for the user's reply.`
 )
 
 // BuildChatPromptOptions configures optional prompt sections for a daemon task turn.
 type BuildChatPromptOptions struct {
 	LocalAttachments      []LocalAttachment
 	SidebarBrowserEnabled bool
+	AskOptionsEnabled     bool
 }
 
 // BuildChatPrompt assembles a clean IM chat prompt from group context,
@@ -66,6 +72,10 @@ func BuildChatPromptWithOptions(task protocol.DaemonTask, opts BuildChatPromptOp
 
 	if opts.SidebarBrowserEnabled && task.IsOwnerTurn {
 		sections = append(sections, sidebarBrowserCapabilitySection)
+	}
+
+	if opts.AskOptionsEnabled && task.IsOwnerTurn {
+		sections = append(sections, askOptionsCapabilitySection)
 	}
 
 	if !task.IsOwnerTurn {

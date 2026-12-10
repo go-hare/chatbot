@@ -348,6 +348,7 @@ func TestDaemonWSClaimStreamBatchingSessionAndCancel(t *testing.T) {
 	if err != nil {
 		t.Fatalf("daemon.New: %v", err)
 	}
+	t.Cleanup(func() { _ = d.Close() })
 
 	d.probeFn = func(context.Context, []string) []ProbedAgent {
 		return []ProbedAgent{
@@ -767,6 +768,7 @@ func TestDaemonExecuteTaskStagesAndCleansAttachments(t *testing.T) {
 	if err != nil {
 		t.Fatalf("daemon.New: %v", err)
 	}
+	t.Cleanup(func() { _ = d.Close() })
 
 	var (
 		mu             sync.Mutex
@@ -1022,6 +1024,9 @@ func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *test
 	if !strings.Contains(cOwner1.prompt, "pachat_browser_open_tab") {
 		t.Fatalf("owner turn prompt missing sidebar browser capability hint:\n%s", cOwner1.prompt)
 	}
+	if !strings.Contains(cOwner1.prompt, "pachat_ask_options") {
+		t.Fatalf("owner turn prompt missing ask_options capability hint:\n%s", cOwner1.prompt)
+	}
 
 	// Parse injected pachat_browser server and call it live over HTTP to verify end-to-end proxying!
 	var parsedMCP struct {
@@ -1065,14 +1070,171 @@ func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *test
 		strings.Contains(string(cGuest.mcpConfig), masterSecret) {
 		t.Fatalf("non-owner turn must not receive pachat_browser MCP access: %s", string(cGuest.mcpConfig))
 	}
-	if strings.Contains(cGuest.prompt, "pachat_browser_open_tab") {
-		t.Fatalf("non-owner turn prompt must not mention sidebar browser tools:\n%s", cGuest.prompt)
+	if strings.Contains(cGuest.prompt, "pachat_browser_open_tab") || strings.Contains(cGuest.prompt, "pachat_ask_options") {
+		t.Fatalf("non-owner turn prompt must not mention local MCP tools:\n%s", cGuest.prompt)
 	}
 	if !strings.Contains(cGuest.prompt, "non-owner chat participant") {
 		t.Fatalf("non-owner turn prompt missing safety reminder:\n%s", cGuest.prompt)
 	}
 	if strings.Contains(logs.String(), masterSecret) || strings.Contains(logs.String(), scopeToken) {
 		t.Fatalf("daemon logs leaked secrets: %s", logs.String())
+	}
+}
+
+func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
+	gw := newMockGateway(t)
+
+	t.Setenv(EnvSidebarBrowserURL, "")
+	t.Setenv(EnvSidebarBrowserToken, "")
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-ask-options-only-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	if d.SidebarBrowser() != nil {
+		t.Fatal("expected Daemon.SidebarBrowser() to be nil when bridge env is unset")
+	}
+	if d.sidebarMcp == nil {
+		t.Fatal("expected Daemon.sidebarMcp to start even without PACHAT_SIDEBAR_BROWSER_URL")
+	}
+
+	type capturedExec struct {
+		prompt    string
+		mcpConfig json.RawMessage
+	}
+	var (
+		mu       sync.Mutex
+		captures []capturedExec
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				captures = append(captures, capturedExec{
+					prompt:    prompt,
+					mcpConfig: append(json.RawMessage(nil), opts.McpConfig...),
+				})
+				mu.Unlock()
+
+				msgCh := make(chan agent.Message, 1)
+				resCh := make(chan agent.Result, 1)
+				go func() {
+					defer close(msgCh)
+					defer close(resCh)
+					resCh <- agent.Result{Status: "completed", Output: "ok"}
+				}()
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	ownerTask := protocol.DaemonTask{
+		TaskID:      "task-ask-owner",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-web-1",
+		GroupName:   "Web Mode",
+		SenderName:  "Alice",
+		Prompt:      "Help me choose a stack",
+		IsOwnerTurn: true,
+	}
+	d.executeTask(context.Background(), ownerTask)
+
+	guestTask := ownerTask
+	guestTask.TaskID = "task-ask-guest"
+	guestTask.IsOwnerTurn = false
+	guestTask.SenderName = "Guest"
+	d.executeTask(context.Background(), guestTask)
+
+	mu.Lock()
+	if len(captures) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected 2 captured executions, got %d", len(captures))
+	}
+	cOwner, cGuest := captures[0], captures[1]
+	mu.Unlock()
+
+	if !strings.Contains(cOwner.prompt, "pachat_ask_options") {
+		t.Fatalf("owner turn prompt missing pachat_ask_options guidance:\n%s", cOwner.prompt)
+	}
+	if strings.Contains(cOwner.prompt, "pachat_browser_open_tab") {
+		t.Fatalf("owner turn prompt without browser bridge must not advertise sidebar browser tools:\n%s", cOwner.prompt)
+	}
+
+	var parsedMCP struct {
+		McpServers map[string]struct {
+			Type    string            `json:"type"`
+			URL     string            `json:"url"`
+			Headers map[string]string `json:"headers"`
+		} `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(cOwner.mcpConfig, &parsedMCP); err != nil {
+		t.Fatalf("unmarshal owner McpConfig: %v (%s)", err, string(cOwner.mcpConfig))
+	}
+	srv, ok := parsedMCP.McpServers[SidebarBrowserMcpServerName]
+	if !ok {
+		t.Fatalf("owner turn missing injected %s MCP server: %s", SidebarBrowserMcpServerName, string(cOwner.mcpConfig))
+	}
+	scopeToken := strings.TrimPrefix(srv.Headers["Authorization"], "Bearer ")
+
+	resp, body := postMCPRequest(t, srv.URL, scopeToken, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/list",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list status = %d, body = %s", resp.StatusCode, string(body))
+	}
+	var listResp struct {
+		Result struct {
+			Tools []mcpToolDefinition `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	if len(listResp.Result.Tools) != 1 || listResp.Result.Tools[0].Name != "pachat_ask_options" {
+		t.Fatalf("interaction-only owner tools/list = %+v, want only pachat_ask_options", listResp.Result.Tools)
+	}
+
+	askRes := callMcpTool(t, srv.URL, scopeToken, "pachat_ask_options", map[string]any{
+		"question": "Pick a language",
+		"options": []map[string]any{
+			{"label": "Go"},
+			{"label": "TypeScript"},
+		},
+	})
+	if askRes.IsError {
+		t.Fatalf("pachat_ask_options call failed: %+v", askRes)
+	}
+	browserRes := callMcpTool(t, srv.URL, scopeToken, "pachat_browser_open_tab", map[string]any{
+		"url": "https://example.test",
+	})
+	if !browserRes.IsError || !strings.Contains(browserRes.Content[0].Text, "BROWSER_UNAVAILABLE") {
+		t.Fatalf("expected BROWSER_UNAVAILABLE when bridge is absent, got %+v", browserRes)
+	}
+
+	// Non-owner turn must NOT receive local MCP injection or pachat_ask_options prompt hint.
+	if len(bytes.TrimSpace(cGuest.mcpConfig)) != 0 {
+		t.Fatalf("non-owner turn must not receive MCP config: %s", string(cGuest.mcpConfig))
+	}
+	if strings.Contains(cGuest.prompt, "pachat_ask_options") || strings.Contains(cGuest.prompt, "pachat_browser_open_tab") {
+		t.Fatalf("non-owner turn prompt must not mention local MCP tools:\n%s", cGuest.prompt)
+	}
+	if !strings.Contains(cGuest.prompt, "non-owner chat participant") {
+		t.Fatalf("non-owner turn prompt missing safety reminder:\n%s", cGuest.prompt)
 	}
 }
 

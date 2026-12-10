@@ -205,11 +205,12 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = mcpSrv.Close() })
 
-	// 1. Stable token per (ScopeID, AgentID, AgentName) and distinct across scopes/agents.
-	ep1, tok1 := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-a", AgentID: "agent-1", AgentName: "Claude"})
-	ep2, tok2 := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: " grp-a ", AgentID: " agent-1 ", AgentName: " Claude "})
-	_, tokOtherGroup := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-b", AgentID: "agent-1", AgentName: "Claude"})
-	_, tokOtherAgent := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-a", AgentID: "agent-2", AgentName: "Codex"})
+	// 1. Stable token per (ScopeID, AgentID, AgentName, AllowBrowser) and distinct across scopes/agents.
+	ep1, tok1 := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-a", AgentID: "agent-1", AgentName: "Claude", AllowBrowser: true})
+	ep2, tok2 := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: " grp-a ", AgentID: " agent-1 ", AgentName: " Claude ", AllowBrowser: true})
+	_, tokOtherGroup := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-b", AgentID: "agent-1", AgentName: "Claude", AllowBrowser: true})
+	_, tokOtherAgent := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-a", AgentID: "agent-2", AgentName: "Codex", AllowBrowser: true})
+	_, tokNoBrowser := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-a", AgentID: "agent-1", AgentName: "Claude", AllowBrowser: false})
 
 	if ep1 == "" || ep1 != ep2 || !strings.HasPrefix(ep1, "http://127.0.0.1:") || !strings.HasSuffix(ep1, "/mcp") {
 		t.Fatalf("unexpected endpoint URL: %q / %q", ep1, ep2)
@@ -356,7 +357,7 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 		t.Fatalf("unexpected ping response: %s", string(body))
 	}
 
-	// 7. tools/list -> all 6 tools.
+	// 7. tools/list -> all 7 tools (6 browser + pachat_ask_options) when AllowBrowser is true.
 	resp, body = postMCPRequest(t, ep1, tok1, "", map[string]any{
 		"jsonrpc": "2.0",
 		"id":      4,
@@ -380,6 +381,7 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 		"pachat_browser_webmcp_list",
 		"pachat_browser_webmcp_call",
 		"pachat_browser_release",
+		"pachat_ask_options",
 	}
 	if len(listResp.Result.Tools) != len(wantTools) {
 		t.Fatalf("tools/list count = %d, want %d", len(listResp.Result.Tools), len(wantTools))
@@ -395,6 +397,36 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 		if !gotNames[name] {
 			t.Fatalf("tools/list missing expected tool %q", name)
 		}
+	}
+
+	// 8. Scope with AllowBrowser=false exposes only pachat_ask_options and blocks browser tool calls.
+	if tokNoBrowser == tok1 {
+		t.Fatal("AllowBrowser=false scope must receive a distinct token from AllowBrowser=true")
+	}
+	resp, body = postMCPRequest(t, ep1, tokNoBrowser, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      5,
+		"method":  "tools/list",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list (no-browser) status = %d", resp.StatusCode)
+	}
+	var noBrowserListResp struct {
+		Result struct {
+			Tools []mcpToolDefinition `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &noBrowserListResp); err != nil {
+		t.Fatalf("unmarshal no-browser tools/list: %v", err)
+	}
+	if len(noBrowserListResp.Result.Tools) != 1 || noBrowserListResp.Result.Tools[0].Name != "pachat_ask_options" {
+		t.Fatalf("no-browser tools/list = %+v, want only pachat_ask_options", noBrowserListResp.Result.Tools)
+	}
+	forbiddenRes := callMcpTool(t, ep1, tokNoBrowser, "pachat_browser_open_tab", map[string]any{
+		"url": "https://example.test",
+	})
+	if !forbiddenRes.IsError || !strings.Contains(forbiddenRes.Content[0].Text, "BROWSER_FORBIDDEN") {
+		t.Fatalf("expected BROWSER_FORBIDDEN error when AllowBrowser=false, got %+v", forbiddenRes)
 	}
 }
 
@@ -450,9 +482,10 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 	t.Cleanup(func() { _ = mcpSrv.Close() })
 
 	ep, tok := mcpSrv.IssueScope(SidebarMcpScope{
-		ScopeID:   "grp-1",
-		AgentID:   "agent-claude-1",
-		AgentName: "Claude Code",
+		ScopeID:      "grp-1",
+		AgentID:      "agent-claude-1",
+		AgentName:    "Claude Code",
+		AllowBrowser: true,
 	})
 
 	// 1. pachat_browser_open_tab defaults background=false and enforces scope & agent identity.
@@ -617,10 +650,205 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 	}
 
 	// 7. Action without tabKey in an empty scope returns clear error.
-	_, tokEmpty := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-empty", AgentID: "agent-1", AgentName: "Claude"})
+	_, tokEmpty := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-empty", AgentID: "agent-1", AgentName: "Claude", AllowBrowser: true})
 	noTabRes := callMcpTool(t, ep, tokEmpty, "pachat_browser_action", map[string]any{"kind": "snapshot"})
 	if !noTabRes.IsError || !strings.Contains(noTabRes.Content[0].Text, "NO_TAB_IN_SCOPE") {
 		t.Fatalf("expected NO_TAB_IN_SCOPE error, got %+v", noTabRes)
+	}
+}
+
+func TestSidebarMcpServerNilClientAndAskOptions(t *testing.T) {
+	t.Parallel()
+
+	mcpSrv, err := NewSidebarBrowserMcpServer(nil, nil)
+	if err != nil {
+		t.Fatalf("NewSidebarBrowserMcpServer(nil, nil): %v", err)
+	}
+	t.Cleanup(func() { _ = mcpSrv.Close() })
+
+	// Even when AllowBrowser is requested, a nil client must never expose or execute browser tools.
+	ep, tok := mcpSrv.IssueScope(SidebarMcpScope{
+		ScopeID:      "grp-web",
+		AgentID:      "agent-1",
+		AgentName:    "Claude",
+		AllowBrowser: true,
+	})
+
+	resp, body := postMCPRequest(t, ep, tok, "", map[string]any{
+		"jsonrpc": "2.0",
+		"id":      1,
+		"method":  "tools/list",
+	})
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("tools/list status = %d, body = %s", resp.StatusCode, string(body))
+	}
+	var listResp struct {
+		Result struct {
+			Tools []mcpToolDefinition `json:"tools"`
+		} `json:"result"`
+	}
+	if err := json.Unmarshal(body, &listResp); err != nil {
+		t.Fatalf("unmarshal tools/list: %v", err)
+	}
+	if len(listResp.Result.Tools) != 1 || listResp.Result.Tools[0].Name != "pachat_ask_options" {
+		t.Fatalf("tools/list with nil client = %+v, want only pachat_ask_options", listResp.Result.Tools)
+	}
+	if listResp.Result.Tools[0].Description == "" || listResp.Result.Tools[0].InputSchema == nil {
+		t.Fatalf("pachat_ask_options missing description or inputSchema: %+v", listResp.Result.Tools[0])
+	}
+
+	// Browser tools must return isError=true when client is nil.
+	openRes := callMcpTool(t, ep, tok, "pachat_browser_open_tab", map[string]any{
+		"url": "https://example.test",
+	})
+	if !openRes.IsError || !strings.Contains(openRes.Content[0].Text, "BROWSER_UNAVAILABLE") {
+		t.Fatalf("expected BROWSER_UNAVAILABLE for pachat_browser_open_tab with nil client, got %+v", openRes)
+	}
+	listTabsRes := callMcpTool(t, ep, tok, "pachat_browser_list_tabs", map[string]any{})
+	if !listTabsRes.IsError || !strings.Contains(listTabsRes.Content[0].Text, "BROWSER_UNAVAILABLE") {
+		t.Fatalf("expected BROWSER_UNAVAILABLE for pachat_browser_list_tabs with nil client, got %+v", listTabsRes)
+	}
+
+	// Single-question shorthand succeeds (including omitted option ids and optional metadata).
+	singleRes := callMcpTool(t, ep, tok, "pachat_ask_options", map[string]any{
+		"question":      "Which framework should we use?",
+		"selectionMode": "single",
+		"allowCustom":   true,
+		"options": []map[string]any{
+			{"label": "Next.js", "description": "App Router + SSR", "recommended": true},
+			{"id": "vite", "label": "Vite + React", "description": "Lightweight SPA"},
+		},
+	})
+	if singleRes.IsError || len(singleRes.Content) != 1 {
+		t.Fatalf("single-question pachat_ask_options failed: %+v", singleRes)
+	}
+	var decodedSingle askOptionsToolResult
+	if err := json.Unmarshal([]byte(singleRes.Content[0].Text), &decodedSingle); err != nil {
+		t.Fatalf("unmarshal single pachat_ask_options result: %v (%s)", err, singleRes.Content[0].Text)
+	}
+	if !decodedSingle.OK || decodedSingle.Status != "presented_to_user" || decodedSingle.QuestionCount != 1 || decodedSingle.Instruction != askOptionsPresentedInstruction {
+		t.Fatalf("unexpected single pachat_ask_options result: %+v", decodedSingle)
+	}
+
+	// Multi-question array succeeds and reports exact questionCount.
+	multiRes := callMcpTool(t, ep, tok, "pachat_ask_options", map[string]any{
+		"questions": []map[string]any{
+			{
+				"id":            "q-deploy",
+				"question":      "Where should we deploy?",
+				"selectionMode": "single",
+				"options": []map[string]any{
+					{"id": "fly", "label": "Fly.io", "recommended": true},
+					{"id": "vercel", "label": "Vercel"},
+				},
+			},
+			{
+				"question":      "Which features do you want enabled?",
+				"selectionMode": "multi",
+				"minSelections": 1,
+				"maxSelections": 2,
+				"allowCustom":   false,
+				"options": []map[string]any{
+					{"label": "Dark mode"},
+					{"label": "Audit log"},
+					{"label": "Webhooks"},
+				},
+			},
+		},
+	})
+	if multiRes.IsError || len(multiRes.Content) != 1 {
+		t.Fatalf("multi-question pachat_ask_options failed: %+v", multiRes)
+	}
+	var decodedMulti askOptionsToolResult
+	if err := json.Unmarshal([]byte(multiRes.Content[0].Text), &decodedMulti); err != nil {
+		t.Fatalf("unmarshal multi pachat_ask_options result: %v (%s)", err, multiRes.Content[0].Text)
+	}
+	if !decodedMulti.OK || decodedMulti.Status != "presented_to_user" || decodedMulti.QuestionCount != 2 || decodedMulti.Instruction != askOptionsPresentedInstruction {
+		t.Fatalf("unexpected multi pachat_ask_options result: %+v", decodedMulti)
+	}
+
+	// Invalid payloads must return isError=true with INVALID_ARGS.
+	invalidCases := []struct {
+		name string
+		args map[string]any
+	}{
+		{
+			name: "empty args",
+			args: map[string]any{},
+		},
+		{
+			name: "fewer than 2 options",
+			args: map[string]any{
+				"question": "Pick one",
+				"options":  []map[string]any{{"label": "Only option"}},
+			},
+		},
+		{
+			name: "empty question",
+			args: map[string]any{
+				"question": "   ",
+				"options": []map[string]any{
+					{"label": "A"},
+					{"label": "B"},
+				},
+			},
+		},
+		{
+			name: "empty option label",
+			args: map[string]any{
+				"question": "Pick one",
+				"options": []map[string]any{
+					{"label": "A"},
+					{"label": "  "},
+				},
+			},
+		},
+		{
+			name: "invalid selectionMode",
+			args: map[string]any{
+				"question":      "Pick one",
+				"selectionMode": "multiple",
+				"options": []map[string]any{
+					{"label": "A"},
+					{"label": "B"},
+				},
+			},
+		},
+		{
+			name: "minSelections exceeds maxSelections",
+			args: map[string]any{
+				"question":      "Pick items",
+				"selectionMode": "multi",
+				"minSelections": 3,
+				"maxSelections": 2,
+				"options": []map[string]any{
+					{"label": "A"},
+					{"label": "B"},
+				},
+			},
+		},
+		{
+			name: "multi-question with invalid second question",
+			args: map[string]any{
+				"questions": []map[string]any{
+					{
+						"question": "Valid first",
+						"options":  []map[string]any{{"label": "A"}, {"label": "B"}},
+					},
+					{
+						"question": "Too few options",
+						"options":  []map[string]any{{"label": "Only one"}},
+					},
+				},
+			},
+		},
+	}
+
+	for _, tc := range invalidCases {
+		res := callMcpTool(t, ep, tok, "pachat_ask_options", tc.args)
+		if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "INVALID_ARGS") {
+			t.Fatalf("case %q: expected INVALID_ARGS with isError=true, got %+v", tc.name, res)
+		}
 	}
 }
 
