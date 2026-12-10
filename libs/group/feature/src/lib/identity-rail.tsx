@@ -168,7 +168,7 @@ export function IdentityRail({
           className="desktop-drag-region absolute inset-x-0 top-0 h-[42px]"
         />
       ) : null}
-      <div className="desktop-no-drag -mx-[6px] flex min-h-0 flex-auto flex-col items-center gap-1.5 overflow-x-hidden overflow-y-auto px-[6px]">
+      <div className="desktop-no-drag flex flex-none flex-col items-center pb-2">
         {currentUser ? (
           <button
             type="button"
@@ -210,9 +210,14 @@ export function IdentityRail({
 
         <div
           aria-hidden="true"
-          className="my-1 h-[1px] w-[40px] shrink-0 bg-line-strong"
+          className="mt-2.5 h-[1px] w-[40px] shrink-0 bg-line-strong"
         />
+      </div>
 
+      <div
+        data-slot="identity-rail-agents-scroll"
+        className="desktop-no-drag -mx-[6px] flex min-h-0 flex-1 flex-col items-center gap-1.5 overflow-x-hidden overflow-y-auto px-[6px] py-1 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
         {agents.map((agent) => {
           const isSelected =
             !isFindActive &&

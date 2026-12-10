@@ -152,4 +152,69 @@ describe('IdentityRail', () => {
     fireEvent.click(workspaceBtn);
     expect(onOpenWorkspace).toHaveBeenCalledTimes(1);
   });
+
+  it('keeps only agent buttons and 接入 agent inside the scrollable agents region while pinning 我 and bottom nav outside', () => {
+    const codexAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-codex',
+      name: 'Codex 工程师',
+      platform: 'codex',
+      badge: 'Codex',
+      wakeState: 'online',
+      wakeMode: { kind: 'oncall' },
+    };
+
+    const { container } = render(
+      <IdentityRail
+        currentUser={selfUser}
+        agents={[claudeAgent, codexAgent]}
+        selectedIdentityId="self"
+        onSelectIdentity={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+        onOpenIssues={vi.fn()}
+        onOpenWorkspace={vi.fn()}
+        onOpenFindPeople={vi.fn()}
+      />
+    );
+
+    const scrollRegion = container.querySelector<HTMLElement>(
+      '[data-slot="identity-rail-agents-scroll"]'
+    );
+    expect(scrollRegion).not.toBeNull();
+    if (!scrollRegion) {
+      return;
+    }
+
+    const selfBtn = screen.getByRole('button', { name: /切换到 林深（我）/ });
+    const claudeBtn = screen.getByRole('button', {
+      name: '查看 Claude 参与的群',
+    });
+    const codexBtn = screen.getByRole('button', {
+      name: '查看 Codex 参与的群',
+    });
+    const pairBtn = screen.getByRole('button', { name: '接入 agent' });
+    const issuesBtn = screen.getByRole('button', { name: '看板' });
+    const workspaceBtn = screen.getByRole('button', { name: '组织' });
+    const findBtn = screen.getByRole('button', { name: '扩列' });
+    const accountBtn = screen.getByRole('button', { name: '账号与设置' });
+
+    expect(scrollRegion.contains(claudeBtn)).toBe(true);
+    expect(scrollRegion.contains(codexBtn)).toBe(true);
+    expect(scrollRegion.contains(pairBtn)).toBe(true);
+
+    expect(scrollRegion.contains(selfBtn)).toBe(false);
+    expect(scrollRegion.contains(issuesBtn)).toBe(false);
+    expect(scrollRegion.contains(workspaceBtn)).toBe(false);
+    expect(scrollRegion.contains(findBtn)).toBe(false);
+    expect(scrollRegion.contains(accountBtn)).toBe(false);
+
+    expect(
+      selfBtn.compareDocumentPosition(scrollRegion) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      scrollRegion.compareDocumentPosition(issuesBtn) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
 });

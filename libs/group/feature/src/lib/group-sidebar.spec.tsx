@@ -253,4 +253,155 @@ describe('GroupSidebar', () => {
     expect(pills).toHaveLength(1);
     expect(pills[0]).toHaveTextContent('AI 研发实验室');
   });
+
+  it('opens WeChat-style context menu on right-click with pin, mute, read/unread, hide, and ownership-aware remove actions', () => {
+    const onTogglePinGroup = vi.fn();
+    const onToggleMuteGroup = vi.fn();
+    const onMarkGroupRead = vi.fn();
+    const onMarkGroupUnread = vi.fn();
+    const onHideGroup = vi.fn();
+    const onRemoveGroup = vi.fn();
+
+    const ownedGroup: ChatGroup = {
+      id: 'grp-owned',
+      name: '核心架构群',
+      topic: '架构讨论',
+      unreadCount: 0,
+      lastSeq: 3,
+      readSeq: 3,
+      members: [selfUser, humanYun, claudeAgent],
+      ownerId: selfUser.id,
+      pinned: false,
+      muted: false,
+      updatedAt: '2026-12-09T11:00:00.000Z',
+    };
+    const memberGroup: ChatGroup = {
+      id: 'grp-member',
+      name: '前端周会',
+      topic: '周会同步',
+      unreadCount: 2,
+      lastSeq: 5,
+      readSeq: 3,
+      members: [selfUser, humanYun, claudeAgent],
+      ownerId: humanYun.id,
+      pinned: true,
+      muted: true,
+      updatedAt: '2026-12-09T10:30:00.000Z',
+    };
+    const directChat: ChatGroup = {
+      id: 'grp-direct',
+      name: 'Claude 架构师',
+      topic: '1 对 1',
+      unreadCount: 0,
+      lastSeq: 1,
+      readSeq: 1,
+      members: [selfUser, claudeAgent],
+      isDirect: true,
+      updatedAt: '2026-12-09T10:00:00.000Z',
+    };
+
+    render(
+      <GroupSidebar
+        currentUser={selfUser}
+        groups={[ownedGroup, memberGroup, directChat]}
+        activeGroupId="grp-owned"
+        manualUnreadGroupIds={['grp-direct']}
+        onSelectGroup={vi.fn()}
+        onOpenCreateGroup={vi.fn()}
+        onOpenProfile={vi.fn()}
+        onTogglePinGroup={onTogglePinGroup}
+        onToggleMuteGroup={onToggleMuteGroup}
+        onMarkGroupRead={onMarkGroupRead}
+        onMarkGroupUnread={onMarkGroupUnread}
+        onHideGroup={onHideGroup}
+        onRemoveGroup={onRemoveGroup}
+      />
+    );
+
+    // Muted group shows BellOff indicator and manual unread group shows badge "1"
+    expect(screen.getByLabelText('消息免打扰')).toBeInTheDocument();
+    expect(screen.getByLabelText('1 条未读消息')).toHaveTextContent('1');
+
+    // 1. Right-click owned, unpinned, unmuted, read group
+    fireEvent.contextMenu(
+      screen.getByRole('button', { name: /核心架构群/ }),
+      { clientX: 120, clientY: 160 }
+    );
+    expect(screen.getByRole('menuitem', { name: '置顶聊天' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '消息免打扰' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '标为未读' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '不显示该聊天' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '解散群聊' })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: '置顶聊天' }));
+    expect(onTogglePinGroup).toHaveBeenCalledWith(ownedGroup);
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /核心架构群/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '消息免打扰' }));
+    expect(onToggleMuteGroup).toHaveBeenCalledWith(ownedGroup);
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /核心架构群/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '标为未读' }));
+    expect(onMarkGroupUnread).toHaveBeenCalledWith(ownedGroup);
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /核心架构群/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '不显示该聊天' }));
+    expect(onHideGroup).toHaveBeenCalledWith(ownedGroup);
+
+    fireEvent.contextMenu(screen.getByRole('button', { name: /核心架构群/ }));
+    fireEvent.click(screen.getByRole('menuitem', { name: '解散群聊' }));
+    expect(onRemoveGroup).toHaveBeenCalledWith(ownedGroup);
+
+    // 2. Right-click non-owned, pinned, muted, unread group -> shows 取消置顶, 取消免打扰, 标为已读, 退出群聊
+    fireEvent.contextMenu(screen.getByRole('button', { name: /前端周会/ }));
+    expect(screen.getByRole('menuitem', { name: '取消置顶' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '取消免打扰' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '标为已读' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '退出群聊' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: '标为已读' }));
+    expect(onMarkGroupRead).toHaveBeenCalledWith(memberGroup);
+
+    // 3. Right-click direct chat (manually unread) -> shows 标为已读 and 删除聊天
+    fireEvent.contextMenu(screen.getByRole('button', { name: /Claude 架构师/ }));
+    expect(screen.getByRole('menuitem', { name: '标为已读' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '删除聊天' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('menuitem', { name: '删除聊天' }));
+    expect(onRemoveGroup).toHaveBeenCalledWith(directChat);
+  });
+
+  it('filters hidden groups from main list and restores them via collapsible footer', () => {
+    const onSelectGroup = vi.fn();
+    const onUnhideGroup = vi.fn();
+
+    render(
+      <GroupSidebar
+        currentUser={selfUser}
+        groups={sampleGroups}
+        activeGroupId="grp-1"
+        hiddenGroupIds={['grp-2']}
+        onSelectGroup={onSelectGroup}
+        onOpenCreateGroup={vi.fn()}
+        onOpenProfile={vi.fn()}
+        onUnhideGroup={onUnhideGroup}
+      />
+    );
+
+    // Main list shows grp-1, hides grp-2
+    expect(screen.getByText('架构评审室')).toBeInTheDocument();
+    expect(screen.queryByText('日常随记')).toBeNull();
+
+    // Footer shows collapsed hidden entry
+    const footerToggle = screen.getByRole('button', {
+      name: /已隐藏 1 个会话/,
+    });
+    expect(footerToggle).toHaveAttribute('aria-expanded', 'false');
+
+    // Expanding reveals hidden group and clicking restores + selects it
+    fireEvent.click(footerToggle);
+    expect(footerToggle).toHaveAttribute('aria-expanded', 'true');
+    const restoreBtn = screen.getByRole('button', { name: /日常随记/ });
+    fireEvent.click(restoreBtn);
+    expect(onUnhideGroup).toHaveBeenCalledWith('grp-2');
+    expect(onSelectGroup).toHaveBeenCalledWith('grp-2');
+  });
 });

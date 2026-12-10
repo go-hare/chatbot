@@ -1,4 +1,4 @@
-import { useMemo, useState, type ReactNode } from 'react';
+import { useCallback, useMemo, useState, type MouseEvent, type ReactNode } from 'react';
 import {
   doesMessageMentionAgent,
   doesMessageMentionHuman,
@@ -11,11 +11,27 @@ import {
 import {
   AgentAvatar,
   AppTooltip,
+  ContextMenu,
   GroupMosaicAvatar,
   UnreadBadge,
   cn,
+  type ContextMenuItem,
 } from '@chatbot/shared-ui';
-import { Plus, Settings } from 'lucide-react';
+import {
+  Bell,
+  BellOff,
+  CheckCheck,
+  ChevronDown,
+  ChevronRight,
+  CircleDot,
+  EyeOff,
+  LogOut,
+  Pin,
+  PinOff,
+  Plus,
+  Settings,
+  Trash2,
+} from 'lucide-react';
 
 export interface GroupSidebarProps {
   readonly currentUser: HumanSender | null;
@@ -25,13 +41,85 @@ export interface GroupSidebarProps {
   readonly workspaceNamesById?: Readonly<Record<string, string>>;
   readonly contactsSlot?: ReactNode;
   readonly pendingContactsCount?: number;
+  readonly hiddenGroupIds?: readonly string[];
+  readonly manualUnreadGroupIds?: readonly string[];
   readonly onSelectGroup: (groupId: string) => void;
   readonly onOpenCreateGroup: () => void;
   readonly onOpenProfile: () => void;
   readonly onOpenAgentSettings?: (agent: AgentSender) => void;
+  readonly onTogglePinGroup?: (group: ChatGroup) => void;
+  readonly onToggleMuteGroup?: (group: ChatGroup) => void;
+  readonly onMarkGroupRead?: (group: ChatGroup) => void;
+  readonly onMarkGroupUnread?: (group: ChatGroup) => void;
+  readonly onHideGroup?: (group: ChatGroup) => void;
+  readonly onUnhideGroup?: (groupId: string) => void;
+  readonly onRemoveGroup?: (group: ChatGroup) => void;
 }
 
 type SidebarTab = 'chats' | 'contacts';
+
+interface GroupContextMenuState {
+  readonly groupId: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+const CONTEXT_MENU_ESTIMATED_WIDTH = 184;
+const CONTEXT_MENU_ESTIMATED_HEIGHT = 230;
+const CONTEXT_MENU_EDGE_PADDING = 8;
+
+function isDirectChatGroup(group: ChatGroup): boolean {
+  const agents = group.members.filter(isAgentSender);
+  return (
+    Boolean(group.isDirect) ||
+    (group.isDirect !== false &&
+      group.collab === undefined &&
+      group.members.length === 2 &&
+      agents.length === 1)
+  );
+}
+
+function resolveRemoveAction(
+  group: ChatGroup,
+  currentUser: HumanSender | null
+): { readonly id: string; readonly label: string; readonly isLeave: boolean } {
+  if (isDirectChatGroup(group)) {
+    return { id: 'delete-chat', label: '删除聊天', isLeave: false };
+  }
+  const isOwner = Boolean(
+    currentUser && group.ownerId && group.ownerId === currentUser.id
+  );
+  if (isOwner) {
+    return { id: 'dissolve-group', label: '解散群聊', isLeave: false };
+  }
+  return { id: 'leave-group', label: '退出群聊', isLeave: true };
+}
+
+function clampContextMenuPosition(
+  clientX: number,
+  clientY: number
+): { readonly x: number; readonly y: number } {
+  if (typeof window === 'undefined') {
+    return { x: clientX, y: clientY };
+  }
+  const maxX =
+    window.innerWidth > CONTEXT_MENU_ESTIMATED_WIDTH + CONTEXT_MENU_EDGE_PADDING
+      ? window.innerWidth -
+        CONTEXT_MENU_ESTIMATED_WIDTH -
+        CONTEXT_MENU_EDGE_PADDING
+      : clientX;
+  const maxY =
+    window.innerHeight >
+    CONTEXT_MENU_ESTIMATED_HEIGHT + CONTEXT_MENU_EDGE_PADDING
+      ? window.innerHeight -
+        CONTEXT_MENU_ESTIMATED_HEIGHT -
+        CONTEXT_MENU_EDGE_PADDING
+      : clientY;
+  return {
+    x: Math.max(CONTEXT_MENU_EDGE_PADDING, Math.min(clientX, maxX)),
+    y: Math.max(CONTEXT_MENU_EDGE_PADDING, Math.min(clientY, maxY)),
+  };
+}
 
 function formatShortTime(iso: string): string {
   const date = new Date(iso);
@@ -53,19 +141,49 @@ export function GroupSidebar({
   workspaceNamesById,
   contactsSlot,
   pendingContactsCount = 0,
+  hiddenGroupIds,
+  manualUnreadGroupIds,
   onSelectGroup,
   onOpenCreateGroup,
   onOpenProfile,
   onOpenAgentSettings,
+  onTogglePinGroup,
+  onToggleMuteGroup,
+  onMarkGroupRead,
+  onMarkGroupUnread,
+  onHideGroup,
+  onUnhideGroup,
+  onRemoveGroup,
 }: GroupSidebarProps) {
   const [activeTab, setActiveTab] = useState<SidebarTab>('chats');
+  const [hiddenExpanded, setHiddenExpanded] = useState(false);
+  const [contextMenu, setContextMenu] = useState<GroupContextMenuState | null>(
+    null
+  );
 
-  const sortedGroups = useMemo(() => {
-    const visible = selectedAgent
+  const hiddenSet = useMemo(
+    () => new Set(hiddenGroupIds ?? []),
+    [hiddenGroupIds]
+  );
+
+  const manualUnreadSet = useMemo(
+    () => new Set(manualUnreadGroupIds ?? []),
+    [manualUnreadGroupIds]
+  );
+
+  const scopedGroups = useMemo(() => {
+    return selectedAgent
       ? groups.filter((group) =>
           group.members.some((member) => member.id === selectedAgent.id)
         )
       : groups;
+  }, [groups, selectedAgent]);
+
+  const sortedGroups = useMemo(() => {
+    const visible =
+      hiddenSet.size > 0
+        ? scopedGroups.filter((group) => !hiddenSet.has(group.id))
+        : scopedGroups;
 
     return [...visible].sort((a, b) => {
       if (Boolean(a.pinned) !== Boolean(b.pinned)) {
@@ -73,7 +191,16 @@ export function GroupSidebar({
       }
       return b.updatedAt.localeCompare(a.updatedAt);
     });
-  }, [groups, selectedAgent]);
+  }, [scopedGroups, hiddenSet]);
+
+  const hiddenGroups = useMemo(() => {
+    if (hiddenSet.size === 0) {
+      return [];
+    }
+    return scopedGroups
+      .filter((group) => hiddenSet.has(group.id))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  }, [scopedGroups, hiddenSet]);
 
   const pinnedGroups = useMemo(
     () => sortedGroups.filter((group) => Boolean(group.pinned)),
@@ -84,6 +211,129 @@ export function GroupSidebar({
     () => sortedGroups.filter((group) => !group.pinned),
     [sortedGroups]
   );
+
+  const hasContextMenuActions = Boolean(
+    onTogglePinGroup ||
+      onToggleMuteGroup ||
+      onMarkGroupRead ||
+      onMarkGroupUnread ||
+      onHideGroup ||
+      onRemoveGroup
+  );
+
+  const handleGroupContextMenu = useCallback(
+    (groupId: string, event: MouseEvent<HTMLButtonElement>) => {
+      if (!hasContextMenuActions) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      const { x, y } = clampContextMenuPosition(event.clientX, event.clientY);
+      setContextMenu({ groupId, x, y });
+    },
+    [hasContextMenuActions]
+  );
+
+  const contextMenuItems = useMemo<readonly ContextMenuItem[]>(() => {
+    if (!contextMenu) {
+      return [];
+    }
+    const targetGroup = groups.find(
+      (group) => group.id === contextMenu.groupId
+    );
+    if (!targetGroup) {
+      return [];
+    }
+
+    const items: ContextMenuItem[] = [];
+    const effectiveUnreadCount =
+      targetGroup.unreadCount > 0
+        ? targetGroup.unreadCount
+        : manualUnreadSet.has(targetGroup.id)
+          ? 1
+          : 0;
+
+    if (onTogglePinGroup) {
+      items.push({
+        id: targetGroup.pinned ? 'unpin-group' : 'pin-group',
+        label: targetGroup.pinned ? '取消置顶' : '置顶聊天',
+        icon: targetGroup.pinned ? (
+          <PinOff className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Pin className="h-3.5 w-3.5" aria-hidden="true" />
+        ),
+        onSelect: () => onTogglePinGroup(targetGroup),
+      });
+    }
+
+    if (onToggleMuteGroup) {
+      items.push({
+        id: targetGroup.muted ? 'unmute-group' : 'mute-group',
+        label: targetGroup.muted ? '取消免打扰' : '消息免打扰',
+        icon: targetGroup.muted ? (
+          <Bell className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <BellOff className="h-3.5 w-3.5" aria-hidden="true" />
+        ),
+        onSelect: () => onToggleMuteGroup(targetGroup),
+      });
+    }
+
+    if (effectiveUnreadCount > 0 && onMarkGroupRead) {
+      items.push({
+        id: 'mark-read',
+        label: '标为已读',
+        icon: <CheckCheck className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => onMarkGroupRead(targetGroup),
+      });
+    } else if (effectiveUnreadCount === 0 && onMarkGroupUnread) {
+      items.push({
+        id: 'mark-unread',
+        label: '标为未读',
+        icon: <CircleDot className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => onMarkGroupUnread(targetGroup),
+      });
+    }
+
+    if (onHideGroup) {
+      items.push({
+        id: 'hide-group',
+        label: '不显示该聊天',
+        icon: <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => onHideGroup(targetGroup),
+      });
+    }
+
+    if (onRemoveGroup) {
+      const removeAction = resolveRemoveAction(targetGroup, currentUser);
+      items.push({
+        id: removeAction.id,
+        label: removeAction.label,
+        icon: removeAction.isLeave ? (
+          <LogOut className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+        ),
+        destructive: true,
+        onSelect: () => onRemoveGroup(targetGroup),
+      });
+    }
+
+    return items;
+  }, [
+    contextMenu,
+    groups,
+    currentUser,
+    manualUnreadSet,
+    onTogglePinGroup,
+    onToggleMuteGroup,
+    onMarkGroupRead,
+    onMarkGroupUnread,
+    onHideGroup,
+    onRemoveGroup,
+  ]);
+
+  const contextMenuOpen = Boolean(contextMenu && contextMenuItems.length > 0);
 
   const selectedAgentPlatformLabel = useMemo(() => {
     if (!selectedAgent) {
@@ -99,10 +349,30 @@ export function GroupSidebar({
     ? selectedAgent.name
     : (currentUser?.name ?? '我的群聊');
   const headerSubtitle = selectedAgent
-    ? sortedGroups.length > 0
-      ? `${selectedAgentPlatformLabel} · 在 ${sortedGroups.length} 个群里`
+    ? scopedGroups.length > 0
+      ? `${selectedAgentPlatformLabel} · 在 ${scopedGroups.length} 个群里`
       : `${selectedAgentPlatformLabel} · 还没加入群`
     : '你的全部群';
+
+  const resolveRowTitle = (group: ChatGroup): string => {
+    const isDirectChat = isDirectChatGroup(group);
+    const directPeerForAgent =
+      selectedAgent && isDirectChat
+        ? (group.members.find((member) => member.id !== selectedAgent.id) ??
+          null)
+        : null;
+    const isDirectWithSelf = Boolean(
+      selectedAgent &&
+        currentUser &&
+        directPeerForAgent &&
+        directPeerForAgent.kind === 'human' &&
+        (directPeerForAgent.id === currentUser.id ||
+          Boolean(directPeerForAgent.isSelf))
+    );
+    return isDirectWithSelf
+      ? '你'
+      : (directPeerForAgent?.name ?? group.name);
+  };
 
   const renderGroupRow = (group: ChatGroup, isPinnedSection: boolean) => {
     const isActive = group.id === activeGroupId;
@@ -111,12 +381,7 @@ export function GroupSidebar({
       (agent) => agent.wakeState === 'thinking'
     ).length;
     const isDirectAgentChat = group.members.length <= 2 && agents.length === 1;
-    const isDirectChat =
-      Boolean(group.isDirect) ||
-      (group.isDirect !== false &&
-        group.collab === undefined &&
-        group.members.length === 2 &&
-        agents.length === 1);
+    const isDirectChat = isDirectChatGroup(group);
     const directPeerForAgent =
       selectedAgent && isDirectChat
         ? (group.members.find((member) => member.id !== selectedAgent.id) ??
@@ -141,6 +406,12 @@ export function GroupSidebar({
       !isDirectChat && group.workspaceId
         ? workspaceNamesById?.[group.workspaceId]
         : undefined;
+    const effectiveUnreadCount =
+      group.unreadCount > 0
+        ? group.unreadCount
+        : manualUnreadSet.has(group.id)
+          ? 1
+          : 0;
     const hasUnreadMention =
       group.unreadCount > 0 &&
       (selectedAgent
@@ -152,6 +423,7 @@ export function GroupSidebar({
         key={group.id}
         type="button"
         onClick={() => onSelectGroup(group.id)}
+        onContextMenu={(event) => handleGroupContextMenu(group.id, event)}
         className={cn(
           'group relative flex w-full items-start gap-3 p-[10px] text-left transition-colors',
           isPinnedSection
@@ -228,6 +500,12 @@ export function GroupSidebar({
               </p>
             </div>
             <div className="flex shrink-0 items-center gap-1">
+              {group.muted ? (
+                <BellOff
+                  aria-label="消息免打扰"
+                  className="h-3 w-3 shrink-0 text-ink-faint"
+                />
+              ) : null}
               {hasUnreadMention ? (
                 <span
                   aria-label={
@@ -240,7 +518,7 @@ export function GroupSidebar({
                   @
                 </span>
               ) : null}
-              <UnreadBadge count={group.unreadCount} />
+              <UnreadBadge count={effectiveUnreadCount} />
             </div>
           </div>
         </div>
@@ -362,7 +640,7 @@ export function GroupSidebar({
         <div className="flex flex-col gap-1 pb-4">
           {sortedGroups.length === 0 ? (
             <div className="px-3 py-10 text-center text-ui text-ink-faint">
-              暂无相关群聊
+              {hiddenGroups.length > 0 ? '全部会话已隐藏' : '暂无相关群聊'}
             </div>
           ) : (
             <>
@@ -377,10 +655,62 @@ export function GroupSidebar({
               </div>
             </>
           )}
+
+          {hiddenGroups.length > 0 ? (
+            <div className="mt-2 border-t border-line pt-2">
+              <button
+                type="button"
+                aria-expanded={hiddenExpanded}
+                onClick={() => setHiddenExpanded((prev) => !prev)}
+                className="flex w-full cursor-pointer items-center justify-between rounded-item px-2.5 py-1.5 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+              >
+                <span className="flex items-center gap-1.5">
+                  <EyeOff className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
+                  <span>{`已隐藏 ${hiddenGroups.length} 个会话`}</span>
+                </span>
+                {hiddenExpanded ? (
+                  <ChevronDown className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
+                ) : (
+                  <ChevronRight className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
+                )}
+              </button>
+
+              {hiddenExpanded ? (
+                <div className="mt-1 space-y-0.5">
+                  {hiddenGroups.map((group) => (
+                    <button
+                      key={group.id}
+                      type="button"
+                      onClick={() => {
+                        onUnhideGroup?.(group.id);
+                        onSelectGroup(group.id);
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-item px-2.5 py-1.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+                    >
+                      <span className="truncate font-medium">
+                        {resolveRowTitle(group)}
+                      </span>
+                      <span className="shrink-0 text-2xs text-ink-faint">
+                        恢复
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       ) : (
         contactsSlot ?? null
       )}
+
+      <ContextMenu
+        open={contextMenuOpen}
+        x={contextMenu?.x ?? 0}
+        y={contextMenu?.y ?? 0}
+        items={contextMenuItems}
+        onClose={() => setContextMenu(null)}
+      />
     </aside>
   );
 }

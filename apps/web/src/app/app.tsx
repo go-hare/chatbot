@@ -28,6 +28,7 @@ import { AvatarThemeProvider, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
+  ChatGroup,
   HumanSender,
   MessageContentPart,
   PreviewItem,
@@ -68,6 +69,8 @@ export function App() {
   const authStatus = useSettingsStore((s) => s.authStatus);
   const initialized = useSettingsStore((s) => s.initialized);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
+  const hiddenGroupIds = useGroupStore((s) => s.hiddenGroupIds);
+  const manualUnreadGroupIds = useGroupStore((s) => s.manualUnreadGroupIds);
   const activeGroupSchedules = useScheduleStore((s) =>
     activeGroupId ? s.jobsByGroup[activeGroupId] : undefined
   );
@@ -409,12 +412,72 @@ export function App() {
     await useIssueStore.getState().updateIssue(issueId, { status: statusKey });
   };
 
-  const handleGroupClosed = () => {
-    if (activeGroup?.id) {
-      ui.destroyScopePanel(activeGroup.id);
+  const handleGroupClosed = (targetGroupId?: string) => {
+    const resolvedGroupId = targetGroupId ?? activeGroup?.id;
+    if (resolvedGroupId) {
+      ui.destroyScopePanel(resolvedGroupId);
     }
-    ui.closeMembersDrawer();
-    ui.closeAddMembersAnchor();
+    if (!targetGroupId || targetGroupId === activeGroup?.id) {
+      ui.closeMembersDrawer();
+      ui.closeAddMembersAnchor();
+    }
+  };
+
+  const handleTogglePinGroup = (group: ChatGroup) => {
+    const nextPinned = !group.pinned;
+    useGroupStore.getState().updateGroupSettings(group.id, {
+      pinned: nextPinned,
+    });
+    showToastNotice(nextPinned ? '已置顶会话' : '已取消置顶');
+  };
+
+  const handleToggleMuteGroup = (group: ChatGroup) => {
+    const nextMuted = !group.muted;
+    useGroupStore.getState().updateGroupSettings(group.id, {
+      muted: nextMuted,
+    });
+    showToastNotice(nextMuted ? '已开启消息免打扰' : '已取消消息免打扰');
+  };
+
+  const handleMarkGroupRead = (group: ChatGroup) => {
+    void useGroupStore.getState().markGroupAsRead(group.id);
+  };
+
+  const handleMarkGroupUnread = (group: ChatGroup) => {
+    useGroupStore.getState().markGroupAsUnread(group.id);
+  };
+
+  const handleHideGroup = (group: ChatGroup) => {
+    useGroupStore.getState().hideGroupFromList(group.id);
+    showToastNotice('已隐藏该聊天，收到新消息时会自动显示');
+  };
+
+  const handleUnhideGroup = (groupId: string) => {
+    useGroupStore.getState().unhideGroupInList(groupId);
+  };
+
+  const handleRemoveGroup = (group: ChatGroup) => {
+    const agentCount = group.members.filter((m) => m.kind === 'agent').length;
+    const isDirect =
+      Boolean(group.isDirect) ||
+      (group.isDirect !== false &&
+        group.collab === undefined &&
+        group.members.length === 2 &&
+        agentCount === 1);
+    const isOwner = Boolean(
+      !isDirect &&
+        view.currentUser &&
+        group.ownerId &&
+        group.ownerId === view.currentUser.id
+    );
+    handleGroupClosed(group.id);
+    if (isOwner) {
+      useGroupStore.getState().dissolveGroup(group.id);
+      showToastNotice('已解散群聊');
+    } else {
+      useGroupStore.getState().leaveGroup(group.id);
+      showToastNotice(isDirect ? '已删除聊天' : '已退出群聊');
+    }
   };
 
   const handleAgentCreated = async () => {
@@ -531,6 +594,8 @@ export function App() {
               activeGroupId={view.activeGroupId}
               workspaceNamesById={view.teamWorkspaceNamesById}
               pendingContactsCount={view.pendingContactsCount}
+              hiddenGroupIds={hiddenGroupIds}
+              manualUnreadGroupIds={manualUnreadGroupIds}
               contactsSlot={
                 <ContactsPanel
                   currentUser={view.currentUser}
@@ -549,6 +614,13 @@ export function App() {
               onOpenCreateGroup={ui.openCreateGroup}
               onOpenProfile={ui.openProfile}
               onOpenAgentSettings={(agent) => ui.openAgentSettings(agent.id)}
+              onTogglePinGroup={handleTogglePinGroup}
+              onToggleMuteGroup={handleToggleMuteGroup}
+              onMarkGroupRead={handleMarkGroupRead}
+              onMarkGroupUnread={handleMarkGroupUnread}
+              onHideGroup={handleHideGroup}
+              onUnhideGroup={handleUnhideGroup}
+              onRemoveGroup={handleRemoveGroup}
             />
 
             <main className="relative flex min-w-0 flex-1 flex-col bg-surface select-text">

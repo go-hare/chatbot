@@ -16,8 +16,98 @@ import {
   type Sender,
 } from '@chatbot/shared-util-domain';
 
-export function computeTotalUnread(groups: readonly ChatGroup[]): number {
-  return groups.reduce((acc, group) => acc + group.unreadCount, 0);
+export const HIDDEN_GROUPS_STORAGE_KEY = 'pachat:hidden-groups:v1';
+export const MANUAL_UNREAD_GROUPS_STORAGE_KEY = 'pachat:manual-unread-groups:v1';
+
+function getSafeLocalStorage(): Storage | null {
+  try {
+    if (typeof globalThis === 'undefined' || !('localStorage' in globalThis)) {
+      return null;
+    }
+    return globalThis.localStorage ?? null;
+  } catch {
+    return null;
+  }
+}
+
+function readPersistedIdList(key: string): readonly string[] {
+  const storage = getSafeLocalStorage();
+  if (!storage) {
+    return [];
+  }
+  try {
+    const raw = storage.getItem(key);
+    if (!raw) {
+      return [];
+    }
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) {
+      return [];
+    }
+    const seen = new Set<string>();
+    const result: string[] = [];
+    for (const item of parsed) {
+      if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
+        seen.add(item);
+        result.push(item);
+      }
+    }
+    return result;
+  } catch {
+    return [];
+  }
+}
+
+function writePersistedIdList(key: string, ids: readonly string[]): void {
+  const storage = getSafeLocalStorage();
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.setItem(key, JSON.stringify(ids));
+  } catch {
+    // Ignore storage quota or restricted-environment errors
+  }
+}
+
+function clearPersistedIdList(key: string): void {
+  const storage = getSafeLocalStorage();
+  if (!storage) {
+    return;
+  }
+  try {
+    storage.removeItem(key);
+  } catch {
+    // Ignore storage access errors in restricted environments
+  }
+}
+
+function addUniqueId(list: readonly string[], id: string): readonly string[] {
+  return list.includes(id) ? list : [...list, id];
+}
+
+function removeId(list: readonly string[], id: string): readonly string[] {
+  return list.includes(id) ? list.filter((item) => item !== id) : list;
+}
+
+export function computeTotalUnread(
+  groups: readonly ChatGroup[],
+  manualUnreadGroupIds: readonly string[] = [],
+  hiddenGroupIds: readonly string[] = []
+): number {
+  const manualUnreadSet =
+    manualUnreadGroupIds.length > 0 ? new Set(manualUnreadGroupIds) : null;
+  const hiddenSet =
+    hiddenGroupIds.length > 0 ? new Set(hiddenGroupIds) : null;
+  return groups.reduce((acc, group) => {
+    if (group.unreadCount > 0) {
+      return acc + group.unreadCount;
+    }
+    if (manualUnreadSet?.has(group.id) && !hiddenSet?.has(group.id)) {
+      return acc + 1;
+    }
+    return acc;
+  }, 0);
 }
 
 function deduplicateGroupsById(
@@ -129,12 +219,18 @@ export interface UpdateGroupSettingsOptions {
 export interface GroupStoreState {
   readonly groups: readonly ChatGroup[];
   readonly activeGroupId: string | null;
+  readonly hiddenGroupIds: readonly string[];
+  readonly manualUnreadGroupIds: readonly string[];
   readonly hydrateGroups: (
     groups: readonly ChatGroup[],
     activeGroupId: string | null
   ) => void;
   readonly upsertGroup: (group: ChatGroup) => void;
   readonly selectGroup: (groupId: string) => Promise<void>;
+  readonly hideGroupFromList: (groupId: string) => void;
+  readonly unhideGroupInList: (groupId: string) => void;
+  readonly markGroupAsRead: (groupId: string) => Promise<void>;
+  readonly markGroupAsUnread: (groupId: string) => void;
   readonly createGroup: (
     input: CreateGroupInput,
     currentUser?: HumanSender | null,
@@ -158,15 +254,32 @@ export interface GroupStoreState {
   readonly resetGroupStore: () => void;
 }
 
+function syncDockBadge(
+  state: Pick<
+    GroupStoreState,
+    'groups' | 'manualUnreadGroupIds' | 'hiddenGroupIds'
+  >
+): void {
+  void getDesktopBridge().setBadgeCount(
+    computeTotalUnread(
+      state.groups,
+      state.manualUnreadGroupIds,
+      state.hiddenGroupIds
+    )
+  );
+}
+
 export const useGroupStore = create<GroupStoreState>()((set, get) => ({
   groups: [],
   activeGroupId: null,
+  hiddenGroupIds: readPersistedIdList(HIDDEN_GROUPS_STORAGE_KEY),
+  manualUnreadGroupIds: readPersistedIdList(MANUAL_UNREAD_GROUPS_STORAGE_KEY),
 
   hydrateGroups(groups: readonly ChatGroup[], activeGroupId: string | null) {
     ensureGroupStoreSubscriptions();
     const dedupedGroups = deduplicateGroupsById(groups);
     set({ groups: dedupedGroups, activeGroupId });
-    void getDesktopBridge().setBadgeCount(computeTotalUnread(dedupedGroups));
+    syncDockBadge(get());
   },
 
   upsertGroup(group: ChatGroup) {
@@ -178,16 +291,41 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
           : [group, ...state.groups],
       };
     });
-    void getDesktopBridge().setBadgeCount(computeTotalUnread(get().groups));
+    syncDockBadge(get());
   },
 
   async selectGroup(groupId: string) {
-    const targetGroup = get().groups.find((group) => group.id === groupId);
+    const stateBefore = get();
+    const targetGroup = stateBefore.groups.find((group) => group.id === groupId);
     const prevReadSeq = targetGroup?.readSeq ?? 0;
     const unreadCount = targetGroup?.unreadCount ?? 0;
     const lastSeq = targetGroup?.lastSeq ?? 0;
+    const nextHiddenGroupIds = removeId(stateBefore.hiddenGroupIds, groupId);
+    const nextManualUnreadGroupIds = removeId(
+      stateBefore.manualUnreadGroupIds,
+      groupId
+    );
+    const hiddenChanged = nextHiddenGroupIds !== stateBefore.hiddenGroupIds;
+    const manualUnreadChanged =
+      nextManualUnreadGroupIds !== stateBefore.manualUnreadGroupIds;
 
-    set({ activeGroupId: groupId });
+    if (hiddenChanged) {
+      writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+    }
+    if (manualUnreadChanged) {
+      writePersistedIdList(
+        MANUAL_UNREAD_GROUPS_STORAGE_KEY,
+        nextManualUnreadGroupIds
+      );
+    }
+
+    set({
+      activeGroupId: groupId,
+      ...(hiddenChanged ? { hiddenGroupIds: nextHiddenGroupIds } : {}),
+      ...(manualUnreadChanged
+        ? { manualUnreadGroupIds: nextManualUnreadGroupIds }
+        : {}),
+    });
 
     domainEventBus.emit({
       type: 'group.selected',
@@ -212,8 +350,115 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
           };
         }),
       }));
-      void getDesktopBridge().setBadgeCount(computeTotalUnread(get().groups));
+      syncDockBadge(get());
+    } else if (hiddenChanged || manualUnreadChanged) {
+      syncDockBadge(get());
     }
+  },
+
+  hideGroupFromList(groupId: string) {
+    const stateBefore = get();
+    const nextHiddenGroupIds = addUniqueId(stateBefore.hiddenGroupIds, groupId);
+    const nextManualUnreadGroupIds = removeId(
+      stateBefore.manualUnreadGroupIds,
+      groupId
+    );
+    const hiddenSet = new Set(nextHiddenGroupIds);
+    const prevActive = stateBefore.activeGroupId;
+    const nextActiveGroupId =
+      prevActive === groupId
+        ? (stateBefore.groups.find((group) => !hiddenSet.has(group.id))?.id ??
+          null)
+        : prevActive;
+
+    if (nextHiddenGroupIds !== stateBefore.hiddenGroupIds) {
+      writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+    }
+    if (nextManualUnreadGroupIds !== stateBefore.manualUnreadGroupIds) {
+      writePersistedIdList(
+        MANUAL_UNREAD_GROUPS_STORAGE_KEY,
+        nextManualUnreadGroupIds
+      );
+    }
+
+    set({
+      hiddenGroupIds: nextHiddenGroupIds,
+      manualUnreadGroupIds: nextManualUnreadGroupIds,
+      activeGroupId: nextActiveGroupId,
+    });
+
+    syncDockBadge(get());
+
+    if (nextActiveGroupId && nextActiveGroupId !== prevActive) {
+      void get().selectGroup(nextActiveGroupId);
+    }
+  },
+
+  unhideGroupInList(groupId: string) {
+    const stateBefore = get();
+    const nextHiddenGroupIds = removeId(stateBefore.hiddenGroupIds, groupId);
+    if (nextHiddenGroupIds === stateBefore.hiddenGroupIds) {
+      return;
+    }
+    writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+    set({ hiddenGroupIds: nextHiddenGroupIds });
+    syncDockBadge(get());
+  },
+
+  async markGroupAsRead(groupId: string) {
+    const stateBefore = get();
+    const targetGroup = stateBefore.groups.find((group) => group.id === groupId);
+    const nextManualUnreadGroupIds = removeId(
+      stateBefore.manualUnreadGroupIds,
+      groupId
+    );
+    const manualUnreadChanged =
+      nextManualUnreadGroupIds !== stateBefore.manualUnreadGroupIds;
+
+    if (manualUnreadChanged) {
+      writePersistedIdList(
+        MANUAL_UNREAD_GROUPS_STORAGE_KEY,
+        nextManualUnreadGroupIds
+      );
+      set({ manualUnreadGroupIds: nextManualUnreadGroupIds });
+    }
+
+    if (targetGroup && targetGroup.unreadCount > 0) {
+      const targetLastSeq = targetGroup.lastSeq;
+      await getChatTransport().markGroupRead(groupId, targetLastSeq);
+      set((state) => ({
+        groups: state.groups.map((group) => {
+          if (group.id !== groupId) {
+            return group;
+          }
+          const nextReadSeq = Math.max(group.readSeq, targetLastSeq);
+          return {
+            ...group,
+            readSeq: nextReadSeq,
+            unreadCount: Math.max(0, group.lastSeq - nextReadSeq),
+          };
+        }),
+      }));
+    }
+
+    syncDockBadge(get());
+  },
+
+  markGroupAsUnread(groupId: string) {
+    const stateBefore = get();
+    const nextManualUnreadGroupIds = addUniqueId(
+      stateBefore.manualUnreadGroupIds,
+      groupId
+    );
+    if (nextManualUnreadGroupIds === stateBefore.manualUnreadGroupIds) {
+      return;
+    }
+    writePersistedIdList(
+      MANUAL_UNREAD_GROUPS_STORAGE_KEY,
+      nextManualUnreadGroupIds
+    );
+    set({ manualUnreadGroupIds: nextManualUnreadGroupIds });
+    syncDockBadge(get());
   },
 
   async createGroup(
@@ -243,6 +488,10 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
 
     set((state) => {
       const exists = state.groups.some((group) => group.id === syncedGroup.id);
+      const nextHiddenGroupIds = removeId(state.hiddenGroupIds, syncedGroup.id);
+      if (nextHiddenGroupIds !== state.hiddenGroupIds) {
+        writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+      }
       return {
         groups: exists
           ? state.groups.map((group) =>
@@ -250,6 +499,7 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
             )
           : [syncedGroup, ...state.groups],
         activeGroupId: syncedGroup.id,
+        hiddenGroupIds: nextHiddenGroupIds,
       };
     });
 
@@ -460,14 +710,36 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
 
     set((state) => {
       const nextGroups = state.groups.filter((group) => group.id !== groupId);
+      const nextHiddenGroupIds = removeId(state.hiddenGroupIds, groupId);
+      const nextManualUnreadGroupIds = removeId(
+        state.manualUnreadGroupIds,
+        groupId
+      );
+      if (nextHiddenGroupIds !== state.hiddenGroupIds) {
+        writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+      }
+      if (nextManualUnreadGroupIds !== state.manualUnreadGroupIds) {
+        writePersistedIdList(
+          MANUAL_UNREAD_GROUPS_STORAGE_KEY,
+          nextManualUnreadGroupIds
+        );
+      }
+      const hiddenSet = new Set(nextHiddenGroupIds);
       nextActiveGroupId =
         state.activeGroupId === groupId
-          ? (nextGroups[0]?.id ?? null)
+          ? (nextGroups.find((group) => !hiddenSet.has(group.id))?.id ??
+            nextGroups[0]?.id ??
+            null)
           : state.activeGroupId;
-      return { groups: nextGroups, activeGroupId: nextActiveGroupId };
+      return {
+        groups: nextGroups,
+        activeGroupId: nextActiveGroupId,
+        hiddenGroupIds: nextHiddenGroupIds,
+        manualUnreadGroupIds: nextManualUnreadGroupIds,
+      };
     });
 
-    void getDesktopBridge().setBadgeCount(computeTotalUnread(get().groups));
+    syncDockBadge(get());
     domainEventBus.emit({ type: 'group.removed', groupId });
 
     if (nextActiveGroupId && nextActiveGroupId !== prevActive) {
@@ -480,7 +752,14 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
   },
 
   resetGroupStore() {
-    set({ groups: [], activeGroupId: null });
+    clearPersistedIdList(HIDDEN_GROUPS_STORAGE_KEY);
+    clearPersistedIdList(MANUAL_UNREAD_GROUPS_STORAGE_KEY);
+    set({
+      groups: [],
+      activeGroupId: null,
+      hiddenGroupIds: [],
+      manualUnreadGroupIds: [],
+    });
   },
 }));
 
@@ -542,9 +821,17 @@ export function ensureGroupStoreSubscriptions(): void {
       case 'group.joined': {
         useGroupStore.setState((state) => {
           const exists = state.groups.some((g) => g.id === event.group.id);
+          const nextHiddenGroupIds = removeId(
+            state.hiddenGroupIds,
+            event.group.id
+          );
+          if (nextHiddenGroupIds !== state.hiddenGroupIds) {
+            writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+          }
           return {
             groups: exists ? state.groups : [event.group, ...state.groups],
             activeGroupId: event.select ? event.group.id : state.activeGroupId,
+            hiddenGroupIds: nextHiddenGroupIds,
           };
         });
         break;
@@ -552,46 +839,62 @@ export function ensureGroupStoreSubscriptions(): void {
 
       case 'group.activity': {
         let seqToMarkRead: number | null = null;
-        useGroupStore.setState((state) => ({
-          groups: state.groups.map((group) => {
-            if (group.id !== event.groupId) {
-              return group;
-            }
-            const nextLastSeq =
-              event.seq !== undefined
-                ? Math.max(group.lastSeq, event.seq)
-                : group.lastSeq;
-            const isActiveGroup = group.id === state.activeGroupId;
-            if (
-              isActiveGroup &&
-              event.incrementUnread &&
-              event.seq !== undefined &&
-              nextLastSeq > group.readSeq
-            ) {
-              seqToMarkRead = nextLastSeq;
-            }
-            const shouldMarkRead = isActiveGroup || !event.incrementUnread;
-            const nextReadSeq = shouldMarkRead
-              ? Math.max(group.readSeq, nextLastSeq)
-              : group.readSeq;
-            return {
-              ...group,
-              lastSeq: nextLastSeq,
-              readSeq: nextReadSeq,
-              unreadCount: Math.max(0, nextLastSeq - nextReadSeq),
-              lastMessagePreview: event.preview,
-              updatedAt: event.updatedAt,
-            };
-          }),
-        }));
+        useGroupStore.setState((state) => {
+          const targetBefore = state.groups.find(
+            (group) => group.id === event.groupId
+          );
+          const hasNewMessage =
+            Boolean(event.incrementUnread) ||
+            (event.seq !== undefined &&
+              targetBefore !== undefined &&
+              event.seq > targetBefore.lastSeq);
+          const nextHiddenGroupIds =
+            hasNewMessage && state.hiddenGroupIds.includes(event.groupId)
+              ? removeId(state.hiddenGroupIds, event.groupId)
+              : state.hiddenGroupIds;
+          if (nextHiddenGroupIds !== state.hiddenGroupIds) {
+            writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+          }
+          return {
+            hiddenGroupIds: nextHiddenGroupIds,
+            groups: state.groups.map((group) => {
+              if (group.id !== event.groupId) {
+                return group;
+              }
+              const nextLastSeq =
+                event.seq !== undefined
+                  ? Math.max(group.lastSeq, event.seq)
+                  : group.lastSeq;
+              const isActiveGroup = group.id === state.activeGroupId;
+              if (
+                isActiveGroup &&
+                event.incrementUnread &&
+                event.seq !== undefined &&
+                nextLastSeq > group.readSeq
+              ) {
+                seqToMarkRead = nextLastSeq;
+              }
+              const shouldMarkRead = isActiveGroup || !event.incrementUnread;
+              const nextReadSeq = shouldMarkRead
+                ? Math.max(group.readSeq, nextLastSeq)
+                : group.readSeq;
+              return {
+                ...group,
+                lastSeq: nextLastSeq,
+                readSeq: nextReadSeq,
+                unreadCount: Math.max(0, nextLastSeq - nextReadSeq),
+                lastMessagePreview: event.preview,
+                updatedAt: event.updatedAt,
+              };
+            }),
+          };
+        });
         if (seqToMarkRead !== null) {
           void getChatTransport()
             .markGroupRead(event.groupId, seqToMarkRead)
             .catch(() => undefined);
         }
-        void getDesktopBridge().setBadgeCount(
-          computeTotalUnread(useGroupStore.getState().groups)
-        );
+        syncDockBadge(useGroupStore.getState());
         break;
       }
 
@@ -635,9 +938,7 @@ export function ensureGroupStoreSubscriptions(): void {
             };
           }),
         }));
-        void getDesktopBridge().setBadgeCount(
-          computeTotalUnread(useGroupStore.getState().groups)
-        );
+        syncDockBadge(useGroupStore.getState());
         break;
       }
 

@@ -11,11 +11,42 @@ import {
   setChatTransport,
   type DomainEvent,
 } from '@chatbot/shared-data-access-api';
-import { resetGroupStore, useGroupStore } from './group-store';
+import {
+  HIDDEN_GROUPS_STORAGE_KEY,
+  MANUAL_UNREAD_GROUPS_STORAGE_KEY,
+  computeTotalUnread,
+  resetGroupStore,
+  useGroupStore,
+} from './group-store';
+
+function createMemoryStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    key(index: number) {
+      return Array.from(map.keys())[index] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+  };
+}
 
 describe('useGroupStore', () => {
   afterEach(() => {
     resetGroupStore();
+    vi.unstubAllGlobals();
     resetDomainEventBus();
     setChatTransport(new MockChatTransport());
   });
@@ -301,5 +332,136 @@ describe('useGroupStore', () => {
         .getState()
         .groups.filter((group) => group.id === created.id)
     ).toHaveLength(1);
+  });
+
+  it('hides groups from list, switches active group, persists preference, and auto-unhides on new activity or selection', async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    await hydrateFromTransport();
+    const initialGroups = useGroupStore.getState().groups;
+    expect(initialGroups.length).toBeGreaterThanOrEqual(2);
+
+    const firstGroup = initialGroups[0]!;
+    const secondGroup = initialGroups[1]!;
+
+    expect(useGroupStore.getState().activeGroupId).toBe(firstGroup.id);
+
+    // Hiding active group switches activeGroupId to next visible group
+    useGroupStore.getState().hideGroupFromList(firstGroup.id);
+    expect(useGroupStore.getState().hiddenGroupIds).toEqual([firstGroup.id]);
+    expect(useGroupStore.getState().activeGroupId).toBe(secondGroup.id);
+    expect(storage.getItem(HIDDEN_GROUPS_STORAGE_KEY)).toBe(
+      JSON.stringify([firstGroup.id])
+    );
+
+    // Explicit unhide restores visibility
+    useGroupStore.getState().unhideGroupInList(firstGroup.id);
+    expect(useGroupStore.getState().hiddenGroupIds).toEqual([]);
+
+    // Re-hide firstGroup, then deliver a new message via group.activity -> auto-unhides
+    useGroupStore.getState().hideGroupFromList(firstGroup.id);
+    expect(useGroupStore.getState().hiddenGroupIds).toContain(firstGroup.id);
+
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: firstGroup.id,
+      preview: 'Claude: 有新进展',
+      updatedAt: '2026-12-10T10:00:00.000Z',
+      seq: firstGroup.lastSeq + 1,
+      incrementUnread: true,
+    });
+    expect(useGroupStore.getState().hiddenGroupIds).not.toContain(firstGroup.id);
+
+    // Hide again, then selectGroup -> auto-unhides
+    useGroupStore.getState().hideGroupFromList(firstGroup.id);
+    expect(useGroupStore.getState().hiddenGroupIds).toContain(firstGroup.id);
+    await useGroupStore.getState().selectGroup(firstGroup.id);
+    expect(useGroupStore.getState().hiddenGroupIds).not.toContain(firstGroup.id);
+    expect(useGroupStore.getState().activeGroupId).toBe(firstGroup.id);
+  });
+
+  it('supports manual unread toggling, badge calculation, markGroupAsRead transport sync, and auto-clear on selectGroup', async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    const transport = await hydrateFromTransport();
+    const markSpy = vi.spyOn(transport, 'markGroupRead');
+    const groups = useGroupStore.getState().groups;
+    const readGroup = groups.find((g) => g.unreadCount === 0) ?? groups[0]!;
+
+    // Ensure group starts with 0 unread
+    if (readGroup.unreadCount > 0) {
+      await useGroupStore.getState().markGroupAsRead(readGroup.id);
+      markSpy.mockClear();
+    }
+
+    const baseUnread = computeTotalUnread(useGroupStore.getState().groups);
+
+    // Mark as unread adds to manualUnreadGroupIds and increments badge count by 1
+    useGroupStore.getState().markGroupAsUnread(readGroup.id);
+    expect(useGroupStore.getState().manualUnreadGroupIds).toContain(
+      readGroup.id
+    );
+    expect(storage.getItem(MANUAL_UNREAD_GROUPS_STORAGE_KEY)).toBe(
+      JSON.stringify([readGroup.id])
+    );
+    expect(
+      computeTotalUnread(
+        useGroupStore.getState().groups,
+        useGroupStore.getState().manualUnreadGroupIds,
+        useGroupStore.getState().hiddenGroupIds
+      )
+    ).toBe(baseUnread + 1);
+
+    // Selecting the group automatically clears manual unread
+    await useGroupStore.getState().selectGroup(readGroup.id);
+    expect(useGroupStore.getState().manualUnreadGroupIds).not.toContain(
+      readGroup.id
+    );
+
+    // Re-mark manual unread and clear via markGroupAsRead (no transport call needed when unreadCount === 0)
+    useGroupStore.getState().markGroupAsUnread(readGroup.id);
+    await useGroupStore.getState().markGroupAsRead(readGroup.id);
+    expect(useGroupStore.getState().manualUnreadGroupIds).not.toContain(
+      readGroup.id
+    );
+    expect(markSpy).not.toHaveBeenCalled();
+
+    // When a group has server unreadCount > 0, markGroupAsRead calls transport.markGroupRead
+    const inactiveGroup = useGroupStore
+      .getState()
+      .groups.find((g) => g.id !== useGroupStore.getState().activeGroupId)!;
+    const nextSeq = inactiveGroup.lastSeq + 2;
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: inactiveGroup.id,
+      preview: 'Claude: 未读消息',
+      updatedAt: '2026-12-10T10:05:00.000Z',
+      seq: nextSeq,
+      incrementUnread: true,
+    });
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === inactiveGroup.id)?.unreadCount
+    ).toBeGreaterThan(0);
+
+    await useGroupStore.getState().markGroupAsRead(inactiveGroup.id);
+    expect(markSpy).toHaveBeenCalledWith(inactiveGroup.id, nextSeq);
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === inactiveGroup.id)?.unreadCount
+    ).toBe(0);
+
+    // Leaving a group clears any stale hidden/manual-unread entry
+    useGroupStore.getState().markGroupAsUnread(inactiveGroup.id);
+    useGroupStore.getState().hideGroupFromList(inactiveGroup.id);
+    useGroupStore.getState().leaveGroup(inactiveGroup.id);
+    expect(useGroupStore.getState().hiddenGroupIds).not.toContain(
+      inactiveGroup.id
+    );
+    expect(useGroupStore.getState().manualUnreadGroupIds).not.toContain(
+      inactiveGroup.id
+    );
   });
 });
