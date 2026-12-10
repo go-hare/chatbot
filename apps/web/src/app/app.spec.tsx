@@ -5,6 +5,7 @@ import { useSettingsStore } from '@chatbot/settings-data-access';
 import { MockChatTransport } from '@chatbot/shared-data-access-api';
 import type {
   DesktopBridge,
+  DesktopWebViewAgentTabOpenedEvent,
   DesktopWebViewBridge,
   DesktopWebViewContextMenuAction,
   DesktopWindowState,
@@ -1644,6 +1645,168 @@ describe('App', () => {
     expect(
       screen.getByRole('complementary', { name: '内容预览' })
     ).toHaveAttribute('data-kind', 'webview');
+
+    resetWorkspaceStores();
+  });
+
+  it('syncs onAgentTabOpened tabs with exact tabId in background without stealing active tab and focuses when background is false', async () => {
+    let agentTabOpenedListener:
+      | ((event: DesktopWebViewAgentTabOpenedEvent) => void)
+      | null = null;
+
+    const showSpy = vi.fn(
+      async ({ tabKey, url }: { readonly tabKey: string; readonly url: string }) => ({
+        tabKey,
+        url,
+        title: url,
+        faviconUrl: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      })
+    );
+
+    const webViewBridge: DesktopWebViewBridge = {
+      show: showSpy,
+      setBounds: vi.fn().mockResolvedValue(undefined),
+      setVisible: vi.fn().mockResolvedValue(undefined),
+      hideAll: vi.fn().mockResolvedValue(undefined),
+      navigate: vi.fn(async ({ tabKey, url }) => ({
+        tabKey,
+        url,
+        title: url,
+        faviconUrl: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      })),
+      goBack: vi.fn().mockResolvedValue(undefined),
+      goForward: vi.fn().mockResolvedValue(undefined),
+      reload: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      destroyScope: vi.fn().mockResolvedValue(undefined),
+      findInPage: vi.fn().mockResolvedValue(1),
+      stopFindInPage: vi.fn().mockResolvedValue(undefined),
+      capturePage: vi.fn().mockResolvedValue({
+        pngBytes: new Uint8Array([1, 2, 3]),
+        width: 640,
+        height: 480,
+      }),
+      onStateChange: vi.fn(() => () => undefined),
+      onFoundInPage: vi.fn(() => () => undefined),
+      onContextMenuAction: vi.fn(() => () => undefined),
+      onAgentTabOpened: vi.fn((listener) => {
+        agentTabOpenedListener = listener;
+        return () => {
+          if (agentTabOpenedListener === listener) {
+            agentTabOpenedListener = null;
+          }
+        };
+      }),
+    };
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: true,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+      openExternal: vi.fn().mockResolvedValue(true),
+      webView: webViewBridge,
+    };
+
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+    expect(agentTabOpenedListener).toBeTruthy();
+
+    // Open an existing file preview tab as user's active tab in grp-arch
+    fireEvent.click(screen.getByText('cloudwego-gateway-spec.md'));
+    const sidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    const tablist = within(sidebar).getByRole('tablist', { name: '预览标签页' });
+    expect(
+      within(tablist).getByRole('tab', { name: 'cloudwego-gateway-spec.md' })
+    ).toHaveAttribute('aria-selected', 'true');
+
+    // Agent opens a background tab with exact tabId -> appears in TabStrip without stealing active tab
+    act(() => {
+      agentTabOpenedListener?.({
+        scopeId: 'grp-arch',
+        tabId: 'tab-agent-bg-1',
+        tabKey: 'grp-arch:tab-agent-bg-1',
+        url: 'https://agent-bg.example.com/docs',
+        title: 'Agent Background Tab',
+        background: true,
+        agentId: 'agent-codex',
+        agentName: 'Codex 工程师',
+      });
+    });
+
+    const bgTab = within(tablist).getByRole('tab', {
+      name: 'Agent Background Tab',
+    });
+    expect(bgTab).toHaveAttribute('aria-selected', 'false');
+    expect(
+      within(tablist).getByRole('tab', { name: 'cloudwego-gateway-spec.md' })
+    ).toHaveAttribute('aria-selected', 'true');
+
+    // Selecting the background tab mounts BrowserWebView with exact tabKey = grp-arch:tab-agent-bg-1
+    showSpy.mockClear();
+    fireEvent.click(bgTab);
+    await waitFor(() => {
+      expect(showSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tabKey: 'grp-arch:tab-agent-bg-1',
+          url: 'https://agent-bg.example.com/docs',
+        })
+      );
+    });
+
+    // Agent opens a foreground tab (background: false) -> switches immediately to exact tabId
+    showSpy.mockClear();
+    act(() => {
+      agentTabOpenedListener?.({
+        scopeId: 'grp-arch',
+        tabId: 'tab-agent-fg-2',
+        tabKey: 'grp-arch:tab-agent-fg-2',
+        url: 'https://agent-fg.example.com/live',
+        title: 'Agent Foreground Tab',
+        background: false,
+        agentId: 'agent-claude',
+        agentName: 'Claude 架构师',
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        within(tablist).getByRole('tab', { name: 'Agent Foreground Tab' })
+      ).toHaveAttribute('aria-selected', 'true');
+      expect(showSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          tabKey: 'grp-arch:tab-agent-fg-2',
+          url: 'https://agent-fg.example.com/live',
+        })
+      );
+    });
 
     resetWorkspaceStores();
   });

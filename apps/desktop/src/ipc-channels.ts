@@ -39,7 +39,9 @@ export const IPC_CHANNELS = {
   WEBVIEW_UPLOAD_NOTICE: 'desktop:webview:upload-notice',
   WEBVIEW_AGENT_EXECUTE: 'desktop:webview:agent-execute',
   WEBVIEW_AGENT_TAKEOVER: 'desktop:webview:agent-takeover',
+  WEBVIEW_AGENT_RELEASE: 'desktop:webview:agent-release',
   WEBVIEW_AGENT_STATE: 'desktop:webview:agent-state',
+  WEBVIEW_AGENT_TAB_OPENED: 'desktop:webview:agent-tab-opened',
   WEBVIEW_WEBMCP_LIST: 'desktop:webview:webmcp-list',
   WEBVIEW_WEBMCP_CALL: 'desktop:webview:webmcp-call',
 

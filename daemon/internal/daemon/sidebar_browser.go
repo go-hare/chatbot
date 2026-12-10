@@ -27,27 +27,55 @@ const (
 // SidebarBrowserError represents a non-2xx HTTP response from Electron's
 // loopback sidebar browser bridge server.
 type SidebarBrowserError struct {
-	Status    int
-	ErrorCode string
-	Message   string
+	Status            int
+	ErrorCode         string
+	Message           string
+	LockedByAgentID   string
+	LockedByAgentName string
 }
 
 func (e *SidebarBrowserError) Error() string {
+	owner := ""
+	if e.LockedByAgentName != "" && e.LockedByAgentID != "" {
+		owner = fmt.Sprintf(" [locked by %s (%s)]", e.LockedByAgentName, e.LockedByAgentID)
+	} else if e.LockedByAgentName != "" {
+		owner = fmt.Sprintf(" [locked by %s]", e.LockedByAgentName)
+	} else if e.LockedByAgentID != "" {
+		owner = fmt.Sprintf(" [locked by %s]", e.LockedByAgentID)
+	}
 	if e.ErrorCode != "" && e.Message != "" {
-		return fmt.Sprintf("sidebar browser bridge error %d (%s): %s", e.Status, e.ErrorCode, e.Message)
+		return fmt.Sprintf("sidebar browser bridge error %d (%s): %s%s", e.Status, e.ErrorCode, e.Message, owner)
+	}
+	if e.ErrorCode != "" {
+		return fmt.Sprintf("sidebar browser bridge error %d (%s)%s", e.Status, e.ErrorCode, owner)
 	}
 	if e.Message != "" {
-		return fmt.Sprintf("sidebar browser bridge error %d: %s", e.Status, e.Message)
+		return fmt.Sprintf("sidebar browser bridge error %d: %s%s", e.Status, e.Message, owner)
 	}
-	return fmt.Sprintf("sidebar browser bridge error %d", e.Status)
+	return fmt.Sprintf("sidebar browser bridge error %d%s", e.Status, owner)
+}
+
+// IsConflictError reports whether err is a SidebarBrowserError representing a
+// 409 Conflict (such as TAB_LOCKED or AGENT_BUSY) from the sidebar browser bridge.
+func IsConflictError(err error) bool {
+	var bridgeErr *SidebarBrowserError
+	if !errors.As(err, &bridgeErr) {
+		return false
+	}
+	return bridgeErr.Status == http.StatusConflict ||
+		bridgeErr.ErrorCode == "TAB_LOCKED" ||
+		bridgeErr.ErrorCode == "AGENT_BUSY"
 }
 
 // SidebarBrowserTab describes an open native sidebar browser tab.
 type SidebarBrowserTab struct {
-	TabKey  string `json:"tabKey"`
-	URL     string `json:"url"`
-	Title   string `json:"title"`
-	Visible bool   `json:"visible"`
+	TabKey            string `json:"tabKey"`
+	URL               string `json:"url"`
+	Title             string `json:"title"`
+	Visible           bool   `json:"visible"`
+	LockedByAgentID   string `json:"lockedByAgentId,omitempty"`
+	LockedByAgentName string `json:"lockedByAgentName,omitempty"`
+	LockBusy          bool   `json:"lockBusy,omitempty"`
 }
 
 // SidebarBrowserTabsResponse is returned by GET /v1/tabs.
@@ -87,14 +115,18 @@ type SidebarBrowserWebMcpCallRequest struct {
 	Name      string `json:"name"`
 	ArgsJson  string `json:"argsJson,omitempty"`
 	TimeoutMs int    `json:"timeoutMs,omitempty"`
+	AgentID   string `json:"agentId,omitempty"`
+	AgentName string `json:"agentName,omitempty"`
 }
 
 // SidebarBrowserWebMcpCallResult is returned by POST /v1/webmcp/call.
 type SidebarBrowserWebMcpCallResult struct {
-	OK         bool   `json:"ok"`
-	ResultJson string `json:"resultJson,omitempty"`
-	ErrorCode  string `json:"errorCode,omitempty"`
-	Error      string `json:"error,omitempty"`
+	OK                bool   `json:"ok"`
+	ResultJson        string `json:"resultJson,omitempty"`
+	ErrorCode         string `json:"errorCode,omitempty"`
+	Error             string `json:"error,omitempty"`
+	LockedByAgentID   string `json:"lockedByAgentId,omitempty"`
+	LockedByAgentName string `json:"lockedByAgentName,omitempty"`
 }
 
 // SidebarBrowserActionRequest is sent to POST /v1/action.
@@ -112,6 +144,8 @@ type SidebarBrowserActionRequest struct {
 	DeltaY            float64  `json:"deltaY,omitempty"`
 	ClearFirst        bool     `json:"clearFirst,omitempty"`
 	IncludeScreenshot bool     `json:"includeScreenshot,omitempty"`
+	AgentID           string   `json:"agentId,omitempty"`
+	AgentName         string   `json:"agentName,omitempty"`
 }
 
 // SidebarBrowserElement describes an interactive DOM element captured during an action.
@@ -129,15 +163,43 @@ type SidebarBrowserElement struct {
 
 // SidebarBrowserActionResult is returned by POST /v1/action.
 type SidebarBrowserActionResult struct {
-	OK               bool                    `json:"ok"`
-	TabKey           string                  `json:"tabKey"`
-	URL              string                  `json:"url,omitempty"`
-	Title            string                  `json:"title,omitempty"`
-	TextSnapshot     string                  `json:"textSnapshot,omitempty"`
-	Elements         []SidebarBrowserElement `json:"elements,omitempty"`
-	ScreenshotBase64 string                  `json:"screenshotBase64,omitempty"`
-	ErrorCode        string                  `json:"errorCode,omitempty"`
-	Error            string                  `json:"error,omitempty"`
+	OK                bool                    `json:"ok"`
+	TabKey            string                  `json:"tabKey"`
+	URL               string                  `json:"url,omitempty"`
+	Title             string                  `json:"title,omitempty"`
+	TextSnapshot      string                  `json:"textSnapshot,omitempty"`
+	Elements          []SidebarBrowserElement `json:"elements,omitempty"`
+	ScreenshotBase64  string                  `json:"screenshotBase64,omitempty"`
+	ErrorCode         string                  `json:"errorCode,omitempty"`
+	Error             string                  `json:"error,omitempty"`
+	LockedByAgentID   string                  `json:"lockedByAgentId,omitempty"`
+	LockedByAgentName string                  `json:"lockedByAgentName,omitempty"`
+}
+
+// SidebarBrowserOpenTabRequest is sent to POST /v1/tabs/open.
+type SidebarBrowserOpenTabRequest struct {
+	ScopeID    string `json:"scopeId,omitempty"`
+	URL        string `json:"url,omitempty"`
+	Background *bool  `json:"background,omitempty"`
+	AgentID    string `json:"agentId,omitempty"`
+	AgentName  string `json:"agentName,omitempty"`
+}
+
+// SidebarBrowserOpenTabResult is returned by POST /v1/tabs/open.
+type SidebarBrowserOpenTabResult struct {
+	OK      bool   `json:"ok,omitempty"`
+	ScopeID string `json:"scopeId"`
+	TabID   string `json:"tabId"`
+	TabKey  string `json:"tabKey"`
+	URL     string `json:"url"`
+	Title   string `json:"title"`
+}
+
+// SidebarBrowserReleaseResult is returned by POST /v1/release.
+type SidebarBrowserReleaseResult struct {
+	OK       bool   `json:"ok"`
+	TabKey   string `json:"tabKey"`
+	Released bool   `json:"released,omitempty"`
 }
 
 // SidebarBrowserTakeOverResult is returned by POST /v1/takeover.
@@ -283,6 +345,8 @@ func (c *SidebarBrowserClient) ListWebMcpTools(ctx context.Context, tabKey strin
 func (c *SidebarBrowserClient) CallWebMcpTool(ctx context.Context, req SidebarBrowserWebMcpCallRequest) (*SidebarBrowserWebMcpCallResult, error) {
 	req.TabKey = strings.TrimSpace(req.TabKey)
 	req.Name = strings.TrimSpace(req.Name)
+	req.AgentID = strings.TrimSpace(req.AgentID)
+	req.AgentName = strings.TrimSpace(req.AgentName)
 	if req.Name == "" {
 		return nil, errors.New("webmcp tool name is required")
 	}
@@ -297,11 +361,43 @@ func (c *SidebarBrowserClient) CallWebMcpTool(ctx context.Context, req SidebarBr
 func (c *SidebarBrowserClient) ExecuteAction(ctx context.Context, req SidebarBrowserActionRequest) (*SidebarBrowserActionResult, error) {
 	req.TabKey = strings.TrimSpace(req.TabKey)
 	req.Kind = strings.TrimSpace(req.Kind)
+	req.AgentID = strings.TrimSpace(req.AgentID)
+	req.AgentName = strings.TrimSpace(req.AgentName)
 	if req.Kind == "" {
 		return nil, errors.New("sidebar browser action kind is required")
 	}
 	var out SidebarBrowserActionResult
 	if err := c.doJSON(ctx, http.MethodPost, "/v1/action", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// OpenTab calls POST /v1/tabs/open to create a dedicated sidebar browser tab
+// (optionally owned by an agent and opened in the background).
+func (c *SidebarBrowserClient) OpenTab(ctx context.Context, req SidebarBrowserOpenTabRequest) (*SidebarBrowserOpenTabResult, error) {
+	req.ScopeID = strings.TrimSpace(req.ScopeID)
+	req.URL = strings.TrimSpace(req.URL)
+	req.AgentID = strings.TrimSpace(req.AgentID)
+	req.AgentName = strings.TrimSpace(req.AgentName)
+	var out SidebarBrowserOpenTabResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/tabs/open", req, &out); err != nil {
+		return nil, err
+	}
+	return &out, nil
+}
+
+// ReleaseTab calls POST /v1/release to release an agent's exclusive control lock on tabKey.
+func (c *SidebarBrowserClient) ReleaseTab(ctx context.Context, tabKey, agentID string) (*SidebarBrowserReleaseResult, error) {
+	payload := struct {
+		TabKey  string `json:"tabKey,omitempty"`
+		AgentID string `json:"agentId,omitempty"`
+	}{
+		TabKey:  strings.TrimSpace(tabKey),
+		AgentID: strings.TrimSpace(agentID),
+	}
+	var out SidebarBrowserReleaseResult
+	if err := c.doJSON(ctx, http.MethodPost, "/v1/release", payload, &out); err != nil {
 		return nil, err
 	}
 	return &out, nil
@@ -374,14 +470,19 @@ func (c *SidebarBrowserClient) doJSON(ctx context.Context, method, endpointPath 
 
 func parseSidebarBrowserError(status int, body []byte) *SidebarBrowserError {
 	var parsed struct {
-		Error     string `json:"error"`
-		ErrorCode string `json:"errorCode"`
+		Error             string `json:"error"`
+		ErrorCode         string `json:"errorCode"`
+		LockedByAgentID   string `json:"lockedByAgentId"`
+		LockedByAgentName string `json:"lockedByAgentName"`
 	}
-	if json.Unmarshal(body, &parsed) == nil && (parsed.Error != "" || parsed.ErrorCode != "") {
+	if json.Unmarshal(body, &parsed) == nil &&
+		(parsed.Error != "" || parsed.ErrorCode != "" || parsed.LockedByAgentID != "" || parsed.LockedByAgentName != "") {
 		return &SidebarBrowserError{
-			Status:    status,
-			ErrorCode: parsed.ErrorCode,
-			Message:   parsed.Error,
+			Status:            status,
+			ErrorCode:         parsed.ErrorCode,
+			Message:           parsed.Error,
+			LockedByAgentID:   parsed.LockedByAgentID,
+			LockedByAgentName: parsed.LockedByAgentName,
 		}
 	}
 	trimmed := strings.TrimSpace(string(body))

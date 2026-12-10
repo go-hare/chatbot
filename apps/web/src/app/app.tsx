@@ -81,6 +81,7 @@ export function App() {
     setActivePaneTab,
     closeMembersDrawer,
     openNewBrowserTab,
+    registerAgentBrowserTab,
     requestQuote,
   } = ui;
 
@@ -203,6 +204,16 @@ export function App() {
     setActiveView,
     setActivePaneTab,
   ]);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    const unsubscribe = bridge.webView?.onAgentTabOpened?.((event) => {
+      registerAgentBrowserTab(event);
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [registerAgentBrowserTab]);
 
   useLayoutEffect(() => {
     const scopeChanged = prevScopeIdRef.current !== ui.activeScopeId;

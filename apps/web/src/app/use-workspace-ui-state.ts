@@ -11,6 +11,7 @@ import {
   keepTabOpenInScopePanel,
   openNewBrowserTabInScopePanel,
   openPreviewInScopePanel,
+  registerExternalBrowserTabInScopePanel,
   reorderTabsInScopePanel,
   selectTabInScopePanel,
   setScopePanelWidth,
@@ -45,6 +46,14 @@ export type SidePanelByScope = Readonly<Record<string, ScopeSidePanelState>>;
 
 export interface WorkspaceOpenPreviewOptions extends OpenPreviewOptions {
   readonly scopeId?: string;
+}
+
+export interface RegisterAgentBrowserTabInput {
+  readonly scopeId: string;
+  readonly tabId: string;
+  readonly url: string;
+  readonly title?: string;
+  readonly background?: boolean;
 }
 
 export interface QuoteRequestInput {
@@ -219,6 +228,38 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
       nextWebTabId,
       updateMembersDrawerOpen,
     ]
+  );
+
+  const registerAgentBrowserTab = useCallback(
+    (input: RegisterAgentBrowserTabInput): string => {
+      const targetScope = input.scopeId.trim() || activeScopeId;
+      const tabId = input.tabId.trim();
+      if (!tabId) {
+        return '';
+      }
+      const background = input.background ?? true;
+      if (!background && targetScope === activeScopeId) {
+        updateMembersDrawerOpen(false);
+        setAddMembersAnchor(null);
+      }
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const { nextPanel, tabId: registeredTabId } =
+        registerExternalBrowserTabInScopePanel(current, targetScope, {
+          tabId,
+          url: input.url,
+          title: input.title,
+          background,
+        });
+      if (nextPanel !== current) {
+        commitSidePanelByScope({
+          ...prev,
+          [targetScope]: nextPanel,
+        });
+      }
+      return registeredTabId;
+    },
+    [activeScopeId, commitSidePanelByScope, updateMembersDrawerOpen]
   );
 
   const selectTab = useCallback(
@@ -733,6 +774,7 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     previewItem,
     openPreview,
     openNewBrowserTab,
+    registerAgentBrowserTab,
     selectTab,
     closeTab,
     keepTabOpen,

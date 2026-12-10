@@ -530,4 +530,79 @@ describe('useWorkspaceUiState multi-tab per-scope side panel', () => {
       });
     }
   });
+
+  it('registers external agent-opened browser tabs with exact tabId in background or foreground and isolates by scope', () => {
+    const { result, rerender } = renderHook(
+      ({ groupId }: { readonly groupId: string | null }) =>
+        useWorkspaceUiState(groupId),
+      { initialProps: { groupId: 'grp-a' as string | null } }
+    );
+
+    let userTabId = '';
+    act(() => {
+      userTabId = result.current.openNewBrowserTab('https://user.example.com');
+    });
+    expect(result.current.activeSidePanel.isOpen).toBe(true);
+    expect(result.current.activeSidePanel.activeTabId).toBe(userTabId);
+
+    // Register background agent tab in active scope -> appears in tabs without stealing activeTabId
+    let agentBgId = '';
+    act(() => {
+      agentBgId = result.current.registerAgentBrowserTab({
+        scopeId: 'grp-a',
+        tabId: 'tab-agent-bg',
+        url: 'https://research.example.com/report',
+        title: 'Research Report',
+        background: true,
+      });
+    });
+    expect(agentBgId).toBe('tab-agent-bg');
+    expect(result.current.activeSidePanel.tabs.map((t) => t.id)).toEqual([
+      userTabId,
+      'tab-agent-bg',
+    ]);
+    expect(result.current.activeSidePanel.activeTabId).toBe(userTabId);
+    expect(result.current.activeSidePanel.tabs[1].item).toMatchObject({
+      kind: 'webview',
+      id: 'tab-agent-bg',
+      title: 'Research Report',
+      url: 'https://research.example.com/report',
+    });
+
+    // Re-registering same exact tabId deduplicates cleanly
+    act(() => {
+      result.current.registerAgentBrowserTab({
+        scopeId: 'grp-a',
+        tabId: 'tab-agent-bg',
+        url: 'https://research.example.com/report-v2',
+        title: 'Research Report v2',
+        background: true,
+      });
+    });
+    expect(result.current.activeSidePanel.tabs).toHaveLength(2);
+    expect(result.current.activeSidePanel.activeTabId).toBe(userTabId);
+    expect(result.current.activeSidePanel.tabs[1].item).toMatchObject({
+      title: 'Research Report v2',
+      url: 'https://research.example.com/report-v2',
+    });
+
+    // Register foreground agent tab in another scope (grp-b) -> opens grp-b without affecting grp-a
+    act(() => {
+      result.current.registerAgentBrowserTab({
+        scopeId: 'grp-b',
+        tabId: 'tab-agent-fg',
+        url: 'https://dashboard.example.com',
+        title: 'Agent Dashboard',
+        background: false,
+      });
+    });
+    expect(result.current.activeSidePanel.activeTabId).toBe(userTabId);
+
+    rerender({ groupId: 'grp-b' });
+    expect(result.current.activeSidePanel.isOpen).toBe(true);
+    expect(result.current.activeSidePanel.activeTabId).toBe('tab-agent-fg');
+    expect(result.current.activeSidePanel.tabs.map((t) => t.id)).toEqual([
+      'tab-agent-fg',
+    ]);
+  });
 });

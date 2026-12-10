@@ -8,6 +8,7 @@ import type {
   DesktopWebViewAgentActionRequest,
   DesktopWebViewAgentActionResult,
   DesktopWebViewAgentState,
+  DesktopWebViewAgentTabOpenedEvent,
   DesktopWebViewBounds,
   DesktopWebViewBridge,
   DesktopWebViewCaptureResult,
@@ -162,6 +163,12 @@ const webViewBridge: DesktopWebViewBridge = {
   takeOverFromAgent(tabKey: string): Promise<void> {
     return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_AGENT_TAKEOVER, tabKey);
   },
+  releaseAgentControl(options: {
+    readonly tabKey: string;
+    readonly agentId?: string;
+  }): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_AGENT_RELEASE, options);
+  },
   listWebMcpTools(options: {
     readonly tabKey: string;
   }): Promise<DesktopWebViewWebMcpListResult> {
@@ -172,6 +179,8 @@ const webViewBridge: DesktopWebViewBridge = {
     readonly name: string;
     readonly argsJson: string;
     readonly timeoutMs?: number;
+    readonly agentId?: string;
+    readonly agentName?: string;
   }): Promise<DesktopWebViewWebMcpCallResult> {
     return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_WEBMCP_CALL, options);
   },
@@ -242,6 +251,14 @@ const webViewBridge: DesktopWebViewBridge = {
   ): () => void {
     return subscribeChannel<DesktopWebViewAgentState>(
       IPC_CHANNELS.WEBVIEW_AGENT_STATE,
+      listener
+    );
+  },
+  onAgentTabOpened(
+    listener: (event: DesktopWebViewAgentTabOpenedEvent) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewAgentTabOpenedEvent>(
+      IPC_CHANNELS.WEBVIEW_AGENT_TAB_OPENED,
       listener
     );
   },

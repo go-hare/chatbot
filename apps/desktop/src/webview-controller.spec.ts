@@ -352,6 +352,7 @@ function createHarness(options?: { readonly maxActiveViews?: number }) {
   const findResults: DesktopWebViewFindResult[] = [];
   const contextMenuActions: DesktopWebViewContextMenuAction[] = [];
   const shortcutActions: DesktopWebViewShortcutAction[] = [];
+  const destroyedTabs: string[] = [];
   let clock = 1000;
 
   const fakeWindow = {
@@ -376,6 +377,7 @@ function createHarness(options?: { readonly maxActiveViews?: number }) {
     onFoundInPage: (result) => findResults.push(result),
     onContextMenuAction: (action) => contextMenuActions.push(action),
     onShortcutAction: (action) => shortcutActions.push(action),
+    onTabDestroyed: (tabKey) => destroyedTabs.push(tabKey),
     maxActiveViews: options?.maxActiveViews,
     now: () => {
       clock += 10;
@@ -396,6 +398,7 @@ function createHarness(options?: { readonly maxActiveViews?: number }) {
     findResults,
     contextMenuActions,
     shortcutActions,
+    destroyedTabs,
   };
 }
 
@@ -918,5 +921,65 @@ describe('WebViewRegistry', () => {
     harness.registry.handleZOrderChange('grp-1:z', 1);
     expect(harness.registry.getState('grp-1:z')?.zOrder).toBe(1);
     expect(harness.states.at(-1)?.zOrder).toBe(1);
+  });
+
+  it('opens background agent tabs without hijacking the active visible tab and notifies onTabDestroyed on teardown', async () => {
+    const harness = createHarness({ maxActiveViews: 3 });
+
+    // User has a visible tab active
+    await harness.registry.show({
+      tabKey: 'grp-1:user-tab',
+      url: 'https://user.example.com',
+      bounds: { x: 10, y: 20, width: 700, height: 500 },
+    });
+    const userView = harness.createdViews[0];
+
+    // Agent opens a background tab -> user tab remains visible
+    const bgOpened = await harness.registry.openAgentTab({
+      scopeId: 'grp-1',
+      url: 'https://agent.example.com/docs',
+    });
+    expect(bgOpened.scopeId).toBe('grp-1');
+    expect(bgOpened.tabId).toMatch(/^tab-web-agent-[0-9a-f]{8}$/);
+    expect(bgOpened.tabKey).toBe(`grp-1:${bgOpened.tabId}`);
+    expect(bgOpened.url).toBe('https://agent.example.com/docs');
+    expect(bgOpened.background).toBe(true);
+
+    const bgView = harness.createdViews[1];
+    expect(bgView.setVisible).toHaveBeenLastCalledWith(false);
+    expect(userView.setVisible).toHaveBeenLastCalledWith(true);
+    expect(
+      harness.registry.listTabSummaries().find((t) => t.tabKey === 'grp-1:user-tab')
+        ?.visible
+    ).toBe(true);
+    expect(
+      harness.registry.listTabSummaries().find((t) => t.tabKey === bgOpened.tabKey)
+        ?.visible
+    ).toBe(false);
+
+    // Rejects unsafe URLs
+    await expect(
+      harness.registry.openAgentTab({
+        scopeId: 'grp-1',
+        url: 'javascript:alert(1)',
+      })
+    ).rejects.toThrow();
+
+    // Foreground open hides previous visible tab
+    const fgOpened = await harness.registry.openAgentTab({
+      scopeId: 'grp-1',
+      background: false,
+    });
+    expect(fgOpened.background).toBe(false);
+    expect(userView.setVisible).toHaveBeenLastCalledWith(false);
+    expect(harness.createdViews[2].setVisible).toHaveBeenLastCalledWith(true);
+
+    // Destroy & destroyScope notify onTabDestroyed
+    harness.registry.destroy(bgOpened.tabKey);
+    expect(harness.destroyedTabs).toContain(bgOpened.tabKey);
+
+    harness.registry.destroyScope('grp-1');
+    expect(harness.destroyedTabs).toContain('grp-1:user-tab');
+    expect(harness.destroyedTabs).toContain(fgOpened.tabKey);
   });
 });

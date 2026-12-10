@@ -136,6 +136,14 @@ export type DesktopWebViewAgentActionKind =
   | 'scroll'
   | 'capture';
 
+export type DesktopWebViewAgentErrorCode =
+  | 'TAB_LOCKED'
+  | 'AGENT_BUSY'
+  | 'PROTECTED_ORIGIN'
+  | 'CANCELLED'
+  | 'TIMEOUT'
+  | 'ERROR';
+
 export interface DesktopWebViewAgentState {
   readonly tabKey: string;
   readonly active: boolean;
@@ -143,6 +151,19 @@ export interface DesktopWebViewAgentState {
   readonly cursorX?: number;
   readonly cursorY?: number;
   readonly cursorAction?: string;
+  readonly agentId?: string;
+  readonly agentName?: string;
+}
+
+export interface DesktopWebViewAgentTabOpenedEvent {
+  readonly scopeId: string;
+  readonly tabId: string;
+  readonly tabKey: string;
+  readonly url: string;
+  readonly title: string;
+  readonly background?: boolean;
+  readonly agentId?: string;
+  readonly agentName?: string;
 }
 
 export interface DesktopWebViewAgentActionRequest {
@@ -159,6 +180,8 @@ export interface DesktopWebViewAgentActionRequest {
   readonly deltaY?: number;
   readonly clearFirst?: boolean;
   readonly includeScreenshot?: boolean;
+  readonly agentId?: string;
+  readonly agentName?: string;
 }
 
 export interface DesktopWebViewInteractiveElement {
@@ -181,8 +204,10 @@ export interface DesktopWebViewAgentActionResult {
   readonly textSnapshot?: string;
   readonly elements?: readonly DesktopWebViewInteractiveElement[];
   readonly screenshotBase64?: string;
-  readonly errorCode?: string;
+  readonly errorCode?: DesktopWebViewAgentErrorCode | (string & {});
   readonly error?: string;
+  readonly lockedByAgentId?: string;
+  readonly lockedByAgentName?: string;
 }
 
 export interface DesktopWebViewWebMcpTool {
@@ -203,8 +228,10 @@ export interface DesktopWebViewWebMcpListResult {
 export interface DesktopWebViewWebMcpCallResult {
   readonly ok: boolean;
   readonly resultJson?: string;
-  readonly errorCode?: string;
+  readonly errorCode?: DesktopWebViewAgentErrorCode | (string & {});
   readonly error?: string;
+  readonly lockedByAgentId?: string;
+  readonly lockedByAgentName?: string;
 }
 
 export interface DesktopWebViewFindResult {
@@ -292,6 +319,10 @@ export interface DesktopWebViewBridge {
     request: DesktopWebViewAgentActionRequest
   ): Promise<DesktopWebViewAgentActionResult>;
   takeOverFromAgent?(tabKey: string): Promise<void>;
+  releaseAgentControl?(options: {
+    readonly tabKey: string;
+    readonly agentId?: string;
+  }): Promise<void>;
   listWebMcpTools?(options: {
     readonly tabKey: string;
   }): Promise<DesktopWebViewWebMcpListResult>;
@@ -300,6 +331,8 @@ export interface DesktopWebViewBridge {
     readonly name: string;
     readonly argsJson: string;
     readonly timeoutMs?: number;
+    readonly agentId?: string;
+    readonly agentName?: string;
   }): Promise<DesktopWebViewWebMcpCallResult>;
   onStateChange(listener: (state: DesktopWebViewState) => void): () => void;
   onFoundInPage(
@@ -325,6 +358,9 @@ export interface DesktopWebViewBridge {
   ): () => void;
   onAgentStateChange?(
     listener: (state: DesktopWebViewAgentState) => void
+  ): () => void;
+  onAgentTabOpened?(
+    listener: (event: DesktopWebViewAgentTabOpenedEvent) => void
   ): () => void;
 }
 

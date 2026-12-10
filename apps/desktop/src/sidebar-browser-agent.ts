@@ -7,6 +7,7 @@ import type {
 import type { WebContents, WebContentsView } from 'electron';
 import { ensureGuestDebuggerAttached } from './guest-debugger';
 import type { GuestWebMcpController } from './guest-webmcp-controller';
+import { TabControlLockManager } from './tab-control-lock';
 import { isProtectedAutomationUrl } from './webview-upload-validation';
 
 export const DEFAULT_CDP_TIMEOUT_MS = 15_000;
@@ -137,6 +138,7 @@ export interface SidebarBrowserAgentDriverDeps {
   readonly setAgentControlled: (tabKey: string, active: boolean) => void;
   readonly onAgentStateChange: (state: DesktopWebViewAgentState) => void;
   readonly webMcpController?: GuestWebMcpController;
+  readonly lockManager?: TabControlLockManager;
   readonly cdpTimeoutMs?: number;
   readonly controlHoldMs?: number;
 }
@@ -170,9 +172,10 @@ function actionCaption(req: DesktopWebViewAgentActionRequest): string {
 
 export class SidebarBrowserAgentDriver {
   private readonly deps: SidebarBrowserAgentDriverDeps;
+  private readonly lockManager: TabControlLockManager;
+  private readonly ownsLockManager: boolean;
   private readonly cdpTimeoutMs: number;
   private readonly controlHoldMs: number;
-  private readonly queues = new Map<string, Promise<unknown>>();
   private readonly abortEpochByTabKey = new Map<string, number>();
   private readonly controlHoldTimers = new Map<
     string,
@@ -183,6 +186,8 @@ export class SidebarBrowserAgentDriver {
 
   constructor(deps: SidebarBrowserAgentDriverDeps) {
     this.deps = deps;
+    this.ownsLockManager = !deps.lockManager;
+    this.lockManager = deps.lockManager ?? new TabControlLockManager();
     this.cdpTimeoutMs =
       typeof deps.cdpTimeoutMs === 'number' &&
       Number.isFinite(deps.cdpTimeoutMs) &&
@@ -201,27 +206,49 @@ export class SidebarBrowserAgentDriver {
     request: DesktopWebViewAgentActionRequest
   ): Promise<DesktopWebViewAgentActionResult> {
     const { tabKey } = request;
-    const prev = this.queues.get(tabKey) ?? Promise.resolve();
-    const epochAtQueue = this.abortEpochByTabKey.get(tabKey) ?? 0;
-
-    const task = prev
-      .catch(() => undefined)
-      .then(() => this.runSerialized(request, epochAtQueue));
-
-    this.queues.set(tabKey, task);
-    void task.finally(() => {
-      if (this.queues.get(tabKey) === task) {
-        this.queues.delete(tabKey);
-      }
+    const acquired = this.lockManager.acquire({
+      tabKey,
+      agentId: request.agentId,
+      agentName: request.agentName,
     });
+    if (!acquired.ok) {
+      return Promise.resolve({
+        ok: false,
+        tabKey,
+        errorCode: acquired.errorCode,
+        lockedByAgentId: acquired.lockedByAgentId,
+        ...(acquired.lockedByAgentName
+          ? { lockedByAgentName: acquired.lockedByAgentName }
+          : {}),
+        error: acquired.error,
+      });
+    }
 
-    return task;
+    const startEpoch = this.abortEpochByTabKey.get(tabKey) ?? 0;
+    return this.runLocked(
+      request,
+      startEpoch,
+      acquired.lease.agentId,
+      acquired.lease.agentName
+    );
+  }
+
+  releaseControl(tabKey: string, agentId?: string): void {
+    const released = this.lockManager.release(tabKey, agentId);
+    if (!released) {
+      return;
+    }
+    this.clearControlHoldTimer(tabKey);
+    if ((this.activeActionCount.get(tabKey) ?? 0) === 0) {
+      this.releaseControlImmediately(tabKey);
+    }
   }
 
   takeOverControl(tabKey: string): void {
     const nextEpoch = (this.abortEpochByTabKey.get(tabKey) ?? 0) + 1;
     this.abortEpochByTabKey.set(tabKey, nextEpoch);
 
+    this.lockManager.forceRelease(tabKey);
     this.clearControlHoldTimer(tabKey);
     this.controlledTabs.delete(tabKey);
 
@@ -238,14 +265,16 @@ export class SidebarBrowserAgentDriver {
 
   dispose(): void {
     const allTabs = new Set<string>([
-      ...this.queues.keys(),
+      ...this.activeActionCount.keys(),
       ...this.controlHoldTimers.keys(),
       ...this.controlledTabs.values(),
     ]);
     for (const tabKey of allTabs) {
       this.takeOverControl(tabKey);
     }
-    this.queues.clear();
+    if (this.ownsLockManager) {
+      this.lockManager.dispose();
+    }
     this.controlHoldTimers.clear();
     this.activeActionCount.clear();
     this.controlledTabs.clear();
@@ -293,13 +322,15 @@ export class SidebarBrowserAgentDriver {
     };
   }
 
-  private async runSerialized(
+  private async runLocked(
     request: DesktopWebViewAgentActionRequest,
-    queuedEpoch: number
+    startEpoch: number,
+    leaseAgentId: string,
+    leaseAgentName?: string
   ): Promise<DesktopWebViewAgentActionResult> {
     const { tabKey } = request;
     const isCancelled = (): boolean =>
-      (this.abortEpochByTabKey.get(tabKey) ?? 0) !== queuedEpoch;
+      (this.abortEpochByTabKey.get(tabKey) ?? 0) !== startEpoch;
 
     if (isCancelled()) {
       return {
@@ -312,6 +343,7 @@ export class SidebarBrowserAgentDriver {
 
     const target = this.deps.getTargetByTabKey(tabKey);
     if (!target || target.view.webContents.isDestroyed()) {
+      this.lockManager.release(tabKey, leaseAgentId);
       return {
         ok: false,
         tabKey,
@@ -327,6 +359,7 @@ export class SidebarBrowserAgentDriver {
         request.url &&
         isProtectedAutomationUrl(request.url))
     ) {
+      this.lockManager.finish(tabKey, leaseAgentId);
       return {
         ok: false,
         tabKey,
@@ -335,6 +368,11 @@ export class SidebarBrowserAgentDriver {
           'Agent automation is blocked on protected identity provider and payment pages.',
       };
     }
+
+    const agentIdentity = {
+      agentId: leaseAgentId,
+      ...(leaseAgentName ? { agentName: leaseAgentName } : {}),
+    };
 
     this.clearControlHoldTimer(tabKey);
     this.activeActionCount.set(
@@ -346,6 +384,7 @@ export class SidebarBrowserAgentDriver {
     this.deps.onAgentStateChange({
       tabKey,
       active: true,
+      ...agentIdentity,
       actionLabel: actionCaption(request),
     });
 
@@ -443,6 +482,7 @@ export class SidebarBrowserAgentDriver {
           this.deps.onAgentStateChange({
             tabKey,
             active: true,
+            ...agentIdentity,
             actionLabel: actionCaption(request),
             cursorX: point.x,
             cursorY: point.y,
@@ -503,6 +543,7 @@ export class SidebarBrowserAgentDriver {
             this.deps.onAgentStateChange({
               tabKey,
               active: true,
+              ...agentIdentity,
               actionLabel: actionCaption(request),
               cursorX: point.x,
               cursorY: point.y,
@@ -632,6 +673,7 @@ export class SidebarBrowserAgentDriver {
           this.deps.onAgentStateChange({
             tabKey,
             active: true,
+            ...agentIdentity,
             actionLabel: actionCaption(request),
             cursorX: x,
             cursorY: y,
@@ -681,11 +723,11 @@ export class SidebarBrowserAgentDriver {
       }
 
       if (isCancelled()) {
-        this.clearControlHoldTimer(tabKey);
-        if (this.controlledTabs.has(tabKey)) {
+        if (remaining === 0 && this.controlledTabs.has(tabKey)) {
           this.releaseControlImmediately(tabKey);
         }
       } else {
+        this.lockManager.finish(tabKey, leaseAgentId);
         this.scheduleControlRelease(tabKey);
       }
     }

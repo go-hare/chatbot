@@ -7,6 +7,7 @@ import {
   type DesktopNotificationPayload,
   type DesktopPlatform,
   type DesktopWebViewAgentActionRequest,
+  type DesktopWebViewAgentTabOpenedEvent,
   type DesktopWebViewBounds,
   type DesktopWindowState,
   type LocalAgentConsentResult,
@@ -42,6 +43,7 @@ import {
   startLocalProxyServer,
   type LocalProxyServerHandle,
 } from './static-server';
+import { TabControlLockManager } from './tab-control-lock';
 import { createDesktopTray, type DesktopTrayController } from './tray';
 import {
   OPAQUE_SURFACE_COLOR,
@@ -268,6 +270,7 @@ let deviceChooserController: DeviceChooserController | null = null;
 let downloadRouter: WebViewDownloadRouter | null = null;
 let cleanupGuestSessionHandlers: (() => void) | null = null;
 let guestFileChooserController: GuestFileChooserController | null = null;
+let tabControlLockManager: TabControlLockManager | null = null;
 let guestWebMcpController: GuestWebMcpController | null = null;
 let sidebarBrowserAgent: SidebarBrowserAgentDriver | null = null;
 let sidebarAgentBridgeServer: SidebarAgentBridgeHandle | null = null;
@@ -571,6 +574,16 @@ function createMainWindow(): BaseWindow {
     },
   });
 
+  tabControlLockManager = new TabControlLockManager({
+    onLeaseReleased: (tabKey) => {
+      zOrderController?.setAgentControlled(tabKey, false);
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_AGENT_STATE, {
+        tabKey,
+        active: false,
+      });
+    },
+  });
+
   webViewRegistry = new WebViewRegistry({
     mainWindow: win,
     createView: () =>
@@ -606,13 +619,21 @@ function createMainWindow(): BaseWindow {
     onShortcutAction: (action) => {
       sendToRenderer(IPC_CHANNELS.WEBVIEW_SHORTCUT_ACTION, action);
     },
+    onTabDestroyed: (tabKey) => {
+      tabControlLockManager?.forceRelease(tabKey);
+    },
     zOrderController,
     guestDialogController,
     deviceChooserController,
     guestFileChooserController,
   });
 
-  guestWebMcpController = new GuestWebMcpController();
+  guestWebMcpController = new GuestWebMcpController({
+    lockManager: tabControlLockManager,
+    resolveTabKeyByWebContentsId: (webContentsId) =>
+      webViewRegistry?.getGuestSummaryByWebContentsId(webContentsId)?.tabKey ??
+      null,
+  });
   sidebarBrowserAgent = new SidebarBrowserAgentDriver({
     getTargetByTabKey: (tabKey) =>
       webViewRegistry?.getAgentTargetByTabKey(tabKey) ?? null,
@@ -629,6 +650,7 @@ function createMainWindow(): BaseWindow {
       sendToRenderer(IPC_CHANNELS.WEBVIEW_AGENT_STATE, state);
     },
     webMcpController: guestWebMcpController,
+    lockManager: tabControlLockManager,
   });
 
   win.on('close', (event) => {
@@ -647,6 +669,8 @@ function createMainWindow(): BaseWindow {
     sidebarBrowserAgent = null;
     guestWebMcpController?.dispose();
     guestWebMcpController = null;
+    tabControlLockManager?.dispose();
+    tabControlLockManager = null;
     guestDialogController?.dispose();
     guestDialogController = null;
     deviceChooserController?.dispose();
@@ -889,6 +913,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.WEBVIEW_DESTROY, (event, rawTabKey: unknown) => {
     assertHubSender(event);
     const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+    tabControlLockManager?.forceRelease(tabKey);
     webViewRegistry?.destroy(tabKey);
   });
 
@@ -897,6 +922,7 @@ function registerIpcHandlers(): void {
     (event, rawScopeId: unknown) => {
       assertHubSender(event);
       const scopeId = parseNonEmptyStringArg(rawScopeId, 'WebView scopeId');
+      tabControlLockManager?.forceReleaseScope(scopeId);
       webViewRegistry?.destroyScope(scopeId);
     }
   );
@@ -1071,6 +1097,26 @@ function registerIpcHandlers(): void {
   );
 
   ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_AGENT_RELEASE,
+    (event, rawOptions: unknown) => {
+      assertHubSender(event);
+      if (!isObjectRecord(rawOptions)) {
+        throw new Error('Invalid WebView agent release options');
+      }
+      const tabKey = parseNonEmptyStringArg(
+        rawOptions.tabKey,
+        'WebView tabKey'
+      );
+      const agentId =
+        typeof rawOptions.agentId === 'string' &&
+        rawOptions.agentId.trim().length > 0
+          ? rawOptions.agentId.trim()
+          : undefined;
+      sidebarBrowserAgent?.releaseControl(tabKey, agentId);
+    }
+  );
+
+  ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_WEBMCP_LIST,
     async (event, rawOptions: unknown) => {
       assertHubSender(event);
@@ -1113,12 +1159,21 @@ function registerIpcHandlers(): void {
         };
       }
       return guestWebMcpController.callTool(target.view.webContents, {
+        tabKey,
         name: rawOptions.name,
         argsJson: rawOptions.argsJson,
         timeoutMs:
           typeof rawOptions.timeoutMs === 'number' &&
           Number.isFinite(rawOptions.timeoutMs)
             ? rawOptions.timeoutMs
+            : undefined,
+        agentId:
+          typeof rawOptions.agentId === 'string'
+            ? rawOptions.agentId
+            : undefined,
+        agentName:
+          typeof rawOptions.agentName === 'string'
+            ? rawOptions.agentName
             : undefined,
       });
     }
@@ -1203,7 +1258,57 @@ async function bootstrap(): Promise<void> {
   mainWindow = createMainWindow();
 
   sidebarAgentBridgeServer = await startSidebarAgentBridgeServer({
-    listTabs: () => webViewRegistry?.listTabSummaries() ?? [],
+    listTabs: () =>
+      (webViewRegistry?.listTabSummaries() ?? []).map((tab) => {
+        const lease = tabControlLockManager?.getLease(tab.tabKey) ?? null;
+        return {
+          ...tab,
+          ...(lease
+            ? {
+                lockedByAgentId: lease.agentId,
+                ...(lease.agentName
+                  ? { lockedByAgentName: lease.agentName }
+                  : {}),
+                lockBusy: lease.busy,
+              }
+            : {
+                lockBusy: false,
+              }),
+        };
+      }),
+    openTab: async ({ scopeId, url, background, agentId, agentName }) => {
+      if (!webViewRegistry) {
+        throw new Error('Desktop window is not ready.');
+      }
+      const opened = await webViewRegistry.openAgentTab({
+        scopeId,
+        url,
+        background,
+      });
+      tabControlLockManager?.reserveIdle({
+        tabKey: opened.tabKey,
+        agentId,
+        agentName,
+      });
+      const tabOpenedEvent: DesktopWebViewAgentTabOpenedEvent = {
+        scopeId: opened.scopeId,
+        tabId: opened.tabId,
+        tabKey: opened.tabKey,
+        url: opened.url,
+        title: opened.title,
+        background: opened.background,
+        ...(agentId?.trim() ? { agentId: agentId.trim() } : {}),
+        ...(agentName?.trim() ? { agentName: agentName.trim() } : {}),
+      };
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_AGENT_TAB_OPENED, tabOpenedEvent);
+      return {
+        scopeId: opened.scopeId,
+        tabId: opened.tabId,
+        tabKey: opened.tabKey,
+        url: opened.url,
+        title: opened.title,
+      };
+    },
     executeAction: async (request) =>
       sidebarBrowserAgent
         ? sidebarBrowserAgent.execute(request)
@@ -1215,6 +1320,9 @@ async function bootstrap(): Promise<void> {
           },
     takeOver: (tabKey) => {
       sidebarBrowserAgent?.takeOverControl(tabKey);
+    },
+    releaseControl: ({ tabKey, agentId }) => {
+      sidebarBrowserAgent?.releaseControl(tabKey, agentId);
     },
     listWebMcpTools: async (tabKey) => {
       const target = webViewRegistry?.getAgentTargetByTabKey(tabKey);
@@ -1229,7 +1337,14 @@ async function bootstrap(): Promise<void> {
       }
       return guestWebMcpController.listTools(target.view.webContents);
     },
-    callWebMcpTool: async ({ tabKey, name, argsJson, timeoutMs }) => {
+    callWebMcpTool: async ({
+      tabKey,
+      name,
+      argsJson,
+      timeoutMs,
+      agentId,
+      agentName,
+    }) => {
       const target = webViewRegistry?.getAgentTargetByTabKey(tabKey);
       if (!target || !guestWebMcpController) {
         return {
@@ -1239,9 +1354,12 @@ async function bootstrap(): Promise<void> {
         };
       }
       return guestWebMcpController.callTool(target.view.webContents, {
+        tabKey,
         name,
         argsJson,
         timeoutMs,
+        agentId,
+        agentName,
       });
     },
   });
@@ -1312,6 +1430,8 @@ if (singleInstanceLock) {
         sidebarBrowserAgent = null;
         guestWebMcpController?.dispose();
         guestWebMcpController = null;
+        tabControlLockManager?.dispose();
+        tabControlLockManager = null;
         guestDialogController?.dispose();
         guestDialogController = null;
         deviceChooserController?.dispose();

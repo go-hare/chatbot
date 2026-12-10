@@ -19,12 +19,21 @@ function createDefaultDeps(
         url: 'https://app.example.test',
         title: 'App',
         visible: true,
+        lockBusy: false,
       },
     ],
+    openTab: vi.fn().mockResolvedValue({
+      scopeId: 'grp',
+      tabId: 'tab-web-agent-12345678',
+      tabKey: 'grp:tab-web-agent-12345678',
+      url: 'https://docs.example.test',
+      title: 'Docs',
+    }),
     executeAction: vi
       .fn()
       .mockResolvedValue({ ok: true, tabKey: 'grp:1', title: 'App' }),
     takeOver: vi.fn(),
+    releaseControl: vi.fn(),
     listWebMcpTools: vi.fn().mockResolvedValue({
       ok: true,
       nativeAvailable: true,
@@ -97,6 +106,8 @@ describe('parseAgentActionRequest', () => {
           y: 240,
           selector: '#btn',
           clearFirst: false,
+          agentId: 'agent-claude',
+          agentName: 'Claude',
         },
         'grp:1'
       )
@@ -114,7 +125,16 @@ describe('parseAgentActionRequest', () => {
       deltaX: undefined,
       deltaY: undefined,
       includeScreenshot: undefined,
+      agentId: 'agent-claude',
+      agentName: 'Claude',
     });
+
+    expect(() =>
+      parseAgentActionRequest({ kind: 'click', agentId: 42 }, 'grp:1')
+    ).toThrow(RequestValidationError);
+    expect(() =>
+      parseAgentActionRequest({ kind: 'click', agentName: true }, 'grp:1')
+    ).toThrow(RequestValidationError);
 
     expect(() =>
       parseAgentActionRequest({ kind: 'click', x: Number.NaN }, 'grp:1')
@@ -295,5 +315,272 @@ describe('startSidebarAgentBridgeServer hardening', () => {
     } finally {
       agent.destroy();
     }
+  });
+
+  it('supports GET /v1/tabs lock metadata, POST /v1/tabs/open, POST /v1/release, and HTTP 409 on TAB_LOCKED / AGENT_BUSY', async () => {
+    const openTab = vi.fn().mockResolvedValue({
+      scopeId: 'grp-1',
+      tabId: 'tab-web-agent-abcdef01',
+      tabKey: 'grp-1:tab-web-agent-abcdef01',
+      url: 'https://docs.example.test',
+      title: 'Docs',
+    });
+    const releaseControl = vi.fn();
+    const executeAction = vi
+      .fn()
+      .mockResolvedValueOnce({
+        ok: false,
+        tabKey: 'grp-1:tab-1',
+        errorCode: 'TAB_LOCKED',
+        lockedByAgentId: 'agent-claude',
+        lockedByAgentName: 'Claude',
+        error: 'Locked by Claude',
+      })
+      .mockResolvedValueOnce({
+        ok: false,
+        tabKey: 'grp-1:tab-2',
+        errorCode: 'AGENT_BUSY',
+        lockedByAgentId: 'agent-codex',
+        error: 'Agent busy',
+      });
+    const callWebMcpTool = vi.fn().mockResolvedValue({
+      ok: false,
+      errorCode: 'TAB_LOCKED',
+      lockedByAgentId: 'agent-claude',
+      lockedByAgentName: 'Claude',
+      error: 'Locked by Claude',
+    });
+
+    const handle = await startSidebarAgentBridgeServer(
+      createDefaultDeps({
+        listTabs: () => [
+          {
+            tabKey: 'grp-1:tab-1',
+            url: 'https://app.example.test',
+            title: 'App',
+            visible: true,
+            lockedByAgentId: 'agent-claude',
+            lockedByAgentName: 'Claude',
+            lockBusy: true,
+          },
+        ],
+        openTab,
+        releaseControl,
+        executeAction,
+        callWebMcpTool,
+      })
+    );
+    activeHandles.push(handle);
+
+    const tabsRes = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/tabs',
+      method: 'GET',
+      token: handle.token,
+    });
+    expect(tabsRes.statusCode).toBe(200);
+    expect(tabsRes.json).toEqual({
+      activeTabKey: 'grp-1:tab-1',
+      tabs: [
+        {
+          tabKey: 'grp-1:tab-1',
+          url: 'https://app.example.test',
+          title: 'App',
+          visible: true,
+          lockedByAgentId: 'agent-claude',
+          lockedByAgentName: 'Claude',
+          lockBusy: true,
+        },
+      ],
+    });
+
+    // POST /v1/tabs/open validates scopeId & unsafe URLs
+    const missingScope = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/tabs/open',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({ url: 'https://docs.example.test' }),
+    });
+    expect(missingScope.statusCode).toBe(400);
+
+    const unsafeUrl = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/tabs/open',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({
+        scopeId: 'grp-1',
+        url: 'javascript:alert(1)',
+      }),
+    });
+    expect(unsafeUrl.statusCode).toBe(400);
+
+    const openRes = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/tabs/open',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({
+        scopeId: 'grp-1',
+        url: 'https://docs.example.test',
+        agentId: 'agent-codex',
+        agentName: 'Codex',
+      }),
+    });
+    expect(openRes.statusCode).toBe(200);
+    expect(openRes.json).toEqual({
+      scopeId: 'grp-1',
+      tabId: 'tab-web-agent-abcdef01',
+      tabKey: 'grp-1:tab-web-agent-abcdef01',
+      url: 'https://docs.example.test',
+      title: 'Docs',
+    });
+    expect(openTab).toHaveBeenCalledWith({
+      scopeId: 'grp-1',
+      url: 'https://docs.example.test',
+      background: true,
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+
+    // POST /v1/release validates required tabKey
+    const badRelease = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/release',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({}),
+    });
+    expect(badRelease.statusCode).toBe(400);
+
+    const releaseRes = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/release',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({
+        tabKey: 'grp-1:tab-1',
+        agentId: 'agent-claude',
+      }),
+    });
+    expect(releaseRes.statusCode).toBe(200);
+    expect(releaseRes.json).toEqual({ ok: true });
+    expect(releaseControl).toHaveBeenCalledWith({
+      tabKey: 'grp-1:tab-1',
+      agentId: 'agent-claude',
+    });
+
+    // POST /v1/action returns HTTP 409 on TAB_LOCKED and AGENT_BUSY
+    const tabLockedAction = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/action',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({
+        tabKey: 'grp-1:tab-1',
+        kind: 'snapshot',
+        agentId: 'agent-codex',
+        agentName: 'Codex',
+      }),
+    });
+    expect(tabLockedAction.statusCode).toBe(409);
+    expect(tabLockedAction.json).toMatchObject({
+      ok: false,
+      errorCode: 'TAB_LOCKED',
+      lockedByAgentId: 'agent-claude',
+      lockedByAgentName: 'Claude',
+    });
+    expect(executeAction).toHaveBeenCalledWith(
+      expect.objectContaining({
+        tabKey: 'grp-1:tab-1',
+        kind: 'snapshot',
+        agentId: 'agent-codex',
+        agentName: 'Codex',
+      })
+    );
+
+    const agentBusyAction = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/action',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({
+        tabKey: 'grp-1:tab-2',
+        kind: 'scroll',
+        agentId: 'agent-codex',
+      }),
+    });
+    expect(agentBusyAction.statusCode).toBe(409);
+    expect(agentBusyAction.json).toMatchObject({
+      ok: false,
+      errorCode: 'AGENT_BUSY',
+      lockedByAgentId: 'agent-codex',
+    });
+
+    // POST /v1/webmcp/call passes agentId/agentName and returns HTTP 409 on TAB_LOCKED
+    const webMcpConflict = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/webmcp/call',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({
+        tabKey: 'grp-1:tab-1',
+        name: 'search_docs',
+        args: { q: 'lock' },
+        agentId: 'agent-codex',
+        agentName: 'Codex',
+      }),
+    });
+    expect(webMcpConflict.statusCode).toBe(409);
+    expect(webMcpConflict.json).toMatchObject({
+      ok: false,
+      errorCode: 'TAB_LOCKED',
+      lockedByAgentId: 'agent-claude',
+      lockedByAgentName: 'Claude',
+    });
+    expect(callWebMcpTool).toHaveBeenCalledWith({
+      tabKey: 'grp-1:tab-1',
+      name: 'search_docs',
+      argsJson: '{"q":"lock"}',
+      timeoutMs: undefined,
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+  });
+
+  it('allows POST /v1/tabs/open even when no active tab exists yet', async () => {
+    const openTab = vi.fn().mockResolvedValue({
+      scopeId: 'grp-empty',
+      tabId: 'tab-web-agent-00001111',
+      tabKey: 'grp-empty:tab-web-agent-00001111',
+      url: 'https://example.test',
+      title: 'Example',
+    });
+    const handle = await startSidebarAgentBridgeServer(
+      createDefaultDeps({
+        listTabs: () => [],
+        openTab,
+      })
+    );
+    activeHandles.push(handle);
+
+    const res = await sendRawRequest({
+      baseUrl: handle.url,
+      path: '/v1/tabs/open',
+      method: 'POST',
+      token: handle.token,
+      rawBody: JSON.stringify({
+        scopeId: 'grp-empty',
+        url: 'https://example.test',
+        background: false,
+      }),
+    });
+    expect(res.statusCode).toBe(200);
+    expect(openTab).toHaveBeenCalledWith({
+      scopeId: 'grp-empty',
+      url: 'https://example.test',
+      background: false,
+    });
   });
 });

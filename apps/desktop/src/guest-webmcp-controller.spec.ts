@@ -5,6 +5,7 @@ import {
   GuestWebMcpController,
   isSecureWebMcpUrl,
 } from './guest-webmcp-controller';
+import { TabControlLockManager } from './tab-control-lock';
 
 function createMockWebMcpGuest(options: {
   readonly url: string;
@@ -211,5 +212,108 @@ describe('GuestWebMcpController', () => {
     expect(wcEmitter.listenerCount('destroyed')).toBe(0);
     expect(dbgEmitter.listenerCount('detach')).toBe(0);
     expect(dbgEmitter.listenerCount('message')).toBe(0);
+  });
+
+  it('rejects WebMCP callTool with TAB_LOCKED when another agent holds the same tab lock and enforces same-agent concurrency via shared TabControlLockManager', async () => {
+    const lockManager = new TabControlLockManager();
+    const controller = new GuestWebMcpController({
+      lockManager,
+      resolveTabKeyByWebContentsId: (id) =>
+        id === 901 ? 'grp-1:tab-1' : 'grp-1:tab-2',
+    });
+
+    const guest1 = createMockWebMcpGuest({
+      url: 'https://docs.example.test/mcp',
+    });
+    await controller.listTools(guest1.wc);
+    guest1.dbgEmitter.emit('message', {}, 'WebMCP.toolsAdded', {
+      tools: [
+        {
+          frameId: 'main-frame-1',
+          name: 'search_docs',
+          description: 'Search docs',
+        },
+      ],
+    });
+    guest1.sendCommand.mockClear();
+
+    // Another agent already holds grp-1:tab-1 (e.g., via CDP action or idle lease)
+    lockManager.acquire({
+      tabKey: 'grp-1:tab-1',
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+
+    const blockedByOtherAgent = await controller.callTool(guest1.wc, {
+      tabKey: 'grp-1:tab-1',
+      name: 'search_docs',
+      argsJson: '{"q":"lock"}',
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+    expect(blockedByOtherAgent).toMatchObject({
+      ok: false,
+      errorCode: 'TAB_LOCKED',
+      lockedByAgentId: 'agent-claude',
+      lockedByAgentName: 'Claude',
+    });
+    expect(guest1.sendCommand).not.toHaveBeenCalled();
+
+    // Release Claude's lock -> Codex can invoke WebMCP tool
+    lockManager.forceRelease('grp-1:tab-1');
+    const codexCall = controller.callTool(guest1.wc, {
+      tabKey: 'grp-1:tab-1',
+      name: 'search_docs',
+      argsJson: '{"q":"ok"}',
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+
+    await vi.waitFor(() => {
+      expect(guest1.sendCommand).toHaveBeenCalledWith('WebMCP.invokeTool', {
+        frameId: 'main-frame-1',
+        toolName: 'search_docs',
+        input: { q: 'ok' },
+      });
+    });
+
+    // While Codex is busy on grp-1:tab-1, Codex cannot concurrently run on grp-1:tab-2 (AGENT_BUSY)
+    const guest2 = createMockWebMcpGuest({
+      url: 'https://docs.example.test/other',
+    });
+    const sameAgentBusy = await controller.callTool(guest2.wc, {
+      tabKey: 'grp-1:tab-2',
+      name: 'search_docs',
+      argsJson: '{}',
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+    expect(sameAgentBusy).toMatchObject({
+      ok: false,
+      errorCode: 'AGENT_BUSY',
+      lockedByAgentId: 'agent-codex',
+    });
+
+    // Complete Codex's call -> lease transitions to idle (busy: false)
+    guest1.dbgEmitter.emit('message', {}, 'WebMCP.toolResponded', {
+      invocationId: 'inv-1',
+      status: 'Completed',
+      output: { ok: true },
+    });
+    expect(await codexCall).toEqual({ ok: true, resultJson: '{"ok":true}' });
+    expect(lockManager.getLease('grp-1:tab-1')).toMatchObject({
+      agentId: 'agent-codex',
+      busy: false,
+    });
+
+    // User takeover cancels and force-releases the lock so Claude can immediately acquire
+    controller.cancelAllForWebContents(guest1.wc.id);
+    expect(lockManager.getLease('grp-1:tab-1')).toBeNull();
+    expect(
+      lockManager.acquire({ tabKey: 'grp-1:tab-1', agentId: 'agent-claude' }).ok
+    ).toBe(true);
+
+    controller.dispose();
+    lockManager.dispose();
   });
 });

@@ -1,11 +1,12 @@
 import crypto from 'node:crypto';
 import http from 'node:http';
-import type {
-  DesktopWebViewAgentActionKind,
-  DesktopWebViewAgentActionRequest,
-  DesktopWebViewAgentActionResult,
-  DesktopWebViewWebMcpCallResult,
-  DesktopWebViewWebMcpListResult,
+import {
+  isSafeExternalHttpUrl,
+  type DesktopWebViewAgentActionKind,
+  type DesktopWebViewAgentActionRequest,
+  type DesktopWebViewAgentActionResult,
+  type DesktopWebViewWebMcpCallResult,
+  type DesktopWebViewWebMcpListResult,
 } from '@chatbot/shared-util-desktop';
 
 const BIND_HOST = '127.0.0.1';
@@ -123,6 +124,8 @@ export function parseAgentActionRequest(
     deltaY: parseOptionalFiniteNumber(record, 'deltaY'),
     clearFirst: parseOptionalBoolean(record, 'clearFirst'),
     includeScreenshot: parseOptionalBoolean(record, 'includeScreenshot'),
+    agentId: parseOptionalString(record, 'agentId'),
+    agentName: parseOptionalString(record, 'agentName'),
   };
 }
 
@@ -131,14 +134,40 @@ export interface SidebarAgentTabSummary {
   readonly url: string;
   readonly title: string;
   readonly visible: boolean;
+  readonly lockedByAgentId?: string;
+  readonly lockedByAgentName?: string;
+  readonly lockBusy?: boolean;
+}
+
+export interface SidebarAgentOpenTabRequest {
+  readonly scopeId: string;
+  readonly url?: string;
+  readonly background?: boolean;
+  readonly agentId?: string;
+  readonly agentName?: string;
+}
+
+export interface SidebarAgentOpenTabResult {
+  readonly scopeId: string;
+  readonly tabId: string;
+  readonly tabKey: string;
+  readonly url: string;
+  readonly title: string;
 }
 
 export interface SidebarAgentBridgeServerDeps {
   readonly listTabs: () => readonly SidebarAgentTabSummary[];
+  readonly openTab?: (
+    request: SidebarAgentOpenTabRequest
+  ) => Promise<SidebarAgentOpenTabResult>;
   readonly executeAction: (
     request: DesktopWebViewAgentActionRequest
   ) => Promise<DesktopWebViewAgentActionResult>;
   readonly takeOver: (tabKey: string) => void;
+  readonly releaseControl?: (options: {
+    readonly tabKey: string;
+    readonly agentId?: string;
+  }) => void;
   readonly listWebMcpTools: (
     tabKey: string
   ) => Promise<DesktopWebViewWebMcpListResult>;
@@ -147,6 +176,8 @@ export interface SidebarAgentBridgeServerDeps {
     readonly name: string;
     readonly argsJson: string;
     readonly timeoutMs?: number;
+    readonly agentId?: string;
+    readonly agentName?: string;
   }) => Promise<DesktopWebViewWebMcpCallResult>;
 }
 
@@ -182,6 +213,10 @@ function isAllowedLoopbackHost(
     normalized === `127.0.0.1:${boundPort}` ||
     normalized === `localhost:${boundPort}`
   );
+}
+
+function isLockConflictErrorCode(errorCode: string | undefined): boolean {
+  return errorCode === 'TAB_LOCKED' || errorCode === 'AGENT_BUSY';
 }
 
 function sendJson(
@@ -307,6 +342,58 @@ export async function startSidebarAgentBridgeServer(
 
         const body = await readJsonBody(req);
 
+        if (urlPath === '/v1/tabs/open') {
+          if (typeof body.scopeId !== 'string' || !body.scopeId.trim()) {
+            throw new RequestValidationError(
+              'scopeId must be a non-empty string'
+            );
+          }
+          const rawUrl = parseOptionalString(body, 'url');
+          const trimmedUrl = rawUrl?.trim();
+          if (trimmedUrl && !isSafeExternalHttpUrl(trimmedUrl)) {
+            throw new RequestValidationError(
+              'url must be a valid http:// or https:// URL'
+            );
+          }
+          const background = parseOptionalBoolean(body, 'background') ?? true;
+          const agentId = parseOptionalString(body, 'agentId');
+          const agentName = parseOptionalString(body, 'agentName');
+          if (!deps.openTab) {
+            sendJson(res, 501, { error: 'openTab is not supported' });
+            return;
+          }
+          const opened = await deps.openTab({
+            scopeId: body.scopeId.trim(),
+            ...(trimmedUrl ? { url: trimmedUrl } : {}),
+            background,
+            ...(agentId !== undefined ? { agentId } : {}),
+            ...(agentName !== undefined ? { agentName } : {}),
+          });
+          sendJson(res, 200, {
+            scopeId: opened.scopeId,
+            tabId: opened.tabId,
+            tabKey: opened.tabKey,
+            url: opened.url,
+            title: opened.title,
+          });
+          return;
+        }
+
+        if (urlPath === '/v1/release') {
+          if (typeof body.tabKey !== 'string' || !body.tabKey.trim()) {
+            throw new RequestValidationError(
+              'tabKey must be a non-empty string'
+            );
+          }
+          const agentId = parseOptionalString(body, 'agentId');
+          deps.releaseControl?.({
+            tabKey: body.tabKey.trim(),
+            ...(agentId !== undefined ? { agentId } : {}),
+          });
+          sendJson(res, 200, { ok: true });
+          return;
+        }
+
         const tabKey =
           typeof body.tabKey === 'string' && body.tabKey.trim()
             ? body.tabKey.trim()
@@ -343,6 +430,8 @@ export async function startSidebarAgentBridgeServer(
             throw new RequestValidationError('argsJson must be a string');
           }
           const timeoutMs = parseOptionalFiniteNumber(body, 'timeoutMs');
+          const agentId = parseOptionalString(body, 'agentId');
+          const agentName = parseOptionalString(body, 'agentName');
           const argsJson =
             typeof body.argsJson === 'string'
               ? body.argsJson
@@ -352,15 +441,25 @@ export async function startSidebarAgentBridgeServer(
             name: body.name,
             argsJson,
             timeoutMs,
+            ...(agentId !== undefined ? { agentId } : {}),
+            ...(agentName !== undefined ? { agentName } : {}),
           });
-          sendJson(res, 200, result);
+          sendJson(
+            res,
+            isLockConflictErrorCode(result.errorCode) ? 409 : 200,
+            result
+          );
           return;
         }
 
         if (urlPath === '/v1/action') {
           const actionReq = parseAgentActionRequest(body, tabKey);
           const result = await deps.executeAction(actionReq);
-          sendJson(res, 200, result);
+          sendJson(
+            res,
+            isLockConflictErrorCode(result.errorCode) ? 409 : 200,
+            result
+          );
           return;
         }
 

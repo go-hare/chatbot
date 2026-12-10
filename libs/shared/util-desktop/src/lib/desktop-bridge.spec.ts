@@ -3,12 +3,18 @@ import {
   type DesktopBridge,
   type DesktopCapabilities,
   type DesktopDaemonBridge,
+  type DesktopWebViewAgentActionRequest,
+  type DesktopWebViewAgentActionResult,
+  type DesktopWebViewAgentErrorCode,
+  type DesktopWebViewAgentState,
+  type DesktopWebViewAgentTabOpenedEvent,
   type DesktopWebViewBridge,
   type DesktopWebViewCaptureResult,
   type DesktopWebViewContextMenuAction,
   type DesktopWebViewFindResult,
   type DesktopWebViewShortcutAction,
   type DesktopWebViewState,
+  type DesktopWebViewWebMcpCallResult,
   type ManagedDaemonStatus,
   getDesktopBridge,
   isSafeExternalHttpUrl,
@@ -277,5 +283,147 @@ describe('getDesktopBridge', () => {
     };
     shortcutListeners[0]?.(shortcutAction);
     expect(onShortcutSpy).toHaveBeenCalledWith(shortcutAction);
+  });
+
+  it('supports multi-agent ownership, conflict errors, release control, and tab opened events on DesktopWebViewBridge', async () => {
+    const agentStateListeners: Array<(state: DesktopWebViewAgentState) => void> =
+      [];
+    const agentTabOpenedListeners: Array<
+      (event: DesktopWebViewAgentTabOpenedEvent) => void
+    > = [];
+
+    const errorCodes: readonly DesktopWebViewAgentErrorCode[] = [
+      'TAB_LOCKED',
+      'AGENT_BUSY',
+      'PROTECTED_ORIGIN',
+      'CANCELLED',
+      'TIMEOUT',
+      'ERROR',
+    ];
+    expect(errorCodes).toHaveLength(6);
+
+    const lockedActionResult: DesktopWebViewAgentActionResult = {
+      ok: false,
+      tabKey: 'scope-1:tab-1',
+      errorCode: 'TAB_LOCKED',
+      error: 'Tab is currently controlled by another agent',
+      lockedByAgentId: 'agent-1',
+      lockedByAgentName: 'Researcher',
+    };
+
+    const legacyActionResult: DesktopWebViewAgentActionResult = {
+      ok: false,
+      tabKey: 'scope-1:tab-1',
+      errorCode: 'USER_TAKEOVER',
+    };
+    expect(legacyActionResult.errorCode).toBe('USER_TAKEOVER');
+
+    const busyMcpResult: DesktopWebViewWebMcpCallResult = {
+      ok: false,
+      errorCode: 'AGENT_BUSY',
+      error: 'Agent already controls another tab',
+      lockedByAgentId: 'agent-2',
+      lockedByAgentName: 'Planner',
+    };
+
+    const mockWebViewState: DesktopWebViewState = {
+      tabKey: 'scope-1:tab-1',
+      url: 'https://example.com',
+      title: 'Example',
+      isLoading: false,
+      canGoBack: false,
+      canGoForward: false,
+    };
+
+    const mockWebView: DesktopWebViewBridge = {
+      show: vi.fn(async () => mockWebViewState),
+      setBounds: vi.fn(async () => undefined),
+      setVisible: vi.fn(async () => undefined),
+      hideAll: vi.fn(async () => undefined),
+      navigate: vi.fn(async () => mockWebViewState),
+      goBack: vi.fn(async () => undefined),
+      goForward: vi.fn(async () => undefined),
+      reload: vi.fn(async () => undefined),
+      destroy: vi.fn(async () => undefined),
+      destroyScope: vi.fn(async () => undefined),
+      findInPage: vi.fn(async () => 1),
+      stopFindInPage: vi.fn(async () => undefined),
+      capturePage: vi.fn(async () => ({
+        pngBytes: new Uint8Array([1]),
+        width: 1,
+        height: 1,
+      })),
+      agentExecute: vi.fn(async () => lockedActionResult),
+      releaseAgentControl: vi.fn(async () => undefined),
+      callWebMcpTool: vi.fn(async () => busyMcpResult),
+      onStateChange: vi.fn(() => () => undefined),
+      onFoundInPage: vi.fn(() => () => undefined),
+      onContextMenuAction: vi.fn(() => () => undefined),
+      onAgentStateChange: vi.fn((listener) => {
+        agentStateListeners.push(listener);
+        return () => undefined;
+      }),
+      onAgentTabOpened: vi.fn((listener) => {
+        agentTabOpenedListeners.push(listener);
+        return () => undefined;
+      }),
+    };
+
+    const actionRequest: DesktopWebViewAgentActionRequest = {
+      tabKey: 'scope-1:tab-1',
+      kind: 'click',
+      selector: '#submit',
+      agentId: 'agent-2',
+      agentName: 'Planner',
+    };
+
+    const actionResult = await mockWebView.agentExecute?.(actionRequest);
+    expect(actionResult).toEqual(lockedActionResult);
+
+    const mcpResult = await mockWebView.callWebMcpTool?.({
+      tabKey: 'scope-1:tab-1',
+      name: 'search',
+      argsJson: '{}',
+      agentId: 'agent-2',
+      agentName: 'Planner',
+    });
+    expect(mcpResult).toEqual(busyMcpResult);
+
+    await mockWebView.releaseAgentControl?.({
+      tabKey: 'scope-1:tab-1',
+      agentId: 'agent-1',
+    });
+    expect(mockWebView.releaseAgentControl).toHaveBeenCalledWith({
+      tabKey: 'scope-1:tab-1',
+      agentId: 'agent-1',
+    });
+
+    const onAgentStateSpy = vi.fn();
+    const onAgentTabOpenedSpy = vi.fn();
+    mockWebView.onAgentStateChange?.(onAgentStateSpy);
+    mockWebView.onAgentTabOpened?.(onAgentTabOpenedSpy);
+
+    const agentState: DesktopWebViewAgentState = {
+      tabKey: 'scope-1:tab-1',
+      active: true,
+      actionLabel: 'Clicking submit',
+      agentId: 'agent-1',
+      agentName: 'Researcher',
+    };
+    agentStateListeners[0]?.(agentState);
+    expect(onAgentStateSpy).toHaveBeenCalledWith(agentState);
+
+    const tabOpenedEvent: DesktopWebViewAgentTabOpenedEvent = {
+      scopeId: 'scope-1',
+      tabId: 'tab-2',
+      tabKey: 'scope-1:tab-2',
+      url: 'https://example.com/docs',
+      title: 'Docs',
+      background: true,
+      agentId: 'agent-1',
+      agentName: 'Researcher',
+    };
+    agentTabOpenedListeners[0]?.(tabOpenedEvent);
+    expect(onAgentTabOpenedSpy).toHaveBeenCalledWith(tabOpenedEvent);
   });
 });

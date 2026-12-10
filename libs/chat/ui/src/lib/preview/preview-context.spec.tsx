@@ -1,15 +1,19 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import type { ReactNode } from 'react';
 import type { PreviewItem, PreviewTab } from '@chatbot/shared-util-domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   buildPreviewTabKey,
+  EMPTY_SCOPE_SIDE_PANEL,
+  openNewBrowserTabInScopePanel,
   PreviewProvider,
+  registerExternalBrowserTabInScopePanel,
   useHasPreviewProvider,
   usePreview,
   type PreviewProviderProps,
 } from './preview-context';
+import { NativeAgentControlOverlay } from './webview-native-overlays';
 
 function createWrapper(props: Omit<PreviewProviderProps, 'children'> = {}) {
   return function Wrapper({ children }: { readonly children: ReactNode }) {
@@ -382,5 +386,211 @@ describe('PreviewContext', () => {
       result.current.closeOtherTabs('file-c', 'left');
     });
     expect(result.current.tabs.map((t) => t.id)).toEqual(['file-c']);
+  });
+
+  it('registers external agent-opened browser tabs with exact tabId, deduplicates cleanly, and respects background flag', () => {
+    // 1. Background tab on closed panel keeps panel closed while seeding exact tabId
+    const first = registerExternalBrowserTabInScopePanel(
+      EMPTY_SCOPE_SIDE_PANEL,
+      'grp-arch',
+      {
+        tabId: 'tab-agent-1',
+        url: 'https://docs.example.com/spec',
+        title: 'Agent Spec',
+        background: true,
+      },
+      1000
+    );
+    expect(first.tabId).toBe('tab-agent-1');
+    expect(first.nextPanel.isOpen).toBe(false);
+    expect(first.nextPanel.activeTabId).toBe('tab-agent-1');
+    expect(first.nextPanel.tabs).toHaveLength(1);
+    expect(first.nextPanel.tabs[0]).toMatchObject({
+      id: 'tab-agent-1',
+      scopeId: 'grp-arch',
+      item: {
+        kind: 'webview',
+        id: 'tab-agent-1',
+        title: 'Agent Spec',
+        url: 'https://docs.example.com/spec',
+      },
+    });
+
+    // 2. Open user's foreground tab, then register second agent tab in background -> no hijack
+    let seq = 0;
+    const withUserTab = openNewBrowserTabInScopePanel(
+      first.nextPanel,
+      'grp-arch',
+      'https://user.example.com',
+      { background: false, viewportWidth: 1440 },
+      () => `tab-web-${++seq}`,
+      2000
+    );
+    expect(withUserTab.nextPanel.isOpen).toBe(true);
+    expect(withUserTab.nextPanel.activeTabId).toBe('tab-web-1');
+
+    const bgSecondAgent = registerExternalBrowserTabInScopePanel(
+      withUserTab.nextPanel,
+      'grp-arch',
+      {
+        tabId: 'tab-agent-2',
+        url: 'https://api.example.com/v2',
+        title: 'API Docs',
+        background: true,
+      },
+      3000
+    );
+    expect(bgSecondAgent.tabId).toBe('tab-agent-2');
+    expect(bgSecondAgent.nextPanel.tabs.map((t) => t.id)).toEqual([
+      'tab-agent-1',
+      'tab-web-1',
+      'tab-agent-2',
+    ]);
+    expect(bgSecondAgent.nextPanel.activeTabId).toBe('tab-web-1');
+    expect(bgSecondAgent.nextPanel.isOpen).toBe(true);
+
+    // 3. Re-registering same exact tabId deduplicates without adding a duplicate entry
+    const dedupSame = registerExternalBrowserTabInScopePanel(
+      bgSecondAgent.nextPanel,
+      'grp-arch',
+      {
+        tabId: 'tab-agent-2',
+        url: 'https://api.example.com/v2',
+        title: 'API Docs',
+        background: true,
+      },
+      4000
+    );
+    expect(dedupSame.nextPanel).toBe(bgSecondAgent.nextPanel);
+
+    const dedupUpdated = registerExternalBrowserTabInScopePanel(
+      bgSecondAgent.nextPanel,
+      'grp-arch',
+      {
+        tabId: 'tab-agent-2',
+        url: 'https://api.example.com/v2/auth',
+        title: 'Auth API',
+        background: true,
+      },
+      5000
+    );
+    expect(dedupUpdated.nextPanel.tabs).toHaveLength(3);
+    expect(dedupUpdated.nextPanel.activeTabId).toBe('tab-web-1');
+    expect(dedupUpdated.nextPanel.tabs[2].item).toMatchObject({
+      kind: 'webview',
+      id: 'tab-agent-2',
+      url: 'https://api.example.com/v2/auth',
+      title: 'Auth API',
+    });
+
+    // 4. Registering with background: false focuses the tab and opens the panel
+    const fgAgent = registerExternalBrowserTabInScopePanel(
+      EMPTY_SCOPE_SIDE_PANEL,
+      'grp-arch',
+      {
+        tabId: 'tab-agent-fg',
+        url: 'https://fg.example.com',
+        title: '',
+        background: false,
+        viewportWidth: 1440,
+      },
+      6000
+    );
+    expect(fgAgent.tabId).toBe('tab-agent-fg');
+    expect(fgAgent.nextPanel.isOpen).toBe(true);
+    expect(fgAgent.nextPanel.activeTabId).toBe('tab-agent-fg');
+    expect(fgAgent.nextPanel.width).toBe(560);
+    expect(fgAgent.nextPanel.tabs[0].item).toMatchObject({
+      title: 'fg.example.com',
+      url: 'https://fg.example.com',
+    });
+
+    // 5. Empty tabId is safely ignored
+    const empty = registerExternalBrowserTabInScopePanel(
+      fgAgent.nextPanel,
+      'grp-arch',
+      {
+        tabId: '   ',
+        url: 'https://ignored.example.com',
+      }
+    );
+    expect(empty.tabId).toBe('');
+    expect(empty.nextPanel).toBe(fgAgent.nextPanel);
+  });
+});
+
+describe('NativeAgentControlOverlay', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('displays owning agent name when provided and falls back cleanly when absent', () => {
+    const onTakeOver = vi.fn();
+    const { rerender } = render(
+      <NativeAgentControlOverlay
+        agentState={{
+          tabKey: 'grp-arch:tab-agent-1',
+          active: true,
+          agentId: 'agent-claude',
+          agentName: 'Claude 架构师',
+        }}
+        onTakeOver={onTakeOver}
+      />
+    );
+    expect(screen.getByText('Claude 架构师 正在操作此页面')).toBeTruthy();
+
+    rerender(
+      <NativeAgentControlOverlay
+        agentState={{
+          tabKey: 'grp-arch:tab-agent-1',
+          active: true,
+          agentId: 'agent-codex',
+          agentName: 'Codex 工程师',
+          actionLabel: '点击元素 #deploy',
+        }}
+        onTakeOver={onTakeOver}
+      />
+    );
+    expect(screen.getByText('Codex 工程师 · 点击元素 #deploy')).toBeTruthy();
+
+    rerender(
+      <NativeAgentControlOverlay
+        agentState={{
+          tabKey: 'grp-arch:tab-agent-1',
+          active: true,
+          actionLabel: '读取页面结构',
+        }}
+        onTakeOver={onTakeOver}
+      />
+    );
+    expect(screen.getByText('读取页面结构')).toBeTruthy();
+
+    rerender(
+      <NativeAgentControlOverlay
+        agentState={{
+          tabKey: 'grp-arch:tab-agent-1',
+          active: true,
+        }}
+        onTakeOver={onTakeOver}
+      />
+    );
+    expect(screen.getByText('Agent 正在操作此页面')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '暂停并接管' }));
+    expect(onTakeOver).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <NativeAgentControlOverlay
+        agentState={{
+          tabKey: 'grp-arch:tab-agent-1',
+          active: false,
+          agentName: 'Claude 架构师',
+        }}
+        onTakeOver={onTakeOver}
+      />
+    );
+    expect(
+      document.querySelector('[data-slot="webview-agent-control"]')
+    ).toBeNull();
   });
 });

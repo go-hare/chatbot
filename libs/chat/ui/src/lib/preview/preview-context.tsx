@@ -474,6 +474,114 @@ export function openNewBrowserTabInScopePanel(
   };
 }
 
+export interface RegisterExternalBrowserTabInput {
+  readonly tabId: string;
+  readonly url: string;
+  readonly title?: string;
+  readonly background?: boolean;
+  readonly viewportWidth?: number;
+}
+
+export function registerExternalBrowserTabInScopePanel(
+  panel: ScopeSidePanelState,
+  scopeId: string,
+  input: RegisterExternalBrowserTabInput,
+  now = Date.now()
+): OpenPreviewResult {
+  const tabId = input.tabId.trim();
+  if (!tabId) {
+    return { tabId: '', nextPanel: panel };
+  }
+
+  const background = input.background ?? true;
+  const trimmedUrl = input.url.trim();
+  const explicitTitle = input.title?.trim() ?? '';
+  const nextWidth = background
+    ? panel.width
+    : resolveAutoBrowserWidth(panel, input.viewportWidth);
+
+  const existingIndex = panel.tabs.findIndex((tab) => tab.id === tabId);
+  if (existingIndex >= 0) {
+    const existingTab = panel.tabs[existingIndex];
+    let tabs = panel.tabs;
+    if (existingTab.item.kind === 'webview') {
+      const nextUrl =
+        trimmedUrl.length > 0 ? trimmedUrl : existingTab.item.url;
+      const nextTitle =
+        explicitTitle.length > 0
+          ? explicitTitle
+          : existingTab.item.title.trim() &&
+              !PLACEHOLDER_WEB_TITLES.has(existingTab.item.title.trim())
+            ? existingTab.item.title
+            : deriveWebTabTitle(nextUrl);
+      if (
+        nextUrl !== existingTab.item.url ||
+        nextTitle !== existingTab.item.title
+      ) {
+        tabs = panel.tabs.map((tab, index) =>
+          index === existingIndex && tab.item.kind === 'webview'
+            ? {
+                ...tab,
+                item: {
+                  ...tab.item,
+                  url: nextUrl,
+                  title: nextTitle,
+                },
+              }
+            : tab
+        );
+      }
+    }
+
+    const nextIsOpen = background ? panel.isOpen : true;
+    const nextActiveTabId = background
+      ? (panel.activeTabId ?? existingTab.id)
+      : existingTab.id;
+    if (
+      tabs === panel.tabs &&
+      nextIsOpen === panel.isOpen &&
+      nextActiveTabId === panel.activeTabId &&
+      nextWidth === panel.width
+    ) {
+      return { tabId: existingTab.id, nextPanel: panel };
+    }
+    return {
+      tabId: existingTab.id,
+      nextPanel: {
+        ...panel,
+        isOpen: nextIsOpen,
+        width: nextWidth,
+        activeTabId: nextActiveTabId,
+        tabs,
+      },
+    };
+  }
+
+  const newTab: PreviewTab = {
+    id: tabId,
+    scopeId,
+    item: {
+      kind: 'webview',
+      id: tabId,
+      title: explicitTitle || deriveWebTabTitle(trimmedUrl),
+      url: trimmedUrl,
+    },
+    faviconUrl: null,
+    createdAt: now,
+  };
+
+  return {
+    tabId,
+    nextPanel: {
+      ...panel,
+      isOpen: background ? panel.isOpen : true,
+      width: nextWidth,
+      activeTabId: background ? (panel.activeTabId ?? tabId) : tabId,
+      tabs: [...panel.tabs, newTab],
+    },
+  };
+}
+
 export function selectTabInScopePanel(
   panel: ScopeSidePanelState,
   tabId: string,

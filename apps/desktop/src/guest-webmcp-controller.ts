@@ -5,6 +5,7 @@ import type {
 } from '@chatbot/shared-util-desktop';
 import type { WebContents } from 'electron';
 import { ensureGuestDebuggerAttached } from './guest-debugger';
+import type { TabControlLockManager } from './tab-control-lock';
 import { isProtectedAutomationUrl } from './webview-upload-validation';
 
 const MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -160,10 +161,18 @@ function parseToolDescriptor(raw: unknown): DesktopWebViewWebMcpTool | null {
   };
 }
 
+export interface GuestWebMcpControllerDeps {
+  readonly lockManager?: TabControlLockManager;
+  readonly resolveTabKeyByWebContentsId?: (
+    webContentsId: number
+  ) => string | null;
+}
+
 interface PendingInvocation {
   readonly callId: string;
   readonly epoch: number;
   readonly resolve: (result: DesktopWebViewWebMcpCallResult) => void;
+  readonly onForceRelease?: () => void;
   invocationId?: string;
   settled: boolean;
   cancelRequested: boolean;
@@ -176,6 +185,7 @@ interface WebMcpTabRecord {
   readonly inflight: Map<string, PendingInvocation>;
   readonly byInvocationId: Map<string, PendingInvocation>;
   readonly earlyResponses: Map<string, Record<string, unknown>>;
+  tabKey?: string;
   topMainFrameId: string;
   synced: boolean;
   everEnabled: boolean;
@@ -187,7 +197,16 @@ interface WebMcpTabRecord {
 
 export class GuestWebMcpController {
   private readonly tabs = new Map<number, WebMcpTabRecord>();
+  private readonly lockManager?: TabControlLockManager;
+  private readonly resolveTabKeyByWebContentsId?: (
+    webContentsId: number
+  ) => string | null;
   private nextCallSeq = 1;
+
+  constructor(deps: GuestWebMcpControllerDeps = {}) {
+    this.lockManager = deps.lockManager;
+    this.resolveTabKeyByWebContentsId = deps.resolveTabKeyByWebContentsId;
+  }
 
   async listTools(wc: WebContents): Promise<DesktopWebViewWebMcpListResult> {
     const ready = await this.ensureReady(wc);
@@ -204,115 +223,171 @@ export class GuestWebMcpController {
   async callTool(
     wc: WebContents,
     options: {
+      readonly tabKey?: string;
       readonly name: string;
       readonly argsJson: string;
       readonly timeoutMs?: number;
+      readonly agentId?: string;
+      readonly agentName?: string;
     }
   ): Promise<DesktopWebViewWebMcpCallResult> {
-    const ready = await this.ensureReady(wc);
-    if ('ok' in ready) {
-      return {
-        ok: false,
-        errorCode: ready.errorCode,
-        error: ready.error,
-      };
+    const resolvedTabKey =
+      options.tabKey?.trim() ||
+      this.resolveTabKeyByWebContentsId?.(wc.id) ||
+      `wc:${wc.id}`;
+
+    let acquiredAgentId: string | null = null;
+    if (this.lockManager) {
+      const acquired = this.lockManager.acquire({
+        tabKey: resolvedTabKey,
+        agentId: options.agentId,
+        agentName: options.agentName,
+      });
+      if (!acquired.ok) {
+        return {
+          ok: false,
+          errorCode: acquired.errorCode,
+          lockedByAgentId: acquired.lockedByAgentId,
+          ...(acquired.lockedByAgentName
+            ? { lockedByAgentName: acquired.lockedByAgentName }
+            : {}),
+          error: acquired.error,
+        };
+      }
+      acquiredAgentId = acquired.lease.agentId;
     }
 
-    let parsedArgs: Record<string, unknown> | null = null;
-    if (
-      typeof options.argsJson === 'string' &&
-      Buffer.byteLength(options.argsJson, 'utf8') <= MAX_PAYLOAD_BYTES
-    ) {
-      try {
-        const candidate = JSON.parse(options.argsJson) as unknown;
-        if (isObjectRecord(candidate) && hasSafeDepth(candidate)) {
-          parsedArgs = candidate;
+    let lockForceReleased = false;
+    try {
+      const ready = await this.ensureReady(wc);
+      if ('ok' in ready) {
+        if (wc.isDestroyed() && this.lockManager) {
+          this.lockManager.forceRelease(resolvedTabKey);
+          lockForceReleased = true;
         }
-      } catch {
-        parsedArgs = null;
+        return {
+          ok: false,
+          errorCode: ready.errorCode,
+          error: ready.error,
+        };
+      }
+
+      ready.tabKey = resolvedTabKey;
+
+      let parsedArgs: Record<string, unknown> | null = null;
+      if (
+        typeof options.argsJson === 'string' &&
+        Buffer.byteLength(options.argsJson, 'utf8') <= MAX_PAYLOAD_BYTES
+      ) {
+        try {
+          const candidate = JSON.parse(options.argsJson) as unknown;
+          if (isObjectRecord(candidate) && hasSafeDepth(candidate)) {
+            parsedArgs = candidate;
+          }
+        } catch {
+          parsedArgs = null;
+        }
+      }
+
+      if (!parsedArgs) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          error: 'WebMCP tool arguments must be a valid JSON object.',
+        };
+      }
+
+      if (!ready.tools.has(options.name)) {
+        return {
+          ok: false,
+          errorCode: 'TOOL_NOT_FOUND',
+          error: `WebMCP tool "${options.name}" not found on active frame.`,
+        };
+      }
+
+      const timeoutMs =
+        typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
+          ? Math.min(MAX_CALL_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)))
+          : DEFAULT_CALL_TIMEOUT_MS;
+
+      const callId = `wmc_${this.nextCallSeq++}`;
+      return await new Promise<DesktopWebViewWebMcpCallResult>((resolve) => {
+        const pending: PendingInvocation = {
+          callId,
+          epoch: ready.epoch,
+          resolve,
+          onForceRelease: () => {
+            lockForceReleased = true;
+          },
+          settled: false,
+          cancelRequested: false,
+        };
+        ready.inflight.set(callId, pending);
+        pending.timer = setTimeout(() => {
+          this.cancelInvocation(ready, pending, 'TIMEOUT', 'WebMCP tool timed out.');
+        }, timeoutMs);
+        pending.timer.unref?.();
+
+        ready.awaitingInvoke += 1;
+        void wc.debugger
+          .sendCommand('WebMCP.invokeTool', {
+            frameId: ready.topMainFrameId,
+            toolName: options.name,
+            input: parsedArgs,
+          })
+          .then(
+            (res: unknown) => {
+              const invocationId =
+                isObjectRecord(res) && typeof res.invocationId === 'string'
+                  ? res.invocationId
+                  : undefined;
+              this.onInvoked(ready, pending, invocationId);
+            },
+            () => {
+              this.onInvoked(ready, pending, undefined);
+            }
+          );
+      });
+    } finally {
+      if (this.lockManager && acquiredAgentId && !lockForceReleased) {
+        this.lockManager.finish(resolvedTabKey, acquiredAgentId);
       }
     }
-
-    if (!parsedArgs) {
-      return {
-        ok: false,
-        errorCode: 'INVALID_ARGS',
-        error: 'WebMCP tool arguments must be a valid JSON object.',
-      };
-    }
-
-    if (!ready.tools.has(options.name)) {
-      return {
-        ok: false,
-        errorCode: 'TOOL_NOT_FOUND',
-        error: `WebMCP tool "${options.name}" not found on active frame.`,
-      };
-    }
-
-    const timeoutMs =
-      typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
-        ? Math.min(MAX_CALL_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)))
-        : DEFAULT_CALL_TIMEOUT_MS;
-
-    const callId = `wmc_${this.nextCallSeq++}`;
-    return new Promise((resolve) => {
-      const pending: PendingInvocation = {
-        callId,
-        epoch: ready.epoch,
-        resolve,
-        settled: false,
-        cancelRequested: false,
-      };
-      ready.inflight.set(callId, pending);
-      pending.timer = setTimeout(() => {
-        this.cancelInvocation(ready, pending, 'TIMEOUT', 'WebMCP tool timed out.');
-      }, timeoutMs);
-      pending.timer.unref?.();
-
-      ready.awaitingInvoke += 1;
-      void wc.debugger
-        .sendCommand('WebMCP.invokeTool', {
-          frameId: ready.topMainFrameId,
-          toolName: options.name,
-          input: parsedArgs,
-        })
-        .then(
-          (res: unknown) => {
-            const invocationId =
-              isObjectRecord(res) && typeof res.invocationId === 'string'
-                ? res.invocationId
-                : undefined;
-            this.onInvoked(ready, pending, invocationId);
-          },
-          () => {
-            this.onInvoked(ready, pending, undefined);
-          }
-        );
-    });
   }
 
   cancelAllForWebContents(webContentsId: number): void {
     const tab = this.tabs.get(webContentsId);
-    if (!tab) {
-      return;
+    const tabKey =
+      tab?.tabKey || this.resolveTabKeyByWebContentsId?.(webContentsId) || null;
+    if (tab) {
+      for (const pending of [...tab.inflight.values()]) {
+        pending.onForceRelease?.();
+        this.cancelInvocation(
+          tab,
+          pending,
+          'USER_TAKEOVER',
+          'WebMCP calls cancelled by user takeover.'
+        );
+      }
+      this.resetTab(tab, 'USER_TAKEOVER', 'WebMCP calls cancelled by user takeover.');
     }
-    for (const pending of [...tab.inflight.values()]) {
-      this.cancelInvocation(
-        tab,
-        pending,
-        'USER_TAKEOVER',
-        'WebMCP calls cancelled by user takeover.'
-      );
+    if (tabKey) {
+      this.lockManager?.forceRelease(tabKey);
     }
-    this.resetTab(tab, 'USER_TAKEOVER', 'WebMCP calls cancelled by user takeover.');
   }
 
   dispose(): void {
     for (const tab of [...this.tabs.values()]) {
+      const tabKey =
+        tab.tabKey || this.resolveTabKeyByWebContentsId?.(tab.wc.id) || null;
       for (const pending of [...tab.inflight.values()]) {
+        pending.onForceRelease?.();
         this.cancelInvocation(tab, pending, 'DISPOSED', 'Browser session closed.');
       }
       this.resetTab(tab, 'DISPOSED', 'Browser session closed.');
+      if (tabKey) {
+        this.lockManager?.forceRelease(tabKey);
+      }
       tab.cleanupListeners();
     }
     this.tabs.clear();
@@ -413,7 +488,15 @@ export class GuestWebMcpController {
       this.resetTab(tab, 'GUEST_EXITED', 'Guest process exited.');
     };
     const onDestroyed = (): void => {
+      const tabKey =
+        tab.tabKey || this.resolveTabKeyByWebContentsId?.(wc.id) || null;
+      for (const pending of [...tab.inflight.values()]) {
+        pending.onForceRelease?.();
+      }
       this.resetTab(tab, 'GUEST_DESTROYED', 'Guest WebContents destroyed.');
+      if (tabKey) {
+        this.lockManager?.forceRelease(tabKey);
+      }
       tab.cleanupListeners();
       if (this.tabs.get(wc.id) === tab) {
         this.tabs.delete(wc.id);

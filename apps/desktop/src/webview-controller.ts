@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import {
   isSafeExternalHttpUrl,
   type DesktopWebViewBounds,
@@ -24,6 +25,12 @@ import type { WcvZOrderController } from './wcv-zorder-controller';
 
 export const WEBVIEW_PARTITION = 'persist:pachat-browser-preview';
 export const MAX_ACTIVE_VIEWS = 8;
+export const DEFAULT_AGENT_TAB_BOUNDS: DesktopWebViewBounds = {
+  x: 0,
+  y: 0,
+  width: 960,
+  height: 720,
+};
 
 const ERR_ABORTED = -3;
 const DATA_IMAGE_URL_PREFIX = /^data:image\/[a-z0-9.+-]+[;,]/i;
@@ -221,12 +228,29 @@ export interface WebViewRegistryDeps {
     action: DesktopWebViewContextMenuAction
   ) => void;
   readonly onShortcutAction: (action: DesktopWebViewShortcutAction) => void;
+  readonly onTabDestroyed?: (tabKey: string) => void;
   readonly zOrderController?: WcvZOrderController;
   readonly guestDialogController?: GuestDialogController;
   readonly deviceChooserController?: DeviceChooserController;
   readonly guestFileChooserController?: GuestFileChooserController;
   readonly maxActiveViews?: number;
   readonly now?: () => number;
+}
+
+export interface OpenAgentTabOptions {
+  readonly scopeId: string;
+  readonly url?: string;
+  readonly background?: boolean;
+  readonly defaultBounds?: DesktopWebViewBounds;
+}
+
+export interface OpenedAgentTabResult {
+  readonly scopeId: string;
+  readonly tabId: string;
+  readonly tabKey: string;
+  readonly url: string;
+  readonly title: string;
+  readonly background: boolean;
 }
 
 interface WebViewEntry {
@@ -377,6 +401,58 @@ export class WebViewRegistry {
       return;
     }
     this.updateEntryState(entry, { zOrder });
+  }
+
+  async openAgentTab(
+    options: OpenAgentTabOptions
+  ): Promise<OpenedAgentTabResult> {
+    const scopeId = options.scopeId.trim();
+    if (!scopeId) {
+      throw new Error('WebView scopeId must be a non-empty string.');
+    }
+
+    const trimmedUrl = options.url?.trim() ?? '';
+    const safeUrl = trimmedUrl.length > 0 ? resolveWebViewUrl(trimmedUrl) : null;
+    const background = options.background !== false;
+
+    const tabId = `tab-web-agent-${crypto.randomUUID().slice(0, 8)}`;
+    const tabKey = `${scopeId}:${tabId}`;
+    const bounds = this.resolveDefaultAgentTabBounds(options.defaultBounds);
+
+    if (!background) {
+      this.hideOtherEntries(tabKey);
+    }
+    if (this.entries.size >= this.maxActiveViews) {
+      this.evictLeastRecentlyUsedEntry();
+    }
+
+    this.evictedLastUrlByTabKey.delete(tabKey);
+    const entry = this.createEntry(tabKey, bounds);
+    entry.view.setBounds(bounds);
+    entry.view.setVisible(!background);
+    entry.visible = !background;
+    entry.lastActiveAt = this.nextTimestamp();
+    this.syncGuestZOrder(entry);
+
+    if (safeUrl) {
+      await this.loadUrlIntoEntry(entry, safeUrl);
+    }
+
+    const liveUrl = !entry.view.webContents.isDestroyed()
+      ? entry.view.webContents.getURL() || entry.state.url
+      : entry.state.url;
+    const liveTitle = !entry.view.webContents.isDestroyed()
+      ? entry.view.webContents.getTitle() || entry.state.title
+      : entry.state.title;
+
+    return {
+      scopeId,
+      tabId,
+      tabKey,
+      url: liveUrl || safeUrl || '',
+      title: liveTitle || '',
+      background,
+    };
   }
 
   async show(options: {
@@ -621,6 +697,28 @@ export class WebViewRegistry {
     };
   }
 
+  private resolveDefaultAgentTabBounds(
+    requested?: DesktopWebViewBounds
+  ): DesktopWebViewBounds {
+    if (requested) {
+      const sanitized = sanitizeWebViewBounds(requested);
+      if (sanitized.width > 0 && sanitized.height > 0) {
+        return sanitized;
+      }
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.visible && entry.bounds.width > 0 && entry.bounds.height > 0) {
+        return { ...entry.bounds };
+      }
+    }
+    for (const entry of this.entries.values()) {
+      if (entry.bounds.width > 0 && entry.bounds.height > 0) {
+        return { ...entry.bounds };
+      }
+    }
+    return { ...DEFAULT_AGENT_TAB_BOUNDS };
+  }
+
   private nextTimestamp(): number {
     const next = Math.max(this.lastTimestamp + 1, this.nowFn());
     this.lastTimestamp = next;
@@ -738,6 +836,7 @@ export class WebViewRegistry {
 
     entry.cleanupListeners();
     this.deps.zOrderController?.unregisterGuest(tabKey);
+    this.deps.onTabDestroyed?.(tabKey);
 
     if (entry.attached && !this.deps.mainWindow.isDestroyed()) {
       try {

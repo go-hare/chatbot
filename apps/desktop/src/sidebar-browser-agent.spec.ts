@@ -7,6 +7,7 @@ import {
   DOM_SNAPSHOT_SCRIPT,
   SidebarBrowserAgentDriver,
 } from './sidebar-browser-agent';
+import { TabControlLockManager } from './tab-control-lock';
 
 function createMockDriverTarget(
   url = 'https://app.example.test/dashboard',
@@ -227,7 +228,7 @@ describe('SidebarBrowserAgentDriver', () => {
     expect(navPayment.errorCode).toBe('PROTECTED_ORIGIN_BLOCKED');
   });
 
-  it('aborts pending actions immediately on user takeOverControl', async () => {
+  it('aborts active action immediately on user takeOverControl and rejects overlapping same-tab call with TAB_LOCKED', async () => {
     let releaseNav!: () => void;
     const navGate = new Promise<void>((resolve) => {
       releaseNav = resolve;
@@ -251,19 +252,20 @@ describe('SidebarBrowserAgentDriver', () => {
       kind: 'navigate',
       url: 'https://app.example.test/next',
     });
-    const p2 = driver.execute({
+    const r2 = await driver.execute({
       tabKey: 'grp:t1',
       kind: 'click',
       x: 10,
       y: 20,
     });
+    expect(r2.ok).toBe(false);
+    expect(r2.errorCode).toBe('TAB_LOCKED');
 
     driver.takeOverControl('grp:t1');
     releaseNav();
 
-    const [r1, r2] = await Promise.all([p1, p2]);
+    const r1 = await p1;
     expect(r1.errorCode).toBe('USER_TAKEOVER');
-    expect(r2.errorCode).toBe('USER_TAKEOVER');
     expect(setAgentControlled).toHaveBeenLastCalledWith(false);
   });
 
@@ -466,6 +468,229 @@ describe('SidebarBrowserAgentDriver', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('allows different agents in the same group to operate separate tabs in parallel without blocking', async () => {
+    let releaseTab1!: () => void;
+    let releaseTab2!: () => void;
+    const gate1 = new Promise<void>((resolve) => {
+      releaseTab1 = resolve;
+    });
+    const gate2 = new Promise<void>((resolve) => {
+      releaseTab2 = resolve;
+    });
+
+    const target1 = createMockDriverTarget('https://one.example.test');
+    const target2 = createMockDriverTarget('https://two.example.test');
+    const startedTabs: string[] = [];
+    const emittedStates: Array<{
+      readonly tabKey: string;
+      readonly active: boolean;
+      readonly agentId?: string;
+      readonly agentName?: string;
+    }> = [];
+
+    const lockManager = new TabControlLockManager();
+    const driver = new SidebarBrowserAgentDriver({
+      getTargetByTabKey: (tabKey) => {
+        if (tabKey === 'grp-1:tab-1') {
+          return { view: target1.view, visible: true, url: 'https://one.example.test' };
+        }
+        if (tabKey === 'grp-1:tab-2') {
+          return { view: target2.view, visible: false, url: 'https://two.example.test' };
+        }
+        return null;
+      },
+      navigateTab: async (tabKey) => {
+        startedTabs.push(tabKey);
+        if (tabKey === 'grp-1:tab-1') {
+          await gate1;
+        } else {
+          await gate2;
+        }
+      },
+      setAgentControlled: vi.fn(),
+      onAgentStateChange: (state) => emittedStates.push(state),
+      lockManager,
+      controlHoldMs: 0,
+    });
+
+    const p1 = driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'navigate',
+      url: 'https://one.example.test/a',
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+    const p2 = driver.execute({
+      tabKey: 'grp-1:tab-2',
+      kind: 'navigate',
+      url: 'https://two.example.test/b',
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+
+    // Both tabs started concurrently before either gate resolved
+    expect(startedTabs).toEqual(['grp-1:tab-1', 'grp-1:tab-2']);
+    expect(emittedStates).toContainEqual(
+      expect.objectContaining({
+        tabKey: 'grp-1:tab-1',
+        active: true,
+        agentId: 'agent-claude',
+        agentName: 'Claude',
+      })
+    );
+    expect(emittedStates).toContainEqual(
+      expect.objectContaining({
+        tabKey: 'grp-1:tab-2',
+        active: true,
+        agentId: 'agent-codex',
+        agentName: 'Codex',
+      })
+    );
+
+    releaseTab2();
+    releaseTab1();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.ok).toBe(true);
+    expect(r2.ok).toBe(true);
+    lockManager.dispose();
+  });
+
+  it('rejects competing agent on same tab (TAB_LOCKED) and same-agent concurrent overlap (TAB_LOCKED / AGENT_BUSY), and frees via releaseControl or takeOverControl', async () => {
+    let releaseNav!: () => void;
+    const navGate = new Promise<void>((resolve) => {
+      releaseNav = resolve;
+    });
+
+    const target1 = createMockDriverTarget('https://one.example.test');
+    const target2 = createMockDriverTarget('https://two.example.test');
+    const states: Array<{ readonly tabKey: string; readonly active: boolean }> = [];
+    const lockManager = new TabControlLockManager();
+
+    const driver = new SidebarBrowserAgentDriver({
+      getTargetByTabKey: (tabKey) => {
+        if (tabKey === 'grp-1:tab-1') {
+          return { view: target1.view, visible: true, url: 'https://one.example.test' };
+        }
+        if (tabKey === 'grp-1:tab-2') {
+          return { view: target2.view, visible: false, url: 'https://two.example.test' };
+        }
+        return null;
+      },
+      navigateTab: async () => navGate,
+      setAgentControlled: vi.fn(),
+      onAgentStateChange: (s) => states.push(s),
+      lockManager,
+      controlHoldMs: 500,
+    });
+
+    const claudeAction = driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'navigate',
+      url: 'https://one.example.test/step1',
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+
+    // Competing agent on same tab -> immediate TAB_LOCKED
+    const codexSameTab = await driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'click',
+      x: 10,
+      y: 10,
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+    expect(codexSameTab).toMatchObject({
+      ok: false,
+      errorCode: 'TAB_LOCKED',
+      lockedByAgentId: 'agent-claude',
+      lockedByAgentName: 'Claude',
+    });
+
+    // Same agent overlapping on same tab -> immediate TAB_LOCKED
+    const claudeSameTabOverlap = await driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'scroll',
+      deltaY: 100,
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+    expect(claudeSameTabOverlap).toMatchObject({
+      ok: false,
+      errorCode: 'TAB_LOCKED',
+      lockedByAgentId: 'agent-claude',
+    });
+
+    // Same agent overlapping on another tab in same group -> immediate AGENT_BUSY
+    const claudeOtherTabOverlap = await driver.execute({
+      tabKey: 'grp-1:tab-2',
+      kind: 'scroll',
+      deltaY: 100,
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+    expect(claudeOtherTabOverlap).toMatchObject({
+      ok: false,
+      errorCode: 'AGENT_BUSY',
+      lockedByAgentId: 'agent-claude',
+    });
+
+    // Finish step 1 -> sequential step 2 by Claude succeeds
+    releaseNav();
+    expect((await claudeAction).ok).toBe(true);
+
+    const claudeStep2 = await driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'scroll',
+      deltaY: 120,
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+    expect(claudeStep2.ok).toBe(true);
+
+    // Codex cannot release Claude's lock and still gets TAB_LOCKED during idle lease
+    driver.releaseControl('grp-1:tab-1', 'agent-codex');
+    const codexStillBlocked = await driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'scroll',
+      deltaY: 100,
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+    expect(codexStillBlocked).toMatchObject({
+      ok: false,
+      errorCode: 'TAB_LOCKED',
+      lockedByAgentId: 'agent-claude',
+    });
+
+    // Claude explicitly releases control -> emits active: false and Codex acquires immediately
+    driver.releaseControl('grp-1:tab-1', 'agent-claude');
+    expect(states.at(-1)).toEqual({ tabKey: 'grp-1:tab-1', active: false });
+
+    const codexNowAllowed = await driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'scroll',
+      deltaY: 100,
+      agentId: 'agent-codex',
+      agentName: 'Codex',
+    });
+    expect(codexNowAllowed.ok).toBe(true);
+
+    // Human takeOverControl immediately frees Codex's idle lease for Claude
+    driver.takeOverControl('grp-1:tab-1');
+    const claudeReacquired = await driver.execute({
+      tabKey: 'grp-1:tab-1',
+      kind: 'scroll',
+      deltaY: 50,
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+    expect(claudeReacquired.ok).toBe(true);
+
+    driver.dispose();
+    lockManager.dispose();
   });
 });
 

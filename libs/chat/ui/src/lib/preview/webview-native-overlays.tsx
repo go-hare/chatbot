@@ -490,6 +490,21 @@ export interface NativeAgentControlOverlayProps {
   readonly onTakeOver: () => void;
 }
 
+function formatAgentControlLabel(agentState: DesktopWebViewAgentState): string {
+  const owner = agentState.agentName?.trim() ?? '';
+  const action = agentState.actionLabel?.trim() ?? '';
+  if (owner && action) {
+    return action.startsWith(owner) ? action : `${owner} · ${action}`;
+  }
+  if (owner) {
+    return `${owner} 正在操作此页面`;
+  }
+  if (action) {
+    return action;
+  }
+  return 'Agent 正在操作此页面';
+}
+
 export function NativeAgentControlOverlay({
   agentState,
   onTakeOver,
@@ -501,6 +516,7 @@ export function NativeAgentControlOverlay({
   const hasCursor =
     typeof agentState.cursorX === 'number' &&
     typeof agentState.cursorY === 'number';
+  const statusLabel = formatAgentControlLabel(agentState);
 
   return (
     <div
@@ -515,7 +531,7 @@ export function NativeAgentControlOverlay({
             aria-hidden="true"
           />
           <span className="truncate font-medium text-ink">
-            {agentState.actionLabel || 'Agent 正在操作此网页'}
+            {statusLabel}
           </span>
           <button
             type="button"
