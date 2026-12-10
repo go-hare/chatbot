@@ -16,7 +16,8 @@ import {
   PanelRight,
   Plus,
 } from 'lucide-react';
-import type { MainPaneTab } from './use-workspace-ui-state';
+
+export type MainPaneTab = 'messages' | 'knowledge' | 'schedules';
 
 export interface ChatHeaderProps {
   readonly activeGroup: ChatGroup | null;

@@ -4,6 +4,8 @@ import { useMessageStore } from '@chatbot/chat-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
 import {
   CanvasPreviewSidebar,
+  ChatHeader,
+  OnboardingBanner,
   PreviewProvider,
   extractSubagentChildParts,
   parseSubagentMeta,
@@ -43,8 +45,6 @@ import {
   refreshGlobalInbox,
   switchWorkspace,
 } from './bootstrap-workspace';
-import { ChatHeader } from './chat-header';
-import { OnboardingBanner } from './onboarding-banner';
 import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state';
 import { WorkspaceModals } from './workspace-modals';
 

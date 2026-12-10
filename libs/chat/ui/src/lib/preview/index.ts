@@ -9,3 +9,4 @@ export * from './artifact-card';
 export * from './standalone-markdown';
 export * from './subagent-preview-panel';
 export * from './canvas-preview-sidebar';
+export * from './use-side-panel-state';

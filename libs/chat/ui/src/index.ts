@@ -10,5 +10,7 @@ export * from './lib/image-lightbox';
 export * from './lib/attachment-cards';
 export * from './lib/chat-message-item';
 export * from './lib/chat-composer';
+export * from './lib/chat-header';
 export * from './lib/chat-thread';
+export * from './lib/onboarding-banner';
 export * from './lib/preview';
