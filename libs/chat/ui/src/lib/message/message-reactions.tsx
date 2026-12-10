@@ -1,9 +1,26 @@
+import type { MessageReaction } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
 
 export interface ReactionEntry {
   readonly emoji: string;
   readonly count: number;
   readonly mine: boolean;
+}
+
+export function toReactionEntries(
+  reactions: readonly MessageReaction[] | undefined,
+  selfId: string
+): readonly ReactionEntry[] {
+  if (!reactions || reactions.length === 0) {
+    return [];
+  }
+  return reactions
+    .filter((item) => item.memberIds.length > 0)
+    .map((item) => ({
+      emoji: item.emoji,
+      count: item.memberIds.length,
+      mine: selfId.length > 0 && item.memberIds.includes(selfId),
+    }));
 }
 
 export function toggleReactionEntry(

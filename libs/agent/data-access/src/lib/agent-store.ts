@@ -48,7 +48,7 @@ export interface AgentStoreState {
   readonly updateAgentProfile: (
     agentId: string,
     patch: AgentProfilePatch
-  ) => void;
+  ) => Promise<void>;
   readonly updateAgentConfig: (
     agentId: string,
     patch: AgentConfigPatch
@@ -155,20 +155,70 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
     }
   },
 
-  updateAgentProfile(agentId: string, patch: AgentProfilePatch) {
-    let updatedAgent: AgentSender | null = null;
-    set((state) => ({
-      availableAgents: state.availableAgents.map((agent) => {
-        if (agent.id !== agentId) {
-          return agent;
-        }
-        updatedAgent = applyAgentProfilePatch(agent, patch);
-        return updatedAgent;
-      }),
-    }));
+  async updateAgentProfile(agentId: string, patch: AgentProfilePatch) {
+    const trimmedName =
+      patch.name !== undefined ? patch.name.trim() : undefined;
+    const normalizedPatch: AgentProfilePatch = {
+      ...(trimmedName && trimmedName.length > 0 ? { name: trimmedName } : {}),
+      ...('avatar' in patch ? { avatar: patch.avatar } : {}),
+      ...(patch.intro !== undefined ? { intro: patch.intro.trim() } : {}),
+      ...(patch.acceptFriendRequests !== undefined
+        ? { acceptFriendRequests: patch.acceptFriendRequests }
+        : {}),
+    };
 
-    if (updatedAgent) {
-      domainEventBus.emit({ type: 'agent.updated', agent: updatedAgent });
+    const currentAgent = get().availableAgents.find((a) => a.id === agentId);
+    const optimisticAgent: AgentSender | null = currentAgent
+      ? applyAgentProfilePatch(currentAgent, patch)
+      : null;
+
+    if (optimisticAgent) {
+      set((state) => ({
+        availableAgents: state.availableAgents.map((agent) =>
+          agent.id === agentId ? optimisticAgent : agent
+        ),
+      }));
+      domainEventBus.emit({ type: 'agent.updated', agent: optimisticAgent });
+    }
+
+    try {
+      const persisted = await getChatTransport().updateAgent(
+        agentId,
+        normalizedPatch
+      );
+      const existing = get().availableAgents.find((a) => a.id === agentId);
+      const merged: AgentSender = existing
+        ? {
+            ...existing,
+            name: persisted.name || existing.name,
+            avatar: 'avatar' in persisted ? persisted.avatar : existing.avatar,
+            intro: 'intro' in persisted ? persisted.intro : existing.intro,
+            acceptFriendRequests:
+              persisted.acceptFriendRequests !== undefined
+                ? persisted.acceptFriendRequests
+                : existing.acceptFriendRequests,
+          }
+        : persisted;
+
+      set((state) => ({
+        availableAgents: state.availableAgents.some((a) => a.id === agentId)
+          ? state.availableAgents.map((agent) =>
+              agent.id === agentId ? merged : agent
+            )
+          : [...state.availableAgents, merged],
+      }));
+
+      const differsFromOptimistic =
+        !optimisticAgent ||
+        merged.name !== optimisticAgent.name ||
+        merged.avatar !== optimisticAgent.avatar ||
+        merged.intro !== optimisticAgent.intro ||
+        merged.acceptFriendRequests !== optimisticAgent.acceptFriendRequests;
+      if (differsFromOptimistic) {
+        domainEventBus.emit({ type: 'agent.updated', agent: merged });
+      }
+    } catch {
+      // Preserve optimistic profile update when transport rejects
     }
   },
 

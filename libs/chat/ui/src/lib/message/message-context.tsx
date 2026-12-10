@@ -21,6 +21,7 @@ export interface ChatMessageActionsProps {
   readonly autoExpandLongMessages?: boolean;
   readonly onReply?: (message: ChatMessage) => void;
   readonly onRecall?: (message: ChatMessage) => void;
+  readonly onToggleReaction?: (messageId: string, emoji: string) => void;
   readonly onSelectSender?: (sender: Sender) => void;
   readonly onSubmitOptionSelection?: (
     payload: OptionSelectionSubmitPayload

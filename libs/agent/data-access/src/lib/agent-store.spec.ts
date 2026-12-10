@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AVAILABLE_AGENTS,
   MockChatTransport,
@@ -17,19 +17,27 @@ describe('useAgentStore', () => {
   });
 
   it('updates agent profile, platform, and wake mode while emitting agent.updated events', async () => {
-    setChatTransport(new MockChatTransport());
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+    const updateAgentSpy = vi.spyOn(transport, 'updateAgent');
     const emitted: DomainEvent[] = [];
     domainEventBus.subscribe((event) => emitted.push(event));
 
     useAgentStore.getState().hydrateAgents(AVAILABLE_AGENTS);
 
-    useAgentStore.getState().updateAgentProfile('agent-claude', {
+    await useAgentStore.getState().updateAgentProfile('agent-claude', {
       name: 'Claude 首席架构师',
       avatar: 'data:image/png;base64,TEST',
       intro: '新的架构简介',
       acceptFriendRequests: false,
     });
 
+    expect(updateAgentSpy).toHaveBeenCalledWith('agent-claude', {
+      name: 'Claude 首席架构师',
+      avatar: 'data:image/png;base64,TEST',
+      intro: '新的架构简介',
+      acceptFriendRequests: false,
+    });
     const afterProfile = useAgentStore
       .getState()
       .availableAgents.find((a) => a.id === 'agent-claude');
@@ -37,6 +45,11 @@ describe('useAgentStore', () => {
     expect(afterProfile?.avatar).toBe('data:image/png;base64,TEST');
     expect(afterProfile?.intro).toBe('新的架构简介');
     expect(afterProfile?.acceptFriendRequests).toBe(false);
+    expect(
+      (await transport.listAvailableAgents()).find(
+        (a) => a.id === 'agent-claude'
+      )?.name
+    ).toBe('Claude 首席架构师');
 
     useAgentStore.getState().updateAgentPlatform('agent-claude', 'kimi', 'Kimi');
     const afterPlatform = useAgentStore

@@ -88,7 +88,13 @@ function subscribeTransportEvents(transport: ChatTransport): void {
     const groupState = useGroupStore.getState();
     const settingsState = useSettingsStore.getState();
     const bridge = getDesktopBridge();
-    void bridge.setBadgeCount(computeTotalUnread(groupState.groups));
+    void bridge.setBadgeCount(
+      computeTotalUnread(
+        groupState.groups,
+        groupState.manualUnreadGroupIds,
+        groupState.hiddenGroupIds
+      )
+    );
 
     if (
       event.type === 'message.created' &&
@@ -207,8 +213,13 @@ async function hydrateWorkspaceFromTransport(
     await transport.markGroupRead(firstGroup.id, firstGroup.lastSeq);
   }
 
+  const finalGroupState = useGroupStore.getState();
   void getDesktopBridge().setBadgeCount(
-    computeTotalUnread(useGroupStore.getState().groups)
+    computeTotalUnread(
+      finalGroupState.groups,
+      finalGroupState.manualUnreadGroupIds,
+      finalGroupState.hiddenGroupIds
+    )
   );
 }
 

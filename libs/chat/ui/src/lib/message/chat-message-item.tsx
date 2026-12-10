@@ -22,7 +22,11 @@ import {
   type OptionSelectionSubmitPayload,
 } from './message-context';
 import { MessageHeader } from './message-header';
-import { toggleReactionEntry, type ReactionEntry } from './message-reactions';
+import {
+  toReactionEntries,
+  toggleReactionEntry,
+  type ReactionEntry,
+} from './message-reactions';
 import {
   RecalledMessageRow,
   SystemMessageRow,
@@ -66,12 +70,14 @@ function SenderAvatarSlot({
 }
 
 function ChatMessageItemBody({
+  currentUser = null,
   viewingAgent = null,
   members = [],
   groupCollab,
   autoExpandLongMessages = true,
   onReply,
   onRecall,
+  onToggleReaction,
   onSelectSender,
 }: ChatMessageActionsProps) {
   const messageState = useAuiState((s) => s.message);
@@ -79,8 +85,13 @@ function ChatMessageItemBody({
     messageState.metadata?.custom as Record<string, unknown> | undefined
   );
 
+  const selfHuman = members.find((m) => m.kind === 'human' && m.isSelf);
+  const selfId = currentUser?.id ?? selfHuman?.id ?? '';
+
   const [copied, setCopied] = useState(false);
-  const [reactions, setReactions] = useState<readonly ReactionEntry[]>([]);
+  const [localReactions, setLocalReactions] = useState<
+    readonly ReactionEntry[]
+  >(() => toReactionEntries(parsed?.chatMessage?.reactions, selfId));
   const [contextMenu, setContextMenu] = useState({ open: false, x: 0, y: 0 });
 
   const chatMessage = parsed?.chatMessage;
@@ -108,7 +119,6 @@ function ChatMessageItemBody({
     ? chatMessage.sender.kind === 'human'
     : messageState.role === 'user';
   const isAgent = Boolean(chatMessage && isAgentSender(chatMessage.sender));
-  const selfHuman = members.find((m) => m.kind === 'human' && m.isSelf);
   const isOwnAgent =
     chatMessage && isAgentSender(chatMessage.sender)
       ? !chatMessage.sender.ownerId || !selfHuman
@@ -130,15 +140,26 @@ function ChatMessageItemBody({
       ? resolveCollabRoleLabel(chatMessage.sender.id, groupCollab)
       : null;
 
+  const reactions = onToggleReaction
+    ? toReactionEntries(chatMessage?.reactions, selfId)
+    : localReactions;
+
   const triggerCopyFeedback = () => {
     setCopied(true);
     window.setTimeout(() => setCopied(false), 1500);
   };
 
   const handleToggleReaction = (emoji: string) => {
-    if (!isViewingAgentPerspective) {
-      setReactions((prev) => toggleReactionEntry(prev, emoji));
+    if (isViewingAgentPerspective) {
+      return;
     }
+    if (onToggleReaction) {
+      if (chatMessage) {
+        onToggleReaction(chatMessage.id, emoji);
+      }
+      return;
+    }
+    setLocalReactions((prev) => toggleReactionEntry(prev, emoji));
   };
 
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {

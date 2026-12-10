@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MockChatTransport,
   createInitialFriendRequests,
@@ -18,8 +18,11 @@ describe('useContactsStore', () => {
     setChatTransport(new MockChatTransport());
   });
 
-  it('handles friend requests and emits group.joined when accepting a group invitation', async () => {
-    setChatTransport(new MockChatTransport());
+  it('persists friend requests and group invitations via transport and emits group.joined on accept', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+    const friendSpy = vi.spyOn(transport, 'respondFriendRequest');
+    const inviteSpy = vi.spyOn(transport, 'respondGroupInvitation');
     const emitted: DomainEvent[] = [];
     domainEventBus.subscribe((event) => emitted.push(event));
 
@@ -36,12 +39,22 @@ describe('useContactsStore', () => {
     expect(initial.friendsByMemberId['agent-deepseek']).toEqual([]);
 
     const [firstRequest] = initial.friendRequests;
-    useContactsStore.getState().respondFriendRequest(firstRequest.id, 'accept');
+    await useContactsStore
+      .getState()
+      .respondFriendRequest(firstRequest.id, 'accept');
 
+    expect(friendSpy).toHaveBeenCalledWith(firstRequest.id, true);
     const afterFriend = useContactsStore.getState();
     expect(afterFriend.friendRequests).toHaveLength(0);
     expect(
       afterFriend.friendsByMemberId[firstRequest.to.id]?.some(
+        (friend) => friend.id === firstRequest.from.id
+      )
+    ).toBe(true);
+    const persistedContactsAfterFriend = await transport.listContacts();
+    expect(persistedContactsAfterFriend.friendRequests).toHaveLength(0);
+    expect(
+      persistedContactsAfterFriend.friends.some(
         (friend) => friend.id === firstRequest.from.id
       )
     ).toBe(true);
@@ -51,13 +64,38 @@ describe('useContactsStore', () => {
       .getState()
       .respondGroupInvitation(firstInvitation.id, 'accept');
 
+    expect(inviteSpy).toHaveBeenCalledWith(firstInvitation.id, true);
     expect(useContactsStore.getState().groupInvitations).toHaveLength(0);
     const joinedEvent = emitted.find((e) => e.type === 'group.joined');
-    expect(joinedEvent?.type).toBe('group.joined');
+    expect(joinedEvent?.type === 'group.joined').toBe(true);
     if (joinedEvent?.type === 'group.joined') {
       expect(joinedEvent.group.name).toBe(firstInvitation.groupName);
       expect(joinedEvent.select).toBe(true);
       expect(joinedEvent.messages.length).toBeGreaterThanOrEqual(1);
     }
+  });
+
+  it('persists ignored group invitations via transport without emitting group.joined', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+    const inviteSpy = vi.spyOn(transport, 'respondGroupInvitation');
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    const invitations = createInitialGroupInvitations();
+    useContactsStore.getState().hydrateContacts({
+      friendRequests: [],
+      groupInvitations: invitations,
+      friendsByMemberId: createInitialFriendsByMemberId(),
+    });
+
+    await useContactsStore
+      .getState()
+      .respondGroupInvitation(invitations[0].id, 'ignore');
+
+    expect(inviteSpy).toHaveBeenCalledWith(invitations[0].id, false);
+    expect(useContactsStore.getState().groupInvitations).toHaveLength(0);
+    expect(emitted.some((e) => e.type === 'group.joined')).toBe(false);
+    expect((await transport.listContacts()).groupInvitations).toHaveLength(0);
   });
 });

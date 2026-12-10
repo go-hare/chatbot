@@ -102,6 +102,9 @@ export function computeTotalUnread(
   const hiddenSet =
     hiddenGroupIds.length > 0 ? new Set(hiddenGroupIds) : null;
   return groups.reduce((acc, group) => {
+    if (group.muted) {
+      return acc;
+    }
     if (group.unreadCount > 0) {
       return acc + group.unreadCount;
     }
@@ -213,6 +216,34 @@ export function formatCollabSystemMessage(
   }
 }
 
+function clearRemovedMemberFromCollab(
+  collab: GroupCollabConfig | undefined,
+  memberId: string
+): GroupCollabConfig | undefined {
+  if (!collab) {
+    return collab;
+  }
+  const clearedLead =
+    collab.leadAgentId === memberId ? undefined : collab.leadAgentId;
+  const clearedDoer =
+    collab.doerAgentId === memberId ? undefined : collab.doerAgentId;
+  const clearedChecker =
+    collab.checkerAgentId === memberId ? undefined : collab.checkerAgentId;
+  if (
+    clearedLead === collab.leadAgentId &&
+    clearedDoer === collab.doerAgentId &&
+    clearedChecker === collab.checkerAgentId
+  ) {
+    return collab;
+  }
+  return {
+    ...collab,
+    leadAgentId: clearedLead,
+    doerAgentId: clearedDoer,
+    checkerAgentId: clearedChecker,
+  };
+}
+
 export interface UpdateGroupSettingsOptions {
   readonly actor?: Sender | null;
   readonly availableAgents?: readonly AgentSender[];
@@ -248,11 +279,17 @@ export interface GroupStoreState {
     groupId: string,
     patch: GroupSettingsPatch,
     options?: UpdateGroupSettingsOptions
-  ) => void;
-  readonly removeMemberFromGroup: (groupId: string, memberId: string) => void;
+  ) => Promise<void>;
+  readonly removeMemberFromGroup: (
+    groupId: string,
+    memberId: string
+  ) => Promise<void>;
   readonly transferGroupOwner: (groupId: string, memberId: string) => void;
-  readonly leaveGroup: (groupId: string) => void;
-  readonly dissolveGroup: (groupId: string) => void;
+  readonly leaveGroup: (
+    groupId: string,
+    selfUserId?: string
+  ) => Promise<void>;
+  readonly dissolveGroup: (groupId: string) => Promise<void>;
   readonly resetGroupStore: () => void;
 }
 
@@ -271,7 +308,51 @@ function syncDockBadge(
   );
 }
 
-export const useGroupStore = create<GroupStoreState>()((set, get) => ({
+export const useGroupStore = create<GroupStoreState>()((set, get) => {
+  const removeGroupLocally = (groupId: string): void => {
+    const prevActive = get().activeGroupId;
+    let nextActiveGroupId: string | null = prevActive;
+
+    set((state) => {
+      const nextGroups = state.groups.filter((group) => group.id !== groupId);
+      const nextHiddenGroupIds = removeId(state.hiddenGroupIds, groupId);
+      const nextManualUnreadGroupIds = removeId(
+        state.manualUnreadGroupIds,
+        groupId
+      );
+      if (nextHiddenGroupIds !== state.hiddenGroupIds) {
+        writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+      }
+      if (nextManualUnreadGroupIds !== state.manualUnreadGroupIds) {
+        writePersistedIdList(
+          MANUAL_UNREAD_GROUPS_STORAGE_KEY,
+          nextManualUnreadGroupIds
+        );
+      }
+      const hiddenSet = new Set(nextHiddenGroupIds);
+      nextActiveGroupId =
+        state.activeGroupId === groupId
+          ? (nextGroups.find((group) => !hiddenSet.has(group.id))?.id ??
+            nextGroups[0]?.id ??
+            null)
+          : state.activeGroupId;
+      return {
+        groups: nextGroups,
+        activeGroupId: nextActiveGroupId,
+        hiddenGroupIds: nextHiddenGroupIds,
+        manualUnreadGroupIds: nextManualUnreadGroupIds,
+      };
+    });
+
+    syncDockBadge(get());
+    domainEventBus.emit({ type: 'group.removed', groupId });
+
+    if (nextActiveGroupId && nextActiveGroupId !== prevActive) {
+      void get().selectGroup(nextActiveGroupId);
+    }
+  };
+
+  return {
   groups: [],
   activeGroupId: null,
   hiddenGroupIds: readPersistedIdList(HIDDEN_GROUPS_STORAGE_KEY),
@@ -605,11 +686,31 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
     }
   },
 
-  updateGroupSettings(
+  async updateGroupSettings(
     groupId: string,
     patch: GroupSettingsPatch,
     options?: UpdateGroupSettingsOptions
   ) {
+    const trimmedName =
+      patch.name !== undefined ? patch.name.trim() : undefined;
+    const normalizedPatch: GroupSettingsPatch = {
+      ...(trimmedName && trimmedName.length > 0 ? { name: trimmedName } : {}),
+      ...(patch.topic !== undefined ? { topic: patch.topic.trim() } : {}),
+      ...(patch.rules !== undefined ? { rules: patch.rules.trim() } : {}),
+      ...(patch.category !== undefined
+        ? { category: patch.category.trim() || undefined }
+        : {}),
+      ...(patch.visibility !== undefined
+        ? { visibility: patch.visibility }
+        : {}),
+      ...(patch.pinned !== undefined ? { pinned: patch.pinned } : {}),
+      ...(patch.muted !== undefined ? { muted: patch.muted } : {}),
+      ...(patch.joinEmails !== undefined
+        ? { joinEmails: patch.joinEmails }
+        : {}),
+      ...(patch.collab !== undefined ? { collab: patch.collab } : {}),
+    };
+
     let collabSystemText: string | null = null;
     let resolvedActor: Sender | null = options?.actor ?? null;
 
@@ -618,8 +719,6 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
         if (group.id !== groupId) {
           return group;
         }
-        const trimmedName =
-          patch.name !== undefined ? patch.name.trim() : undefined;
         if (
           patch.collab !== undefined &&
           !isCollabEqual(group.collab, patch.collab)
@@ -660,6 +759,8 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
       }),
     }));
 
+    syncDockBadge(get());
+
     if (collabSystemText) {
       domainEventBus.emit({
         type: 'system.notice',
@@ -668,9 +769,42 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
         actor: resolvedActor,
       });
     }
+
+    try {
+      const updatedFromServer = await getChatTransport().updateGroup(
+        groupId,
+        normalizedPatch
+      );
+      set((state) => ({
+        groups: state.groups.map((group) => {
+          if (group.id !== groupId) {
+            return group;
+          }
+          return {
+            ...group,
+            ...updatedFromServer,
+            name: updatedFromServer.name || group.name,
+            members:
+              updatedFromServer.members.length > 0
+                ? updatedFromServer.members
+                : group.members,
+            rules: updatedFromServer.rules ?? group.rules,
+            category: updatedFromServer.category ?? group.category,
+            visibility: updatedFromServer.visibility ?? group.visibility,
+            pinned: updatedFromServer.pinned ?? group.pinned,
+            muted: updatedFromServer.muted ?? group.muted,
+            joinEmails: updatedFromServer.joinEmails ?? group.joinEmails,
+            collab: updatedFromServer.collab ?? group.collab,
+          };
+        }),
+      }));
+      syncDockBadge(get());
+    } catch {
+      // Preserve optimistic local state when transport rejects or group is local-only
+    }
   },
 
-  removeMemberFromGroup(groupId: string, memberId: string) {
+  async removeMemberFromGroup(groupId: string, memberId: string) {
     set((state) => ({
       groups: state.groups.map((group) => {
         if (group.id !== groupId) {
@@ -679,36 +813,37 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
         const nextMembers = group.members.filter(
           (member) => member.id !== memberId
         );
-        let nextCollab: GroupCollabConfig | undefined = group.collab;
-        if (nextCollab) {
-          const clearedLead =
-            nextCollab.leadAgentId === memberId
-              ? undefined
-              : nextCollab.leadAgentId;
-          const clearedDoer =
-            nextCollab.doerAgentId === memberId
-              ? undefined
-              : nextCollab.doerAgentId;
-          const clearedChecker =
-            nextCollab.checkerAgentId === memberId
-              ? undefined
-              : nextCollab.checkerAgentId;
-          if (
-            clearedLead !== nextCollab.leadAgentId ||
-            clearedDoer !== nextCollab.doerAgentId ||
-            clearedChecker !== nextCollab.checkerAgentId
-          ) {
-            nextCollab = {
-              ...nextCollab,
-              leadAgentId: clearedLead,
-              doerAgentId: clearedDoer,
-              checkerAgentId: clearedChecker,
-            };
-          }
-        }
+        const nextCollab = clearRemovedMemberFromCollab(group.collab, memberId);
         return { ...group, members: nextMembers, collab: nextCollab };
       }),
     }));
+
+    try {
+      const updatedFromServer = await getChatTransport().removeGroupMember(
+        groupId,
+        memberId
+      );
+      set((state) => ({
+        groups: state.groups.map((group) => {
+          if (group.id !== groupId) {
+            return group;
+          }
+          return {
+            ...group,
+            ...updatedFromServer,
+            members: updatedFromServer.members.filter(
+              (member) => member.id !== memberId
+            ),
+            collab: clearRemovedMemberFromCollab(
+              updatedFromServer.collab ?? group.collab,
+              memberId
+            ),
+          };
+        }),
+      }));
+    } catch {
+      // Preserve optimistic removal when transport rejects or group is local-only
+    }
   },
 
   transferGroupOwner(groupId: string, memberId: string) {
@@ -725,51 +860,31 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
     }));
   },
 
-  leaveGroup(groupId: string) {
-    const prevActive = get().activeGroupId;
-    let nextActiveGroupId: string | null = prevActive;
+  async leaveGroup(groupId: string, selfUserId?: string) {
+    const targetGroup = get().groups.find((group) => group.id === groupId);
+    const targetSelfId =
+      selfUserId ??
+      targetGroup?.members.find((member) => isSelfSender(member))?.id;
 
-    set((state) => {
-      const nextGroups = state.groups.filter((group) => group.id !== groupId);
-      const nextHiddenGroupIds = removeId(state.hiddenGroupIds, groupId);
-      const nextManualUnreadGroupIds = removeId(
-        state.manualUnreadGroupIds,
-        groupId
-      );
-      if (nextHiddenGroupIds !== state.hiddenGroupIds) {
-        writePersistedIdList(HIDDEN_GROUPS_STORAGE_KEY, nextHiddenGroupIds);
+    if (targetSelfId) {
+      try {
+        await getChatTransport().removeGroupMember(groupId, targetSelfId);
+      } catch {
+        // Proceed with local removal when the group is local-only or already removed
       }
-      if (nextManualUnreadGroupIds !== state.manualUnreadGroupIds) {
-        writePersistedIdList(
-          MANUAL_UNREAD_GROUPS_STORAGE_KEY,
-          nextManualUnreadGroupIds
-        );
-      }
-      const hiddenSet = new Set(nextHiddenGroupIds);
-      nextActiveGroupId =
-        state.activeGroupId === groupId
-          ? (nextGroups.find((group) => !hiddenSet.has(group.id))?.id ??
-            nextGroups[0]?.id ??
-            null)
-          : state.activeGroupId;
-      return {
-        groups: nextGroups,
-        activeGroupId: nextActiveGroupId,
-        hiddenGroupIds: nextHiddenGroupIds,
-        manualUnreadGroupIds: nextManualUnreadGroupIds,
-      };
-    });
-
-    syncDockBadge(get());
-    domainEventBus.emit({ type: 'group.removed', groupId });
-
-    if (nextActiveGroupId && nextActiveGroupId !== prevActive) {
-      void get().selectGroup(nextActiveGroupId);
     }
+
+    removeGroupLocally(groupId);
   },
 
-  dissolveGroup(groupId: string) {
-    get().leaveGroup(groupId);
+  async dissolveGroup(groupId: string) {
+    try {
+      await getChatTransport().dissolveGroup(groupId);
+    } catch {
+      // Proceed with local cleanup when the group is local-only or already dissolved
+    }
+
+    removeGroupLocally(groupId);
   },
 
   resetGroupStore() {
@@ -783,7 +898,8 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
       manualUnreadGroupIds: [],
     });
   },
-}));
+};
+});
 
 let unsubscribeGroupBus: (() => void) | null = null;
 

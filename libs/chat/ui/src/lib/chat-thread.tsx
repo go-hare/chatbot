@@ -46,6 +46,7 @@ export interface ChatThreadProps {
   readonly onClearReply: () => void;
   readonly onReplyMessage: (message: ChatMessage) => void;
   readonly onRecallMessage: (message: ChatMessage) => void;
+  readonly onToggleReaction?: (messageId: string, emoji: string) => void;
   readonly onSelectSender?: (sender: Sender) => void;
   readonly onSubmitOptionSelection?: (
     payload: OptionSelectionSubmitPayload
@@ -82,6 +83,7 @@ export function ChatThread({
   onClearReply,
   onReplyMessage,
   onRecallMessage,
+  onToggleReaction,
   onSelectSender,
   onSubmitOptionSelection,
   findReplyMessageForSeq,
@@ -109,6 +111,7 @@ export function ChatThread({
       autoExpandLongMessages,
       onReply: onReplyMessage,
       onRecall: onRecallMessage,
+      onToggleReaction,
       onSelectSender,
       onSubmitOptionSelection,
       findReplyMessageForSeq,
@@ -121,6 +124,7 @@ export function ChatThread({
       autoExpandLongMessages,
       onReplyMessage,
       onRecallMessage,
+      onToggleReaction,
       onSelectSender,
       onSubmitOptionSelection,
       findReplyMessageForSeq,

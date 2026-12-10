@@ -87,8 +87,8 @@ export interface SettingsStoreState {
     userId: string
   ) => Promise<RemoveWorkspaceMemberResult>;
   readonly setLoading: (isLoading: boolean) => void;
-  readonly updateSettings: (partial: Partial<UserSettings>) => void;
-  readonly updateUserProfile: (patch: UserProfilePatch) => void;
+  readonly updateSettings: (partial: Partial<UserSettings>) => Promise<void>;
+  readonly updateUserProfile: (patch: UserProfilePatch) => Promise<void>;
   readonly resetSettingsStore: () => void;
 }
 
@@ -303,16 +303,30 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
     set({ isLoading });
   },
 
-  updateSettings(partial: Partial<UserSettings>) {
+  async updateSettings(partial: Partial<UserSettings>) {
     set((state) => ({
       settings: {
         ...state.settings,
         ...partial,
       },
     }));
+
+    try {
+      const persisted = await getChatTransport().updateUserSettings(partial);
+      if (persisted) {
+        set((state) => ({
+          settings: {
+            ...state.settings,
+            ...persisted,
+          },
+        }));
+      }
+    } catch {
+      // Preserve optimistic settings when transport rejects
+    }
   },
 
-  updateUserProfile(patch: UserProfilePatch) {
+  async updateUserProfile(patch: UserProfilePatch) {
     const currentUser = get().currentUser;
     if (!currentUser) {
       return;
@@ -320,6 +334,14 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
 
     const trimmedName =
       patch.name !== undefined ? patch.name.trim() : undefined;
+    const normalizedPatch: UserProfilePatch = {
+      ...(trimmedName && trimmedName.length > 0 ? { name: trimmedName } : {}),
+      ...('avatar' in patch ? { avatar: patch.avatar } : {}),
+      ...(patch.intro !== undefined ? { intro: patch.intro.trim() } : {}),
+      ...(patch.acceptFriendRequests !== undefined
+        ? { acceptFriendRequests: patch.acceptFriendRequests }
+        : {}),
+    };
     const nextUser: HumanSender = {
       ...currentUser,
       name:
@@ -332,8 +354,38 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
           : currentUser.acceptFriendRequests,
     };
 
-    set({ currentUser: nextUser });
+    set((state) => ({
+      currentUser: nextUser,
+      authAccount: state.authAccount
+        ? { ...state.authAccount, user: nextUser }
+        : state.authAccount,
+    }));
     domainEventBus.emit({ type: 'user.updated', user: nextUser });
+
+    try {
+      const persisted =
+        await getChatTransport().updateUserProfile(normalizedPatch);
+      const mergedUser: HumanSender = {
+        ...nextUser,
+        ...persisted,
+      };
+      set((state) => ({
+        currentUser: mergedUser,
+        authAccount: state.authAccount
+          ? { ...state.authAccount, user: mergedUser }
+          : state.authAccount,
+      }));
+      if (
+        mergedUser.name !== nextUser.name ||
+        mergedUser.avatar !== nextUser.avatar ||
+        mergedUser.intro !== nextUser.intro ||
+        mergedUser.acceptFriendRequests !== nextUser.acceptFriendRequests
+      ) {
+        domainEventBus.emit({ type: 'user.updated', user: mergedUser });
+      }
+    } catch {
+      // Preserve optimistic profile update when transport rejects
+    }
   },
 
   resetSettingsStore() {

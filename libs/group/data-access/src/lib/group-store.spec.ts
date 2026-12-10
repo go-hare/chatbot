@@ -238,11 +238,14 @@ describe('useGroupStore', () => {
   });
 
   it('updates group settings, emits system.notice on collab change & addMember, removes members, transfers owner, and leaves/dissolves groups', async () => {
-    await hydrateFromTransport();
+    const transport = await hydrateFromTransport();
+    const updateGroupSpy = vi.spyOn(transport, 'updateGroup');
+    const removeMemberSpy = vi.spyOn(transport, 'removeGroupMember');
+    const dissolveGroupSpy = vi.spyOn(transport, 'dissolveGroup');
     const emitted: DomainEvent[] = [];
     domainEventBus.subscribe((event) => emitted.push(event));
 
-    useGroupStore.getState().updateGroupSettings(
+    await useGroupStore.getState().updateGroupSettings(
       'grp-arch',
       {
         name: '架构与设计新版',
@@ -257,6 +260,18 @@ describe('useGroupStore', () => {
       },
       { actor: SELF_USER, availableAgents: AVAILABLE_AGENTS }
     );
+
+    expect(updateGroupSpy).toHaveBeenCalledWith('grp-arch', {
+      name: '架构与设计新版',
+      topic: '新议题',
+      rules: '先给结论再展开',
+      category: '工作协作',
+      visibility: 'public',
+      pinned: true,
+      muted: true,
+      joinEmails: true,
+      collab: { mode: 'lead', leadAgentId: 'agent-claude' },
+    });
 
     const updatedArch = useGroupStore
       .getState()
@@ -273,7 +288,7 @@ describe('useGroupStore', () => {
 
     // Repeating same collab does not emit duplicate notice
     const noticeCount = emitted.filter((e) => e.type === 'system.notice').length;
-    useGroupStore.getState().updateGroupSettings('grp-arch', {
+    await useGroupStore.getState().updateGroupSettings('grp-arch', {
       collab: { mode: 'lead', leadAgentId: 'agent-claude' },
     });
     expect(emitted.filter((e) => e.type === 'system.notice')).toHaveLength(
@@ -286,23 +301,48 @@ describe('useGroupStore', () => {
       useGroupStore.getState().groups.find((g) => g.id === 'grp-arch')?.ownerId
     ).toBe('human-yun');
 
-    // Remove member clears stale leadAgentId
-    useGroupStore.getState().removeMemberFromGroup('grp-arch', 'agent-claude');
+    // Remove member calls transport.removeGroupMember and clears stale leadAgentId
+    await useGroupStore
+      .getState()
+      .removeMemberFromGroup('grp-arch', 'agent-claude');
+    expect(removeMemberSpy).toHaveBeenCalledWith('grp-arch', 'agent-claude');
     const afterRemove = useGroupStore
       .getState()
       .groups.find((g) => g.id === 'grp-arch');
     expect(afterRemove?.members.some((m) => m.id === 'agent-claude')).toBe(false);
     expect(afterRemove?.collab?.leadAgentId).toBeUndefined();
 
-    // Leave group removes group and emits group.removed
+    // Leave group calls removeGroupMember for self, removes group, and emits group.removed
     const countBeforeLeave = useGroupStore.getState().groups.length;
-    useGroupStore.getState().leaveGroup('grp-arch');
+    await useGroupStore.getState().leaveGroup('grp-arch');
+    expect(removeMemberSpy).toHaveBeenCalledWith('grp-arch', SELF_USER.id);
+    expect(dissolveGroupSpy).not.toHaveBeenCalled();
     expect(useGroupStore.getState().groups).toHaveLength(countBeforeLeave - 1);
     expect(
       emitted.some(
         (e) => e.type === 'group.removed' && e.groupId === 'grp-arch'
       )
     ).toBe(true);
+
+    // Dissolve group calls transport.dissolveGroup (not removeGroupMember), removes group, and emits group.removed
+    const groupToDissolve = useGroupStore.getState().groups[0]!;
+    removeMemberSpy.mockClear();
+    const countBeforeDissolve = useGroupStore.getState().groups.length;
+    await useGroupStore.getState().dissolveGroup(groupToDissolve.id);
+    expect(dissolveGroupSpy).toHaveBeenCalledWith(groupToDissolve.id);
+    expect(removeMemberSpy).not.toHaveBeenCalled();
+    expect(useGroupStore.getState().groups).toHaveLength(
+      countBeforeDissolve - 1
+    );
+    expect(
+      emitted.some(
+        (e) => e.type === 'group.removed' && e.groupId === groupToDissolve.id
+      )
+    ).toBe(true);
+    const remainingPersisted = await transport.listGroups();
+    expect(
+      remainingPersisted.some((g) => g.id === groupToDissolve.id)
+    ).toBe(false);
   });
 
   it('syncs member updates, thinking state, activity, and read-sync from domainEventBus', async () => {
@@ -586,12 +626,69 @@ describe('useGroupStore', () => {
     // Leaving a group clears any stale hidden/manual-unread entry
     useGroupStore.getState().markGroupAsUnread(inactiveGroup.id);
     useGroupStore.getState().hideGroupFromList(inactiveGroup.id);
-    useGroupStore.getState().leaveGroup(inactiveGroup.id);
+    await useGroupStore.getState().leaveGroup(inactiveGroup.id);
     expect(useGroupStore.getState().hiddenGroupIds).not.toContain(
       inactiveGroup.id
     );
     expect(useGroupStore.getState().manualUnreadGroupIds).not.toContain(
       inactiveGroup.id
     );
+  });
+
+  it('excludes muted groups from computeTotalUnread for both unreadCount and manualUnreadGroupIds', () => {
+    const groups = [
+      {
+        id: 'grp-unmuted',
+        name: '普通群',
+        topic: '',
+        unreadCount: 3,
+        lastSeq: 5,
+        readSeq: 2,
+        members: [SELF_USER],
+        muted: false,
+        updatedAt: '2026-12-10T10:00:00.000Z',
+      },
+      {
+        id: 'grp-muted-unread',
+        name: '免打扰未读群',
+        topic: '',
+        unreadCount: 7,
+        lastSeq: 10,
+        readSeq: 3,
+        members: [SELF_USER],
+        muted: true,
+        updatedAt: '2026-12-10T10:01:00.000Z',
+      },
+      {
+        id: 'grp-muted-manual',
+        name: '免打扰手动未读群',
+        topic: '',
+        unreadCount: 0,
+        lastSeq: 4,
+        readSeq: 4,
+        members: [SELF_USER],
+        muted: true,
+        updatedAt: '2026-12-10T10:02:00.000Z',
+      },
+      {
+        id: 'grp-unmuted-manual',
+        name: '普通手动未读群',
+        topic: '',
+        unreadCount: 0,
+        lastSeq: 4,
+        readSeq: 4,
+        members: [SELF_USER],
+        muted: false,
+        updatedAt: '2026-12-10T10:03:00.000Z',
+      },
+    ];
+
+    expect(
+      computeTotalUnread(
+        groups,
+        ['grp-muted-manual', 'grp-unmuted-manual'],
+        []
+      )
+    ).toBe(4);
   });
 });

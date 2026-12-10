@@ -1,16 +1,11 @@
 import { useMemo } from 'react';
 import {
-  MessagePrimitive,
-  type ToolCallMessagePartProps,
-} from '@assistant-ui/react';
-import {
   isSelfSender,
   type ChatMessage,
   type Sender,
 } from '@chatbot/shared-util-domain';
 import { cn, pickAgentBubbleSurface } from '@chatbot/shared-ui';
 import { AttachmentCards } from '../attachment-cards';
-import { MarkdownText } from '../markdown-text';
 import type { ReplyQuoteMetadata } from '../message-metadata';
 import { MessageReadReceipt } from '../message-read-receipt';
 import {
@@ -19,39 +14,11 @@ import {
   extractTouchedFilesFromParts,
   usePreview,
 } from '../preview';
-import { ReasoningBlock } from '../reasoning-block';
-import { ToolCallCard } from '../tool-call-card';
 import { useChatMessageContext } from './message-context';
+import { MessageGroupedParts } from './message-grouped-parts';
 import { MessageReactions, type ReactionEntry } from './message-reactions';
 import { MessageTldrCard } from './message-tldr-card';
-import { OptionListCard, isOptionListToolName } from './option-list-card';
-import { ProcessGroup } from './process-group';
-import {
-  SubagentCard,
-  SubagentParallelGroup,
-  isSubagentToolName,
-} from './subagent-card';
-
-const MESSAGE_PARTS_GROUP_BY: MessagePrimitive.GroupedParts.Props<
-  'group-process' | 'group-subagent'
->['groupBy'] = (part) => {
-  if (part.type === 'reasoning') {
-    return ['group-process'];
-  }
-  if (part.type === 'tool-call') {
-    if (isOptionListToolName(part.toolName)) {
-      return null;
-    }
-    return isSubagentToolName(part.toolName)
-      ? ['group-subagent']
-      : ['group-process'];
-  }
-  return null;
-};
-
-function BubbleMarkdown() {
-  return <MarkdownText />;
-}
+import { isOptionListToolName } from './option-list-card';
 
 function BubbleStreamingDots() {
   return (
@@ -269,61 +236,7 @@ export function MessageBubble({
                   isRightAligned={isRightAligned}
                 />
               ) : (
-                <MessagePrimitive.GroupedParts
-                  groupBy={MESSAGE_PARTS_GROUP_BY}
-                  indicator="never"
-                >
-                  {({ part, children }) => {
-                    switch (part.type) {
-                      case 'group-process':
-                        if (part.indices.length <= 1) {
-                          return <>{children}</>;
-                        }
-                        return (
-                          <ProcessGroup
-                            part={
-                              part as MessagePrimitive.GroupedParts.GroupPart<'group-process'>
-                            }
-                          >
-                            {children}
-                          </ProcessGroup>
-                        );
-                      case 'group-subagent':
-                        if (part.indices.length <= 1) {
-                          return <>{children}</>;
-                        }
-                        return (
-                          <SubagentParallelGroup
-                            part={
-                              part as MessagePrimitive.GroupedParts.GroupPart<'group-subagent'>
-                            }
-                          >
-                            {children}
-                          </SubagentParallelGroup>
-                        );
-                      case 'text':
-                        return <BubbleMarkdown />;
-                      case 'reasoning':
-                        return <ReasoningBlock {...part} />;
-                      case 'tool-call': {
-                        const toolProps = part as ToolCallMessagePartProps<
-                          Record<string, unknown>,
-                          unknown
-                        >;
-                        if (isOptionListToolName(toolProps.toolName)) {
-                          return <OptionListCard {...toolProps} />;
-                        }
-                        return isSubagentToolName(toolProps.toolName) ? (
-                          <SubagentCard {...toolProps} />
-                        ) : (
-                          <ToolCallCard {...toolProps} />
-                        );
-                      }
-                      default:
-                        return null;
-                    }
-                  }}
-                </MessagePrimitive.GroupedParts>
+                <MessageGroupedParts />
               )
             ) : null}
 

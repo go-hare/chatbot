@@ -3,7 +3,7 @@ import { MessagePrimitive } from '@assistant-ui/react';
 import type { ChatMessage } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
 import { MarkdownText } from '../markdown-text';
-import { ReasoningBlock } from '../reasoning-block';
+import { MessageGroupedParts } from './message-grouped-parts';
 
 function BubbleMarkdown() {
   return <MarkdownText />;
@@ -56,12 +56,7 @@ export function MessageTldrCard({
             surfaceClass
           )}
         >
-          <MessagePrimitive.Parts
-            components={{
-              Text: BubbleMarkdown,
-              Reasoning: ReasoningBlock,
-            }}
-          />
+          <MessageGroupedParts />
           <button
             type="button"
             aria-expanded={true}

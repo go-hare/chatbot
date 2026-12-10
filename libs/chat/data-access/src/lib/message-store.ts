@@ -12,6 +12,7 @@ import {
   type ChatMessage,
   type HumanSender,
   type MessageAttachment,
+  type MessageReaction,
   type RealtimeEvent,
   type Sender,
   type UploadedFileResult,
@@ -224,6 +225,28 @@ export function appendSystemMessageToMap(
   };
 }
 
+export function toggleMessageReactionList(
+  reactions: readonly MessageReaction[] | undefined,
+  emoji: string,
+  actorId: string
+): readonly MessageReaction[] {
+  const current = reactions ?? [];
+  const existing = current.find((item) => item.emoji === emoji);
+  if (!existing) {
+    return [...current, { emoji, memberIds: [actorId] }];
+  }
+  const hasActor = existing.memberIds.includes(actorId);
+  const nextMemberIds = hasActor
+    ? existing.memberIds.filter((id) => id !== actorId)
+    : [...existing.memberIds, actorId];
+  if (nextMemberIds.length === 0) {
+    return current.filter((item) => item.emoji !== emoji);
+  }
+  return current.map((item) =>
+    item.emoji === emoji ? { ...item, memberIds: nextMemberIds } : item
+  );
+}
+
 export interface SendMessageOptions {
   readonly replyToSeq?: number;
   readonly includePendingAttachments?: boolean;
@@ -247,6 +270,12 @@ export interface MessageStoreState {
     options?: SendMessageOptions
   ) => Promise<void>;
   readonly recallMessage: (groupId: string, seq: number) => Promise<void>;
+  readonly toggleReaction: (
+    groupId: string,
+    messageId: string,
+    emoji: string,
+    actorId: string
+  ) => Promise<void>;
   readonly cancelResponse: (groupId: string) => Promise<void>;
   readonly setReplyTarget: (
     groupId: string,
@@ -460,6 +489,69 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
 
   async recallMessage(groupId: string, seq: number) {
     await getChatTransport().recallMessage(groupId, seq);
+  },
+
+  async toggleReaction(
+    groupId: string,
+    messageId: string,
+    emoji: string,
+    actorId: string
+  ) {
+    const currentList = get().messagesByGroup[groupId] ?? [];
+    const target = currentList.find((message) => message.id === messageId);
+    if (!target) {
+      return;
+    }
+
+    const optimisticReactions = toggleMessageReactionList(
+      target.reactions,
+      emoji,
+      actorId
+    );
+    set((state) => {
+      const list = state.messagesByGroup[groupId];
+      if (!list) {
+        return state;
+      }
+      return {
+        messagesByGroup: {
+          ...state.messagesByGroup,
+          [groupId]: list.map((message) =>
+            message.id === messageId
+              ? { ...message, reactions: optimisticReactions }
+              : message
+          ),
+        },
+      };
+    });
+
+    try {
+      const updated = await getChatTransport().toggleReaction(
+        groupId,
+        target.seq,
+        emoji
+      );
+      if (updated.reactions !== undefined) {
+        set((state) => {
+          const list = state.messagesByGroup[groupId];
+          if (!list) {
+            return state;
+          }
+          return {
+            messagesByGroup: {
+              ...state.messagesByGroup,
+              [groupId]: list.map((message) =>
+                message.id === messageId || message.seq === target.seq
+                  ? { ...message, reactions: updated.reactions }
+                  : message
+              ),
+            },
+          };
+        });
+      }
+    } catch {
+      // Preserve optimistic toggle when transport rejects or message is local-only
+    }
   },
 
   async cancelResponse(groupId: string) {

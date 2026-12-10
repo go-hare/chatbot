@@ -726,4 +726,45 @@ describe('useMessageStore', () => {
       useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
     ).toEqual([]);
   });
+
+  it('optimistically toggles message reactions and persists them via transport.toggleReaction', async () => {
+    const transport = await hydrateArchGroup();
+    const toggleSpy = vi.spyOn(transport, 'toggleReaction');
+
+    const targetMessage =
+      useMessageStore.getState().messagesByGroup['grp-arch']?.[0];
+    expect(targetMessage).toBeDefined();
+    if (!targetMessage) {
+      return;
+    }
+
+    await useMessageStore
+      .getState()
+      .toggleReaction('grp-arch', targetMessage.id, '👍', SELF_USER.id);
+
+    expect(toggleSpy).toHaveBeenCalledWith('grp-arch', targetMessage.seq, '👍');
+    const afterAdd = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === targetMessage.id);
+    expect(afterAdd?.reactions).toEqual([
+      { emoji: '👍', memberIds: [SELF_USER.id] },
+    ]);
+
+    // Persisted in transport across reload
+    const reloaded = (await transport.listMessages('grp-arch')).find(
+      (m) => m.id === targetMessage.id
+    );
+    expect(reloaded?.reactions).toEqual([
+      { emoji: '👍', memberIds: [SELF_USER.id] },
+    ]);
+
+    // Toggling the same emoji removes the reaction
+    await useMessageStore
+      .getState()
+      .toggleReaction('grp-arch', targetMessage.id, '👍', SELF_USER.id);
+    const afterRemove = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === targetMessage.id);
+    expect(afterRemove?.reactions).toEqual([]);
+  });
 });

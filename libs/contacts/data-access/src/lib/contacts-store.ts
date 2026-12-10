@@ -3,12 +3,11 @@ import {
   domainEventBus,
   getChatTransport,
 } from '@chatbot/shared-data-access-api';
-import {
-  isAgentSender,
-  type AgentSkillsBundle,
-  type FriendRequest,
-  type GroupInvitation,
-  type Sender,
+import type {
+  AgentSkillsBundle,
+  FriendRequest,
+  GroupInvitation,
+  Sender,
 } from '@chatbot/shared-util-domain';
 
 export async function fetchAgentPublicSkills(
@@ -35,7 +34,7 @@ export interface ContactsStoreState {
   readonly respondFriendRequest: (
     requestId: string,
     action: 'accept' | 'ignore'
-  ) => void;
+  ) => Promise<void>;
   readonly respondGroupInvitation: (
     invitationId: string,
     action: 'accept' | 'ignore'
@@ -60,7 +59,12 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
     });
   },
 
-  respondFriendRequest(requestId: string, action: 'accept' | 'ignore') {
+  async respondFriendRequest(requestId: string, action: 'accept' | 'ignore') {
+    const existing = get().friendRequests.find((item) => item.id === requestId);
+    if (!existing) {
+      return;
+    }
+
     set((state) => {
       const request = state.friendRequests.find(
         (item) => item.id === requestId
@@ -95,6 +99,15 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
         },
       };
     });
+
+    try {
+      await getChatTransport().respondFriendRequest(
+        requestId,
+        action === 'accept'
+      );
+    } catch {
+      // Preserve optimistic local update when transport rejects
+    }
   },
 
   async respondGroupInvitation(
@@ -114,22 +127,19 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
       ),
     }));
 
-    if (action === 'accept') {
-      const transport = getChatTransport();
-      const agentIds = invitation.groupMembers
-        .filter(isAgentSender)
-        .map((member) => member.id);
-      const createdGroup = await transport.createGroup({
-        name: invitation.groupName,
-        topic: invitation.groupTopic,
-        agentIds,
-        extraMembers: invitation.groupMembers,
-      });
-      const messages = await transport.listMessages(createdGroup.id);
+    const transport = getChatTransport();
+    const accept = action === 'accept';
+    const joinedGroup = await transport.respondGroupInvitation(
+      invitationId,
+      accept
+    );
+
+    if (accept && joinedGroup) {
+      const messages = await transport.listMessages(joinedGroup.id);
 
       domainEventBus.emit({
         type: 'group.joined',
-        group: createdGroup,
+        group: joinedGroup,
         messages,
         select: true,
       });

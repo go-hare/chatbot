@@ -107,6 +107,7 @@ function ChatWorkspaceInner({
   const setReplyTarget = useMessageStore((s) => s.setReplyTarget);
   const sendMessage = useMessageStore((s) => s.sendMessage);
   const recallMessage = useMessageStore((s) => s.recallMessage);
+  const toggleReaction = useMessageStore((s) => s.toggleReaction);
   const addPendingAttachments = useMessageStore((s) => s.addPendingAttachments);
   const removePendingAttachment = useMessageStore(
     (s) => s.removePendingAttachment
@@ -219,6 +220,16 @@ function ChatWorkspaceInner({
     [groupId, recallMessage]
   );
 
+  const handleToggleReaction = useCallback(
+    (messageId: string, emoji: string) => {
+      if (!currentUser) {
+        return;
+      }
+      void toggleReaction(groupId, messageId, emoji, currentUser.id);
+    },
+    [currentUser, groupId, toggleReaction]
+  );
+
   const handleSendAttachmentsOnly = useCallback(() => {
     void sendMessage(groupId, '');
   }, [groupId, sendMessage]);
@@ -272,6 +283,7 @@ function ChatWorkspaceInner({
       onClearReply={() => setReplyTarget(groupId, null)}
       onReplyMessage={handleReplyMessage}
       onRecallMessage={handleRecallMessage}
+      onToggleReaction={handleToggleReaction}
       onSelectSender={onSelectSender}
       onSubmitOptionSelection={handleSubmitOptionSelection}
       findReplyMessageForSeq={findReplyMessageForSeq}
