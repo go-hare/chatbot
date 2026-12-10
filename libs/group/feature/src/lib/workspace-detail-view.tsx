@@ -194,6 +194,7 @@ export function WorkspaceDetailView({
   const [editDescription, setEditDescription] = useState('');
   const [editPrefix, setEditPrefix] = useState('');
   const [editBusy, setEditBusy] = useState(false);
+  const [editError, setEditError] = useState<string | null>(null);
   const editRef = useRef<HTMLDivElement | null>(null);
 
   // Mount my agents popover state
@@ -244,6 +245,7 @@ export function WorkspaceDetailView({
   useEffect(() => {
     setConfirmRemoveMemberId(null);
     setActionError(null);
+    setEditError(null);
   }, [activeWorkspace?.id]);
 
   const currentMemberRole = useMemo(
@@ -381,17 +383,22 @@ export function WorkspaceDetailView({
   };
 
   const handleGenerateInvite = async () => {
-    if (creatingInvite) {
+    if (creatingInvite || !activeWorkspace) {
       return;
     }
     setCreatingInvite(true);
+    setActionError(null);
     try {
-      const invite = await onCreateInvite(activeWorkspace?.id);
+      const invite = await onCreateInvite(activeWorkspace.id);
       setInvites((prev) => [
         invite,
         ...prev.filter((item) => item.code !== invite.code),
       ]);
       setLatestInvite(invite);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : '生成邀请码失败，请稍后重试'
+      );
     } finally {
       setCreatingInvite(false);
     }
@@ -484,6 +491,7 @@ export function WorkspaceDetailView({
     setEditName(activeWorkspace.name);
     setEditDescription(activeWorkspace.description);
     setEditPrefix(activeWorkspace.issuePrefix);
+    setEditError(null);
     setEditOpen((prev) => !prev);
   };
 
@@ -493,6 +501,7 @@ export function WorkspaceDetailView({
       return;
     }
     setEditBusy(true);
+    setEditError(null);
     try {
       await onUpdateWorkspace(activeWorkspace.id, {
         name: editName.trim(),
@@ -500,6 +509,10 @@ export function WorkspaceDetailView({
         issuePrefix: editPrefix.trim().toUpperCase() || activeWorkspace.issuePrefix,
       });
       setEditOpen(false);
+    } catch (err) {
+      setEditError(
+        err instanceof Error ? err.message : '更新组织信息失败，请稍后重试'
+      );
     } finally {
       setEditBusy(false);
     }
@@ -890,6 +903,14 @@ export function WorkspaceDetailView({
                           className="ui-input h-9 w-32 px-3 font-mono text-ui uppercase"
                         />
                       </label>
+                      {editError ? (
+                        <p
+                          role="alert"
+                          className="rounded-item bg-danger-bg px-2.5 py-1.5 text-2xs font-medium text-danger"
+                        >
+                          {editError}
+                        </p>
+                      ) : null}
                       <div className="flex items-center justify-end gap-2 pt-1">
                         <button
                           type="button"
@@ -1045,19 +1066,161 @@ export function WorkspaceDetailView({
             </div>
           ) : null}
 
-          <button
-            type="button"
-            disabled={creatingInvite}
-            onClick={() => void handleGenerateInvite()}
-            className="ui-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <UserPlus className="h-4 w-4" />
-            <span>{creatingInvite ? '生成中…' : '邀请成员'}</span>
-          </button>
+          {activeWorkspace ? (
+            <button
+              type="button"
+              disabled={creatingInvite}
+              onClick={() => void handleGenerateInvite()}
+              className="ui-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <UserPlus className="h-4 w-4" />
+              <span>{creatingInvite ? '生成中…' : '邀请成员'}</span>
+            </button>
+          ) : null}
         </div>
       </header>
 
-      {/* Newly Generated Invite Banner */}
+      {!activeWorkspace ? (
+        <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 py-10">
+          <div className="w-full max-w-[460px] rounded-card border border-line bg-surface p-6 text-center shadow-card">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-bubble bg-brand-violet-soft text-brand-violet">
+              <Building2 className="h-6 w-6" />
+            </div>
+            <h2 className="mt-4 text-ui-lg font-bold text-ink">
+              还没有加入任何组织
+            </h2>
+            <p className="mt-1.5 text-ui-xs leading-relaxed text-ink-muted">
+              新建一个团队组织，或使用邀请码加入已有组织，与队友和 Agent 一起协作。
+            </p>
+
+            {switcherSubForm === 'create' ? (
+              <form
+                onSubmit={(event) => void handleCreateWorkspaceSubmit(event)}
+                className="mt-5 space-y-3 rounded-item bg-surface-muted p-4 text-left"
+              >
+                <div className="text-ui-xs font-semibold text-ink-secondary">
+                  新建组织
+                </div>
+                <input
+                  type="text"
+                  aria-label="新组织名称"
+                  placeholder="输入组织名称，如 Pachat 产品团队"
+                  value={newWsName}
+                  onChange={(event) => setNewWsName(event.target.value)}
+                  className="ui-input h-9 w-full px-3 text-ui-xs"
+                  autoFocus
+                />
+                <input
+                  type="text"
+                  aria-label="任务前缀（可选）"
+                  placeholder="任务前缀（可选，如 PROD）"
+                  value={newWsPrefix}
+                  onChange={(event) =>
+                    setNewWsPrefix(event.target.value.toUpperCase())
+                  }
+                  maxLength={8}
+                  className="ui-input h-9 w-full px-3 font-mono text-ui-xs uppercase"
+                />
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={!newWsName.trim() || switcherBusy}
+                    className="ui-btn-primary h-9 flex-1 cursor-pointer rounded-full px-4 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {switcherBusy ? '创建中…' : '创建'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwitcherSubForm('none');
+                      setNewWsName('');
+                      setNewWsPrefix('');
+                      setSwitcherError(null);
+                    }}
+                    className="ui-btn-secondary h-9 cursor-pointer rounded-full px-4 text-ui-xs font-medium"
+                  >
+                    取消
+                  </button>
+                </div>
+              </form>
+            ) : switcherSubForm === 'join' ? (
+              <form
+                onSubmit={(event) => void handleSwitcherJoinSubmit(event)}
+                className="mt-5 space-y-3 rounded-item bg-surface-muted p-4 text-left"
+              >
+                <div className="text-ui-xs font-semibold text-ink-secondary">
+                  加入组织
+                </div>
+                <input
+                  type="text"
+                  aria-label="组织邀请码"
+                  placeholder="输入邀请码，例如 INV-101"
+                  value={switcherJoinCode}
+                  onChange={(event) => setSwitcherJoinCode(event.target.value)}
+                  className="ui-input h-9 w-full px-3 font-mono text-ui-xs"
+                  autoFocus
+                />
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    type="submit"
+                    disabled={!switcherJoinCode.trim() || switcherBusy}
+                    className="ui-btn-primary h-9 flex-1 cursor-pointer rounded-full px-4 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {switcherBusy ? '加入中…' : '确认加入'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSwitcherSubForm('none');
+                      setSwitcherJoinCode('');
+                      setSwitcherError(null);
+                    }}
+                    className="ui-btn-secondary h-9 cursor-pointer rounded-full px-4 text-ui-xs font-medium"
+                  >
+                    取消
+                  </button>
+                </div>
+              </form>
+            ) : (
+              <div className="mt-5 flex flex-wrap items-center justify-center gap-2.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSwitcherError(null);
+                    setSwitcherSubForm('create');
+                  }}
+                  className="ui-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold"
+                >
+                  <Plus className="h-4 w-4" />
+                  <span>新建组织</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSwitcherError(null);
+                    setSwitcherSubForm('join');
+                  }}
+                  className="ui-btn-secondary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold"
+                >
+                  <KeyRound className="h-4 w-4" />
+                  <span>加入组织</span>
+                </button>
+              </div>
+            )}
+
+            {switcherError ? (
+              <p
+                role="alert"
+                className="mt-3 rounded-item bg-danger-bg px-3 py-2 text-left text-ui-xs font-medium text-danger"
+              >
+                {switcherError}
+              </p>
+            ) : null}
+          </div>
+        </div>
+      ) : (
+        <>
+          {/* Newly Generated Invite Banner */}
       {visibleBannerInvite ? (
         <div
           role="status"
@@ -1556,7 +1719,9 @@ export function WorkspaceDetailView({
               : null}
           </div>
         )}
-      </div>
+          </div>
+        </>
+      )}
     </section>
   );
 }

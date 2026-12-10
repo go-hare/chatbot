@@ -63,6 +63,11 @@ function summarizeMcpConfig(agent: AgentSender): string {
   }
 }
 
+interface StatusNotice {
+  readonly kind: 'success' | 'error';
+  readonly message: string;
+}
+
 export interface AgentSkillsViewProps {
   readonly agent: AgentSender;
   readonly onBack: () => void;
@@ -82,7 +87,7 @@ export function AgentSkillsView({ agent, onBack }: AgentSkillsViewProps) {
   );
   const [syncing, setSyncing] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
-  const [notice, setNotice] = useState<string | null>(null);
+  const [notice, setNotice] = useState<StatusNotice | null>(null);
 
   useEffect(() => {
     setSkills(agent.skills ?? []);
@@ -135,9 +140,15 @@ export function AgentSkillsView({ agent, onBack }: AgentSkillsViewProps) {
       const bundle = await syncAgentSkills(agent.id);
       setSkills(bundle.skills);
       setRuntimeSkills(bundle.runtimeSkills);
-      setNotice('已同步本机技能与插件清单');
-    } catch {
-      setNotice('同步失败，请稍后重试');
+      setNotice({ kind: 'success', message: '已同步本机技能与插件清单' });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : '同步失败，请稍后重试',
+      });
     } finally {
       setSyncing(false);
     }
@@ -156,6 +167,14 @@ export function AgentSkillsView({ agent, onBack }: AgentSkillsViewProps) {
       );
       setSkills(bundle.skills);
       setRuntimeSkills(bundle.runtimeSkills);
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : `切换技能「${skill.name}」失败，请稍后重试`,
+      });
     } finally {
       setBusyKey(null);
     }
@@ -170,7 +189,18 @@ export function AgentSkillsView({ agent, onBack }: AgentSkillsViewProps) {
       const bundle = await importAgentSkill(agent.id, skill.key, targetRoot);
       setSkills(bundle.skills);
       setRuntimeSkills(bundle.runtimeSkills);
-      setNotice(`已将「${skill.name}」导入工作区`);
+      setNotice({
+        kind: 'success',
+        message: `已将「${skill.name}」导入工作区`,
+      });
+    } catch (err) {
+      setNotice({
+        kind: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : `导入技能「${skill.name}」失败，请稍后重试`,
+      });
     } finally {
       setBusyKey(null);
     }
@@ -278,10 +308,15 @@ export function AgentSkillsView({ agent, onBack }: AgentSkillsViewProps) {
 
       {notice ? (
         <div
-          role="status"
-          className="rounded-item bg-status-online-bg px-3 py-2 text-ui-xs font-medium text-status-online-ink"
+          role={notice.kind === 'error' ? 'alert' : 'status'}
+          className={cn(
+            'rounded-item px-3 py-2 text-ui-xs font-medium',
+            notice.kind === 'error'
+              ? 'bg-danger-bg text-danger'
+              : 'bg-status-online-bg text-status-online-ink'
+          )}
         >
-          {notice}
+          {notice.message}
         </div>
       ) : null}
 

@@ -35,6 +35,11 @@ interface EnvRow {
   readonly value: string;
 }
 
+interface StatusNotice {
+  readonly kind: 'success' | 'error';
+  readonly message: string;
+}
+
 export interface AgentAllSettingsViewProps {
   readonly initialAgent: AgentSender;
   readonly ownAgents: readonly AgentSender[];
@@ -103,10 +108,10 @@ export function AgentAllSettingsView({
   const [envRows, setEnvRows] = useState<EnvRow[]>([]);
   const [envCounter, setEnvCounter] = useState(1);
   const [envSaving, setEnvSaving] = useState(false);
-  const [envStatus, setEnvStatus] = useState<string | null>(null);
+  const [envStatus, setEnvStatus] = useState<StatusNotice | null>(null);
 
   const [saving, setSaving] = useState(false);
-  const [saveStatus, setSaveStatus] = useState<string | null>(null);
+  const [saveStatus, setSaveStatus] = useState<StatusNotice | null>(null);
 
   useEffect(() => {
     const target = activeAgentRef.current;
@@ -195,9 +200,18 @@ export function AgentAllSettingsView({
         }
       }
       await putAgentEnv(activeAgent.id, payload);
-      setEnvStatus(`已保存 ${Object.keys(payload).length} 项环境变量`);
-    } catch {
-      setEnvStatus('环境变量保存失败');
+      setEnvStatus({
+        kind: 'success',
+        message: `已保存 ${Object.keys(payload).length} 项环境变量`,
+      });
+    } catch (err) {
+      setEnvStatus({
+        kind: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : '环境变量保存失败',
+      });
     } finally {
       setEnvSaving(false);
     }
@@ -222,7 +236,7 @@ export function AgentAllSettingsView({
         instructions: instructions.trim(),
         conversationStarters: cleanedStarters,
         model: model.trim(),
-        thinkingLevel: thinkingLevel || undefined,
+        thinkingLevel,
         maxConcurrentTasks: Math.max(1, Math.min(20, maxConcurrentTasks || 1)),
         customArgs: parsedArgs,
         mcpConfigJson: mcpConfigJson.trim(),
@@ -230,9 +244,18 @@ export function AgentAllSettingsView({
         toolDetailsVisibility,
         archived: isArchived,
       });
-      setSaveStatus(`已保存 ${activeAgent.name} 的配置`);
-    } catch {
-      setSaveStatus('保存配置失败，请重试');
+      setSaveStatus({
+        kind: 'success',
+        message: `已保存 ${activeAgent.name} 的配置`,
+      });
+    } catch (err) {
+      setSaveStatus({
+        kind: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : '保存配置失败，请重试',
+      });
     } finally {
       setSaving(false);
     }
@@ -243,14 +266,21 @@ export function AgentAllSettingsView({
     setIsArchived(nextArchived);
     try {
       await updateAgentConfig(activeAgent.id, { archived: nextArchived });
-      setSaveStatus(
-        nextArchived
+      setSaveStatus({
+        kind: 'success',
+        message: nextArchived
           ? `已归档 ${activeAgent.name}`
-          : `已恢复 ${activeAgent.name}`
-      );
-    } catch {
+          : `已恢复 ${activeAgent.name}`,
+      });
+    } catch (err) {
       setIsArchived(!nextArchived);
-      setSaveStatus('更新归档状态失败');
+      setSaveStatus({
+        kind: 'error',
+        message:
+          err instanceof Error && err.message
+            ? err.message
+            : '更新归档状态失败',
+      });
     }
   };
 
@@ -546,9 +576,21 @@ export function AgentAllSettingsView({
         )}
 
         <div className="flex items-center justify-between gap-2 pt-1">
-          <span className="text-2xs text-status-online-ink">
-            {envStatus ?? ''}
-          </span>
+          {envStatus ? (
+            <span
+              role={envStatus.kind === 'error' ? 'alert' : 'status'}
+              className={cn(
+                'rounded-chip px-2 py-0.5 text-2xs font-medium',
+                envStatus.kind === 'error'
+                  ? 'bg-danger-bg text-danger'
+                  : 'bg-status-online-bg text-status-online-ink'
+              )}
+            >
+              {envStatus.message}
+            </span>
+          ) : (
+            <span />
+          )}
           <button
             type="button"
             disabled={envSaving}
@@ -683,9 +725,21 @@ export function AgentAllSettingsView({
       </section>
 
       <div className="flex items-center justify-between gap-3 pt-1">
-        <span role="status" className="text-ui-xs font-medium text-status-online-ink">
-          {saveStatus ?? ''}
-        </span>
+        {saveStatus ? (
+          <span
+            role={saveStatus.kind === 'error' ? 'alert' : 'status'}
+            className={cn(
+              'rounded-chip px-2.5 py-1 text-ui-xs font-medium',
+              saveStatus.kind === 'error'
+                ? 'bg-danger-bg text-danger'
+                : 'bg-status-online-bg text-status-online-ink'
+            )}
+          >
+            {saveStatus.message}
+          </span>
+        ) : (
+          <span />
+        )}
         <button
           type="button"
           disabled={saving}

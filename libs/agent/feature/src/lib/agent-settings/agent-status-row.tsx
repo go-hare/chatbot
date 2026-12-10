@@ -1,6 +1,6 @@
 import type { WakeMode } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
-import { ChevronRight, Loader2, Radio } from 'lucide-react';
+import { ChevronRight, Radio } from 'lucide-react';
 
 export const WAKE_MODE_STATUS_META: Record<
   WakeMode['kind'],
@@ -29,8 +29,8 @@ export const WAKE_MODE_STATUS_META: Record<
 
 export type WakeTestState =
   | { readonly kind: 'idle' }
-  | { readonly kind: 'testing' }
-  | { readonly kind: 'success'; readonly latencyMs: number };
+  | { readonly kind: 'ready'; readonly message: string }
+  | { readonly kind: 'unavailable'; readonly message: string };
 
 export interface AgentStatusRowProps {
   readonly wakeModeKind: WakeMode['kind'];
@@ -84,40 +84,35 @@ export function AgentStatusRow({
             <span>{statusMeta.label}</span>
           </span>
         </div>
-        <div
-          className={cn(
-            'mt-1 text-ui-sm',
-            wakeTestState.kind === 'success'
-              ? 'font-medium text-status-online-ink'
-              : 'text-ink-muted'
-          )}
-        >
-          {wakeTestState.kind === 'testing'
-            ? '正在发送叫醒信号…'
-            : wakeTestState.kind === 'success'
-              ? `测试叫醒成功 · ${wakeTestState.latencyMs}ms 响应`
-              : '刚刚来过'}
-        </div>
+        {wakeTestState.kind === 'unavailable' ? (
+          <div
+            role="alert"
+            className="mt-1.5 inline-block rounded-chip bg-danger-bg px-2 py-0.5 text-ui-xs font-medium text-danger"
+          >
+            {wakeTestState.message}
+          </div>
+        ) : wakeTestState.kind === 'ready' ? (
+          <div
+            role="status"
+            className="mt-1.5 inline-block rounded-chip bg-status-online-bg px-2 py-0.5 text-ui-xs font-medium text-status-online-ink"
+          >
+            {wakeTestState.message}
+          </div>
+        ) : (
+          <div className="mt-1 text-ui-sm text-ink-muted">刚刚来过</div>
+        )}
       </div>
 
       <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
-          disabled={wakeTestState.kind === 'testing'}
           onClick={(event) => {
             event.stopPropagation();
             onTestWake();
           }}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-surface-subtle px-3.5 py-1.5 text-ui font-semibold text-ink transition-colors hover:bg-surface-active disabled:cursor-wait disabled:opacity-75"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-surface-subtle px-3.5 py-1.5 text-ui font-semibold text-ink transition-colors hover:bg-surface-active"
         >
-          {wakeTestState.kind === 'testing' ? (
-            <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              <span>叫醒中…</span>
-            </>
-          ) : (
-            <span>测试叫醒</span>
-          )}
+          <span>测试叫醒</span>
         </button>
         <ChevronRight className="h-4 w-4 text-ink-subtle" />
       </div>

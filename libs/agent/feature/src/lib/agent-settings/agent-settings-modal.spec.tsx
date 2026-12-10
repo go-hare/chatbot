@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetAgentStore, useAgentStore } from '@chatbot/agent-data-access';
 import type { AgentSender } from '@chatbot/shared-util-domain';
@@ -166,11 +166,10 @@ describe('AgentSettingsModal', () => {
     );
   });
 
-  it('renders wake status pill, runs simulated test wake without opening wake modal, and opens wake modal on row click', () => {
-    vi.useFakeTimers();
+  it('reports honest runtime status on 测试叫醒 for online and offline/paused agents without opening wake modal', () => {
     const onOpenWakeModal = vi.fn();
 
-    render(
+    const { rerender } = render(
       <AgentSettingsModal
         isOpen={true}
         onOpenChange={vi.fn()}
@@ -186,16 +185,32 @@ describe('AgentSettingsModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '测试叫醒' }));
     expect(onOpenWakeModal).not.toHaveBeenCalled();
-    expect(screen.getByText('正在发送叫醒信号…')).toBeTruthy();
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '运行时当前在线，随时待命'
+    );
+    expect(screen.queryByText(/280ms/)).toBeNull();
 
-    act(() => {
-      vi.advanceTimersByTime(450);
-    });
+    // Offline + paused agent must honestly report unavailable with role="alert"
+    rerender(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={PAUSED_AGENT}
+        groupCount={1}
+        onOpenWakeModal={onOpenWakeModal}
+        onReconnectAgent={vi.fn()}
+      />
+    );
 
-    expect(screen.getByText('测试叫醒成功 · 280ms 响应')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '测试叫醒' }));
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveTextContent(/离线|暂停/);
+    expect(alert).toHaveTextContent(/本地守护进程/);
+    expect(alert.className).toContain('text-danger');
+    expect(screen.queryByText(/280ms/)).toBeNull();
 
     fireEvent.click(screen.getByRole('button', { name: '状态' }));
-    expect(onOpenWakeModal).toHaveBeenCalledWith(CLAUDE_AGENT);
+    expect(onOpenWakeModal).toHaveBeenCalledWith(PAUSED_AGENT);
   });
 
   it('renders checkin and paused status pills for non-oncall agents', () => {
@@ -453,6 +468,113 @@ describe('AgentSettingsModal', () => {
     await waitFor(() => {
       expect(screen.getByLabelText('系统指令')).toHaveValue('调研助手指令');
       expect(screen.getByLabelText('模型')).toHaveValue('deepseek-r1');
+    });
+
+    // Clearing thinkingLevel back to 默认 ("") clears previously saved thinkingLevel
+    fireEvent.change(screen.getByLabelText('思考深度'), {
+      target: { value: '' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        '已保存 DeepSeek 调研员 的配置'
+      );
+    });
+    const cleared = useAgentStore
+      .getState()
+      .availableAgents.find((a) => a.id === 'agent-deepseek');
+    expect(cleared?.thinkingLevel).toBe('');
+  });
+
+  it('renders error notices with danger alert styling in AgentAllSettingsView and AgentSkillsView when actions fail', async () => {
+    const richClaude: AgentSender = {
+      ...CLAUDE_AGENT,
+      ownerId: 'human-self',
+      skills: [
+        {
+          id: 'sk-1',
+          key: 'nx-boundary-audit',
+          name: 'Nx 模块边界审查',
+          description: '扫描 Monorepo 依赖图',
+          root: 'workspace',
+          enabled: true,
+        },
+        {
+          id: 'sk-2',
+          key: 'pstack-verify',
+          name: 'pstack 工程验证闭环',
+          description: '核验功能交付状态',
+          root: 'plugin',
+          plugin: 'pstack',
+          enabled: true,
+        },
+      ],
+    };
+
+    useAgentStore.getState().hydrateAgents([richClaude]);
+    useAgentStore.setState({
+      updateAgentConfig: vi
+        .fn()
+        .mockRejectedValue(new Error('后端保存配置失败')),
+      putAgentEnv: vi.fn().mockRejectedValue(new Error('环境变量写入拒绝')),
+      toggleAgentSkill: vi.fn().mockRejectedValue(new Error('切换技能失败')),
+      importAgentSkill: vi.fn().mockRejectedValue(new Error('导入技能失败')),
+    });
+
+    render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={richClaude}
+        groupCount={2}
+        currentUserId="human-self"
+        onOpenWakeModal={vi.fn()}
+        onReconnectAgent={vi.fn()}
+      />
+    );
+
+    // 1. AgentAllSettingsView error styling
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    fireEvent.click(screen.getByRole('button', { name: '保存环境变量' }));
+    await waitFor(() => {
+      const envAlert = screen.getByRole('alert');
+      expect(envAlert).toHaveTextContent('环境变量写入拒绝');
+      expect(envAlert.className).toContain('bg-danger-bg');
+      expect(envAlert.className).toContain('text-danger');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => {
+      const alerts = screen.getAllByRole('alert');
+      const saveAlert = alerts.find((el) =>
+        el.textContent?.includes('后端保存配置失败')
+      );
+      expect(saveAlert).toBeTruthy();
+      expect(saveAlert?.className).toContain('bg-danger-bg');
+      expect(saveAlert?.className).toContain('text-danger');
+    });
+
+    // 2. AgentSkillsView toggle & import error alerts
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    fireEvent.click(screen.getByRole('button', { name: '技能与插件' }));
+
+    fireEvent.click(
+      screen.getByRole('switch', { name: '切换技能 Nx 模块边界审查' })
+    );
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('切换技能失败');
+      expect(alert.className).toContain('bg-danger-bg');
+      expect(alert.className).toContain('text-danger');
+    });
+
+    const importButtons = screen.getAllByRole('button', { name: '导入工作区' });
+    fireEvent.click(importButtons[0]);
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent('导入技能失败');
+      expect(alert.className).toContain('bg-danger-bg');
+      expect(alert.className).toContain('text-danger');
     });
   });
 });

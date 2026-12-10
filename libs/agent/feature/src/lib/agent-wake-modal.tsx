@@ -46,6 +46,7 @@ export function AgentWakeModal({
       initialMode.kind === 'checkin' ? initialMode.intervalMinutes : 15
     );
   const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen || !agent) {
@@ -57,6 +58,7 @@ export function AgentWakeModal({
       resolved.kind === 'checkin' ? resolved.intervalMinutes : 15
     );
     setSaving(false);
+    setSaveError(null);
   }, [isOpen, agent]);
 
   const currentSelection: WakeMode =
@@ -71,9 +73,16 @@ export function AgentWakeModal({
       return;
     }
     setSaving(true);
+    setSaveError(null);
     try {
       await saveWakeMode(agent.id, currentSelection);
       onOpenChange(false);
+    } catch (err) {
+      setSaveError(
+        err instanceof Error && err.message
+          ? err.message
+          : '保存唤醒设置失败，请稍后重试'
+      );
     } finally {
       setSaving(false);
     }
@@ -131,6 +140,9 @@ export function AgentWakeModal({
                   aria-checked={selectedKind === 'oncall'}
                   onClick={() => setSelectedKind('oncall')}
                   onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) {
+                      return;
+                    }
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
                       setSelectedKind('oncall');
@@ -171,6 +183,9 @@ export function AgentWakeModal({
                   aria-checked={selectedKind === 'checkin'}
                   onClick={() => setSelectedKind('checkin')}
                   onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) {
+                      return;
+                    }
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
                       setSelectedKind('checkin');
@@ -242,6 +257,9 @@ export function AgentWakeModal({
                   aria-checked={selectedKind === 'paused'}
                   onClick={() => setSelectedKind('paused')}
                   onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) {
+                      return;
+                    }
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
                       setSelectedKind('paused');
@@ -276,6 +294,15 @@ export function AgentWakeModal({
                   />
                 </div>
               </div>
+
+              {saveError ? (
+                <p
+                  role="alert"
+                  className="mt-4 rounded-item bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
+                >
+                  {saveError}
+                </p>
+              ) : null}
 
               <button
                 type="button"

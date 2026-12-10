@@ -566,4 +566,120 @@ describe('WorkspaceDetailView', () => {
       )
     ).toBeInTheDocument();
   });
+
+  it('renders empty-organization onboarding card when no team workspaces exist, hides header org actions, and allows creating or joining an org inline', async () => {
+    const onCreateWorkspace = vi.fn().mockResolvedValue(undefined);
+    const onJoinWorkspace = vi.fn().mockResolvedValue({
+      workspace: sampleWorkspaces[0],
+      member: sampleMembers[0],
+    });
+
+    const personalOnly: Workspace[] = [
+      {
+        id: 'ws-personal',
+        name: '个人空间',
+        slug: 'personal',
+        description: '仅个人可见',
+        issuePrefix: 'MY',
+        kind: 'personal',
+        createdAt: '2026-12-01T08:00:00.000Z',
+      },
+    ];
+
+    render(
+      <WorkspaceDetailView
+        currentUser={currentUser}
+        workspaces={personalOnly}
+        activeWorkspaceId="ws-personal"
+        members={[]}
+        agents={[ownClaude]}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={onCreateWorkspace}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={onJoinWorkspace}
+        onMountAgent={vi.fn()}
+      />
+    );
+
+    // Header actions that require an active team workspace are hidden
+    expect(screen.queryByRole('button', { name: '邀请成员' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /挂载我的 Agent/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: '切换组织' })).toBeNull();
+
+    // Empty state exposes prominent 新建组织 and 加入组织 actions
+    expect(screen.getByRole('button', { name: '新建组织' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '加入组织' })).toBeInTheDocument();
+
+    // Create a new org inline
+    fireEvent.click(screen.getByRole('button', { name: '新建组织' }));
+    fireEvent.change(screen.getByLabelText('新组织名称'), {
+      target: { value: '全栈协作组' },
+    });
+    fireEvent.change(screen.getByLabelText('任务前缀（可选）'), {
+      target: { value: 'fs' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建' }));
+
+    await waitFor(() => {
+      expect(onCreateWorkspace).toHaveBeenCalledWith('全栈协作组', 'FS');
+    });
+
+    // Join an org inline
+    fireEvent.click(screen.getByRole('button', { name: '加入组织' }));
+    fireEvent.change(screen.getByLabelText('组织邀请码'), {
+      target: { value: 'INV-777' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '确认加入' }));
+
+    await waitFor(() => {
+      expect(onJoinWorkspace).toHaveBeenCalledWith('INV-777');
+    });
+  });
+
+  it('displays accessible error alerts when invite generation or workspace edit fails', async () => {
+    const onCreateInvite = vi
+      .fn()
+      .mockRejectedValue(new Error('生成邀请码服务暂时不可用'));
+    const onUpdateWorkspace = vi
+      .fn()
+      .mockRejectedValue(new Error('组织前缀已被占用'));
+
+    render(
+      <WorkspaceDetailView
+        currentUser={currentUser}
+        workspaces={sampleWorkspaces}
+        activeWorkspaceId="ws-default"
+        members={sampleMembers}
+        agents={[ownClaude]}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={onUpdateWorkspace}
+        onCreateInvite={onCreateInvite}
+        onJoinWorkspace={vi.fn()}
+      />
+    );
+
+    // Failed invite generation surfaces role="alert" without unhandled rejection
+    fireEvent.click(screen.getByRole('button', { name: '邀请成员' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '生成邀请码服务暂时不可用'
+      );
+    });
+
+    // Failed workspace edit surfaces role="alert" inside edit dialog and keeps it open
+    fireEvent.click(screen.getByRole('button', { name: '编辑组织信息' }));
+    const editDialog = screen.getByRole('dialog', { name: '编辑组织' });
+    fireEvent.change(within(editDialog).getByLabelText('任务前缀'), {
+      target: { value: 'DUP' },
+    });
+    fireEvent.click(within(editDialog).getByRole('button', { name: '保存' }));
+
+    await waitFor(() => {
+      expect(within(editDialog).getByRole('alert')).toHaveTextContent(
+        '组织前缀已被占用'
+      );
+    });
+  });
 });

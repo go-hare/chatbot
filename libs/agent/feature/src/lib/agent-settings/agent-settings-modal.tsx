@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import {
   PRIMARY_PLATFORM_IDS,
@@ -14,9 +14,6 @@ import { AgentPlatformPickerSection } from './agent-platform-picker';
 import { AgentSkillsRow } from './agent-skills-row';
 import { AgentSkillsView } from './agent-skills-view';
 import { AgentStatusRow, type WakeTestState } from './agent-status-row';
-
-const SIMULATED_WAKE_DELAY_MS = 450;
-const SIMULATED_WAKE_LATENCY_MS = 280;
 
 type AgentSettingsScreen = 'main' | 'skills' | 'all-settings';
 
@@ -62,8 +59,6 @@ export function AgentSettingsModal({
   });
   const [removeNoticeOpen, setRemoveNoticeOpen] = useState(false);
 
-  const wakeTestTimerRef = useRef<number | null>(null);
-
   const resolvedAgent = useMemo(() => {
     if (!agent) {
       return null;
@@ -102,19 +97,11 @@ export function AgentSettingsModal({
     setMorePlatformsOpen(isSecondaryPlatform);
     setWakeTestState({ kind: 'idle' });
     setRemoveNoticeOpen(false);
-    if (wakeTestTimerRef.current !== null) {
-      window.clearTimeout(wakeTestTimerRef.current);
-      wakeTestTimerRef.current = null;
-    }
   }, [isOpen, agent?.id, isSecondaryPlatform]);
 
   useEffect(() => {
-    return () => {
-      if (wakeTestTimerRef.current !== null) {
-        window.clearTimeout(wakeTestTimerRef.current);
-      }
-    };
-  }, []);
+    setWakeTestState({ kind: 'idle' });
+  }, [resolvedAgent?.wakeState, wakeMode?.kind]);
 
   const handleTogglePlatformPicker = () => {
     setPlatformPickerOpen((prev) => {
@@ -135,20 +122,36 @@ export function AgentSettingsModal({
   };
 
   const handleTestWake = () => {
-    if (!agent || wakeTestState.kind === 'testing') {
+    if (!resolvedAgent || !wakeMode) {
       return;
     }
-    if (wakeTestTimerRef.current !== null) {
-      window.clearTimeout(wakeTestTimerRef.current);
-    }
-    setWakeTestState({ kind: 'testing' });
-    wakeTestTimerRef.current = window.setTimeout(() => {
-      wakeTestTimerRef.current = null;
+    const isOffline = resolvedAgent.wakeState === 'offline';
+    const isPaused = wakeMode.kind === 'paused';
+    if (isOffline && isPaused) {
       setWakeTestState({
-        kind: 'success',
-        latencyMs: SIMULATED_WAKE_LATENCY_MS,
+        kind: 'unavailable',
+        message: '当前已离线且已暂停，请先连接本地守护进程并恢复唤醒模式',
       });
-    }, SIMULATED_WAKE_DELAY_MS);
+      return;
+    }
+    if (isOffline) {
+      setWakeTestState({
+        kind: 'unavailable',
+        message: '当前处于离线状态，需先连接本地守护进程后才能叫醒',
+      });
+      return;
+    }
+    if (isPaused) {
+      setWakeTestState({
+        kind: 'unavailable',
+        message: '当前处于已暂停状态，请先恢复唤醒模式并保持本地守护进程在线',
+      });
+      return;
+    }
+    setWakeTestState({
+      kind: 'ready',
+      message: '运行时当前在线，随时待命',
+    });
   };
 
   return (

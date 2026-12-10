@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSender } from '@chatbot/shared-util-domain';
 import { AvatarThemeProvider } from '@chatbot/shared-ui';
@@ -75,5 +75,73 @@ describe('AgentWakeModal', () => {
         kind: 'paused',
       });
     });
+  });
+
+  it('does not preventDefault on Enter/Space when focused on nested interval buttons', () => {
+    render(
+      <AgentWakeModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={CLAUDE_AGENT}
+        onSaveWakeMode={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const checkinRadio = screen.getByRole('radio', { name: /定时巡检/ });
+    // Keyboard activation directly on the radio itself is handled & prevented
+    const radioSpaceEvent = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      checkinRadio.dispatchEvent(radioSpaceEvent);
+    });
+    expect(radioSpaceEvent.defaultPrevented).toBe(true);
+
+    // Focusing/activating a nested interval button must NOT have default prevented by outer radio
+    const intervalBtn = screen.getByRole('button', { name: '30 分钟' });
+    const enterEvent = new KeyboardEvent('keydown', {
+      key: 'Enter',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      intervalBtn.dispatchEvent(enterEvent);
+    });
+    expect(enterEvent.defaultPrevented).toBe(false);
+
+    const spaceEvent = new KeyboardEvent('keydown', {
+      key: ' ',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      intervalBtn.dispatchEvent(spaceEvent);
+    });
+    expect(spaceEvent.defaultPrevented).toBe(false);
+  });
+
+  it('surfaces role="alert" error message and keeps modal open when saving wake mode fails', async () => {
+    const onSaveWakeMode = vi
+      .fn()
+      .mockRejectedValue(new Error('唤醒配置更新失败'));
+    const onOpenChange = vi.fn();
+
+    render(
+      <AgentWakeModal
+        isOpen={true}
+        onOpenChange={onOpenChange}
+        agent={CLAUDE_AGENT}
+        onSaveWakeMode={onSaveWakeMode}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '保存唤醒设置' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('唤醒配置更新失败');
+    });
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
   });
 });
