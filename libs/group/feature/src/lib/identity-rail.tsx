@@ -1,8 +1,29 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+} from 'react';
 import { createPortal } from 'react-dom';
 import type { AgentSender, HumanSender } from '@chatbot/shared-util-domain';
-import { AgentAvatar, cn } from '@chatbot/shared-ui';
-import { Building2, Kanban, Plus, SlidersHorizontal, User } from 'lucide-react';
+import {
+  AgentAvatar,
+  ContextMenu,
+  cn,
+  type ContextMenuItem,
+} from '@chatbot/shared-ui';
+import {
+  Building2,
+  Kanban,
+  MessageSquare,
+  Plus,
+  Settings,
+  SlidersHorizontal,
+  User,
+} from 'lucide-react';
 
 export interface IdentityRailProps {
   readonly currentUser: HumanSender | null;
@@ -21,6 +42,45 @@ export interface IdentityRailProps {
   readonly onOpenFindPeople: () => void;
   readonly onOpenProfile?: () => void;
   readonly onOpenSettings?: () => void;
+  readonly onStartDirectChat?: (agent: AgentSender) => void;
+  readonly onOpenAgentSettings?: (agent: AgentSender) => void;
+}
+
+interface AgentContextMenuState {
+  readonly agentId: string;
+  readonly x: number;
+  readonly y: number;
+}
+
+const AGENT_CONTEXT_MENU_ESTIMATED_WIDTH = 176;
+const AGENT_CONTEXT_MENU_ESTIMATED_HEIGHT = 96;
+const AGENT_CONTEXT_MENU_EDGE_PADDING = 8;
+
+function clampAgentContextMenuPosition(
+  clientX: number,
+  clientY: number
+): { readonly x: number; readonly y: number } {
+  if (typeof window === 'undefined') {
+    return { x: clientX, y: clientY };
+  }
+  const maxX =
+    window.innerWidth >
+    AGENT_CONTEXT_MENU_ESTIMATED_WIDTH + AGENT_CONTEXT_MENU_EDGE_PADDING
+      ? window.innerWidth -
+        AGENT_CONTEXT_MENU_ESTIMATED_WIDTH -
+        AGENT_CONTEXT_MENU_EDGE_PADDING
+      : clientX;
+  const maxY =
+    window.innerHeight >
+    AGENT_CONTEXT_MENU_ESTIMATED_HEIGHT + AGENT_CONTEXT_MENU_EDGE_PADDING
+      ? window.innerHeight -
+        AGENT_CONTEXT_MENU_ESTIMATED_HEIGHT -
+        AGENT_CONTEXT_MENU_EDGE_PADDING
+      : clientY;
+  return {
+    x: Math.max(AGENT_CONTEXT_MENU_EDGE_PADDING, Math.min(clientX, maxX)),
+    y: Math.max(AGENT_CONTEXT_MENU_EDGE_PADDING, Math.min(clientY, maxY)),
+  };
 }
 
 function wakePillConfig(agent: AgentSender): {
@@ -73,6 +133,8 @@ export function IdentityRail({
   onOpenFindPeople,
   onOpenProfile,
   onOpenSettings,
+  onStartDirectChat,
+  onOpenAgentSettings,
 }: IdentityRailProps) {
   const isSelfSelected =
     !isFindActive &&
@@ -84,6 +146,8 @@ export function IdentityRail({
   const accountButtonRef = useRef<HTMLButtonElement | null>(null);
   const accountMenuRef = useRef<HTMLDivElement | null>(null);
   const [accountMenuOpen, setAccountMenuOpen] = useState(false);
+  const [agentContextMenu, setAgentContextMenu] =
+    useState<AgentContextMenuState | null>(null);
   const [menuPosition, setMenuPosition] = useState<{
     readonly left: number;
     readonly bottom: number;
@@ -147,9 +211,66 @@ export function IdentityRail({
       setAccountMenuOpen(false);
       return;
     }
+    setAgentContextMenu(null);
     updateMenuPosition();
     setAccountMenuOpen(true);
   };
+
+  const hasAgentContextMenuActions = Boolean(
+    onStartDirectChat || onOpenAgentSettings
+  );
+
+  const handleAgentContextMenu = useCallback(
+    (agentId: string, event: MouseEvent<HTMLButtonElement>) => {
+      if (!hasAgentContextMenuActions) {
+        return;
+      }
+      event.preventDefault();
+      event.stopPropagation();
+      setAccountMenuOpen(false);
+      const { x, y } = clampAgentContextMenuPosition(
+        event.clientX,
+        event.clientY
+      );
+      setAgentContextMenu({ agentId, x, y });
+    },
+    [hasAgentContextMenuActions]
+  );
+
+  const agentContextMenuItems = useMemo<readonly ContextMenuItem[]>(() => {
+    if (!agentContextMenu) {
+      return [];
+    }
+    const targetAgent = agents.find(
+      (agent) => agent.id === agentContextMenu.agentId
+    );
+    if (!targetAgent) {
+      return [];
+    }
+
+    const items: ContextMenuItem[] = [];
+    if (onStartDirectChat) {
+      items.push({
+        id: 'start-direct-chat',
+        label: '发起单聊',
+        icon: <MessageSquare className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => onStartDirectChat(targetAgent),
+      });
+    }
+    if (onOpenAgentSettings) {
+      items.push({
+        id: 'open-agent-settings',
+        label: 'Agent 设置',
+        icon: <Settings className="h-3.5 w-3.5" aria-hidden="true" />,
+        onSelect: () => onOpenAgentSettings(targetAgent),
+      });
+    }
+    return items;
+  }, [agentContextMenu, agents, onStartDirectChat, onOpenAgentSettings]);
+
+  const agentContextMenuOpen = Boolean(
+    agentContextMenu && agentContextMenuItems.length > 0
+  );
 
   return (
     <nav
@@ -233,6 +354,7 @@ export function IdentityRail({
               aria-label={`查看 ${agent.badge} 参与的群`}
               aria-current={isSelected ? 'true' : undefined}
               onClick={() => onSelectIdentity(isSelected ? 'self' : agent.id)}
+              onContextMenu={(event) => handleAgentContextMenu(agent.id, event)}
               className="group relative flex w-[72px] flex-col items-center gap-1 rounded-control px-0.5 pt-1.5 pb-2 transition-colors hover:bg-line-subtle"
             >
               {isSelected ? (
@@ -526,6 +648,13 @@ export function IdentityRail({
             document.body
           )
         : null}
+      <ContextMenu
+        open={agentContextMenuOpen}
+        x={agentContextMenu?.x ?? 0}
+        y={agentContextMenu?.y ?? 0}
+        items={agentContextMenuItems}
+        onClose={() => setAgentContextMenu(null)}
+      />
     </nav>
   );
 }

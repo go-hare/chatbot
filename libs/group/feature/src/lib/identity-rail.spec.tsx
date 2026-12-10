@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { AgentSender, HumanSender } from '@chatbot/shared-util-domain';
 import { IdentityRail } from './identity-rail';
@@ -216,5 +222,72 @@ describe('IdentityRail', () => {
       scrollRegion.compareDocumentPosition(issuesBtn) &
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
+  });
+
+  it('opens agent context menu on right-click, invokes direct chat and agent settings callbacks, and closes the menu', async () => {
+    const onStartDirectChat = vi.fn();
+    const onOpenAgentSettings = vi.fn();
+
+    render(
+      <IdentityRail
+        currentUser={selfUser}
+        agents={[claudeAgent]}
+        selectedIdentityId="self"
+        onSelectIdentity={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+        onOpenFindPeople={vi.fn()}
+        onStartDirectChat={onStartDirectChat}
+        onOpenAgentSettings={onOpenAgentSettings}
+      />
+    );
+
+    const claudeBtn = screen.getByRole('button', {
+      name: '查看 Claude 参与的群',
+    });
+
+    fireEvent.contextMenu(claudeBtn, { clientX: 60, clientY: 140 });
+    expect(
+      screen.getByRole('menuitem', { name: '发起单聊' })
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole('menuitem', { name: 'Agent 设置' })
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('menuitem', { name: '发起单聊' }));
+    expect(onStartDirectChat).toHaveBeenCalledTimes(1);
+    expect(onStartDirectChat).toHaveBeenCalledWith(claudeAgent);
+    await waitFor(() => {
+      expect(screen.queryByRole('menuitem', { name: '发起单聊' })).toBeNull();
+    });
+
+    fireEvent.contextMenu(claudeBtn, { clientX: 60, clientY: 140 });
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Agent 设置' }));
+    expect(onOpenAgentSettings).toHaveBeenCalledTimes(1);
+    expect(onOpenAgentSettings).toHaveBeenCalledWith(claudeAgent);
+    await waitFor(() => {
+      expect(screen.queryByRole('menuitem', { name: 'Agent 设置' })).toBeNull();
+    });
+  });
+
+  it('does not open an agent context menu when neither action callback is provided', () => {
+    render(
+      <IdentityRail
+        currentUser={selfUser}
+        agents={[claudeAgent]}
+        selectedIdentityId="self"
+        onSelectIdentity={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+        onOpenFindPeople={vi.fn()}
+      />
+    );
+
+    const claudeBtn = screen.getByRole('button', {
+      name: '查看 Claude 参与的群',
+    });
+    fireEvent.contextMenu(claudeBtn, { clientX: 60, clientY: 140 });
+
+    expect(screen.queryByRole('menu')).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '发起单聊' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: 'Agent 设置' })).toBeNull();
   });
 });

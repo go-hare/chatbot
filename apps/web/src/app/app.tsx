@@ -320,6 +320,27 @@ export function App() {
     if (match) void useGroupStore.getState().selectGroup(match.id);
   };
 
+  const handleOpenAgentSettings = useCallback(
+    (agent: AgentSender) => {
+      ui.openAgentSettings(agent.id);
+    },
+    [ui]
+  );
+
+  const handleStartAgentDirectChat = useCallback(
+    async (agent: AgentSender) => {
+      ui.resetToSelfChat();
+      await useGroupStore
+        .getState()
+        .openDirectChatWith(
+          agent,
+          useSettingsStore.getState().currentUser,
+          useAgentStore.getState().availableAgents
+        );
+    },
+    [ui]
+  );
+
   const handleStartMatchGroup = async (match: FindMatchCard, selectedAgent: AgentSender) => {
     await useGroupStore.getState().createGroup(
       {
@@ -552,6 +573,8 @@ export function App() {
           onOpenFindPeople={ui.openFindPeople}
           onOpenProfile={ui.openProfile}
           onOpenSettings={() => ui.openSettings()}
+          onStartDirectChat={handleStartAgentDirectChat}
+          onOpenAgentSettings={handleOpenAgentSettings}
         />
 
         {ui.activeView === 'find' ? (
@@ -613,7 +636,7 @@ export function App() {
               }}
               onOpenCreateGroup={ui.openCreateGroup}
               onOpenProfile={ui.openProfile}
-              onOpenAgentSettings={(agent) => ui.openAgentSettings(agent.id)}
+              onOpenAgentSettings={handleOpenAgentSettings}
               onTogglePinGroup={handleTogglePinGroup}
               onToggleMuteGroup={handleToggleMuteGroup}
               onMarkGroupRead={handleMarkGroupRead}
