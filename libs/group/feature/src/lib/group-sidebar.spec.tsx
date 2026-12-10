@@ -404,4 +404,48 @@ describe('GroupSidebar', () => {
     expect(onUnhideGroup).toHaveBeenCalledWith('grp-2');
     expect(onSelectGroup).toHaveBeenCalledWith('grp-2');
   });
+
+  it('pins the header above a dedicated ScrollArea list body with hidden scrollbars and no outer scrollbar-gutter', () => {
+    const { container } = render(
+      <GroupSidebar
+        currentUser={selfUser}
+        groups={sampleGroups}
+        activeGroupId="grp-1"
+        onSelectGroup={vi.fn()}
+        onOpenCreateGroup={vi.fn()}
+        onOpenProfile={vi.fn()}
+      />
+    );
+
+    const aside = container.querySelector('aside');
+    expect(aside).not.toBeNull();
+    expect(aside).toHaveClass('overflow-hidden');
+    expect(aside).not.toHaveClass('overflow-y-auto');
+    expect(aside).not.toHaveClass('[scrollbar-gutter:stable]');
+
+    const header = aside?.firstElementChild;
+    expect(header).not.toBeNull();
+    expect(header).toHaveClass('flex-none', 'desktop-drag-region');
+    expect(header).not.toHaveClass('sticky');
+
+    const scrollInner = container.querySelector(
+      '[data-slot="group-sidebar-scroll"]'
+    );
+    expect(scrollInner).not.toBeNull();
+
+    const scrollRegion = scrollInner?.parentElement;
+    expect(scrollRegion).not.toBeNull();
+    expect(scrollRegion).toHaveAttribute('data-slot', 'scroll-shadow');
+    expect(scrollRegion).toHaveClass(
+      'overflow-y-auto',
+      'min-h-0',
+      'flex-1',
+      '[scrollbar-width:none]',
+      '[&::-webkit-scrollbar]:hidden'
+    );
+    expect(
+      (header?.compareDocumentPosition(scrollRegion as Node) ?? 0) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+  });
 });

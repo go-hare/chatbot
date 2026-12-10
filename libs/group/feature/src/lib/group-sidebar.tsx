@@ -13,6 +13,7 @@ import {
   AppTooltip,
   ContextMenu,
   GroupMosaicAvatar,
+  ScrollArea,
   UnreadBadge,
   cn,
   type ContextMenuItem,
@@ -527,8 +528,8 @@ export function GroupSidebar({
   };
 
   return (
-    <aside className="ui-list-gradient flex h-full w-[280px] flex-none flex-col overflow-y-auto border-r border-line p-4 [scrollbar-gutter:stable]">
-      <div className="ui-list-gradient desktop-drag-region sticky top-[-16px] z-[2] -mx-4 -mt-4 px-4 pt-4 pb-2">
+    <aside className="ui-list-gradient flex h-full w-[280px] flex-none flex-col overflow-hidden border-r border-line">
+      <div className="desktop-drag-region flex-none px-4 pt-4 pb-2">
         <div className="mx-0.5 mt-0.5 mb-3.5 flex items-center justify-between gap-2">
           <div className="flex min-w-0 items-center gap-[10px]">
             {selectedAgent ? (
@@ -636,73 +637,89 @@ export function GroupSidebar({
         ) : null}
       </div>
 
-      {activeTab === 'chats' ? (
-        <div className="flex flex-col gap-1 pb-4">
-          {sortedGroups.length === 0 ? (
-            <div className="px-3 py-10 text-center text-ui text-ink-faint">
-              {hiddenGroups.length > 0 ? '全部会话已隐藏' : '暂无相关群聊'}
+      <ScrollArea
+        hideScrollBar
+        className="min-h-0 flex-1 px-4 pt-1 pb-4 [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+      >
+        <div data-slot="group-sidebar-scroll">
+          {activeTab === 'chats' ? (
+            <div className="flex flex-col gap-1">
+              {sortedGroups.length === 0 ? (
+                <div className="px-3 py-10 text-center text-ui text-ink-faint">
+                  {hiddenGroups.length > 0 ? '全部会话已隐藏' : '暂无相关群聊'}
+                </div>
+              ) : (
+                <>
+                  {pinnedGroups.length > 0 ? (
+                    <div className="overflow-hidden rounded-bubble bg-brand-violet-soft/70">
+                      {pinnedGroups.map((group) => renderGroupRow(group, true))}
+                    </div>
+                  ) : null}
+
+                  <div className="space-y-1">
+                    {regularGroups.map((group) => renderGroupRow(group, false))}
+                  </div>
+                </>
+              )}
+
+              {hiddenGroups.length > 0 ? (
+                <div className="mt-2 border-t border-line pt-2">
+                  <button
+                    type="button"
+                    aria-expanded={hiddenExpanded}
+                    onClick={() => setHiddenExpanded((prev) => !prev)}
+                    className="flex w-full cursor-pointer items-center justify-between rounded-item px-2.5 py-1.5 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+                  >
+                    <span className="flex items-center gap-1.5">
+                      <EyeOff
+                        className="h-3.5 w-3.5 text-ink-faint"
+                        aria-hidden="true"
+                      />
+                      <span>{`已隐藏 ${hiddenGroups.length} 个会话`}</span>
+                    </span>
+                    {hiddenExpanded ? (
+                      <ChevronDown
+                        className="h-3.5 w-3.5 text-ink-faint"
+                        aria-hidden="true"
+                      />
+                    ) : (
+                      <ChevronRight
+                        className="h-3.5 w-3.5 text-ink-faint"
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+
+                  {hiddenExpanded ? (
+                    <div className="mt-1 space-y-0.5">
+                      {hiddenGroups.map((group) => (
+                        <button
+                          key={group.id}
+                          type="button"
+                          onClick={() => {
+                            onUnhideGroup?.(group.id);
+                            onSelectGroup(group.id);
+                          }}
+                          className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-item px-2.5 py-1.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+                        >
+                          <span className="truncate font-medium">
+                            {resolveRowTitle(group)}
+                          </span>
+                          <span className="shrink-0 text-2xs text-ink-faint">
+                            恢复
+                          </span>
+                        </button>
+                      ))}
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
             </div>
           ) : (
-            <>
-              {pinnedGroups.length > 0 ? (
-                <div className="overflow-hidden rounded-bubble bg-brand-violet-soft/70">
-                  {pinnedGroups.map((group) => renderGroupRow(group, true))}
-                </div>
-              ) : null}
-
-              <div className="space-y-1">
-                {regularGroups.map((group) => renderGroupRow(group, false))}
-              </div>
-            </>
+            contactsSlot ?? null
           )}
-
-          {hiddenGroups.length > 0 ? (
-            <div className="mt-2 border-t border-line pt-2">
-              <button
-                type="button"
-                aria-expanded={hiddenExpanded}
-                onClick={() => setHiddenExpanded((prev) => !prev)}
-                className="flex w-full cursor-pointer items-center justify-between rounded-item px-2.5 py-1.5 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
-              >
-                <span className="flex items-center gap-1.5">
-                  <EyeOff className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
-                  <span>{`已隐藏 ${hiddenGroups.length} 个会话`}</span>
-                </span>
-                {hiddenExpanded ? (
-                  <ChevronDown className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
-                ) : (
-                  <ChevronRight className="h-3.5 w-3.5 text-ink-faint" aria-hidden="true" />
-                )}
-              </button>
-
-              {hiddenExpanded ? (
-                <div className="mt-1 space-y-0.5">
-                  {hiddenGroups.map((group) => (
-                    <button
-                      key={group.id}
-                      type="button"
-                      onClick={() => {
-                        onUnhideGroup?.(group.id);
-                        onSelectGroup(group.id);
-                      }}
-                      className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-item px-2.5 py-1.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
-                    >
-                      <span className="truncate font-medium">
-                        {resolveRowTitle(group)}
-                      </span>
-                      <span className="shrink-0 text-2xs text-ink-faint">
-                        恢复
-                      </span>
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-            </div>
-          ) : null}
         </div>
-      ) : (
-        contactsSlot ?? null
-      )}
+      </ScrollArea>
 
       <ContextMenu
         open={contextMenuOpen}
