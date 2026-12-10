@@ -1,4 +1,5 @@
 export * from './preview-context';
+export * from './local-file-preview';
 export * from './mermaid-diagram';
 export * from './shiki-code-block';
 export * from './web-preview';

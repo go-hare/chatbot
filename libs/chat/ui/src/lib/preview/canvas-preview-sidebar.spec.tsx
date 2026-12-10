@@ -6,6 +6,7 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
+import type { DesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
   PreviewItem,
@@ -14,6 +15,7 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactCard } from './artifact-card';
 import { CanvasPreviewSidebar } from './canvas-preview-sidebar';
+import { buildLocalFilePreviewItem } from './local-file-preview';
 import {
   DEFAULT_SIDE_PANEL_WIDTH,
   PreviewProvider,
@@ -32,6 +34,7 @@ vi.mock('mermaid', () => ({
 describe('CanvasPreviewSidebar', () => {
   afterEach(() => {
     cleanup();
+    delete window.chatbotDesktop;
     vi.restoreAllMocks();
   });
 
@@ -1008,5 +1011,242 @@ describe('CanvasPreviewSidebar', () => {
     expect(reportSection.textContent).not.toContain(
       'Async agent launched successfully'
     );
+  });
+
+  it('loads local file:// SVG and PNG items via desktopBridge.readLocalFile and shows desktop-only hint in Web mode', async () => {
+    const onClose = vi.fn();
+    const readLocalFile = vi.fn().mockImplementation(async (filePath: string) => {
+      if (filePath.endsWith('kitten.svg')) {
+        return {
+          ok: true,
+          path: filePath,
+          name: 'kitten.svg',
+          mimeType: 'image/svg+xml',
+          size: 64,
+          textContent: '<svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" /></svg>',
+          dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+        };
+      }
+      if (filePath.endsWith('kitten.png')) {
+        return {
+          ok: true,
+          path: filePath,
+          name: 'kitten.png',
+          mimeType: 'image/png',
+          size: 4096,
+          dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+        };
+      }
+      return {
+        ok: false,
+        path: filePath,
+        name: '',
+        mimeType: '',
+        size: 0,
+        error: '文件不存在',
+      };
+    });
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+      }),
+      showNotification: vi.fn(),
+      setBadgeCount: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn(),
+      openExternal: vi.fn(),
+      readLocalFile,
+    } satisfies DesktopBridge;
+
+    const svgItem = buildLocalFilePreviewItem('file:///Users/demo/kitten.svg');
+    const { rerender } = render(
+      <CanvasPreviewSidebar item={svgItem} onClose={onClose} />
+    );
+
+    await waitFor(() => {
+      const iframe = document.querySelector(
+        '[data-slot="web-preview-iframe"]'
+      ) as HTMLIFrameElement | null;
+      expect(iframe).toBeTruthy();
+      expect(iframe?.getAttribute('srcdoc')).toContain('<circle cx="50" cy="50" r="40" />');
+    });
+    expect(readLocalFile).toHaveBeenCalledWith('/Users/demo/kitten.svg');
+    expect(screen.getByRole('button', { name: '复制内容' })).toBeTruthy();
+    expect(screen.getByRole('button', { name: '下载' })).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('tab', { name: '源码' }));
+    expect(document.querySelector('[data-slot="shiki-code-block"]')).toBeTruthy();
+
+    const pngItem = buildLocalFilePreviewItem('file:///Users/demo/kitten.png');
+    rerender(<CanvasPreviewSidebar item={pngItem} onClose={onClose} />);
+
+    await waitFor(() => {
+      const img = screen.getByRole('img', { name: 'kitten.png' });
+      expect(img.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    });
+    expect(readLocalFile).toHaveBeenCalledWith('/Users/demo/kitten.png');
+
+    delete window.chatbotDesktop;
+    const browserFallbackItem = buildLocalFilePreviewItem(
+      'file:///Users/demo/web-only.png'
+    );
+    rerender(
+      <CanvasPreviewSidebar item={browserFallbackItem} onClose={onClose} />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('本地文件预览仅支持在桌面端打开')).toBeTruthy();
+    });
+  });
+
+  it('opens a local file preview tab when clicking a file inside kind: file-tree or SubagentPreviewPanel', async () => {
+    const readLocalFile = vi.fn().mockResolvedValue({
+      ok: true,
+      path: '/Users/demo/kitten.svg',
+      name: 'kitten.svg',
+      mimeType: 'image/svg+xml',
+      size: 48,
+      textContent: '<svg><rect width="20" height="20" /></svg>',
+      dataUrl: 'data:image/svg+xml;base64,PHN2Zz48L3N2Zz4=',
+    });
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+      }),
+      showNotification: vi.fn(),
+      setBadgeCount: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn(),
+      openExternal: vi.fn(),
+      readLocalFile,
+    } satisfies DesktopBridge;
+
+    const fileTreeItem: PreviewItem = {
+      kind: 'file-tree',
+      id: 'tree-local-1',
+      title: '生成文件',
+      files: [
+        {
+          path: '/Users/demo/kitten.svg',
+          additions: 15,
+          deletions: 0,
+          status: 'added',
+        },
+      ],
+    };
+
+    const subagentItem: PreviewItem = {
+      kind: 'subagent',
+      id: 'subagent-local-1',
+      title: '生成图标',
+      messageId: 'm-sub-1',
+      groupId: 'grp-1',
+      toolCallId: 'tc-sub-1',
+      role: 'Designer',
+      status: 'completed',
+      steps: [
+        {
+          type: 'tool-call',
+          toolCallId: 'child-write-1',
+          toolName: 'Write',
+          argsText: JSON.stringify({
+            file_path: '/Users/demo/kitten.svg',
+            content: '<svg><rect width="20" height="20" /></svg>',
+          }),
+          result: 'ok',
+          parentCallId: 'tc-sub-1',
+        },
+      ],
+      result: '已生成图标文件。',
+    };
+
+    function SidebarWorkspace() {
+      const preview = usePreview();
+      return (
+        <div>
+          <button
+            type="button"
+            onClick={() => preview.openPreview(fileTreeItem, { preview: false })}
+          >
+            打开文件树
+          </button>
+          <button
+            type="button"
+            onClick={() => preview.openPreview(subagentItem, { preview: false })}
+          >
+            打开子代理
+          </button>
+          <CanvasPreviewSidebar
+            isOpen={preview.isOpen}
+            scopeId={preview.scopeId}
+            tabs={preview.tabs}
+            activeTabId={preview.activeTabId}
+            onSelectTab={preview.selectTab}
+            onCloseTab={preview.closeTab}
+            onClose={preview.closePanel}
+          />
+        </div>
+      );
+    }
+
+    render(
+      <PreviewProvider>
+        <SidebarWorkspace />
+      </PreviewProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '打开文件树' }));
+    const fileBtn = screen.getByRole('button', { name: /kitten\.svg/ });
+    fireEvent.click(fileBtn);
+
+    const tablist = screen.getByRole('tablist', { name: '预览标签页' });
+    expect(within(tablist).getByRole('tab', { name: 'kitten.svg' })).toBeTruthy();
+
+    await waitFor(() => {
+      const iframe = document.querySelector(
+        '[data-slot="web-preview-iframe"]'
+      ) as HTMLIFrameElement | null;
+      expect(iframe).toBeTruthy();
+      expect(iframe?.getAttribute('srcdoc')).toContain(
+        '<rect width="20" height="20" />'
+      );
+    });
+
+    // Switch to SubagentPreviewPanel, close kitten.svg tab, then click kitten.svg inside SubagentPreviewPanel FileTree
+    fireEvent.click(screen.getByRole('button', { name: '关闭标签 kitten.svg' }));
+    fireEvent.click(screen.getByRole('button', { name: '打开子代理' }));
+    const subagentFiles = document.querySelector(
+      '[data-slot="subagent-preview-files"]'
+    ) as HTMLElement;
+    expect(subagentFiles).toBeTruthy();
+    fireEvent.click(
+      within(subagentFiles).getByRole('button', { name: /kitten\.svg/ })
+    );
+    expect(within(tablist).getByRole('tab', { name: 'kitten.svg' })).toBeTruthy();
+    await waitFor(() => {
+      const iframe = document.querySelector(
+        '[data-slot="web-preview-iframe"]'
+      ) as HTMLIFrameElement | null;
+      expect(iframe).toBeTruthy();
+      expect(iframe?.getAttribute('srcdoc')).toContain(
+        '<rect width="20" height="20" />'
+      );
+    });
   });
 });

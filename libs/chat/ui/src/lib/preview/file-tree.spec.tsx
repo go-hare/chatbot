@@ -214,4 +214,49 @@ describe('FileTree', () => {
       },
     ]);
   });
+
+  it('renders extension-aware icons for image, document, and code files and invokes onSelectFile for svg files', () => {
+    const onSelectFile = vi.fn();
+    const files: readonly FileTreeChangeNode[] = [
+      {
+        path: '/Users/demo/assets/kitten.svg',
+        additions: 24,
+        deletions: 0,
+        status: 'added',
+      },
+      {
+        path: '/Users/demo/assets/kitten.png',
+        additions: 1,
+        deletions: 0,
+        status: 'added',
+      },
+      {
+        path: '/Users/demo/docs/guide.md',
+        additions: 12,
+        deletions: 2,
+        status: 'modified',
+      },
+      {
+        path: '/Users/demo/src/app.ts',
+        additions: 5,
+        deletions: 1,
+        status: 'modified',
+      },
+    ];
+
+    render(<FileTree files={files} onSelectFile={onSelectFile} />);
+
+    const svgRow = screen.getByRole('button', { name: /kitten\.svg/ });
+    const pngRow = screen.getByRole('button', { name: /kitten\.png/ });
+    const mdRow = screen.getByRole('button', { name: /guide\.md/ });
+    const tsRow = screen.getByRole('button', { name: /app\.ts/ });
+
+    expect(svgRow.querySelector('[data-file-icon="image"]')).toBeTruthy();
+    expect(pngRow.querySelector('[data-file-icon="image"]')).toBeTruthy();
+    expect(mdRow.querySelector('[data-file-icon="document"]')).toBeTruthy();
+    expect(tsRow.querySelector('[data-file-icon="code"]')).toBeTruthy();
+
+    fireEvent.click(svgRow);
+    expect(onSelectFile).toHaveBeenCalledWith(files[0]);
+  });
 });

@@ -4,6 +4,7 @@ export const IPC_CHANNELS = {
   SET_BADGE_COUNT: 'desktop:set-badge-count',
   COPY_TEXT: 'desktop:copy-text',
   OPEN_EXTERNAL: 'desktop:open-external',
+  READ_LOCAL_FILE: 'desktop:read-local-file',
   REQUEST_LOCAL_AGENT_CONSENT: 'desktop:request-local-agent-consent',
   WINDOW_STATE_CHANGED: 'desktop:window-state-changed',
   NOTIFICATION_CLICK: 'desktop:notification-click',

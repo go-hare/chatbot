@@ -8,8 +8,10 @@ import {
   ChevronDown,
   ChevronRight,
   FileCode2,
+  FileText,
   Folder,
   FolderOpen,
+  Image as ImageIcon,
   PanelRightOpen,
 } from 'lucide-react';
 
@@ -356,6 +358,60 @@ const STATUS_BADGES: Readonly<
   },
 };
 
+const IMAGE_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'svg',
+  'png',
+  'jpg',
+  'jpeg',
+  'gif',
+  'webp',
+  'avif',
+  'ico',
+]);
+
+const DOCUMENT_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  'md',
+  'mdx',
+  'markdown',
+  'txt',
+  'pdf',
+]);
+
+function renderFileTreeIcon(filePath: string) {
+  const { basename } = splitDirAndBase(filePath);
+  const lastDot = basename.lastIndexOf('.');
+  const ext =
+    lastDot > 0 && lastDot < basename.length - 1
+      ? basename.slice(lastDot + 1).toLowerCase()
+      : '';
+
+  if (IMAGE_FILE_EXTENSIONS.has(ext)) {
+    return (
+      <ImageIcon
+        className="h-3.5 w-3.5 shrink-0 text-ink-subtle"
+        aria-hidden="true"
+        data-file-icon="image"
+      />
+    );
+  }
+  if (DOCUMENT_FILE_EXTENSIONS.has(ext)) {
+    return (
+      <FileText
+        className="h-3.5 w-3.5 shrink-0 text-ink-subtle"
+        aria-hidden="true"
+        data-file-icon="document"
+      />
+    );
+  }
+  return (
+    <FileCode2
+      className="h-3.5 w-3.5 shrink-0 text-ink-subtle"
+      aria-hidden="true"
+      data-file-icon="code"
+    />
+  );
+}
+
 export interface FileTreeProps {
   readonly files: readonly FileTreeChangeNode[];
   readonly title?: string;
@@ -505,7 +561,7 @@ export function FileTree({
                                 : 'cursor-default'
                             )}
                           >
-                            <FileCode2 className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
+                            {renderFileTreeIcon(file.path)}
                             <span
                               title={file.path}
                               className="min-w-0 flex-1 truncate font-mono text-ink"

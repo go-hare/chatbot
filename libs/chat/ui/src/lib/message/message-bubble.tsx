@@ -15,6 +15,7 @@ import type { ReplyQuoteMetadata } from '../message-metadata';
 import { MessageReadReceipt } from '../message-read-receipt';
 import {
   FileTree,
+  buildLocalFilePreviewItem,
   extractTouchedFilesFromParts,
   usePreview,
 } from '../preview';
@@ -330,7 +331,11 @@ export function MessageBubble({
                 compact
                 className="mt-2.5"
                 onExpand={handleOpenFileTreePreview}
-                onSelectFile={handleOpenFileTreePreview}
+                onSelectFile={(file) =>
+                  openPreview(buildLocalFilePreviewItem(file.path), {
+                    preview: false,
+                  })
+                }
               />
             ) : null}
 

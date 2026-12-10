@@ -4,6 +4,7 @@ import {
   createContext,
   isValidElement,
   useContext,
+  useEffect,
   useMemo,
   useState,
   type ComponentPropsWithoutRef,
@@ -17,12 +18,18 @@ import {
   type CodeHeaderProps,
   type SyntaxHighlighterProps,
 } from '@assistant-ui/react-markdown';
+import {
+  getDesktopBridge,
+  parseLocalFileUrl,
+} from '@chatbot/shared-util-desktop';
 import type { PreviewItem, Sender } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
-import { Check, Copy, PanelRightOpen } from 'lucide-react';
+import { Check, Copy, Image as ImageIcon, PanelRightOpen } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
 import {
   MermaidDiagram,
+  buildLocalFilePreviewItem,
+  extractLocalFileBasename,
   useHasPreviewProvider,
   usePreview,
 } from './preview';
@@ -314,6 +321,30 @@ function MarkdownCode({
   );
 }
 
+const SAFE_MARKDOWN_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp)$/i;
+
+function markdownUrlTransform(value: string): string {
+  if (parseLocalFileUrl(value) !== null) {
+    return value;
+  }
+  const colon = value.indexOf(':');
+  const questionMark = value.indexOf('?');
+  const numberSign = value.indexOf('#');
+  const slash = value.indexOf('/');
+
+  if (
+    colon === -1 ||
+    (slash !== -1 && colon > slash) ||
+    (questionMark !== -1 && colon > questionMark) ||
+    (numberSign !== -1 && colon > numberSign) ||
+    SAFE_MARKDOWN_PROTOCOL_RE.test(value.slice(0, colon))
+  ) {
+    return value;
+  }
+
+  return '';
+}
+
 function isHttpWebUrl(href: string | undefined): href is string {
   if (!href) {
     return false;
@@ -368,13 +399,27 @@ function MarkdownLink({
     }
     if (
       !hasPreviewProvider ||
-      !isHttpWebUrl(href) ||
       event.metaKey ||
       event.ctrlKey ||
       event.shiftKey ||
       event.altKey ||
       event.button !== 0
     ) {
+      return;
+    }
+
+    const localPath = parseLocalFileUrl(href);
+    if (localPath !== null) {
+      event.preventDefault();
+      const label = extractNodeText(children).trim();
+      const displayTitle = label && label !== href ? label : undefined;
+      openPreview(buildLocalFilePreviewItem(localPath, displayTitle), {
+        preview: false,
+      });
+      return;
+    }
+
+    if (!isHttpWebUrl(href)) {
       return;
     }
     event.preventDefault();
@@ -400,6 +445,145 @@ function MarkdownLink({
     >
       {children}
     </a>
+  );
+}
+
+type LocalMarkdownImageState =
+  | { readonly path: string; readonly status: 'ready'; readonly dataUrl: string }
+  | { readonly path: string; readonly status: 'error' };
+
+function MarkdownImage({
+  className,
+  src,
+  alt,
+  ...props
+}: ComponentPropsWithoutRef<'img'>) {
+  const localPath = typeof src === 'string' ? parseLocalFileUrl(src) : null;
+  const hasPreviewProvider = useHasPreviewProvider();
+  const { openPreview } = usePreview();
+  const [loadState, setLoadState] = useState<LocalMarkdownImageState | null>(
+    null
+  );
+
+  useEffect(() => {
+    if (localPath === null) {
+      return;
+    }
+
+    let cancelled = false;
+    const readLocalFile = getDesktopBridge().readLocalFile;
+    if (typeof readLocalFile !== 'function') {
+      setLoadState({ path: localPath, status: 'error' });
+      return;
+    }
+
+    void (async () => {
+      try {
+        const result = await readLocalFile(localPath);
+        if (cancelled) {
+          return;
+        }
+        if (result.ok && result.dataUrl) {
+          setLoadState({
+            path: localPath,
+            status: 'ready',
+            dataUrl: result.dataUrl,
+          });
+          return;
+        }
+        setLoadState({ path: localPath, status: 'error' });
+      } catch {
+        if (!cancelled) {
+          setLoadState({ path: localPath, status: 'error' });
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [localPath]);
+
+  if (localPath !== null) {
+    const activeState =
+      loadState && loadState.path === localPath ? loadState : null;
+    const displayName = alt?.trim() || extractLocalFileBasename(localPath);
+    const handleOpenLocalFile = () => {
+      if (!hasPreviewProvider) {
+        return;
+      }
+      openPreview(
+        buildLocalFilePreviewItem(localPath, alt?.trim() || undefined),
+        { preview: false }
+      );
+    };
+
+    if (!activeState) {
+      return (
+        <span
+          data-slot="markdown-local-image-loading"
+          role="status"
+          aria-label={`正在加载 ${displayName}`}
+          className="my-2 inline-flex h-28 w-44 animate-pulse items-center justify-center rounded-xl border border-line bg-surface-muted/80"
+        />
+      );
+    }
+
+    if (activeState.status === 'ready') {
+      return (
+        <button
+          type="button"
+          onClick={handleOpenLocalFile}
+          aria-label={`预览图片 ${displayName}`}
+          data-slot="markdown-local-image"
+          className={cn(
+            'my-2 inline-block max-w-full rounded-xl p-0 text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-brand-violet',
+            hasPreviewProvider ? 'cursor-pointer' : 'cursor-default'
+          )}
+        >
+          <img
+            src={activeState.dataUrl}
+            alt={alt ?? displayName}
+            className={cn(
+              'block max-h-80 max-w-full rounded-xl border border-line object-contain transition-opacity hover:opacity-95',
+              className
+            )}
+          />
+        </button>
+      );
+    }
+
+    return (
+      <button
+        type="button"
+        onClick={handleOpenLocalFile}
+        data-slot="markdown-local-image-fallback"
+        className={cn(
+          'my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-line bg-surface-muted/80 px-2.5 py-1 text-ui-xs font-medium text-ink-secondary transition-colors',
+          hasPreviewProvider
+            ? 'cursor-pointer hover:bg-surface-hover hover:text-ink'
+            : 'cursor-default'
+        )}
+      >
+        <ImageIcon
+          className="h-3.5 w-3.5 shrink-0 text-ink-muted"
+          aria-hidden="true"
+        />
+        <span className="truncate">{displayName}</span>
+      </button>
+    );
+  }
+
+  return (
+    <img
+      {...props}
+      src={src}
+      alt={alt}
+      className={cn(
+        'my-2 max-h-80 max-w-full rounded-xl border border-line object-contain',
+        className
+      )}
+    />
   );
 }
 
@@ -493,6 +677,7 @@ export function MarkdownText() {
       ),
       code: MarkdownCode,
       a: MarkdownLink,
+      img: MarkdownImage,
     }),
     [mentionDirectory]
   );
@@ -500,6 +685,7 @@ export function MarkdownText() {
   return (
     <MarkdownTextPrimitive
       remarkPlugins={[remarkGfm]}
+      urlTransform={markdownUrlTransform}
       smooth
       className="text-ui-lg leading-[1.45] break-words text-ink"
       components={components}

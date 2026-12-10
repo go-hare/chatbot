@@ -1,9 +1,17 @@
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import {
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react';
 import {
   AssistantRuntimeProvider,
   useExternalStoreRuntime,
   type ThreadMessageLike,
 } from '@assistant-ui/react';
+import type { DesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   ChatMessage,
   HumanSender,
@@ -16,7 +24,7 @@ import {
   buildMessageCustomMetadata,
   type ReplyQuoteMetadata,
 } from './message-metadata';
-import { PreviewProvider } from './preview';
+import { PreviewProvider, type OpenPreviewOptions } from './preview';
 
 if (typeof window !== 'undefined' && !window.ResizeObserver) {
   class ResizeObserverStub {
@@ -49,7 +57,10 @@ function ThreadHarness({
   readonly message: ChatMessage;
   readonly replyTo?: ReplyQuoteMetadata;
   readonly currentUser?: HumanSender;
-  readonly onOpenPreview?: (item: PreviewItem) => void;
+  readonly onOpenPreview?: (
+    item: PreviewItem,
+    options?: OpenPreviewOptions
+  ) => void;
 }) {
   const runtime = useExternalStoreRuntime<ChatMessage>({
     isRunning: message.status === 'streaming',
@@ -115,6 +126,7 @@ function ThreadHarness({
 describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () => {
   afterEach(() => {
     cleanup();
+    delete window.chatbotDesktop;
   });
 
   it('renders tool name, completion badge, and expands args/result for visible agents', () => {
@@ -267,6 +279,22 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
         },
       ],
     });
+
+    // Clicking an individual file inside FileTree opens kind: 'file' directly
+    const fileTree = document.querySelector(
+      '[data-slot="file-tree"]'
+    ) as HTMLElement;
+    expect(fileTree).toBeTruthy();
+    fireEvent.click(within(fileTree).getByRole('button', { name: /app\.tsx/ }));
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: 'app.tsx',
+        url: 'file:///apps/web/src/app/app.tsx',
+        mimeType: 'text/plain',
+      }),
+      { preview: false }
+    );
 
     // Clicking CodeHeader 预览 button opens kind: 'html'
     fireEvent.click(screen.getByRole('button', { name: '在侧边栏预览' }));
@@ -707,5 +735,115 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
         url: 'https://www.assistant-ui.com/docs',
       })
     );
+  });
+
+  it('opens local file:// links in PreviewProvider and renders inline file:// images via desktopBridge.readLocalFile with click-to-preview and Web fallback', async () => {
+    const onOpenPreview = vi.fn<
+      (item: PreviewItem, options?: OpenPreviewOptions) => void
+    >();
+    const readLocalFile = vi.fn().mockResolvedValue({
+      ok: true,
+      path: '/Users/demo/kitten.png',
+      name: 'kitten.png',
+      mimeType: 'image/png',
+      size: 2048,
+      dataUrl: 'data:image/png;base64,iVBORw0KGgo=',
+    });
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+      }),
+      showNotification: vi.fn(),
+      setBadgeCount: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn(),
+      openExternal: vi.fn(),
+      readLocalFile,
+    } satisfies DesktopBridge;
+
+    const message: ChatMessage = {
+      id: 'm-local-file-md',
+      groupId: 'grp-1',
+      seq: 11,
+      opKey: 'op-11',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '已生成 [kitten.svg](file:///Users/demo/kitten.svg)\n\n![小猫预览](file:///Users/demo/kitten.png)',
+      parts: [
+        {
+          type: 'text',
+          text: '已生成 [kitten.svg](file:///Users/demo/kitten.svg)\n\n![小猫预览](file:///Users/demo/kitten.png)',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-09T10:10:00.000Z',
+      status: 'sent',
+    };
+
+    const { unmount } = render(
+      <ThreadHarness message={message} onOpenPreview={onOpenPreview} />
+    );
+
+    const fileLink = screen.getByRole('link', { name: 'kitten.svg' });
+    expect(fileLink.getAttribute('href')).toBe('file:///Users/demo/kitten.svg');
+
+    const linkClickAllowed = fireEvent.click(fileLink);
+    expect(linkClickAllowed).toBe(false);
+    expect(onOpenPreview).toHaveBeenCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: 'kitten.svg',
+        url: 'file:///Users/demo/kitten.svg',
+        mimeType: 'image/svg+xml',
+      }),
+      { preview: false }
+    );
+
+    await waitFor(() => {
+      const img = screen.getByRole('img', { name: '小猫预览' });
+      expect(img.getAttribute('src')).toBe('data:image/png;base64,iVBORw0KGgo=');
+    });
+    expect(readLocalFile).toHaveBeenCalledWith('/Users/demo/kitten.png');
+
+    fireEvent.click(screen.getByRole('button', { name: '预览图片 小猫预览' }));
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: '小猫预览',
+        url: 'file:///Users/demo/kitten.png',
+        mimeType: 'image/png',
+      }),
+      { preview: false }
+    );
+
+    // Without desktop bridge (Web mode), renders fallback pill instead of broken <img>
+    unmount();
+    delete window.chatbotDesktop;
+
+    render(<ThreadHarness message={message} onOpenPreview={onOpenPreview} />);
+    await waitFor(() => {
+      const fallback = document.querySelector(
+        '[data-slot="markdown-local-image-fallback"]'
+      );
+      expect(fallback).toBeTruthy();
+      expect(fallback?.textContent).toContain('小猫预览');
+    });
+    expect(screen.queryByRole('img', { name: '小猫预览' })).toBeNull();
   });
 });

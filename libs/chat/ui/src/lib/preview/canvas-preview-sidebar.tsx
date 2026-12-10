@@ -7,7 +7,12 @@ import {
   type DragEvent as ReactDragEvent,
   type MouseEvent as ReactMouseEvent,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
+import {
+  getDesktopBridge,
+  parseLocalFileUrl,
+} from '@chatbot/shared-util-desktop';
 import {
   formatByteSize,
   type PreviewItem,
@@ -50,6 +55,7 @@ import {
 } from 'lucide-react';
 import { BrowserWebView } from './browser-webview';
 import { FileTree } from './file-tree';
+import { buildLocalFilePreviewItem } from './local-file-preview';
 import { MermaidDiagram } from './mermaid-diagram';
 import {
   DEFAULT_SIDE_PANEL_WIDTH,
@@ -62,6 +68,8 @@ import {
   parsePreviewTabDragPayload,
   serializePreviewTabDragPayload,
   setActiveDraggedPreviewTab,
+  useHasPreviewProvider,
+  usePreview,
   type CloseOtherTabsDirection,
   type PreviewTabDragPayload,
   type PreviewTabMetaPatch,
@@ -171,10 +179,11 @@ function extractExtension(filename: string): string {
 
 export function classifyFilePreview(
   mimeType: string,
-  title: string
+  title: string,
+  url?: string
 ): FilePreviewRoute {
   const normalizedMime = mimeType.split(';')[0]?.trim().toLowerCase() ?? '';
-  const ext = extractExtension(title);
+  const ext = extractExtension(title) || (url ? extractExtension(url) : '');
 
   if (SAFE_RASTER_IMAGE_MIMES.has(normalizedMime)) {
     return { kind: 'raster-image' };
@@ -470,7 +479,7 @@ function TabLeadingIcon({
   const tabFileRoute = useMemo<FilePreviewRoute | null>(
     () =>
       item.kind === 'file'
-        ? classifyFilePreview(item.mimeType, item.title)
+        ? classifyFilePreview(item.mimeType, item.title, item.url)
         : null,
     [item]
   );
@@ -492,7 +501,13 @@ function TabLeadingIcon({
 }
 
 type FetchOutcome =
-  | { readonly key: string; readonly status: 'ready'; readonly text: string }
+  | {
+      readonly key: string;
+      readonly status: 'ready';
+      readonly text?: string;
+      readonly dataUrl?: string;
+      readonly size?: number;
+    }
   | { readonly key: string; readonly status: 'error'; readonly message: string };
 
 export interface CanvasPreviewSidebarProps {
@@ -640,23 +655,39 @@ export function CanvasPreviewSidebar({
     [onWidthChange]
   );
 
+  const hasPreviewProvider = useHasPreviewProvider();
+  const { openPreview } = usePreview();
+
   const fileRoute = useMemo<FilePreviewRoute | null>(() => {
     if (!activeItem || activeItem.kind !== 'file') {
       return null;
     }
-    return classifyFilePreview(activeItem.mimeType, activeItem.title);
+    return classifyFilePreview(
+      activeItem.mimeType,
+      activeItem.title,
+      activeItem.url
+    );
   }, [activeItem]);
 
-  const needsTextFetch = Boolean(
+  const localFilePath = useMemo<string | null>(() => {
+    if (!activeItem || activeItem.kind !== 'file') {
+      return null;
+    }
+    return parseLocalFileUrl(activeItem.url);
+  }, [activeItem]);
+
+  const needsFileLoad = Boolean(
     activeItem &&
       activeItem.kind === 'file' &&
       activeItem.url &&
       fileRoute &&
-      (fileRoute.kind === 'text' || fileRoute.kind === 'svg')
+      (localFilePath !== null ||
+        fileRoute.kind === 'text' ||
+        fileRoute.kind === 'svg')
   );
 
   const fetchKey =
-    activeItem && activeItem.kind === 'file' && needsTextFetch
+    activeItem && activeItem.kind === 'file' && needsFileLoad
       ? `${activeItem.id}:${activeItem.url}:${retryToken}`
       : null;
 
@@ -695,6 +726,55 @@ export function CanvasPreviewSidebar({
       return;
     }
 
+    if (localFilePath !== null) {
+      let cancelled = false;
+      const readLocalFile = getDesktopBridge().readLocalFile;
+
+      if (typeof readLocalFile !== 'function') {
+        setFetchOutcome({
+          key: fetchKey,
+          status: 'error',
+          message: '本地文件预览仅支持在桌面端打开',
+        });
+        return;
+      }
+
+      void (async () => {
+        try {
+          const result = await readLocalFile(localFilePath);
+          if (cancelled) {
+            return;
+          }
+          if (!result.ok) {
+            setFetchOutcome({
+              key: fetchKey,
+              status: 'error',
+              message: result.error || '无法读取本地文件',
+            });
+            return;
+          }
+          setFetchOutcome({
+            key: fetchKey,
+            status: 'ready',
+            text: result.textContent,
+            dataUrl: result.dataUrl,
+            size: result.size,
+          });
+        } catch (error) {
+          if (cancelled) {
+            return;
+          }
+          const message =
+            error instanceof Error ? error.message : '无法读取本地文件';
+          setFetchOutcome({ key: fetchKey, status: 'error', message });
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+      };
+    }
+
     const controller = new AbortController();
     const targetUrl = activeItem.url;
 
@@ -724,7 +804,7 @@ export function CanvasPreviewSidebar({
     return () => {
       controller.abort();
     };
-  }, [fetchKey, activeItem]);
+  }, [fetchKey, activeItem, localFilePath]);
 
   const handleResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1050,7 +1130,8 @@ export function CanvasPreviewSidebar({
     (activeItem.kind === 'file' &&
       fileRoute?.kind === 'text' &&
       (fileRoute.subkind === 'markdown' || fileRoute.subkind === 'mermaid') &&
-      activeFetch?.status === 'ready');
+      activeFetch?.status === 'ready' &&
+      activeFetch.text !== undefined);
 
   const copyableText: string | null = (() => {
     switch (activeItem.kind) {
@@ -1063,7 +1144,9 @@ export function CanvasPreviewSidebar({
       case 'mermaid':
         return activeItem.code;
       case 'file':
-        return activeFetch?.status === 'ready' ? activeFetch.text : null;
+        return activeFetch?.status === 'ready' && activeFetch.text !== undefined
+          ? activeFetch.text
+          : null;
       case 'subagent':
         return (
           resolveSubagentFinalReport(activeItem.steps, activeItem.result) ||
@@ -1077,8 +1160,12 @@ export function CanvasPreviewSidebar({
   })();
 
   const canDownload =
-    (activeItem.kind === 'file' && Boolean(activeItem.url)) ||
-    copyableText !== null;
+    activeItem.kind === 'file'
+      ? localFilePath !== null
+        ? activeFetch?.status === 'ready' &&
+          (Boolean(activeFetch.dataUrl) || activeFetch.text !== undefined)
+        : Boolean(activeItem.url)
+      : copyableText !== null;
 
   const handleCopy = async () => {
     if (copyableText === null) {
@@ -1100,9 +1187,24 @@ export function CanvasPreviewSidebar({
   };
 
   const handleDownload = () => {
-    if (activeItem.kind === 'file' && activeItem.url) {
-      triggerUrlDownload(activeItem.url, activeItem.title);
-      return;
+    if (activeItem.kind === 'file') {
+      if (localFilePath !== null) {
+        if (activeFetch?.status === 'ready') {
+          if (activeFetch.dataUrl) {
+            triggerUrlDownload(activeFetch.dataUrl, activeItem.title);
+            return;
+          }
+          if (activeFetch.text !== undefined) {
+            triggerTextDownload(activeFetch.text, activeItem.title);
+            return;
+          }
+        }
+        return;
+      }
+      if (activeItem.url) {
+        triggerUrlDownload(activeItem.url, activeItem.title);
+        return;
+      }
     }
     if (copyableText !== null) {
       triggerTextDownload(copyableText, activeItem.title);
@@ -1224,8 +1326,87 @@ export function CanvasPreviewSidebar({
       return null;
     }
 
+    const renderFileLoading = () => (
+      <div
+        data-slot="preview-file-loading"
+        role="status"
+        aria-label="正在加载文件内容"
+        className="space-y-3 p-5"
+      >
+        <div className="h-4 w-1/3 animate-pulse rounded bg-surface-hover" />
+        <div className="h-3 w-full animate-pulse rounded bg-surface-muted" />
+        <div className="h-3 w-5/6 animate-pulse rounded bg-surface-muted" />
+        <div className="h-3 w-4/6 animate-pulse rounded bg-surface-muted" />
+      </div>
+    );
+
+    const renderFileError = (message: string) => (
+      <div
+        data-slot="preview-file-error"
+        className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
+      >
+        <span className="flex h-10 w-10 items-center justify-center rounded-full bg-danger-bg text-danger">
+          <AlertCircle className="h-5 w-5" />
+        </span>
+        <div className="space-y-1">
+          <p className="text-ui font-medium text-ink">文件内容加载失败</p>
+          <p className="text-ui-xs text-ink-muted">{message}</p>
+        </div>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setRetryToken((prev) => prev + 1)}
+            className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-surface px-3 text-ui-xs font-medium text-ink transition-colors hover:bg-surface-muted"
+          >
+            <RotateCcw className="h-3.5 w-3.5" />
+            <span>重试</span>
+          </button>
+          {localFilePath === null && activeItem.url ? (
+            <a
+              href={activeItem.url}
+              download={activeItem.title}
+              rel="noopener noreferrer"
+              className="inline-flex h-8 items-center gap-1.5 rounded-chip bg-surface-inverse px-3 text-ui-xs font-medium text-surface transition-colors hover:bg-surface-inverse-hover"
+            >
+              <Download className="h-3.5 w-3.5" />
+              <span>下载原文件</span>
+            </a>
+          ) : null}
+        </div>
+      </div>
+    );
+
+    const resolveMediaSource = ():
+      | { readonly kind: 'ready'; readonly src: string }
+      | { readonly kind: 'fallback'; readonly node: ReactNode } => {
+      if (localFilePath === null) {
+        return { kind: 'ready', src: activeItem.url };
+      }
+      if (!activeFetch) {
+        return { kind: 'fallback', node: renderFileLoading() };
+      }
+      if (activeFetch.status === 'error') {
+        return { kind: 'fallback', node: renderFileError(activeFetch.message) };
+      }
+      if (!activeFetch.dataUrl) {
+        return {
+          kind: 'fallback',
+          node: renderFileError('无法生成本地文件预览数据'),
+        };
+      }
+      return { kind: 'ready', src: activeFetch.dataUrl };
+    };
+
+    const resolvedSize =
+      activeItem.size ??
+      (activeFetch?.status === 'ready' ? activeFetch.size : undefined);
+
     switch (fileRoute.kind) {
-      case 'raster-image':
+      case 'raster-image': {
+        const media = resolveMediaSource();
+        if (media.kind === 'fallback') {
+          return media.node;
+        }
         return (
           <div
             data-slot="preview-image-viewer"
@@ -1238,8 +1419,8 @@ export function CanvasPreviewSidebar({
                     {activeItem.width} × {activeItem.height}
                   </span>
                 ) : null}
-                {activeItem.size !== undefined ? (
-                  <span>{formatByteSize(activeItem.size)}</span>
+                {resolvedSize !== undefined ? (
+                  <span>{formatByteSize(resolvedSize)}</span>
                 ) : null}
               </div>
               <div className="flex items-center gap-1">
@@ -1278,7 +1459,7 @@ export function CanvasPreviewSidebar({
 
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
               <img
-                src={activeItem.url}
+                src={media.src}
                 alt={activeItem.title}
                 style={{ transform: `scale(${imageZoom})` }}
                 className="max-h-full max-w-full rounded-item object-contain shadow-card transition-transform duration-150 select-none"
@@ -1286,8 +1467,13 @@ export function CanvasPreviewSidebar({
             </div>
           </div>
         );
+      }
 
-      case 'audio':
+      case 'audio': {
+        const media = resolveMediaSource();
+        if (media.kind === 'fallback') {
+          return media.node;
+        }
         return (
           <div className="flex h-full flex-col items-center justify-center gap-4 p-6">
             <FileTypeBadge
@@ -1297,95 +1483,61 @@ export function CanvasPreviewSidebar({
             <div className="text-ui font-medium text-ink">
               {activeItem.title}
             </div>
-            <audio
-              controls
-              src={activeItem.url}
-              className="w-full max-w-sm"
-            />
+            <audio controls src={media.src} className="w-full max-w-sm" />
           </div>
         );
+      }
 
-      case 'video':
+      case 'video': {
+        const media = resolveMediaSource();
+        if (media.kind === 'fallback') {
+          return media.node;
+        }
         return (
           <div className="flex h-full items-center justify-center bg-surface-tint p-4">
             <video
               controls
-              src={activeItem.url}
+              src={media.src}
               className="max-h-full max-w-full rounded-item shadow-card"
             />
           </div>
         );
+      }
 
-      case 'pdf':
+      case 'pdf': {
+        const media = resolveMediaSource();
+        if (media.kind === 'fallback') {
+          return media.node;
+        }
         return (
           <iframe
             data-slot="preview-pdf-iframe"
-            src={activeItem.url}
+            src={media.src}
             title={activeItem.title}
             className="h-full w-full border-0 bg-surface"
           />
         );
+      }
 
       case 'svg':
       case 'text': {
         if (!activeFetch) {
-          return (
-            <div
-              data-slot="preview-file-loading"
-              role="status"
-              aria-label="正在加载文件内容"
-              className="space-y-3 p-5"
-            >
-              <div className="h-4 w-1/3 animate-pulse rounded bg-surface-hover" />
-              <div className="h-3 w-full animate-pulse rounded bg-surface-muted" />
-              <div className="h-3 w-5/6 animate-pulse rounded bg-surface-muted" />
-              <div className="h-3 w-4/6 animate-pulse rounded bg-surface-muted" />
-            </div>
-          );
+          return renderFileLoading();
         }
 
         if (activeFetch.status === 'error') {
-          return (
-            <div
-              data-slot="preview-file-error"
-              className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
-            >
-              <span className="flex h-10 w-10 items-center justify-center rounded-full bg-danger-bg text-danger">
-                <AlertCircle className="h-5 w-5" />
-              </span>
-              <div className="space-y-1">
-                <p className="text-ui font-medium text-ink">文件内容加载失败</p>
-                <p className="text-ui-xs text-ink-muted">
-                  {activeFetch.message}
-                </p>
-              </div>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => setRetryToken((prev) => prev + 1)}
-                  className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-chip border border-line bg-surface px-3 text-ui-xs font-medium text-ink transition-colors hover:bg-surface-muted"
-                >
-                  <RotateCcw className="h-3.5 w-3.5" />
-                  <span>重试</span>
-                </button>
-                <a
-                  href={activeItem.url}
-                  download={activeItem.title}
-                  rel="noopener noreferrer"
-                  className="inline-flex h-8 items-center gap-1.5 rounded-chip bg-surface-inverse px-3 text-ui-xs font-medium text-surface transition-colors hover:bg-surface-inverse-hover"
-                >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>下载原文件</span>
-                </a>
-              </div>
-            </div>
-          );
+          return renderFileError(activeFetch.message);
+        }
+
+        const resolvedText = activeFetch.text;
+        if (resolvedText === undefined) {
+          return renderFileError('文件不包含可预览的文本内容');
         }
 
         if (fileRoute.kind === 'svg') {
           return (
             <WebPreview
-              html={activeFetch.text}
+              html={resolvedText}
               title={activeItem.title}
               language="svg"
               className="h-full rounded-none border-0"
@@ -1397,7 +1549,7 @@ export function CanvasPreviewSidebar({
           case 'html':
             return (
               <WebPreview
-                html={activeFetch.text}
+                html={resolvedText}
                 title={activeItem.title}
                 language="html"
                 className="h-full rounded-none border-0"
@@ -1406,33 +1558,33 @@ export function CanvasPreviewSidebar({
           case 'markdown':
             return viewMode === 'source' ? (
               <ShikiCodeBlock
-                code={activeFetch.text}
+                code={resolvedText}
                 language="markdown"
                 showHeader={false}
                 className="h-full rounded-none border-0"
               />
             ) : (
               <div className="h-full overflow-auto p-5">
-                <StandaloneMarkdown content={activeFetch.text} />
+                <StandaloneMarkdown content={resolvedText} />
               </div>
             );
           case 'mermaid':
             return viewMode === 'source' ? (
               <ShikiCodeBlock
-                code={activeFetch.text}
+                code={resolvedText}
                 language="text"
                 showHeader={false}
                 className="h-full rounded-none border-0"
               />
             ) : (
               <div className="h-full overflow-auto p-4">
-                <MermaidDiagram code={activeFetch.text} />
+                <MermaidDiagram code={resolvedText} />
               </div>
             );
           case 'code':
             return (
               <ShikiCodeBlock
-                code={activeFetch.text}
+                code={resolvedText}
                 language={fileRoute.language}
                 showHeader={false}
                 className="h-full rounded-none border-0"
@@ -1443,7 +1595,21 @@ export function CanvasPreviewSidebar({
         }
       }
 
-      case 'binary':
+      case 'binary': {
+        if (localFilePath !== null) {
+          if (!activeFetch) {
+            return renderFileLoading();
+          }
+          if (activeFetch.status === 'error') {
+            return renderFileError(activeFetch.message);
+          }
+        }
+        const downloadHref =
+          localFilePath !== null
+            ? activeFetch?.status === 'ready'
+              ? activeFetch.dataUrl
+              : undefined
+            : activeItem.url;
         return (
           <div
             data-slot="preview-binary-card"
@@ -1459,14 +1625,14 @@ export function CanvasPreviewSidebar({
               </div>
               <div className="text-ui-xs text-ink-muted tabular-nums">
                 {activeItem.mimeType || 'application/octet-stream'}
-                {activeItem.size !== undefined
-                  ? ` · ${formatByteSize(activeItem.size)}`
+                {resolvedSize !== undefined
+                  ? ` · ${formatByteSize(resolvedSize)}`
                   : ''}
               </div>
             </div>
-            {activeItem.url ? (
+            {downloadHref ? (
               <a
-                href={activeItem.url}
+                href={downloadHref}
                 download={activeItem.title}
                 rel="noopener noreferrer"
                 className="inline-flex h-9 items-center gap-1.5 rounded-chip bg-surface-inverse px-4 text-ui-sm font-medium text-surface transition-colors hover:bg-surface-inverse-hover"
@@ -1477,6 +1643,7 @@ export function CanvasPreviewSidebar({
             ) : null}
           </div>
         );
+      }
     }
   };
 
@@ -1538,6 +1705,14 @@ export function CanvasPreviewSidebar({
               files={activeItem.files}
               title={activeItem.title}
               summary={activeItem.summary}
+              onSelectFile={
+                hasPreviewProvider
+                  ? (file) =>
+                      openPreview(buildLocalFilePreviewItem(file.path), {
+                        preview: false,
+                      })
+                  : undefined
+              }
             />
           </div>
         );

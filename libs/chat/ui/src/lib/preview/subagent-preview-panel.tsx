@@ -16,6 +16,8 @@ import {
   summarizeSubagentSteps,
 } from '../message/subagent-card';
 import { FileTree, extractTouchedFilesFromParts } from './file-tree';
+import { buildLocalFilePreviewItem } from './local-file-preview';
+import { useHasPreviewProvider, usePreview } from './preview-context';
 import { StandaloneMarkdown } from './standalone-markdown';
 
 const PROMPT_COLLAPSE_THRESHOLD = 240;
@@ -34,6 +36,8 @@ export function SubagentPreviewPanel({
   item,
   className,
 }: SubagentPreviewPanelProps) {
+  const hasPreviewProvider = useHasPreviewProvider();
+  const { openPreview } = usePreview();
   const [promptToggle, setPromptToggle] = useState<{
     readonly itemId: string;
     readonly expanded: boolean;
@@ -210,7 +214,18 @@ export function SubagentPreviewPanel({
       {/* Touched FileTree (only when subagent modified files) */}
       {touchedFiles.length > 0 ? (
         <section data-slot="subagent-preview-files">
-          <FileTree files={touchedFiles} title="文件变更" />
+          <FileTree
+            files={touchedFiles}
+            title="文件变更"
+            onSelectFile={
+              hasPreviewProvider
+                ? (file) =>
+                    openPreview(buildLocalFilePreviewItem(file.path), {
+                      preview: false,
+                    })
+                : undefined
+            }
+          />
         </section>
       ) : null}
 

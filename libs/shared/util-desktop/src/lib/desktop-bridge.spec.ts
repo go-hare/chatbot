@@ -3,6 +3,7 @@ import {
   type DesktopBridge,
   type DesktopCapabilities,
   type DesktopDaemonBridge,
+  type DesktopLocalFileResult,
   type DesktopWebViewAgentActionRequest,
   type DesktopWebViewAgentActionResult,
   type DesktopWebViewAgentErrorCode,
@@ -18,6 +19,8 @@ import {
   type ManagedDaemonStatus,
   getDesktopBridge,
   isSafeExternalHttpUrl,
+  parseLocalFileUrl,
+  toLocalFileUrl,
 } from './desktop-bridge';
 
 afterEach(() => {
@@ -49,6 +52,112 @@ describe('isSafeExternalHttpUrl', () => {
   });
 });
 
+describe('parseLocalFileUrl', () => {
+  it('parses POSIX file:/// and file://localhost/ URLs with case-insensitive scheme', () => {
+    expect(parseLocalFileUrl('file:///Users/apple/report.md')).toBe(
+      '/Users/apple/report.md'
+    );
+    expect(parseLocalFileUrl('FILE:///Users/apple/diagram.svg')).toBe(
+      '/Users/apple/diagram.svg'
+    );
+    expect(parseLocalFileUrl('  file://localhost/Users/apple/notes.txt  ')).toBe(
+      '/Users/apple/notes.txt'
+    );
+    expect(parseLocalFileUrl('File://LOCALHOST/Users/apple/notes.txt')).toBe(
+      '/Users/apple/notes.txt'
+    );
+  });
+
+  it('decodes percent-encoded spaces, Chinese characters, and literal percent signs', () => {
+    expect(
+      parseLocalFileUrl(
+        'file:///Users/apple/my%20docs/%E6%B5%8B%E8%AF%95%20100%25.svg'
+      )
+    ).toBe('/Users/apple/my docs/测试 100%.svg');
+    expect(parseLocalFileUrl('file:///Users/apple/中文 路径/chart.png')).toBe(
+      '/Users/apple/中文 路径/chart.png'
+    );
+  });
+
+  it('strips #hash fragments and ?query parameters', () => {
+    expect(parseLocalFileUrl('file:///Users/apple/app.ts#L10-L20')).toBe(
+      '/Users/apple/app.ts'
+    );
+    expect(
+      parseLocalFileUrl('file:///Users/apple/preview.svg?raw=1&v=2#section')
+    ).toBe('/Users/apple/preview.svg');
+    expect(
+      parseLocalFileUrl('file://localhost/Users/apple/doc.md#L1?ignored=true')
+    ).toBe('/Users/apple/doc.md');
+  });
+
+  it('normalizes Windows drive paths from /C:/... to C:/...', () => {
+    expect(parseLocalFileUrl('file:///C:/Users/apple/chart.png')).toBe(
+      'C:/Users/apple/chart.png'
+    );
+    expect(
+      parseLocalFileUrl('file://localhost/D:/work/my%20file.md#L5')
+    ).toBe('D:/work/my file.md');
+  });
+
+  it('rejects remote hosts, non-file schemes, malformed percent sequences, and empty inputs', () => {
+    expect(parseLocalFileUrl('file://evil.com/etc/passwd')).toBeNull();
+    expect(parseLocalFileUrl('file://user:pass@localhost/etc/passwd')).toBeNull();
+    expect(parseLocalFileUrl('file://localhost:8080/etc/passwd')).toBeNull();
+    expect(parseLocalFileUrl('http://example.com/file.svg')).toBeNull();
+    expect(parseLocalFileUrl('https://example.com/file.svg')).toBeNull();
+    expect(parseLocalFileUrl('javascript:alert(1)')).toBeNull();
+    expect(parseLocalFileUrl('file:///Users/apple/bad%ZZ.md')).toBeNull();
+    expect(parseLocalFileUrl('file:///Users/apple/%E0%A4%A')).toBeNull();
+    expect(parseLocalFileUrl('file:///Users/apple/100%.md')).toBeNull();
+    expect(parseLocalFileUrl('file:///Users/apple/null%00.txt')).toBeNull();
+    expect(parseLocalFileUrl('file://')).toBeNull();
+    expect(parseLocalFileUrl('file://localhost')).toBeNull();
+    expect(parseLocalFileUrl('file:/Users/apple/single-slash.md')).toBeNull();
+    expect(parseLocalFileUrl('/Users/apple/plain-path.md')).toBeNull();
+    expect(parseLocalFileUrl('')).toBeNull();
+    expect(parseLocalFileUrl('   ')).toBeNull();
+    expect(parseLocalFileUrl(undefined)).toBeNull();
+  });
+});
+
+describe('toLocalFileUrl', () => {
+  it('encodes POSIX paths and round-trips spaces, Chinese, and special URL characters', () => {
+    const paths = [
+      '/Users/apple/diagram.svg',
+      '/Users/apple/my docs/中文 文件.md',
+      '/Users/apple/dir/100% #1?a=b.png',
+    ];
+
+    for (const filePath of paths) {
+      const url = toLocalFileUrl(filePath);
+      expect(url.startsWith('file:///')).toBe(true);
+      expect(parseLocalFileUrl(url)).toBe(filePath);
+    }
+
+    expect(toLocalFileUrl('/Users/apple/my docs/中文 #1?x=1 100%.svg')).toBe(
+      'file:///Users/apple/my%20docs/%E4%B8%AD%E6%96%87%20%231%3Fx%3D1%20100%25.svg'
+    );
+  });
+
+  it('encodes Windows absolute paths preserving the drive letter and round-trips', () => {
+    const winUrl = toLocalFileUrl('C:\\Users\\apple\\my docs\\图表.png');
+    expect(winUrl).toBe(
+      'file:///C:/Users/apple/my%20docs/%E5%9B%BE%E8%A1%A8.png'
+    );
+    expect(parseLocalFileUrl(winUrl)).toBe('C:/Users/apple/my docs/图表.png');
+  });
+
+  it('normalizes existing file:// URLs by stripping hash/query and localhost', () => {
+    expect(
+      toLocalFileUrl(
+        'FILE://localhost/Users/apple/my%20notes/%E6%96%87%E6%A1%A3.md?v=1#L10-L20'
+      )
+    ).toBe('file:///Users/apple/my%20notes/%E6%96%87%E6%A1%A3.md');
+    expect(toLocalFileUrl('   ')).toBe('');
+  });
+});
+
 describe('getDesktopBridge', () => {
   it('returns a safe browser fallback when window.chatbotDesktop is absent', async () => {
     const bridge = getDesktopBridge();
@@ -65,6 +174,7 @@ describe('getDesktopBridge', () => {
 
     expect(bridge.webView).toBeUndefined();
     expect(bridge.daemon).toBeUndefined();
+    expect(bridge.readLocalFile).toBeUndefined();
 
     const consent = await bridge.requestLocalAgentConsent('agent-claude');
     expect(consent.granted).toBe(false);
@@ -207,6 +317,15 @@ describe('getDesktopBridge', () => {
       onStatusChange: vi.fn(() => () => undefined),
     };
 
+    const mockLocalFileResult: DesktopLocalFileResult = {
+      ok: true,
+      path: '/Users/test/diagram.svg',
+      name: 'diagram.svg',
+      mimeType: 'image/svg+xml',
+      size: 128,
+      textContent: '<svg></svg>',
+    };
+
     const injectedBridge: DesktopBridge = {
       getCapabilities: () => mockCapabilities,
       showNotification: vi.fn(async () => undefined),
@@ -214,6 +333,7 @@ describe('getDesktopBridge', () => {
       copyText: vi.fn(async () => true),
       requestLocalAgentConsent: vi.fn(async () => ({ granted: true })),
       openExternal: vi.fn(async () => true),
+      readLocalFile: vi.fn(async () => mockLocalFileResult),
       onWindowStateChange: vi.fn(() => () => undefined),
       onNotificationClick: vi.fn(() => () => undefined),
       webView: mockWebView,
@@ -227,6 +347,9 @@ describe('getDesktopBridge', () => {
     expect(bridge.getCapabilities()).toEqual(mockCapabilities);
     expect(bridge.webView).toBe(mockWebView);
     expect(bridge.daemon).toBe(mockDaemon);
+    expect(await bridge.readLocalFile?.('/Users/test/diagram.svg')).toEqual(
+      mockLocalFileResult
+    );
 
     const shown = await bridge.webView?.show({
       tabKey: 'scope-1:tab-1',

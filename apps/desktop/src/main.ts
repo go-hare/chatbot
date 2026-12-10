@@ -4,6 +4,7 @@ import {
   isSafeExternalHttpUrl,
   type ConfigureDaemonOptions,
   type DesktopCapabilities,
+  type DesktopLocalFileResult,
   type DesktopNotificationPayload,
   type DesktopPlatform,
   type DesktopWebViewAgentActionRequest,
@@ -33,6 +34,7 @@ import { GuestDialogController } from './guest-dialog-controller';
 import { GuestFileChooserController } from './guest-file-chooser-controller';
 import { GuestWebMcpController } from './guest-webmcp-controller';
 import { IPC_CHANNELS } from './ipc-channels';
+import { readSafeLocalFile } from './local-file-reader';
 import {
   parseAgentActionRequest,
   startSidebarAgentBridgeServer,
@@ -772,6 +774,27 @@ function registerIpcHandlers(): void {
       } catch {
         return false;
       }
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.READ_LOCAL_FILE,
+    async (
+      event,
+      rawFilePath: unknown
+    ): Promise<DesktopLocalFileResult> => {
+      assertHubSender(event);
+      if (typeof rawFilePath !== 'string') {
+        return {
+          ok: false,
+          path: '',
+          name: '',
+          mimeType: '',
+          size: 0,
+          error: '无效的本地文件路径',
+        };
+      }
+      return readSafeLocalFile(rawFilePath);
     }
   );
 

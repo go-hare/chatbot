@@ -3,6 +3,7 @@ import type {
   DesktopBridge,
   DesktopCapabilities,
   DesktopDaemonBridge,
+  DesktopLocalFileResult,
   DesktopNotificationPayload,
   DesktopPlatform,
   DesktopWebViewAgentActionRequest,
@@ -331,6 +332,10 @@ const desktopBridge: DesktopBridge = {
 
   openExternal(url: string): Promise<boolean> {
     return ipcRenderer.invoke(IPC_CHANNELS.OPEN_EXTERNAL, url);
+  },
+
+  readLocalFile(filePath: string): Promise<DesktopLocalFileResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.READ_LOCAL_FILE, filePath);
   },
 
   onWindowStateChange(

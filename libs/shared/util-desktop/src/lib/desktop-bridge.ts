@@ -33,6 +33,17 @@ export interface LocalAgentConsentResult {
   readonly reason?: string;
 }
 
+export interface DesktopLocalFileResult {
+  readonly ok: boolean;
+  readonly path: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly size: number;
+  readonly textContent?: string;
+  readonly dataUrl?: string;
+  readonly error?: string;
+}
+
 export interface DesktopWebViewBounds {
   readonly x: number;
   readonly y: number;
@@ -413,6 +424,7 @@ export interface DesktopBridge {
   copyText(text: string): Promise<boolean>;
   requestLocalAgentConsent(agentId: string): Promise<LocalAgentConsentResult>;
   openExternal(url: string): Promise<boolean>;
+  readLocalFile?(filePath: string): Promise<DesktopLocalFileResult>;
   onWindowStateChange?(
     listener: (state: DesktopWindowState) => void
   ): () => void;
@@ -438,6 +450,91 @@ export function isSafeExternalHttpUrl(url: string): boolean {
   } catch {
     return false;
   }
+}
+
+const LOCAL_FILE_URL_PREFIX_RE = /^file:\/\/(?:localhost)?\//i;
+const WINDOWS_DRIVE_URL_PATH_RE = /^\/[A-Za-z]:(?:\/|$)/;
+const WINDOWS_DRIVE_PATH_RE = /^[A-Za-z]:(?:[\\/]|$)/;
+
+export function parseLocalFileUrl(raw: string | undefined): string | null {
+  if (!raw) {
+    return null;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed || !LOCAL_FILE_URL_PREFIX_RE.test(trimmed)) {
+    return null;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    return null;
+  }
+
+  if (parsed.protocol !== 'file:') {
+    return null;
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.port ||
+    (parsed.hostname && parsed.hostname.toLowerCase() !== 'localhost')
+  ) {
+    return null;
+  }
+
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(parsed.pathname);
+  } catch {
+    return null;
+  }
+
+  if (!decoded || decoded.includes('\0')) {
+    return null;
+  }
+
+  if (WINDOWS_DRIVE_URL_PATH_RE.test(decoded)) {
+    return decoded.slice(1);
+  }
+  return decoded;
+}
+
+function encodeLocalFilePathSegments(rawPath: string): string {
+  const isWindowsDrive = WINDOWS_DRIVE_PATH_RE.test(rawPath);
+  const normalized = isWindowsDrive ? rawPath.replace(/\\/g, '/') : rawPath;
+
+  if (isWindowsDrive) {
+    const drive = normalized.slice(0, 2);
+    const rest = normalized.slice(2);
+    const encodedRest = rest
+      .split('/')
+      .map((segment) => encodeURIComponent(segment))
+      .join('/');
+    return `file:///${drive}${encodedRest}`;
+  }
+
+  const withLeadingSlash = normalized.startsWith('/')
+    ? normalized
+    : `/${normalized}`;
+  const encodedPath = withLeadingSlash
+    .split('/')
+    .map((segment) => encodeURIComponent(segment))
+    .join('/');
+  return `file://${encodedPath}`;
+}
+
+export function toLocalFileUrl(filePath: string): string {
+  const existing = parseLocalFileUrl(filePath);
+  if (existing !== null) {
+    return encodeLocalFilePathSegments(existing);
+  }
+  const trimmed = filePath.trim();
+  if (!trimmed) {
+    return '';
+  }
+  return encodeLocalFilePathSegments(trimmed);
 }
 
 const WEB_CAPABILITIES: DesktopCapabilities = {
