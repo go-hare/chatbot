@@ -290,7 +290,7 @@ export function App() {
               onOpenAgentSettings={(agent) => ui.openAgentSettings(agent.id)}
             />
 
-            <main className="flex min-w-0 flex-1 flex-col bg-surface select-text">
+            <main className="relative flex min-w-0 flex-1 flex-col bg-surface select-text">
               <ChatHeader
                 activeGroup={view.activeGroup}
                 title={view.chatHeaderTitle}
@@ -312,62 +312,66 @@ export function App() {
                 onSelectPaneTab={ui.setActivePaneTab}
               />
 
-              <div className="relative flex min-h-0 flex-1 overflow-hidden">
-                <div className="relative flex min-w-0 flex-1 flex-col">
-                  {ui.activePaneTab === 'knowledge' && activeGroup ? (
-                    <KnowledgeBaseView
-                      group={activeGroup}
-                      uploader={view.currentUser ?? undefined}
-                      onPreviewFile={ui.openPreview}
-                    />
-                  ) : (
-                    <ChatWorkspace
-                      activeGroup={view.activeGroup}
-                      currentUser={view.currentUser}
-                      settings={view.settings}
-                      viewingAgent={view.selectedRailAgent}
-                      onSwitchToSelf={ui.switchToSelf}
-                      topBannerSlot={onboardingBanner}
-                      pendingMentionRequest={ui.pendingMentionRequest}
-                      onConsumeMentionRequest={ui.consumeMentionRequest}
-                      onSelectSender={ui.openMemberProfile}
-                    />
-                  )}
-                </div>
-
-                <CanvasPreviewSidebar
-                  item={ui.previewItem}
-                  onClose={ui.closePreview}
-                />
-
-                <AnimatePresence initial={false}>
-                  {ui.membersDrawerOpen && activeGroup ? (
-                    <>
-                      <div key="members-backdrop" onPointerDown={ui.closeMembersDrawer} onClick={ui.closeMembersDrawer} className="absolute inset-0 z-20 bg-transparent" />
-                      <motion.div
-                        key="members-drawer"
-                        initial={{ x: '100%' }}
-                        animate={{ x: 0 }}
-                        exit={{ x: '100%' }}
-                        transition={{ duration: 0.24, ease: PACHAT_TOKENS.easing }}
-                        className="absolute top-0 right-0 bottom-0 z-30 h-full"
-                      >
-                        <GroupMembersPanel
-                          group={activeGroup}
-                          ownAgentIds={view.ownAgentIds}
-                          onClose={ui.closeMembersDrawer}
-                          onMentionAgent={ui.requestMention}
-                          onOpenAddMembers={ui.openAddMembersAnchor}
-                          onOpenWakeSettings={(agent) => ui.openAgentWake(agent.id)}
-                          onSelectSender={ui.openMemberProfile}
-                          onGroupClosed={handleGroupClosed}
-                        />
-                      </motion.div>
-                    </>
-                  ) : null}
-                </AnimatePresence>
+              <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+                {ui.activePaneTab === 'knowledge' && activeGroup ? (
+                  <KnowledgeBaseView
+                    group={activeGroup}
+                    uploader={view.currentUser ?? undefined}
+                    onPreviewFile={ui.openPreview}
+                  />
+                ) : (
+                  <ChatWorkspace
+                    activeGroup={view.activeGroup}
+                    currentUser={view.currentUser}
+                    settings={view.settings}
+                    viewingAgent={view.selectedRailAgent}
+                    onSwitchToSelf={ui.switchToSelf}
+                    topBannerSlot={onboardingBanner}
+                    pendingMentionRequest={ui.pendingMentionRequest}
+                    onConsumeMentionRequest={ui.consumeMentionRequest}
+                    onSelectSender={ui.openMemberProfile}
+                  />
+                )}
               </div>
+
+              {ui.membersDrawerOpen && activeGroup ? (
+                <div
+                  key="members-backdrop"
+                  onPointerDown={ui.closeMembersDrawer}
+                  onClick={ui.closeMembersDrawer}
+                  className="absolute inset-0 z-20 bg-transparent"
+                />
+              ) : null}
             </main>
+
+            <AnimatePresence initial={false}>
+              {ui.membersDrawerOpen && activeGroup ? (
+                <motion.div
+                  key="members-drawer"
+                  initial={{ width: 0, opacity: 0 }}
+                  animate={{ width: 300, opacity: 1 }}
+                  exit={{ width: 0, opacity: 0 }}
+                  transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+                  className="h-full shrink-0 overflow-hidden"
+                >
+                  <GroupMembersPanel
+                    group={activeGroup}
+                    ownAgentIds={view.ownAgentIds}
+                    onClose={ui.closeMembersDrawer}
+                    onMentionAgent={ui.requestMention}
+                    onOpenAddMembers={ui.openAddMembersAnchor}
+                    onOpenWakeSettings={(agent) => ui.openAgentWake(agent.id)}
+                    onSelectSender={ui.openMemberProfile}
+                    onGroupClosed={handleGroupClosed}
+                  />
+                </motion.div>
+              ) : null}
+            </AnimatePresence>
+
+            <CanvasPreviewSidebar
+              item={ui.previewItem}
+              onClose={ui.closePreview}
+            />
           </>
         )}
 

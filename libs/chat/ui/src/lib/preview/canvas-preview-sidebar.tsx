@@ -845,7 +845,7 @@ export function CanvasPreviewSidebar({
       style={{ width }}
       className={cn(
         'relative flex h-full shrink-0 flex-col border-l border-line bg-surface',
-        isResizing && 'select-none',
+        isResizing ? 'select-none' : 'select-text',
         className
       )}
     >
@@ -881,7 +881,7 @@ export function CanvasPreviewSidebar({
       </div>
 
       {/* Header */}
-      <header className="flex shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-3.5 py-2.5">
+      <header className="flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
         <div className="flex min-w-0 items-center gap-2">
           {renderKindIcon(item, fileRoute)}
           <h2

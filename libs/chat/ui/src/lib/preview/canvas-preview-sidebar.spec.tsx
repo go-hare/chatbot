@@ -241,6 +241,9 @@ describe('CanvasPreviewSidebar', () => {
 
     const aside = screen.getByRole('complementary', { name: '内容预览' });
     expect(aside.getAttribute('data-kind')).toBe('webview');
+    const sidebarHeader = aside.querySelector('header');
+    expect(sidebarHeader).toBeTruthy();
+    expect(sidebarHeader?.className).toContain('h-[56px]');
     expect(screen.getByRole('heading', { name: '网页预览' })).toBeTruthy();
     expect(screen.getByText('WEBVIEW')).toBeTruthy();
 

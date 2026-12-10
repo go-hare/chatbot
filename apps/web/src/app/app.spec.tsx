@@ -173,7 +173,7 @@ describe('App', () => {
     expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
 
     // Completing FindPeople flow and clicking "拉群认识" creates a real group and switches back to chats
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
     fireEvent.click(findButton);
     fireEvent.click(screen.getByRole('button', { name: '开始扩列' }));
     fireEvent.click(screen.getByRole('button', { name: '独立 AI 产品开发者' }));
@@ -733,10 +733,46 @@ describe('App', () => {
     // Unified sidebar list shows 任务 pill badge on the bound group row
     expect(screen.getByText('任务')).toBeInTheDocument();
 
+    // ChatHeader displays a single-row h-[56px] bar with title, member count, tabs, issue status/board, add members, webview, and group info
+    const mainEl = screen.getByRole('main');
+    const chatHeader = mainEl.querySelector('header') as HTMLElement;
+    expect(chatHeader).toBeTruthy();
+    expect(chatHeader.className).toContain('h-[56px]');
+    expect(chatHeader.children).toHaveLength(2);
+    expect(
+      chatHeader.contains(
+        screen.getByRole('heading', { name: /TASK-4 联调组织切换与状态同步/ })
+      )
+    ).toBe(true);
+    expect(
+      chatHeader.contains(
+        screen.getByRole('button', { name: '查看群成员与 Agent 状态' })
+      )
+    ).toBe(true);
+    expect(chatHeader.contains(screen.getByRole('tab', { name: '消息' }))).toBe(
+      true
+    );
+    expect(
+      chatHeader.contains(screen.getByRole('tab', { name: '知识库' }))
+    ).toBe(true);
+    expect(
+      chatHeader.contains(screen.getByRole('button', { name: '添加成员' }))
+    ).toBe(true);
+    expect(
+      chatHeader.contains(screen.getByRole('button', { name: '打开网页预览' }))
+    ).toBe(true);
+    expect(
+      chatHeader.contains(screen.getByRole('button', { name: '群信息' }))
+    ).toBe(true);
+
     // ChatHeader displays TASK-4 status switcher pill and updates issue status
     const statusTrigger = screen.getByRole('button', {
       name: /任务 TASK-4 状态：待处理/,
     });
+    expect(chatHeader.contains(statusTrigger)).toBe(true);
+    expect(
+      chatHeader.contains(screen.getByRole('button', { name: '打开任务看板' }))
+    ).toBe(true);
     fireEvent.click(statusTrigger);
     const statusMenu = screen.getByRole('menu', { name: '切换任务状态' });
     expect(statusMenu).toBeInTheDocument();
@@ -938,6 +974,14 @@ describe('App', () => {
     });
     expect(codeSidebar).toHaveAttribute('data-kind', 'code');
     expect(codeSidebar).toHaveTextContent('CSS 代码');
+
+    // CanvasPreviewSidebar mounts as a full-height sibling of <main> (not nested inside <main>)
+    const mainEl = screen.getByRole('main');
+    expect(mainEl.contains(codeSidebar)).toBe(false);
+    expect(codeSidebar.parentElement).toBe(mainEl.parentElement);
+    expect(codeSidebar.previousElementSibling).toBe(mainEl);
+    expect(mainEl.querySelector('header')?.className).toContain('h-[56px]');
+    expect(codeSidebar.querySelector('header')?.className).toContain('h-[56px]');
 
     // Clicking a sent chat file attachment card switches CanvasPreviewSidebar to kind: 'file'
     fireEvent.click(screen.getByText('cloudwego-gateway-spec.md'));

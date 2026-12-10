@@ -116,167 +116,101 @@ export function ChatHeader({
 
   const showIssueBadge = Boolean(activeGroup && boundIssue);
   return (
-    <header className="min-h-[72px] shrink-0 border-b border-line bg-surface px-6 py-3">
-      <div className="flex items-center justify-between gap-3">
-        <div className="flex min-w-0 items-center gap-2.5">
-          <h1 className="truncate text-[16px] font-semibold tracking-[-0.015em] text-ink">
-            {activeGroup ? (
-              <button
-                type="button"
-                onClick={() => {
-                  if (activeGroup.isDirect && directPartner) {
-                    onSelectDirectPartner(directPartner);
-                  } else {
-                    onToggleMembersDrawer();
-                  }
-                }}
-                className="cursor-pointer truncate text-left transition-opacity hover:opacity-75"
-              >
-                {title}
-              </button>
-            ) : (
-              '多 Agent 协作空间'
-            )}
-          </h1>
-
-          {activeGroup && !activeGroup.isDirect ? (
-            <button
-              type="button"
-              aria-label="查看群成员与 Agent 状态"
-              onClick={onToggleMembersDrawer}
-              className="inline-flex shrink-0 cursor-pointer items-center rounded-full px-2 py-0.5 text-ui-sm font-medium text-ink-muted tabular-nums transition-colors hover:bg-line-subtle hover:text-ink"
-            >
-              <span className="inline-flex items-center gap-1" title={`${humansCount} 人`}>
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className="text-ink-subtle"
-                >
-                  <circle cx="9" cy="8" r="3.2" />
-                  <path d="M3 17.6c.5-3 2.9-4.6 6-4.6s5.5 1.6 6 4.6" />
-                  <path d="M15.6 4.9a3.2 3.2 0 0 1 0 6.1" />
-                  <path d="M18 13.4c1.6.7 2.6 2.1 3 4.2" />
-                </svg>
-                {humansCount}
-                <span className="sr-only">{humansCount} 人</span>
-              </span>
-              <span aria-hidden="true" className="mx-[9px] h-[12px] w-px flex-none bg-line-strong" />
-              <span className="inline-flex items-center gap-1" title={`${agentsCount} 个 agent`}>
-                <svg
-                  width="15"
-                  height="15"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                  className="text-ink-subtle"
-                >
-                  <rect x="4.5" y="7.8" width="15" height="9.8" rx="3.2" />
-                  <path d="M12 7.8V5.6" />
-                  <circle cx="12" cy="4.6" r="1.1" fill="currentColor" stroke="none" />
-                  <path d="M9.4 11.9v1.6M14.6 11.9v1.6" />
-                </svg>
-                {agentsCount}
-                <span className="sr-only">{agentsCount} 个 agent</span>
-              </span>
-            </button>
-          ) : null}
-        </div>
-
-        <div className="flex shrink-0 items-center gap-2">
-          {onToggleWebView ? (
-            <button
-              type="button"
-              aria-label="打开网页预览"
-              aria-pressed={webViewOpen}
-              title="网页预览"
-              onClick={onToggleWebView}
-              className={cn(
-                'inline-flex h-[38px] w-[38px] flex-none cursor-pointer items-center justify-center rounded-full transition-colors active:scale-[0.97]',
-                webViewOpen
-                  ? 'bg-brand-violet-soft text-brand-violet hover:opacity-90'
-                  : 'bg-surface-subtle text-ink hover:bg-surface-hover'
-              )}
-            >
-              <Globe className="h-[18px] w-[18px]" aria-hidden="true" />
-            </button>
-          ) : null}
-
-          {activeGroup && !activeGroup.isDirect ? (
-            <button
-              type="button"
-              data-add-members-trigger="true"
-              aria-haspopup="menu"
-              aria-expanded={addMembersOpen}
-              onClick={(event) => onToggleAddMembers(event.currentTarget.getBoundingClientRect())}
-              className="inline-flex h-[38px] cursor-pointer items-center gap-1.5 rounded-full bg-surface-subtle pr-4 pl-[13px] text-[14.5px] font-semibold whitespace-nowrap text-ink transition-colors hover:bg-surface-hover active:scale-[0.97]"
-            >
-              <Plus className="h-4 w-4" />
-              <span>添加成员</span>
-            </button>
-          ) : null}
-
+    <header className="@container relative z-10 flex h-[56px] shrink-0 items-center justify-between gap-2.5 border-b border-line bg-surface px-5 @max-[560px]:px-3.5 @max-[480px]:gap-1.5 @max-[480px]:px-3">
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.015em] text-ink">
           {activeGroup ? (
             <button
               type="button"
-              aria-label={activeGroup.isDirect ? '聊天信息' : '群信息'}
-              aria-expanded={membersDrawerOpen}
-              onClick={onToggleMembersDrawer}
-              className="inline-flex h-[38px] w-[38px] flex-none cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover aria-expanded:bg-surface-hover"
+              onClick={() => {
+                if (activeGroup.isDirect && directPartner) {
+                  onSelectDirectPartner(directPartner);
+                } else {
+                  onToggleMembersDrawer();
+                }
+              }}
+              className="block max-w-full cursor-pointer truncate text-left transition-opacity hover:opacity-75"
             >
-              {activeGroup.isDirect ? (
-                <svg
-                  width="18"
-                  height="18"
-                  viewBox="0 0 24 24"
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="2"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  aria-hidden="true"
-                >
-                  <circle cx="12" cy="12" r="9.5" />
-                  <path d="M12 16v-4.5" />
-                  <circle cx="12" cy="8.2" r="0.8" fill="currentColor" stroke="none" />
-                </svg>
-              ) : (
-                <svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
-                  <circle cx="5.5" cy="12" r="1.9" />
-                  <circle cx="12" cy="12" r="1.9" />
-                  <circle cx="18.5" cy="12" r="1.9" />
-                </svg>
-              )}
+              {title}
             </button>
-          ) : null}
-        </div>
-      </div>
+          ) : (
+            '多 Agent 协作空间'
+          )}
+        </h1>
 
-      <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-        <div role="tablist" aria-label="群视图切换" className="flex items-center gap-[5px]">
+        {activeGroup && !activeGroup.isDirect ? (
+          <button
+            type="button"
+            aria-label="查看群成员与 Agent 状态"
+            onClick={onToggleMembersDrawer}
+            className="inline-flex shrink-0 cursor-pointer items-center rounded-full px-1.5 py-0.5 text-ui-xs font-medium text-ink-muted tabular-nums transition-colors hover:bg-line-subtle hover:text-ink @max-[540px]:hidden"
+          >
+            <span className="inline-flex items-center gap-1" title={`${humansCount} 人`}>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="text-ink-subtle"
+              >
+                <circle cx="9" cy="8" r="3.2" />
+                <path d="M3 17.6c.5-3 2.9-4.6 6-4.6s5.5 1.6 6 4.6" />
+                <path d="M15.6 4.9a3.2 3.2 0 0 1 0 6.1" />
+                <path d="M18 13.4c1.6.7 2.6 2.1 3 4.2" />
+              </svg>
+              {humansCount}
+              <span className="sr-only">{humansCount} 人</span>
+            </span>
+            <span aria-hidden="true" className="mx-1.5 h-[11px] w-px flex-none bg-line-strong" />
+            <span className="inline-flex items-center gap-1" title={`${agentsCount} 个 agent`}>
+              <svg
+                width="14"
+                height="14"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="1.8"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+                className="text-ink-subtle"
+              >
+                <rect x="4.5" y="7.8" width="15" height="9.8" rx="3.2" />
+                <path d="M12 7.8V5.6" />
+                <circle cx="12" cy="4.6" r="1.1" fill="currentColor" stroke="none" />
+                <path d="M9.4 11.9v1.6M14.6 11.9v1.6" />
+              </svg>
+              {agentsCount}
+              <span className="sr-only">{agentsCount} 个 agent</span>
+            </span>
+          </button>
+        ) : null}
+
+        <span aria-hidden="true" className="h-4 w-px shrink-0 bg-line @max-[480px]:hidden" />
+
+        <div
+          role="tablist"
+          aria-label="群视图切换"
+          className="inline-flex shrink-0 items-center gap-0.5 rounded-[9px] bg-surface-subtle p-0.5"
+        >
           <button
             type="button"
             role="tab"
             aria-selected={activePaneTab === 'messages'}
             onClick={() => onSelectPaneTab('messages')}
             className={cn(
-              'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-ui transition-colors',
+              'inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-ui-xs transition-colors',
               activePaneTab === 'messages'
-                ? 'bg-surface-subtle font-medium text-ink'
-                : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
+                ? 'bg-surface font-medium text-ink shadow-card'
+                : 'text-ink-muted hover:text-ink'
             )}
           >
-            <MessageCircle className="h-3.5 w-3.5" />
+            <MessageCircle className="h-3.5 w-3.5 shrink-0 @max-[640px]:hidden" aria-hidden="true" />
             <span>消息</span>
           </button>
 
@@ -286,19 +220,21 @@ export function ChatHeader({
             aria-selected={activePaneTab === 'knowledge'}
             onClick={() => onSelectPaneTab('knowledge')}
             className={cn(
-              'inline-flex h-[28px] items-center gap-1.5 rounded-[8px] px-2.5 text-ui transition-colors',
+              'inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-ui-xs transition-colors',
               activePaneTab === 'knowledge'
-                ? 'bg-surface-subtle font-medium text-ink'
-                : 'text-ink-muted hover:bg-line-subtle hover:text-ink'
+                ? 'bg-surface font-medium text-ink shadow-card'
+                : 'text-ink-muted hover:text-ink'
             )}
           >
-            <BookOpen className="h-3.5 w-3.5" />
+            <BookOpen className="h-3.5 w-3.5 shrink-0 @max-[640px]:hidden" aria-hidden="true" />
             <span>知识库</span>
           </button>
         </div>
+      </div>
 
+      <div className="flex shrink-0 items-center gap-1.5 @max-[480px]:gap-1">
         {showIssueBadge && boundIssue ? (
-          <div className="flex items-center gap-1.5">
+          <>
             <div ref={statusMenuRef} className="relative">
               <button
                 type="button"
@@ -306,9 +242,9 @@ export function ChatHeader({
                 aria-haspopup="menu"
                 aria-expanded={statusMenuOpen}
                 onClick={() => setStatusMenuOpen((prev) => !prev)}
-                className="inline-flex h-[28px] cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface-muted px-2.5 text-ui-xs font-medium text-ink transition-colors hover:border-line-strong hover:bg-surface-hover"
+                className="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface-muted px-2.5 text-ui-xs font-medium whitespace-nowrap text-ink transition-colors hover:border-line-strong hover:bg-surface-hover"
               >
-                <span className="font-mono text-2xs font-semibold text-ink-muted">
+                <span className="font-mono text-2xs font-semibold text-ink-muted @max-[600px]:hidden">
                   {boundIssue.identifier}
                 </span>
                 <span
@@ -320,7 +256,7 @@ export function ChatHeader({
                   }}
                 />
                 <span>{currentIssueStatus?.name ?? boundIssue.status}</span>
-                <ChevronDown className="h-3 w-3 text-ink-muted" />
+                <ChevronDown className="h-3 w-3 shrink-0 text-ink-muted" aria-hidden="true" />
               </button>
 
               {statusMenuOpen && activeIssueStatuses.length > 0 ? (
@@ -371,14 +307,85 @@ export function ChatHeader({
               <button
                 type="button"
                 aria-label="打开任务看板"
+                title="打开任务看板"
                 onClick={onOpenIssuesBoard}
-                className="inline-flex h-[28px] cursor-pointer items-center gap-1 rounded-full bg-brand-violet-soft px-2.5 text-ui-xs font-semibold text-brand-violet transition-opacity hover:opacity-85"
+                className="inline-flex h-[30px] cursor-pointer items-center justify-center gap-1 rounded-full bg-brand-violet-soft px-2.5 text-ui-xs font-semibold whitespace-nowrap text-brand-violet transition-opacity hover:opacity-85 @max-[600px]:w-[30px] @max-[600px]:px-0"
               >
-                <Kanban className="h-3.5 w-3.5" />
-                <span>看板</span>
+                <Kanban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                <span className="@max-[600px]:hidden">看板</span>
               </button>
             ) : null}
-          </div>
+
+            <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-line @max-[480px]:hidden" />
+          </>
+        ) : null}
+
+        {activeGroup && !activeGroup.isDirect ? (
+          <button
+            type="button"
+            data-add-members-trigger="true"
+            aria-haspopup="menu"
+            aria-expanded={addMembersOpen}
+            aria-label="添加成员"
+            title="添加成员"
+            onClick={(event) => onToggleAddMembers(event.currentTarget.getBoundingClientRect())}
+            className="inline-flex h-[32px] cursor-pointer items-center gap-1.5 rounded-full bg-surface-subtle px-3 text-ui-sm font-semibold whitespace-nowrap text-ink transition-colors hover:bg-surface-hover active:scale-[0.97] @max-[680px]:w-[32px] @max-[680px]:justify-center @max-[680px]:px-0"
+          >
+            <Plus className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span className="@max-[680px]:hidden">添加成员</span>
+          </button>
+        ) : null}
+
+        {onToggleWebView ? (
+          <button
+            type="button"
+            aria-label="打开网页预览"
+            aria-pressed={webViewOpen}
+            title="网页预览"
+            onClick={onToggleWebView}
+            className={cn(
+              'inline-flex h-[32px] w-[32px] flex-none cursor-pointer items-center justify-center rounded-full transition-colors active:scale-[0.97]',
+              webViewOpen
+                ? 'bg-brand-violet-soft text-brand-violet hover:opacity-90'
+                : 'bg-surface-subtle text-ink hover:bg-surface-hover'
+            )}
+          >
+            <Globe className="h-[16px] w-[16px]" aria-hidden="true" />
+          </button>
+        ) : null}
+
+        {activeGroup ? (
+          <button
+            type="button"
+            aria-label={activeGroup.isDirect ? '聊天信息' : '群信息'}
+            aria-expanded={membersDrawerOpen}
+            onClick={onToggleMembersDrawer}
+            className="inline-flex h-[32px] w-[32px] flex-none cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover aria-expanded:bg-surface-hover"
+          >
+            {activeGroup.isDirect ? (
+              <svg
+                width="16"
+                height="16"
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth="2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <circle cx="12" cy="12" r="9.5" />
+                <path d="M12 16v-4.5" />
+                <circle cx="12" cy="8.2" r="0.8" fill="currentColor" stroke="none" />
+              </svg>
+            ) : (
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+                <circle cx="5.5" cy="12" r="1.9" />
+                <circle cx="12" cy="12" r="1.9" />
+                <circle cx="18.5" cy="12" r="1.9" />
+              </svg>
+            )}
+          </button>
         ) : null}
       </div>
     </header>
