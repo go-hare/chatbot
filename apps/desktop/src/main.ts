@@ -29,7 +29,7 @@ import {
   type LocalProxyServerHandle,
 } from './static-server';
 import { createDesktopTray, type DesktopTrayController } from './tray';
-import { WEBVIEW_PARTITION, WebViewController } from './webview-controller';
+import { WEBVIEW_PARTITION, WebViewRegistry } from './webview-controller';
 
 function resolveDesktopPlatform(): DesktopPlatform {
   switch (process.platform) {
@@ -71,6 +71,13 @@ function buildCapabilities(isFullscreen: boolean): DesktopCapabilities {
 
 function isObjectRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function parseNonEmptyStringArg(value: unknown, fieldName: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new Error(`${fieldName} must be a non-empty string`);
+  }
+  return value.trim();
 }
 
 function parseBoundsArg(value: unknown): DesktopWebViewBounds {
@@ -193,7 +200,7 @@ if (!singleInstanceLock) {
 }
 
 let mainWindow: BrowserWindow | null = null;
-let webViewController: WebViewController | null = null;
+let webViewRegistry: WebViewRegistry | null = null;
 let trayController: DesktopTrayController | null = null;
 let staticServer: LocalProxyServerHandle | null = null;
 let resolvedStartUrl: string | null = null;
@@ -244,7 +251,7 @@ function toggleMainWindow(): void {
     return;
   }
   if (mainWindow.isVisible() && mainWindow.isFocused()) {
-    webViewController?.setVisible(false);
+    webViewRegistry?.hideAll();
     mainWindow.hide();
     trayController?.update({ windowVisible: false });
     return;
@@ -288,7 +295,7 @@ function createMainWindow(): BrowserWindow {
     return { action: 'deny' };
   });
 
-  webViewController = new WebViewController({
+  webViewRegistry = new WebViewRegistry({
     mainWindow: win,
     createView: () =>
       new WebContentsView({
@@ -301,23 +308,41 @@ function createMainWindow(): BrowserWindow {
         },
       }),
     openExternal: (url) => shell.openExternal(url),
+    copyText: (text) => {
+      clipboard.writeText(text);
+    },
+    showContextMenu: (template, targetWindow) => {
+      if (targetWindow.isDestroyed()) {
+        return;
+      }
+      Menu.buildFromTemplate(template).popup({ window: targetWindow });
+    },
     onStateChange: (state) => {
       sendToRenderer(IPC_CHANNELS.WEBVIEW_STATE_CHANGED, state);
+    },
+    onFoundInPage: (result) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_FOUND_IN_PAGE, result);
+    },
+    onContextMenuAction: (action) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_CONTEXT_MENU_ACTION, action);
+    },
+    onShortcutAction: (action) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_SHORTCUT_ACTION, action);
     },
   });
 
   win.on('close', (event) => {
     if (!isQuitting && process.env.PACHAT_DESKTOP_QUIT_ON_CLOSE !== '1') {
       event.preventDefault();
-      webViewController?.setVisible(false);
+      webViewRegistry?.hideAll();
       win.hide();
       trayController?.update({ windowVisible: false });
     }
   });
 
   win.on('closed', () => {
-    webViewController?.destroy();
-    webViewController = null;
+    webViewRegistry?.destroyAll();
+    webViewRegistry = null;
     mainWindow = null;
   });
 
@@ -436,58 +461,144 @@ function registerIpcHandlers(): void {
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_SHOW, async (_event, rawOptions: unknown) => {
-    if (!webViewController) {
-      throw new Error('Desktop window is not ready');
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_SHOW,
+    async (_event, rawOptions: unknown) => {
+      if (!webViewRegistry) {
+        throw new Error('Desktop window is not ready');
+      }
+      if (!isObjectRecord(rawOptions) || typeof rawOptions.url !== 'string') {
+        throw new Error('Invalid WebView show options');
+      }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      const bounds = parseBoundsArg(rawOptions.bounds);
+      return webViewRegistry.show({ tabKey, url: rawOptions.url, bounds });
     }
-    if (!isObjectRecord(rawOptions) || typeof rawOptions.url !== 'string') {
-      throw new Error('Invalid WebView show options');
-    }
-    const bounds = parseBoundsArg(rawOptions.bounds);
-    return webViewController.show({ url: rawOptions.url, bounds });
-  });
+  );
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_SET_BOUNDS, (_event, rawBounds: unknown) => {
-    webViewController?.setBounds(parseBoundsArg(rawBounds));
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_SET_BOUNDS,
+    (_event, rawOptions: unknown) => {
+      if (!isObjectRecord(rawOptions)) {
+        throw new Error('Invalid WebView setBounds options');
+      }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      const bounds = parseBoundsArg(rawOptions.bounds);
+      webViewRegistry?.setBounds({ tabKey, bounds });
+    }
+  );
 
   ipcMain.handle(
     IPC_CHANNELS.WEBVIEW_SET_VISIBLE,
-    (_event, rawVisible: unknown) => {
-      if (typeof rawVisible === 'boolean') {
-        webViewController?.setVisible(rawVisible);
+    (_event, rawOptions: unknown) => {
+      if (
+        !isObjectRecord(rawOptions) ||
+        typeof rawOptions.visible !== 'boolean'
+      ) {
+        throw new Error('Invalid WebView setVisible options');
       }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      webViewRegistry?.setVisible({ tabKey, visible: rawOptions.visible });
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_HIDE_ALL, () => {
+    webViewRegistry?.hideAll();
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_NAVIGATE,
+    async (_event, rawOptions: unknown) => {
+      if (!webViewRegistry) {
+        throw new Error('Desktop window is not ready');
+      }
+      if (!isObjectRecord(rawOptions) || typeof rawOptions.url !== 'string') {
+        throw new Error('Invalid WebView navigate options');
+      }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      return webViewRegistry.navigate({ tabKey, url: rawOptions.url });
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_GO_BACK, (_event, rawTabKey: unknown) => {
+    const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+    webViewRegistry?.goBack(tabKey);
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_GO_FORWARD,
+    (_event, rawTabKey: unknown) => {
+      const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+      webViewRegistry?.goForward(tabKey);
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_RELOAD, (_event, rawTabKey: unknown) => {
+    const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+    webViewRegistry?.reload(tabKey);
+  });
+
+  ipcMain.handle(IPC_CHANNELS.WEBVIEW_DESTROY, (_event, rawTabKey: unknown) => {
+    const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+    webViewRegistry?.destroy(tabKey);
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_DESTROY_SCOPE,
+    (_event, rawScopeId: unknown) => {
+      const scopeId = parseNonEmptyStringArg(rawScopeId, 'WebView scopeId');
+      webViewRegistry?.destroyScope(scopeId);
     }
   );
 
   ipcMain.handle(
-    IPC_CHANNELS.WEBVIEW_NAVIGATE,
-    async (_event, rawUrl: unknown) => {
-      if (!webViewController) {
-        throw new Error('Desktop window is not ready');
+    IPC_CHANNELS.WEBVIEW_FIND_IN_PAGE,
+    (_event, rawOptions: unknown): number => {
+      if (!isObjectRecord(rawOptions) || typeof rawOptions.text !== 'string') {
+        throw new Error('Invalid WebView findInPage options');
       }
-      if (typeof rawUrl !== 'string') {
-        throw new Error('WebView URL must be a string');
+      if (
+        rawOptions.forward !== undefined &&
+        typeof rawOptions.forward !== 'boolean'
+      ) {
+        throw new Error('WebView findInPage forward option must be a boolean');
       }
-      return webViewController.navigate(rawUrl);
+      if (
+        rawOptions.findNext !== undefined &&
+        typeof rawOptions.findNext !== 'boolean'
+      ) {
+        throw new Error('WebView findInPage findNext option must be a boolean');
+      }
+      const tabKey = parseNonEmptyStringArg(rawOptions.tabKey, 'WebView tabKey');
+      return (
+        webViewRegistry?.findInPage({
+          tabKey,
+          text: rawOptions.text,
+          forward: rawOptions.forward,
+          findNext: rawOptions.findNext,
+        }) ?? 0
+      );
     }
   );
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_GO_BACK, () => {
-    webViewController?.goBack();
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_STOP_FIND_IN_PAGE,
+    (_event, rawTabKey: unknown) => {
+      const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+      webViewRegistry?.stopFindInPage(tabKey);
+    }
+  );
 
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_GO_FORWARD, () => {
-    webViewController?.goForward();
-  });
-
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_RELOAD, () => {
-    webViewController?.reload();
-  });
-
-  ipcMain.handle(IPC_CHANNELS.WEBVIEW_DESTROY, () => {
-    webViewController?.destroy();
-  });
+  ipcMain.handle(
+    IPC_CHANNELS.WEBVIEW_CAPTURE_PAGE,
+    async (_event, rawTabKey: unknown) => {
+      if (!webViewRegistry) {
+        throw new Error('Desktop window is not ready');
+      }
+      const tabKey = parseNonEmptyStringArg(rawTabKey, 'WebView tabKey');
+      return webViewRegistry.capturePage(tabKey);
+    }
+  );
 
   ipcMain.handle(IPC_CHANNELS.DAEMON_GET_STATUS, () => {
     return daemonManager.getStatus();
@@ -613,8 +724,8 @@ if (singleInstanceLock) {
     event.preventDefault();
 
     void (async () => {
-      webViewController?.destroy();
-      webViewController = null;
+      webViewRegistry?.destroyAll();
+      webViewRegistry = null;
       trayController?.destroy();
       trayController = null;
       await daemonManager.dispose();

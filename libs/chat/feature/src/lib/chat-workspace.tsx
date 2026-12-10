@@ -13,11 +13,32 @@ import {
   type ChatGroup,
   type ChatMessage,
   type HumanSender,
+  type PendingQuoteRequest,
   type Sender,
   type UserSettings,
 } from '@chatbot/shared-util-domain';
 import { MentionPopover } from './mention-popover';
 import { convertChatMessageToThreadMessageLike } from './message-adapter';
+
+export function formatQuotedComposerText(
+  currentText: string,
+  request: PendingQuoteRequest
+): string {
+  const trimmedText = request.text.trim();
+  if (!trimmedText) {
+    return currentText;
+  }
+  const quotedLines = trimmedText
+    .split(/\r?\n/)
+    .map((line) => `> ${line}`)
+    .join('\n');
+  const trimmedUrl = request.url?.trim();
+  const sourceLine = trimmedUrl ? `> 来源：${trimmedUrl}\n` : '';
+  const quoteBlock = `${sourceLine}${quotedLines}\n\n`;
+  return currentText.trim().length > 0
+    ? `${currentText.trimEnd()}\n\n${quoteBlock}`
+    : quoteBlock;
+}
 
 interface ChatWorkspaceInnerProps {
   readonly activeGroup: ChatGroup;
@@ -28,6 +49,8 @@ interface ChatWorkspaceInnerProps {
   readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
+  readonly pendingQuoteRequest?: PendingQuoteRequest | null;
+  readonly onConsumeQuoteRequest?: () => void;
   readonly onSelectSender?: (sender: Sender) => void;
 }
 
@@ -40,6 +63,8 @@ function ChatWorkspaceInner({
   topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
+  pendingQuoteRequest,
+  onConsumeQuoteRequest,
   onSelectSender,
 }: ChatWorkspaceInnerProps) {
   const aui = useAui();
@@ -95,6 +120,18 @@ function ChatWorkspaceInner({
     aui.composer().setText(`${prefix}@${pendingMentionRequest.name} `);
     onConsumeMentionRequest?.();
   }, [aui, onConsumeMentionRequest, pendingMentionRequest]);
+
+  useEffect(() => {
+    if (!pendingQuoteRequest) {
+      return;
+    }
+    const current = aui.composer().getState().text;
+    const next = formatQuotedComposerText(current, pendingQuoteRequest);
+    if (next !== current) {
+      aui.composer().setText(next);
+    }
+    onConsumeQuoteRequest?.();
+  }, [aui, onConsumeQuoteRequest, pendingQuoteRequest]);
 
   const handleComposerInputChange = useCallback((value: string) => {
     const match = /(?:^|\s)@([^\s@]*)$/.exec(value);
@@ -195,6 +232,8 @@ export interface ChatWorkspaceProps {
   readonly topBannerSlot?: ReactNode;
   readonly pendingMentionRequest?: { readonly name: string; readonly nonce: number } | null;
   readonly onConsumeMentionRequest?: () => void;
+  readonly pendingQuoteRequest?: PendingQuoteRequest | null;
+  readonly onConsumeQuoteRequest?: () => void;
   readonly onSelectSender?: (sender: Sender) => void;
 }
 
@@ -207,6 +246,8 @@ export function ChatWorkspace({
   topBannerSlot,
   pendingMentionRequest,
   onConsumeMentionRequest,
+  pendingQuoteRequest,
+  onConsumeQuoteRequest,
   onSelectSender,
 }: ChatWorkspaceProps) {
   const activeGroupId = activeGroup?.id ?? null;
@@ -292,6 +333,8 @@ export function ChatWorkspace({
         topBannerSlot={topBannerSlot}
         pendingMentionRequest={pendingMentionRequest}
         onConsumeMentionRequest={onConsumeMentionRequest}
+        pendingQuoteRequest={pendingQuoteRequest}
+        onConsumeQuoteRequest={onConsumeQuoteRequest}
         onSelectSender={onSelectSender}
       />
     </AssistantRuntimeProvider>

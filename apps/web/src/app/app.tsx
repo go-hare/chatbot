@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
+import { useMessageStore } from '@chatbot/chat-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
 import { CanvasPreviewSidebar, PreviewProvider } from '@chatbot/chat-ui';
 import { ContactsPanel } from '@chatbot/contacts-feature';
@@ -16,7 +17,7 @@ import { IssueBoardView } from '@chatbot/issue-feature';
 import { KnowledgeBaseView } from '@chatbot/knowledge-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { AuthView } from '@chatbot/settings-feature';
-import { AvatarThemeProvider, PACHAT_TOKENS } from '@chatbot/shared-ui';
+import { AvatarThemeProvider, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
@@ -37,6 +38,14 @@ import { OnboardingBanner } from './onboarding-banner';
 import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state';
 import { WorkspaceModals } from './workspace-modals';
 
+interface WorkspaceToastNotice {
+  readonly id: number;
+  readonly message: string;
+  readonly tone: 'info' | 'error';
+}
+
+const TOAST_AUTO_DISMISS_MS = 2400;
+
 export function App() {
   const authStatus = useSettingsStore((s) => s.authStatus);
   const initialized = useSettingsStore((s) => s.initialized);
@@ -49,10 +58,46 @@ export function App() {
   const [isFullscreen, setIsFullscreen] = useState<boolean>(
     () => desktopCapabilities.isFullscreen ?? false
   );
+  const [toastNotice, setToastNotice] = useState<WorkspaceToastNotice | null>(
+    null
+  );
+  const toastTimerRef = useRef<number | null>(null);
+  const toastSeqRef = useRef<number>(0);
+  const prevScopeIdRef = useRef<string>(ui.activeScopeId);
   const showTrafficLightInset =
     desktopCapabilities.supportsTrafficLightInset && !isFullscreen;
 
-  const { setActiveView, setActivePaneTab, closeMembersDrawer } = ui;
+  const {
+    setActiveView,
+    setActivePaneTab,
+    closeMembersDrawer,
+    openNewBrowserTab,
+    requestQuote,
+  } = ui;
+
+  const showToastNotice = useCallback(
+    (message: string, tone: 'info' | 'error' = 'info') => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+      }
+      toastSeqRef.current += 1;
+      setToastNotice({ id: toastSeqRef.current, message, tone });
+      toastTimerRef.current = window.setTimeout(() => {
+        setToastNotice(null);
+        toastTimerRef.current = null;
+      }, TOAST_AUTO_DISMISS_MS);
+    },
+    []
+  );
+
+  useEffect(() => {
+    return () => {
+      if (toastTimerRef.current !== null) {
+        window.clearTimeout(toastTimerRef.current);
+        toastTimerRef.current = null;
+      }
+    };
+  }, []);
 
   useEffect(() => {
     void bootstrapAppTransport();
@@ -82,7 +127,81 @@ export function App() {
     };
   }, [setActiveView, setActivePaneTab, closeMembersDrawer]);
 
+  const handleCaptureWebViewToChat = useCallback(
+    async (tabKey: string) => {
+      const webView = getDesktopBridge().webView;
+      if (!webView) {
+        showToastNotice('当前环境暂不支持网页截图', 'error');
+        return;
+      }
+      const targetGroupId =
+        useGroupStore.getState().activeGroupId ??
+        useGroupStore.getState().groups[0]?.id ??
+        null;
+      if (!targetGroupId) {
+        showToastNotice('请先进入一个群聊后再添加网页截图', 'error');
+        return;
+      }
+      try {
+        const capture = await webView.capturePage(tabKey);
+        const file = new File(
+          [new Uint8Array(capture.pngBytes)],
+          `browser-capture-${Date.now()}.png`,
+          { type: 'image/png' }
+        );
+        setActiveView('chats');
+        setActivePaneTab('messages');
+        const err = useMessageStore
+          .getState()
+          .addPendingAttachments(targetGroupId, [file]);
+        if (err) {
+          showToastNotice(err, 'error');
+          return;
+        }
+        showToastNotice('已将网页截图加入待发附件', 'info');
+      } catch {
+        showToastNotice('网页截图失败，请稍后重试', 'error');
+      }
+    },
+    [setActiveView, setActivePaneTab, showToastNotice]
+  );
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    const unsubscribe = bridge.webView?.onContextMenuAction((action) => {
+      const colonIdx = action.tabKey.indexOf(':');
+      const scopeId =
+        colonIdx > 0 ? action.tabKey.slice(0, colonIdx) : undefined;
+      switch (action.type) {
+        case 'open-in-new-tab':
+          openNewBrowserTab(action.url, { scopeId });
+          break;
+        case 'quote-selection':
+          requestQuote({ text: action.text, url: action.url });
+          break;
+        case 'capture-to-chat':
+          void handleCaptureWebViewToChat(action.tabKey);
+          break;
+      }
+    });
+    return () => {
+      unsubscribe?.();
+    };
+  }, [openNewBrowserTab, requestQuote, handleCaptureWebViewToChat]);
+
+  useLayoutEffect(() => {
+    const scopeChanged = prevScopeIdRef.current !== ui.activeScopeId;
+    prevScopeIdRef.current = ui.activeScopeId;
+    if (scopeChanged || ui.activeView !== 'chats') {
+      void getDesktopBridge().webView?.hideAll();
+    }
+  }, [ui.activeScopeId, ui.activeView]);
+
   const handleLogout = async () => {
+    for (const scopeId of Object.keys(ui.sidePanelByScope)) {
+      ui.destroyScopePanel(scopeId);
+    }
+    ui.clearAllSidePanels();
     ui.closeModal();
     ui.closeAddMembersAnchor();
     ui.resetToSelfChat();
@@ -190,25 +309,15 @@ export function App() {
   };
 
   const handleGroupClosed = () => {
+    if (activeGroup?.id) {
+      ui.destroyScopePanel(activeGroup.id);
+    }
     ui.closeMembersDrawer();
     ui.closeAddMembersAnchor();
   };
 
   const handleAgentCreated = async () => {
     await refreshGlobalInbox();
-  };
-
-  const handleToggleWebView = () => {
-    if (ui.previewItem?.kind === 'webview') {
-      ui.closePreview();
-      return;
-    }
-    ui.openPreview({
-      kind: 'webview',
-      id: 'webview-browser',
-      title: '网页预览',
-      url: '',
-    });
   };
 
   const onboardingBanner =
@@ -238,9 +347,18 @@ export function App() {
   return (
     <AvatarThemeProvider value={view.avatarTheme}>
       <PreviewProvider
-        activeItem={ui.previewItem}
+        scopeId={ui.activeScopeId}
+        isOpen={ui.activeSidePanel.isOpen}
+        tabs={ui.activeSidePanel.tabs}
+        activeTabId={ui.activeSidePanel.activeTabId}
         openPreview={ui.openPreview}
-        closePreview={ui.closePreview}
+        closePreview={ui.closePanel}
+        selectTab={ui.selectTab}
+        closeTab={ui.closeTab}
+        openNewBrowserTab={ui.openNewBrowserTab}
+        togglePanel={ui.togglePanel}
+        closePanel={ui.closePanel}
+        updateTabMeta={ui.updateTabMeta}
       >
         <div
           data-find={ui.activeView === 'find' ? '' : undefined}
@@ -335,12 +453,13 @@ export function App() {
                 activePaneTab={ui.activePaneTab}
                 addMembersOpen={ui.addMembersAnchor !== null}
                 membersDrawerOpen={ui.membersDrawerOpen}
-                webViewOpen={ui.previewItem?.kind === 'webview'}
+                webViewOpen={ui.activeSidePanel.isOpen}
+                previewTabCount={ui.activeSidePanel.tabs.length}
                 boundIssue={view.boundIssue}
                 issueStatuses={view.issueStatuses}
                 onUpdateIssueStatus={handleUpdateIssueStatus}
                 onOpenIssuesBoard={ui.openIssues}
-                onToggleWebView={handleToggleWebView}
+                onToggleWebView={ui.togglePanel}
                 onSelectDirectPartner={ui.openMemberProfile}
                 onToggleMembersDrawer={ui.toggleMembersDrawer}
                 onToggleAddMembers={ui.toggleAddMembersAnchor}
@@ -364,6 +483,8 @@ export function App() {
                     topBannerSlot={onboardingBanner}
                     pendingMentionRequest={ui.pendingMentionRequest}
                     onConsumeMentionRequest={ui.consumeMentionRequest}
+                    pendingQuoteRequest={ui.pendingQuoteRequest}
+                    onConsumeQuoteRequest={ui.consumeQuoteRequest}
                     onSelectSender={ui.openMemberProfile}
                   />
                 )}
@@ -404,8 +525,18 @@ export function App() {
             </AnimatePresence>
 
             <CanvasPreviewSidebar
-              item={ui.previewItem}
-              onClose={ui.closePreview}
+              isOpen={ui.activeSidePanel.isOpen}
+              scopeId={ui.activeScopeId}
+              tabs={ui.activeSidePanel.tabs}
+              activeTabId={ui.activeSidePanel.activeTabId}
+              width={ui.activeSidePanel.width}
+              onWidthChange={ui.setSidePanelWidth}
+              onSelectTab={ui.selectTab}
+              onCloseTab={ui.closeTab}
+              onOpenNewBrowserTab={() => ui.openNewBrowserTab('')}
+              onClose={ui.closePanel}
+              onUpdateTabMeta={ui.updateTabMeta}
+              onCaptureToChat={handleCaptureWebViewToChat}
             />
           </>
         )}
@@ -418,6 +549,22 @@ export function App() {
           onAgentCreated={handleAgentCreated}
           onLogout={handleLogout}
         />
+
+        {toastNotice ? (
+          <div
+            role="status"
+            aria-live="polite"
+            data-slot="workspace-toast"
+            className={cn(
+              'pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-ui-xs font-medium shadow-popover',
+              toastNotice.tone === 'error'
+                ? 'border-danger/30 bg-danger-bg text-danger'
+                : 'border-line bg-surface-inverse text-surface'
+            )}
+          >
+            {toastNotice.message}
+          </div>
+        ) : null}
         </div>
       </PreviewProvider>
     </AvatarThemeProvider>

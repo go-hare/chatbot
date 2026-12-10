@@ -1,7 +1,16 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import {
+  act,
+  cleanup,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+} from '@testing-library/react';
 import type {
   DesktopBridge,
   DesktopWebViewBridge,
+  DesktopWebViewFindResult,
+  DesktopWebViewShortcutAction,
   DesktopWebViewState,
 } from '@chatbot/shared-util-desktop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +18,125 @@ import {
   BrowserWebView,
   normalizeWebViewUrl,
 } from './browser-webview';
+
+interface NativeWebViewHarness {
+  readonly webView: DesktopWebViewBridge;
+  readonly openExternal: ReturnType<typeof vi.fn>;
+  readonly emitState: (state: DesktopWebViewState) => void;
+  readonly emitFindResult: (result: DesktopWebViewFindResult) => void;
+  readonly emitShortcut: (action: DesktopWebViewShortcutAction) => void;
+}
+
+function installNativeDesktopBridge(): NativeWebViewHarness {
+  const stateListeners = new Set<(state: DesktopWebViewState) => void>();
+  const findListeners = new Set<(result: DesktopWebViewFindResult) => void>();
+  const shortcutListeners = new Set<
+    (action: DesktopWebViewShortcutAction) => void
+  >();
+
+  const webView: DesktopWebViewBridge = {
+    show: vi.fn().mockImplementation(async ({ tabKey: key, url }) => ({
+      tabKey: key,
+      url,
+      title: 'First',
+      faviconUrl: 'https://first.example.test/favicon.ico',
+      isLoading: false,
+      canGoBack: false,
+      canGoForward: false,
+      error: null,
+    })),
+    setBounds: vi.fn().mockResolvedValue(undefined),
+    setVisible: vi.fn().mockResolvedValue(undefined),
+    hideAll: vi.fn().mockResolvedValue(undefined),
+    navigate: vi.fn().mockImplementation(async ({ tabKey: key, url }) => ({
+      tabKey: key,
+      url,
+      title: 'Second',
+      faviconUrl: 'https://second.example.test/favicon.ico',
+      isLoading: false,
+      canGoBack: true,
+      canGoForward: false,
+      error: null,
+    })),
+    goBack: vi.fn().mockResolvedValue(undefined),
+    goForward: vi.fn().mockResolvedValue(undefined),
+    reload: vi.fn().mockResolvedValue(undefined),
+    destroy: vi.fn().mockResolvedValue(undefined),
+    destroyScope: vi.fn().mockResolvedValue(undefined),
+    findInPage: vi.fn().mockResolvedValue(1),
+    stopFindInPage: vi.fn().mockResolvedValue(undefined),
+    capturePage: vi.fn().mockResolvedValue({
+      pngBytes: new Uint8Array([1, 2, 3]),
+      width: 640,
+      height: 480,
+    }),
+    onStateChange: vi.fn((listener: (state: DesktopWebViewState) => void) => {
+      stateListeners.add(listener);
+      return () => {
+        stateListeners.delete(listener);
+      };
+    }),
+    onFoundInPage: vi.fn(
+      (listener: (result: DesktopWebViewFindResult) => void) => {
+        findListeners.add(listener);
+        return () => {
+          findListeners.delete(listener);
+        };
+      }
+    ),
+    onContextMenuAction: vi.fn(() => () => undefined),
+    onShortcutAction: vi.fn(
+      (listener: (action: DesktopWebViewShortcutAction) => void) => {
+        shortcutListeners.add(listener);
+        return () => {
+          shortcutListeners.delete(listener);
+        };
+      }
+    ),
+  };
+
+  const openExternal = vi.fn().mockResolvedValue(true);
+  const bridge: DesktopBridge = {
+    getCapabilities: () => ({
+      isDesktop: true,
+      platform: 'electron-mac',
+      supportsNativeNotifications: true,
+      supportsLocalAgentFallback: true,
+      supportsGlobalShortcut: true,
+      supportsNativeWebView: true,
+      supportsDaemonManager: true,
+      supportsTrafficLightInset: true,
+      isFullscreen: false,
+    }),
+    showNotification: vi.fn().mockResolvedValue(undefined),
+    setBadgeCount: vi.fn().mockResolvedValue(undefined),
+    copyText: vi.fn().mockResolvedValue(true),
+    requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+    openExternal,
+    webView,
+  };
+  window.chatbotDesktop = bridge;
+
+  return {
+    webView,
+    openExternal,
+    emitState: (state) => {
+      for (const listener of stateListeners) {
+        listener(state);
+      }
+    },
+    emitFindResult: (result) => {
+      for (const listener of findListeners) {
+        listener(result);
+      }
+    },
+    emitShortcut: (action) => {
+      for (const listener of shortcutListeners) {
+        listener(action);
+      }
+    },
+  };
+}
 
 describe('normalizeWebViewUrl', () => {
   it('blocks empty values and non-http(s) schemes', () => {
@@ -50,6 +178,7 @@ describe('BrowserWebView', () => {
   afterEach(() => {
     cleanup();
     delete window.chatbotDesktop;
+    vi.useRealTimers();
     vi.restoreAllMocks();
   });
 
@@ -189,69 +318,21 @@ describe('BrowserWebView', () => {
     ).toBeNull();
   });
 
-  it('uses native WebContentsView host in Electron desktop mode, wires navigation/bounds/external open/destroy, hides iframe hint, and guards overlays', async () => {
-    let stateListener: ((state: DesktopWebViewState) => void) | null = null;
+  it('wires keyed DesktopWebViewBridge lifecycle, filters events strictly by tabKey, toggles visibility without destroy on unmount, and guards overlays', async () => {
+    const tabKey = 'scope-1:tab-a';
+    const harness = installNativeDesktopBridge();
+    const onMetaChange = vi.fn();
 
-    const webView: DesktopWebViewBridge = {
-      show: vi.fn().mockResolvedValue({
-        url: 'https://first.example.test/',
-        title: 'First',
-        isLoading: false,
-        canGoBack: false,
-        canGoForward: false,
-        error: null,
-      }),
-      setBounds: vi.fn().mockResolvedValue(undefined),
-      setVisible: vi.fn().mockResolvedValue(undefined),
-      navigate: vi.fn().mockResolvedValue({
-        url: 'https://second.example.test/docs',
-        title: 'Second',
-        isLoading: false,
-        canGoBack: true,
-        canGoForward: false,
-        error: null,
-      }),
-      goBack: vi.fn().mockResolvedValue(undefined),
-      goForward: vi.fn().mockResolvedValue(undefined),
-      reload: vi.fn().mockResolvedValue(undefined),
-      destroy: vi.fn().mockResolvedValue(undefined),
-      onStateChange: vi.fn((listener: (state: DesktopWebViewState) => void) => {
-        stateListener = listener;
-        return () => {
-          if (stateListener === listener) {
-            stateListener = null;
-          }
-        };
-      }),
-    };
-
-    const openExternal = vi.fn().mockResolvedValue(true);
-    const bridge: DesktopBridge = {
-      getCapabilities: () => ({
-        isDesktop: true,
-        platform: 'electron-mac',
-        supportsNativeNotifications: true,
-        supportsLocalAgentFallback: true,
-        supportsGlobalShortcut: true,
-        supportsNativeWebView: true,
-        supportsDaemonManager: true,
-        supportsTrafficLightInset: true,
-        isFullscreen: false,
-      }),
-      showNotification: vi.fn().mockResolvedValue(undefined),
-      setBadgeCount: vi.fn().mockResolvedValue(undefined),
-      copyText: vi.fn().mockResolvedValue(true),
-      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
-      openExternal,
-      webView,
-    };
-    window.chatbotDesktop = bridge;
-
-    const { unmount } = render(
-      <BrowserWebView initialUrl="https://first.example.test" title="原生预览" />
+    const { rerender, unmount } = render(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://first.example.test"
+        title="原生预览"
+        isVisible={true}
+        onMetaChange={onMetaChange}
+      />
     );
 
-    // Mounts native viewport host instead of iframe, and hides X-Frame-Options hint
     const host = document.querySelector(
       '[data-slot="native-webview-host"]'
     ) as HTMLElement;
@@ -267,7 +348,8 @@ describe('BrowserWebView', () => {
     ).toBeTruthy();
 
     await waitFor(() => {
-      expect(webView.show).toHaveBeenCalledWith({
+      expect(harness.webView.show).toHaveBeenCalledWith({
+        tabKey,
         url: 'https://first.example.test/',
         bounds: expect.objectContaining({
           x: expect.any(Number),
@@ -278,7 +360,15 @@ describe('BrowserWebView', () => {
       });
     });
 
-    // Submitting a URL calls nativeWebView.navigate and reflects state changes
+    await waitFor(() => {
+      expect(onMetaChange).toHaveBeenCalledWith({
+        title: 'First',
+        url: 'https://first.example.test/',
+        faviconUrl: 'https://first.example.test/favicon.ico',
+      });
+    });
+
+    // Submitting a URL calls keyed nativeWebView.navigate
     const addressInput = screen.getByLabelText('网页地址') as HTMLInputElement;
     fireEvent.change(addressInput, {
       target: { value: 'second.example.test/docs' },
@@ -286,22 +376,58 @@ describe('BrowserWebView', () => {
     fireEvent.submit(addressInput.closest('form') as HTMLFormElement);
 
     await waitFor(() => {
-      expect(webView.navigate).toHaveBeenCalledWith(
-        'https://second.example.test/docs'
-      );
+      expect(harness.webView.navigate).toHaveBeenCalledWith({
+        tabKey,
+        url: 'https://second.example.test/docs',
+      });
     });
 
-    // Simulate native state update with both back and forward enabled
+    // Strictly ignores state updates belonging to another tabKey
+    const metaCallsBeforeOtherTab = onMetaChange.mock.calls.length;
     act(() => {
-      stateListener?.({
+      harness.emitState({
+        tabKey: 'scope-1:tab-other',
+        url: 'https://other.example.test/',
+        title: 'Other Tab',
+        faviconUrl: 'https://other.example.test/favicon.ico',
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: 'Should not appear',
+      });
+    });
+    expect(addressInput.value).toBe('https://second.example.test/docs');
+    expect(screen.queryByText('Should not appear')).toBeNull();
+    expect(onMetaChange).toHaveBeenCalledTimes(metaCallsBeforeOtherTab);
+
+    // Accepts state updates for matching tabKey and avoids redundant onMetaChange
+    act(() => {
+      harness.emitState({
+        tabKey,
         url: 'https://second.example.test/docs',
         title: 'Docs',
+        faviconUrl: 'https://second.example.test/favicon.ico',
         isLoading: false,
         canGoBack: true,
         canGoForward: true,
         error: null,
       });
     });
+    expect(onMetaChange).toHaveBeenLastCalledWith({ title: 'Docs' });
+    const metaCallsAfterDocs = onMetaChange.mock.calls.length;
+    act(() => {
+      harness.emitState({
+        tabKey,
+        url: 'https://second.example.test/docs',
+        title: 'Docs',
+        faviconUrl: 'https://second.example.test/favicon.ico',
+        isLoading: false,
+        canGoBack: true,
+        canGoForward: true,
+        error: null,
+      });
+    });
+    expect(onMetaChange).toHaveBeenCalledTimes(metaCallsAfterDocs);
 
     const backBtn = screen.getByRole('button', {
       name: '后退',
@@ -317,23 +443,29 @@ describe('BrowserWebView', () => {
     expect(forwardBtn.disabled).toBe(false);
 
     fireEvent.click(backBtn);
-    expect(webView.goBack).toHaveBeenCalledTimes(1);
+    expect(harness.webView.goBack).toHaveBeenCalledWith(tabKey);
 
     fireEvent.click(forwardBtn);
-    expect(webView.goForward).toHaveBeenCalledTimes(1);
+    expect(harness.webView.goForward).toHaveBeenCalledWith(tabKey);
 
     fireEvent.click(reloadBtn);
-    expect(webView.reload).toHaveBeenCalledTimes(1);
+    expect(harness.webView.reload).toHaveBeenCalledWith(tabKey);
 
     // External open delegates to bridge.openExternal
     fireEvent.click(screen.getByRole('button', { name: '在外部浏览器打开' }));
-    expect(openExternal).toHaveBeenCalledWith(
+    expect(harness.openExternal).toHaveBeenCalledWith(
       'https://second.example.test/docs'
     );
 
-    // Viewport switch triggers setBounds sync
+    // Viewport switch triggers keyed setBounds sync
     fireEvent.click(screen.getByRole('button', { name: '平板' }));
-    expect(webView.setBounds).toHaveBeenCalled();
+    expect(harness.webView.setBounds).toHaveBeenCalledWith({
+      tabKey,
+      bounds: expect.objectContaining({
+        x: expect.any(Number),
+        y: expect.any(Number),
+      }),
+    });
 
     // Overlay safety guard hides native view when [role="dialog"] mounts and restores + resyncs bounds on dismiss
     const dialog = document.createElement('div');
@@ -341,23 +473,168 @@ describe('BrowserWebView', () => {
     document.body.appendChild(dialog);
 
     await waitFor(() => {
-      expect(webView.setVisible).toHaveBeenCalledWith(false);
+      expect(harness.webView.setVisible).toHaveBeenCalledWith({
+        tabKey,
+        visible: false,
+      });
     });
 
     const boundsCallsBeforeDismiss = (
-      webView.setBounds as ReturnType<typeof vi.fn>
+      harness.webView.setBounds as ReturnType<typeof vi.fn>
     ).mock.calls.length;
     document.body.removeChild(dialog);
 
     await waitFor(() => {
-      expect(webView.setVisible).toHaveBeenCalledWith(true);
+      expect(harness.webView.setVisible).toHaveBeenCalledWith({
+        tabKey,
+        visible: true,
+      });
       expect(
-        (webView.setBounds as ReturnType<typeof vi.fn>).mock.calls.length
+        (harness.webView.setBounds as ReturnType<typeof vi.fn>).mock.calls.length
       ).toBeGreaterThan(boundsCallsBeforeDismiss);
     });
 
-    // Unmount destroys the native WebContentsView
+    // Setting isVisible={false} hides the keyed native view
+    rerender(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://first.example.test"
+        title="原生预览"
+        isVisible={false}
+        onMetaChange={onMetaChange}
+      />
+    );
+    await waitFor(() => {
+      expect(harness.webView.setVisible).toHaveBeenLastCalledWith({
+        tabKey,
+        visible: false,
+      });
+    });
+
+    // Scheme A keep-alive: unmount NEVER calls destroy()
     unmount();
-    expect(webView.destroy).toHaveBeenCalledTimes(1);
+    expect(harness.webView.destroy).not.toHaveBeenCalled();
+  });
+
+  it('supports floating find-in-page bar (button, Cmd+F, shortcut action, match count, prev/next, close) and capture-to-chat', async () => {
+    const tabKey = 'scope-2:tab-find';
+    const harness = installNativeDesktopBridge();
+    const onCaptureToChat = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://docs.example.test"
+        title="文档"
+        isVisible={true}
+        onCaptureToChat={onCaptureToChat}
+      />
+    );
+
+    await waitFor(() => {
+      expect(harness.webView.show).toHaveBeenCalledTimes(1);
+    });
+
+    // Capture button delegates tabKey to onCaptureToChat
+    fireEvent.click(screen.getByRole('button', { name: '截图发送到对话' }));
+    await waitFor(() => {
+      expect(onCaptureToChat).toHaveBeenCalledWith(tabKey);
+    });
+
+    // Toolbar Find button toggles floating find bar
+    const findToggleBtn = screen.getByRole('button', { name: '页内查找' });
+    expect(findToggleBtn.getAttribute('aria-pressed')).toBe('false');
+    expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeNull();
+
+    fireEvent.click(findToggleBtn);
+    expect(findToggleBtn.getAttribute('aria-pressed')).toBe('true');
+    const findInput = screen.getByLabelText('页内查找内容') as HTMLInputElement;
+    expect(findInput).toBeTruthy();
+
+    // Typing triggers debounced findInPage
+    vi.useFakeTimers();
+    fireEvent.change(findInput, { target: { value: 'gateway' } });
+    expect(harness.webView.findInPage).not.toHaveBeenCalled();
+    act(() => {
+      vi.advanceTimersByTime(130);
+    });
+    expect(harness.webView.findInPage).toHaveBeenCalledWith({
+      tabKey,
+      text: 'gateway',
+      forward: true,
+      findNext: false,
+    });
+    vi.useRealTimers();
+
+    // Ignores found-in-page results from another tabKey
+    act(() => {
+      harness.emitFindResult({
+        tabKey: 'scope-2:other-tab',
+        requestId: 9,
+        activeMatchOrdinal: 99,
+        matches: 99,
+        finalUpdate: true,
+      });
+    });
+    expect(screen.getByText('0 / 0')).toBeTruthy();
+
+    // Displays activeMatchOrdinal / matches for matching tabKey
+    act(() => {
+      harness.emitFindResult({
+        tabKey,
+        requestId: 1,
+        activeMatchOrdinal: 1,
+        matches: 12,
+        finalUpdate: true,
+      });
+    });
+    expect(screen.getByText('1 / 12')).toBeTruthy();
+
+    // Next / Prev buttons and Enter / Shift+Enter call findInPage with findNext: true
+    fireEvent.click(screen.getByRole('button', { name: '下一处' }));
+    expect(harness.webView.findInPage).toHaveBeenLastCalledWith({
+      tabKey,
+      text: 'gateway',
+      forward: true,
+      findNext: true,
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '上一处' }));
+    expect(harness.webView.findInPage).toHaveBeenLastCalledWith({
+      tabKey,
+      text: 'gateway',
+      forward: false,
+      findNext: true,
+    });
+
+    fireEvent.keyDown(findInput, { key: 'Enter', shiftKey: true });
+    expect(harness.webView.findInPage).toHaveBeenLastCalledWith({
+      tabKey,
+      text: 'gateway',
+      forward: false,
+      findNext: true,
+    });
+
+    // Closing calls stopFindInPage and hides find bar
+    fireEvent.click(screen.getByRole('button', { name: '关闭页内查找' }));
+    expect(harness.webView.stopFindInPage).toHaveBeenCalledWith(tabKey);
+    expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeNull();
+
+    // Re-opens via Cmd+F on window, closes via Escape
+    fireEvent.keyDown(window, { key: 'f', metaKey: true });
+    expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeTruthy();
+    fireEvent.keyDown(screen.getByLabelText('页内查找内容'), { key: 'Escape' });
+    expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeNull();
+
+    // Ignores shortcut action for another tabKey, opens for matching tabKey
+    act(() => {
+      harness.emitShortcut({ type: 'find', tabKey: 'scope-2:other-tab' });
+    });
+    expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeNull();
+
+    act(() => {
+      harness.emitShortcut({ type: 'find', tabKey });
+    });
+    expect(document.querySelector('[data-slot="webview-find-bar"]')).toBeTruthy();
   });
 });

@@ -27,6 +27,7 @@ export interface ChatHeaderProps {
   readonly addMembersOpen: boolean;
   readonly membersDrawerOpen: boolean;
   readonly webViewOpen?: boolean;
+  readonly previewTabCount?: number;
   readonly boundIssue?: TeamIssue | null;
   readonly issueStatuses?: readonly IssueStatusEntry[];
   readonly onUpdateIssueStatus?: (
@@ -51,6 +52,7 @@ export function ChatHeader({
   addMembersOpen,
   membersDrawerOpen,
   webViewOpen = false,
+  previewTabCount = 0,
   boundIssue = null,
   issueStatuses = [],
   onUpdateIssueStatus,
@@ -341,16 +343,31 @@ export function ChatHeader({
             type="button"
             aria-label="打开网页预览"
             aria-pressed={webViewOpen}
-            title="网页预览"
+            title={
+              webViewOpen
+                ? '收起侧边栏 (⇧⌘B)'
+                : previewTabCount > 0
+                  ? '展开已打开的预览标签 (⇧⌘B)'
+                  : '打开网页预览 (⇧⌘B)'
+            }
             onClick={onToggleWebView}
             className={cn(
-              'inline-flex h-[32px] w-[32px] flex-none cursor-pointer items-center justify-center rounded-full transition-colors active:scale-[0.97]',
+              'relative inline-flex h-[32px] w-[32px] flex-none cursor-pointer items-center justify-center rounded-full transition-colors active:scale-[0.97]',
               webViewOpen
                 ? 'bg-brand-violet-soft text-brand-violet hover:opacity-90'
                 : 'bg-surface-subtle text-ink hover:bg-surface-hover'
             )}
           >
             <Globe className="h-[16px] w-[16px]" aria-hidden="true" />
+            {!webViewOpen && previewTabCount > 0 ? (
+              <span
+                data-slot="preview-tab-count-badge"
+                aria-hidden="true"
+                className="pointer-events-none absolute -top-1 -right-1 inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-brand-violet px-1 text-[10px] leading-none font-semibold text-surface tabular-nums ring-2 ring-surface"
+              >
+                {previewTabCount > 9 ? '9+' : previewTabCount}
+              </span>
+            ) : null}
           </button>
         ) : null}
 

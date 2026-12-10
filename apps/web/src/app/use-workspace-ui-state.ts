@@ -1,23 +1,65 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
+import {
+  buildPreviewTabKey,
+  closeScopePanel,
+  closeTabInScopePanel,
+  DEFAULT_SIDE_PANEL_WIDTH,
+  EMPTY_SCOPE_SIDE_PANEL,
+  openNewBrowserTabInScopePanel,
+  openPreviewInScopePanel,
+  selectTabInScopePanel,
+  setScopePanelWidth,
+  updateTabMetaInScopePanel,
+  type OpenPreviewOptions,
+  type PreviewTabMetaPatch,
+} from '@chatbot/chat-ui';
 import { useContactsStore } from '@chatbot/contacts-data-access';
 import { useGroupStore } from '@chatbot/group-data-access';
 import { useIssueStore } from '@chatbot/issue-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import type { SettingsPage } from '@chatbot/settings-feature';
+import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   isAgentSender,
   type AgentSender,
+  type PendingQuoteRequest,
   type PreviewItem,
+  type ScopeSidePanelState,
   type Sender,
 } from '@chatbot/shared-util-domain';
 
 export type MainPaneTab = 'messages' | 'knowledge';
 export type ActiveView = 'chats' | 'issues' | 'workspace' | 'find';
 
+export const GLOBAL_SIDE_PANEL_SCOPE = 'global';
+export { DEFAULT_SIDE_PANEL_WIDTH };
+
+export type SidePanelByScope = Readonly<Record<string, ScopeSidePanelState>>;
+
+export interface WorkspaceOpenPreviewOptions extends OpenPreviewOptions {
+  readonly scopeId?: string;
+}
+
+export interface QuoteRequestInput {
+  readonly text: string;
+  readonly url?: string;
+}
+
 export interface PendingMentionRequest {
   readonly name: string;
   readonly nonce: number;
+}
+
+export function resolveSidePanelScopeId(activeGroupId: string | null): string {
+  return activeGroupId ?? GLOBAL_SIDE_PANEL_SCOPE;
+}
+
+export function getScopeSidePanelState(
+  sidePanelByScope: SidePanelByScope,
+  scopeId: string
+): ScopeSidePanelState {
+  return sidePanelByScope[scopeId] ?? EMPTY_SCOPE_SIDE_PANEL;
 }
 
 export type ActiveModal =
@@ -40,34 +82,307 @@ export type ActiveModal =
 const NO_MODAL: ActiveModal = { kind: 'none' };
 
 export function useWorkspaceUiState(activeGroupId: string | null) {
+  const activeScopeId = resolveSidePanelScopeId(activeGroupId);
+
   const [activeView, setActiveView] = useState<ActiveView>('chats');
-  const [selectedIdentityId, setSelectedIdentityId] = useState<'self' | string>('self');
+  const [selectedIdentityId, setSelectedIdentityId] = useState<'self' | string>(
+    'self'
+  );
   const [activePaneTab, setActivePaneTab] = useState<MainPaneTab>('messages');
   const [bannerDismissed, setBannerDismissed] = useState(false);
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
-  const [previewItem, setPreviewItem] = useState<PreviewItem | null>(null);
-  const [addMembersAnchor, setAddMembersAnchor] = useState<DOMRect | null>(null);
+  const [sidePanelByScope, setSidePanelByScope] = useState<SidePanelByScope>(
+    {}
+  );
+  const [addMembersAnchor, setAddMembersAnchor] = useState<DOMRect | null>(
+    null
+  );
   const [activeModal, setActiveModal] = useState<ActiveModal>(NO_MODAL);
   const [pendingMentionRequest, setPendingMentionRequest] =
     useState<PendingMentionRequest | null>(null);
+  const [pendingQuoteRequest, setPendingQuoteRequest] =
+    useState<PendingQuoteRequest | null>(null);
+
+  const sidePanelByScopeRef = useRef<SidePanelByScope>(sidePanelByScope);
+  const membersDrawerOpenRef = useRef<boolean>(membersDrawerOpen);
+  const webTabCounterRef = useRef<number>(0);
+  const quoteNonceRef = useRef<number>(0);
+
+  const nextWebTabId = useCallback(() => {
+    webTabCounterRef.current += 1;
+    return `tab-web-${webTabCounterRef.current}`;
+  }, []);
+
+  const commitSidePanelByScope = useCallback((next: SidePanelByScope) => {
+    sidePanelByScopeRef.current = next;
+    setSidePanelByScope(next);
+  }, []);
+
+  const updateMembersDrawerOpen = useCallback((next: boolean) => {
+    membersDrawerOpenRef.current = next;
+    setMembersDrawerOpen(next);
+  }, []);
+
+  const collapseScopePanel = useCallback(
+    (scopeId: string) => {
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, scopeId);
+      const nextPanel = closeScopePanel(current);
+      if (nextPanel === current) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [scopeId]: nextPanel,
+      });
+    },
+    [commitSidePanelByScope]
+  );
+
+  const activeSidePanel = useMemo(
+    () => getScopeSidePanelState(sidePanelByScope, activeScopeId),
+    [sidePanelByScope, activeScopeId]
+  );
+
+  const previewItem = useMemo<PreviewItem | null>(() => {
+    if (!activeSidePanel.isOpen || !activeSidePanel.activeTabId) {
+      return null;
+    }
+    const activeTab =
+      activeSidePanel.tabs.find(
+        (tab) => tab.id === activeSidePanel.activeTabId
+      ) ?? null;
+    return activeTab?.item ?? null;
+  }, [activeSidePanel]);
+
+  const openPreview = useCallback(
+    (item: PreviewItem, options?: WorkspaceOpenPreviewOptions): string => {
+      const targetScope = options?.scopeId ?? activeScopeId;
+      if (!options?.background) {
+        updateMembersDrawerOpen(false);
+        setAddMembersAnchor(null);
+      }
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const { nextPanel, tabId } = openPreviewInScopePanel(
+        current,
+        targetScope,
+        item,
+        options,
+        nextWebTabId
+      );
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+      return tabId;
+    },
+    [
+      activeScopeId,
+      commitSidePanelByScope,
+      nextWebTabId,
+      updateMembersDrawerOpen,
+    ]
+  );
+
+  const openNewBrowserTab = useCallback(
+    (url = '', options?: WorkspaceOpenPreviewOptions): string => {
+      const targetScope = options?.scopeId ?? activeScopeId;
+      if (!options?.background) {
+        updateMembersDrawerOpen(false);
+        setAddMembersAnchor(null);
+      }
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const { nextPanel, tabId } = openNewBrowserTabInScopePanel(
+        current,
+        targetScope,
+        url,
+        options,
+        nextWebTabId
+      );
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+      return tabId;
+    },
+    [
+      activeScopeId,
+      commitSidePanelByScope,
+      nextWebTabId,
+      updateMembersDrawerOpen,
+    ]
+  );
+
+  const selectTab = useCallback(
+    (tabId: string) => {
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, activeScopeId);
+      if (!current.tabs.some((tab) => tab.id === tabId)) {
+        return;
+      }
+      updateMembersDrawerOpen(false);
+      setAddMembersAnchor(null);
+      const nextPanel = selectTabInScopePanel(current, tabId);
+      if (nextPanel !== current) {
+        commitSidePanelByScope({
+          ...prev,
+          [activeScopeId]: nextPanel,
+        });
+      }
+    },
+    [activeScopeId, commitSidePanelByScope, updateMembersDrawerOpen]
+  );
+
+  const closeTab = useCallback(
+    (tabId: string, scopeIdOverride?: string) => {
+      const targetScope = scopeIdOverride ?? activeScopeId;
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const { nextPanel, closedTab } = closeTabInScopePanel(current, tabId);
+      if (!closedTab) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+      if (closedTab.item.kind === 'webview') {
+        void getDesktopBridge().webView?.destroy(
+          buildPreviewTabKey(targetScope, tabId)
+        );
+      }
+    },
+    [activeScopeId, commitSidePanelByScope]
+  );
+
+  const closePanel = useCallback(() => {
+    collapseScopePanel(activeScopeId);
+    void getDesktopBridge().webView?.hideAll();
+  }, [activeScopeId, collapseScopePanel]);
+
+  const togglePanel = useCallback(() => {
+    const prev = sidePanelByScopeRef.current;
+    const current = getScopeSidePanelState(prev, activeScopeId);
+    if (current.isOpen) {
+      closePanel();
+      return;
+    }
+    if (current.tabs.length > 0) {
+      updateMembersDrawerOpen(false);
+      setAddMembersAnchor(null);
+      const nextPanel: ScopeSidePanelState = {
+        ...current,
+        isOpen: true,
+        activeTabId: current.activeTabId ?? current.tabs[0].id,
+      };
+      commitSidePanelByScope({
+        ...prev,
+        [activeScopeId]: nextPanel,
+      });
+      return;
+    }
+    openNewBrowserTab('');
+  }, [
+    activeScopeId,
+    closePanel,
+    commitSidePanelByScope,
+    openNewBrowserTab,
+    updateMembersDrawerOpen,
+  ]);
+
+  const setSidePanelWidth = useCallback(
+    (width: number) => {
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, activeScopeId);
+      const nextPanel = setScopePanelWidth(current, width);
+      if (nextPanel === current) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [activeScopeId]: nextPanel,
+      });
+    },
+    [activeScopeId, commitSidePanelByScope]
+  );
+
+  const updateTabMeta = useCallback(
+    (
+      tabId: string,
+      patch: PreviewTabMetaPatch,
+      scopeIdOverride?: string
+    ) => {
+      const targetScope = scopeIdOverride ?? activeScopeId;
+      const prev = sidePanelByScopeRef.current;
+      const current = getScopeSidePanelState(prev, targetScope);
+      const nextPanel = updateTabMetaInScopePanel(current, tabId, patch);
+      if (nextPanel === current) {
+        return;
+      }
+      commitSidePanelByScope({
+        ...prev,
+        [targetScope]: nextPanel,
+      });
+    },
+    [activeScopeId, commitSidePanelByScope]
+  );
+
+  const destroyScopePanel = useCallback(
+    (scopeId: string) => {
+      const prev = sidePanelByScopeRef.current;
+      if (scopeId in prev) {
+        const next: Record<string, ScopeSidePanelState> = { ...prev };
+        delete next[scopeId];
+        commitSidePanelByScope(next);
+      }
+      void getDesktopBridge().webView?.destroyScope(scopeId);
+    },
+    [commitSidePanelByScope]
+  );
+
+  const clearAllSidePanels = useCallback(() => {
+    commitSidePanelByScope({});
+    void getDesktopBridge().webView?.hideAll();
+  }, [commitSidePanelByScope]);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && event.key === ',') {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key === ','
+      ) {
         event.preventDefault();
         setActiveModal({ kind: 'settings' });
+        return;
+      }
+      if (
+        activeView === 'chats' &&
+        (event.metaKey || event.ctrlKey) &&
+        event.shiftKey &&
+        !event.altKey &&
+        event.key.toLowerCase() === 'b'
+      ) {
+        event.preventDefault();
+        togglePanel();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, []);
+  }, [activeView, togglePanel]);
 
   useEffect(() => {
     setAddMembersAnchor(null);
   }, [activeGroupId, activeView]);
 
   const closeModal = useCallback(() => setActiveModal(NO_MODAL), []);
-  const openCreateGroup = useCallback(() => setActiveModal({ kind: 'create-group' }), []);
+  const openCreateGroup = useCallback(
+    () => setActiveModal({ kind: 'create-group' }),
+    []
+  );
   const openPairingPick = useCallback(
     () =>
       setActiveModal({
@@ -98,7 +413,10 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
       }),
     []
   );
-  const openInviteOthers = useCallback(() => setActiveModal({ kind: 'invite-others' }), []);
+  const openInviteOthers = useCallback(
+    () => setActiveModal({ kind: 'invite-others' }),
+    []
+  );
   const openAgentSettings = useCallback(
     (agentId: string) => setActiveModal({ kind: 'agent-settings', agentId }),
     []
@@ -122,58 +440,97 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     []
   );
   const dismissBanner = useCallback(() => setBannerDismissed(true), []);
-  const openPreview = useCallback((item: PreviewItem) => {
-    setMembersDrawerOpen(false);
-    setAddMembersAnchor(null);
-    setPreviewItem(item);
-  }, []);
-  const closePreview = useCallback(() => setPreviewItem(null), []);
+
   const openFindPeople = useCallback(() => {
-    setMembersDrawerOpen(false);
-    setPreviewItem(null);
+    updateMembersDrawerOpen(false);
+    void getDesktopBridge().webView?.hideAll();
     setActiveView('find');
-  }, []);
+  }, [updateMembersDrawerOpen]);
+
   const openIssues = useCallback(() => {
-    setMembersDrawerOpen(false);
-    setPreviewItem(null);
+    updateMembersDrawerOpen(false);
+    void getDesktopBridge().webView?.hideAll();
     setActiveView('issues');
-  }, []);
+  }, [updateMembersDrawerOpen]);
+
   const openWorkspace = useCallback(() => {
-    setMembersDrawerOpen(false);
-    setPreviewItem(null);
+    updateMembersDrawerOpen(false);
+    void getDesktopBridge().webView?.hideAll();
     setActiveView('workspace');
-  }, []);
+  }, [updateMembersDrawerOpen]);
+
   const toggleMembersDrawer = useCallback(() => {
     setAddMembersAnchor(null);
-    setMembersDrawerOpen((prev) => {
-      const next = !prev;
-      if (next) {
-        setPreviewItem(null);
-      }
-      return next;
-    });
-  }, []);
-  const closeMembersDrawer = useCallback(() => setMembersDrawerOpen(false), []);
+    const next = !membersDrawerOpenRef.current;
+    updateMembersDrawerOpen(next);
+    if (next) {
+      collapseScopePanel(activeScopeId);
+      void getDesktopBridge().webView?.hideAll();
+    }
+  }, [activeScopeId, collapseScopePanel, updateMembersDrawerOpen]);
+
+  const closeMembersDrawer = useCallback(
+    () => updateMembersDrawerOpen(false),
+    [updateMembersDrawerOpen]
+  );
+
   const toggleAddMembersAnchor = useCallback(
     (rect: DOMRect) => setAddMembersAnchor((prev) => (prev ? null : rect)),
     []
   );
-  const openAddMembersAnchor = useCallback((rect: DOMRect) => setAddMembersAnchor(rect), []);
-  const closeAddMembersAnchor = useCallback(() => setAddMembersAnchor(null), []);
-  const requestMention = useCallback((agent: AgentSender) => {
-    setActivePaneTab('messages');
-    setMembersDrawerOpen(false);
-    setPendingMentionRequest({ name: agent.name, nonce: Date.now() });
-  }, []);
-  const consumeMentionRequest = useCallback(() => setPendingMentionRequest(null), []);
+  const openAddMembersAnchor = useCallback(
+    (rect: DOMRect) => setAddMembersAnchor(rect),
+    []
+  );
+  const closeAddMembersAnchor = useCallback(
+    () => setAddMembersAnchor(null),
+    []
+  );
+
+  const requestMention = useCallback(
+    (agent: AgentSender) => {
+      setActivePaneTab('messages');
+      updateMembersDrawerOpen(false);
+      setPendingMentionRequest({ name: agent.name, nonce: Date.now() });
+    },
+    [updateMembersDrawerOpen]
+  );
+  const consumeMentionRequest = useCallback(
+    () => setPendingMentionRequest(null),
+    []
+  );
+
+  const requestQuote = useCallback(
+    (input: QuoteRequestInput) => {
+      const text = input.text.trim();
+      if (!text) {
+        return;
+      }
+      setActiveView('chats');
+      setActivePaneTab('messages');
+      updateMembersDrawerOpen(false);
+      quoteNonceRef.current += 1;
+      setPendingQuoteRequest({
+        text,
+        ...(input.url !== undefined ? { url: input.url } : {}),
+        nonce: Date.now() + quoteNonceRef.current,
+      });
+    },
+    [updateMembersDrawerOpen]
+  );
+  const consumeQuoteRequest = useCallback(
+    () => setPendingQuoteRequest(null),
+    []
+  );
+
   const switchToSelf = useCallback(() => setSelectedIdentityId('self'), []);
   const resetToSelfChat = useCallback(() => {
     setSelectedIdentityId('self');
     setActivePaneTab('messages');
-    setMembersDrawerOpen(false);
-    setPreviewItem(null);
+    updateMembersDrawerOpen(false);
+    closePanel();
     setActiveView('chats');
-  }, []);
+  }, [closePanel, updateMembersDrawerOpen]);
 
   return {
     activeView,
@@ -187,9 +544,21 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     membersDrawerOpen,
     toggleMembersDrawer,
     closeMembersDrawer,
+    activeScopeId,
+    activeSidePanel,
+    sidePanelByScope,
     previewItem,
     openPreview,
-    closePreview,
+    openNewBrowserTab,
+    selectTab,
+    closeTab,
+    closePanel,
+    closePreview: closePanel,
+    togglePanel,
+    setSidePanelWidth,
+    updateTabMeta,
+    destroyScopePanel,
+    clearAllSidePanels,
     addMembersAnchor,
     toggleAddMembersAnchor,
     openAddMembersAnchor,
@@ -213,6 +582,9 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     pendingMentionRequest,
     requestMention,
     consumeMentionRequest,
+    pendingQuoteRequest,
+    requestQuote,
+    consumeQuoteRequest,
     switchToSelf,
     resetToSelfChat,
   };

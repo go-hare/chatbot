@@ -7,6 +7,10 @@ import type {
   DesktopPlatform,
   DesktopWebViewBounds,
   DesktopWebViewBridge,
+  DesktopWebViewCaptureResult,
+  DesktopWebViewContextMenuAction,
+  DesktopWebViewFindResult,
+  DesktopWebViewShortcutAction,
   DesktopWebViewState,
   DesktopWindowState,
   LocalAgentConsentResult,
@@ -53,35 +57,89 @@ function subscribeChannel<T>(
 
 const webViewBridge: DesktopWebViewBridge = {
   show(options: {
+    readonly tabKey: string;
     readonly url: string;
     readonly bounds: DesktopWebViewBounds;
   }): Promise<DesktopWebViewState> {
     return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_SHOW, options);
   },
-  setBounds(bounds: DesktopWebViewBounds): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_SET_BOUNDS, bounds);
+  setBounds(options: {
+    readonly tabKey: string;
+    readonly bounds: DesktopWebViewBounds;
+  }): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_SET_BOUNDS, options);
   },
-  setVisible(visible: boolean): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_SET_VISIBLE, visible);
+  setVisible(options: {
+    readonly tabKey: string;
+    readonly visible: boolean;
+  }): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_SET_VISIBLE, options);
   },
-  navigate(url: string): Promise<DesktopWebViewState> {
-    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_NAVIGATE, url);
+  hideAll(): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_HIDE_ALL);
   },
-  goBack(): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_GO_BACK);
+  navigate(options: {
+    readonly tabKey: string;
+    readonly url: string;
+  }): Promise<DesktopWebViewState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_NAVIGATE, options);
   },
-  goForward(): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_GO_FORWARD);
+  goBack(tabKey: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_GO_BACK, tabKey);
   },
-  reload(): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_RELOAD);
+  goForward(tabKey: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_GO_FORWARD, tabKey);
   },
-  destroy(): Promise<void> {
-    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DESTROY);
+  reload(tabKey: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_RELOAD, tabKey);
+  },
+  destroy(tabKey: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DESTROY, tabKey);
+  },
+  destroyScope(scopeId: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_DESTROY_SCOPE, scopeId);
+  },
+  findInPage(options: {
+    readonly tabKey: string;
+    readonly text: string;
+    readonly forward?: boolean;
+    readonly findNext?: boolean;
+  }): Promise<number> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_FIND_IN_PAGE, options);
+  },
+  stopFindInPage(tabKey: string): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_STOP_FIND_IN_PAGE, tabKey);
+  },
+  capturePage(tabKey: string): Promise<DesktopWebViewCaptureResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.WEBVIEW_CAPTURE_PAGE, tabKey);
   },
   onStateChange(listener: (state: DesktopWebViewState) => void): () => void {
     return subscribeChannel<DesktopWebViewState>(
       IPC_CHANNELS.WEBVIEW_STATE_CHANGED,
+      listener
+    );
+  },
+  onFoundInPage(
+    listener: (result: DesktopWebViewFindResult) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewFindResult>(
+      IPC_CHANNELS.WEBVIEW_FOUND_IN_PAGE,
+      listener
+    );
+  },
+  onContextMenuAction(
+    listener: (action: DesktopWebViewContextMenuAction) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewContextMenuAction>(
+      IPC_CHANNELS.WEBVIEW_CONTEXT_MENU_ACTION,
+      listener
+    );
+  },
+  onShortcutAction(
+    listener: (action: DesktopWebViewShortcutAction) => void
+  ): () => void {
+    return subscribeChannel<DesktopWebViewShortcutAction>(
+      IPC_CHANNELS.WEBVIEW_SHORTCUT_ACTION,
       listener
     );
   },

@@ -4,6 +4,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
 } from 'react';
 import {
   getDesktopBridge,
@@ -14,13 +15,18 @@ import { cn } from '@chatbot/shared-ui';
 import {
   ArrowLeft,
   ArrowRight,
+  Camera,
   Check,
+  ChevronDown,
+  ChevronUp,
   Copy,
   ExternalLink,
   Globe,
   Info,
+  Loader2,
   Monitor,
   RotateCw,
+  Search,
   Smartphone,
   Tablet,
   X,
@@ -70,6 +76,9 @@ export const WEBVIEW_QUICK_PRESETS: readonly WebViewQuickPreset[] = [
     description: '查看 assistant-ui 组件与文档',
   },
 ];
+
+const DEFAULT_TAB_KEY = 'default:webview';
+const FIND_DEBOUNCE_MS = 120;
 
 const LOCAL_HOST_PATTERN =
   /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?(\/|\?|#|$)/i;
@@ -171,6 +180,16 @@ interface WebViewNavigationState {
   readonly isLoading: boolean;
 }
 
+interface FindMatchState {
+  readonly activeMatchOrdinal: number;
+  readonly matches: number;
+}
+
+const EMPTY_FIND_MATCH: FindMatchState = {
+  activeMatchOrdinal: 0,
+  matches: 0,
+};
+
 function createInitialNavState(
   normalizedInitial: string | null
 ): WebViewNavigationState {
@@ -215,17 +234,32 @@ function hasBlockingOverlay(): boolean {
   return document.body.querySelector(OVERLAY_SELECTOR) !== null;
 }
 
+export interface BrowserWebViewMetaPatch {
+  readonly title?: string;
+  readonly url?: string;
+  readonly faviconUrl?: string | null;
+}
+
 export interface BrowserWebViewProps {
+  readonly tabKey?: string;
   readonly initialUrl?: string;
   readonly title?: string;
+  readonly isVisible?: boolean;
+  readonly onMetaChange?: (patch: BrowserWebViewMetaPatch) => void;
+  readonly onCaptureToChat?: (tabKey: string) => void | Promise<void>;
   readonly className?: string;
 }
 
 export function BrowserWebView({
+  tabKey = DEFAULT_TAB_KEY,
   initialUrl = '',
   title,
+  isVisible = true,
+  onMetaChange,
+  onCaptureToChat,
   className,
 }: BrowserWebViewProps) {
+  const resolvedTabKey = tabKey.trim() || DEFAULT_TAB_KEY;
   const bridge = getDesktopBridge();
   const nativeWebView = bridge.getCapabilities().supportsNativeWebView
     ? bridge.webView
@@ -250,13 +284,31 @@ export function BrowserWebView({
   const [nativeState, setNativeState] = useState<DesktopWebViewState | null>(
     null
   );
+  const [findBarOpen, setFindBarOpen] = useState(false);
+  const [findQuery, setFindQuery] = useState('');
+  const [findMatch, setFindMatch] = useState<FindMatchState>(EMPTY_FIND_MATCH);
+  const [captureStatus, setCaptureStatus] = useState<
+    'idle' | 'capturing' | 'done'
+  >('idle');
+
   const copyTimerRef = useRef<number | null>(null);
+  const captureTimerRef = useRef<number | null>(null);
+  const findDebounceTimerRef = useRef<number | null>(null);
   const addressInputRef = useRef<HTMLInputElement | null>(null);
+  const findInputRef = useRef<HTMLInputElement | null>(null);
   const nativeHostRef = useRef<HTMLDivElement | null>(null);
-  const nativeMountedRef = useRef(false);
+  const nativeShownKeyRef = useRef<string | null>(null);
+  const nativeVisibleRef = useRef(false);
   const lastSentUrlRef = useRef<string | null>(null);
   const isHiddenByOverlayRef = useRef(false);
   const prevViewportRef = useRef<PreviewViewport>(viewport);
+  const prevFindBarOpenRef = useRef(findBarOpen);
+  const onMetaChangeRef = useRef(onMetaChange);
+  const lastMetaRef = useRef<BrowserWebViewMetaPatch>({});
+
+  useEffect(() => {
+    onMetaChangeRef.current = onMetaChange;
+  }, [onMetaChange]);
 
   if (initialUrl !== syncedInitialUrl) {
     setSyncedInitialUrl(initialUrl);
@@ -278,7 +330,12 @@ export function BrowserWebView({
           isLoading: true,
         };
       });
-      setAddressInput(nextNormalized);
+      if (
+        typeof document === 'undefined' ||
+        document.activeElement !== addressInputRef.current
+      ) {
+        setAddressInput(nextNormalized);
+      }
       setAddressError(null);
     } else if (!initialUrl.trim()) {
       setNav(createInitialNavState(null));
@@ -295,81 +352,264 @@ export function BrowserWebView({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current);
       }
+      if (captureTimerRef.current !== null) {
+        window.clearTimeout(captureTimerRef.current);
+      }
+      if (findDebounceTimerRef.current !== null) {
+        window.clearTimeout(findDebounceTimerRef.current);
+      }
     };
   }, []);
 
   const activeUrl =
     nav.index >= 0 ? (nav.history[nav.index] ?? null) : null;
-  const effectiveUrl = (nativeWebView && nativeState?.url) || activeUrl;
+  const scopedNativeState =
+    nativeState && nativeState.tabKey === resolvedTabKey ? nativeState : null;
+  const effectiveUrl = (nativeWebView && scopedNativeState?.url) || activeUrl;
   const isLoading = nativeWebView
-    ? nativeState
-      ? nativeState.isLoading
+    ? scopedNativeState
+      ? scopedNativeState.isLoading
       : Boolean(activeUrl)
     : nav.isLoading;
   const canGoBack = nativeWebView
-    ? Boolean(nativeState?.canGoBack)
+    ? Boolean(scopedNativeState?.canGoBack)
     : nav.index > 0;
   const canGoForward = nativeWebView
-    ? Boolean(nativeState?.canGoForward)
+    ? Boolean(scopedNativeState?.canGoForward)
     : nav.index >= 0 && nav.index < nav.history.length - 1;
-  const nativeError = nativeWebView ? (nativeState?.error ?? null) : null;
+  const nativeError = nativeWebView ? (scopedNativeState?.error ?? null) : null;
 
-  const applyNativeState = useCallback((state: DesktopWebViewState) => {
-    setNativeState(state);
-    if (state.url && state.url.trim().length > 0) {
-      lastSentUrlRef.current = state.url;
-      if (
-        typeof document === 'undefined' ||
-        document.activeElement !== addressInputRef.current
-      ) {
-        setAddressInput(state.url);
-      }
+  const emitMetaIfChanged = useCallback((candidate: BrowserWebViewMetaPatch) => {
+    const prev = lastMetaRef.current;
+    const patch: {
+      title?: string;
+      url?: string;
+      faviconUrl?: string | null;
+    } = {};
+    let changed = false;
+
+    if (
+      candidate.title !== undefined &&
+      candidate.title.trim().length > 0 &&
+      candidate.title !== prev.title
+    ) {
+      patch.title = candidate.title;
+      changed = true;
     }
+    if (
+      candidate.url !== undefined &&
+      candidate.url.trim().length > 0 &&
+      candidate.url !== prev.url
+    ) {
+      patch.url = candidate.url;
+      changed = true;
+    }
+    if (
+      candidate.faviconUrl !== undefined &&
+      candidate.faviconUrl !== prev.faviconUrl
+    ) {
+      patch.faviconUrl = candidate.faviconUrl;
+      changed = true;
+    }
+
+    if (!changed) {
+      return;
+    }
+
+    lastMetaRef.current = {
+      ...prev,
+      ...patch,
+    };
+    onMetaChangeRef.current?.(patch);
   }, []);
 
-  useEffect(() => {
-    if (!nativeWebView) {
+  const applyNativeState = useCallback(
+    (state: DesktopWebViewState) => {
+      if (state.tabKey !== resolvedTabKey) {
+        return;
+      }
+      setNativeState(state);
+      if (state.url && state.url.trim().length > 0) {
+        lastSentUrlRef.current = state.url;
+        if (
+          typeof document === 'undefined' ||
+          document.activeElement !== addressInputRef.current
+        ) {
+          setAddressInput(state.url);
+        }
+      }
+      emitMetaIfChanged({
+        title: state.title,
+        url: state.url,
+        faviconUrl: state.faviconUrl,
+      });
+    },
+    [resolvedTabKey, emitMetaIfChanged]
+  );
+
+  const openFindBar = useCallback(() => {
+    if (!nativeWebView || !activeUrl) {
       return;
     }
-    const unsubscribe = nativeWebView.onStateChange(applyNativeState);
-    return () => {
-      unsubscribe();
-    };
-  }, [nativeWebView, applyNativeState]);
+    setFindBarOpen(true);
+    if (findInputRef.current) {
+      findInputRef.current.focus();
+      findInputRef.current.select();
+    }
+  }, [nativeWebView, activeUrl]);
+
+  const closeFindBar = useCallback(() => {
+    if (findDebounceTimerRef.current !== null) {
+      window.clearTimeout(findDebounceTimerRef.current);
+      findDebounceTimerRef.current = null;
+    }
+    setFindBarOpen(false);
+    setFindMatch(EMPTY_FIND_MATCH);
+    if (nativeWebView) {
+      void nativeWebView.stopFindInPage(resolvedTabKey);
+    }
+  }, [nativeWebView, resolvedTabKey]);
+
+  const stepFind = useCallback(
+    (forward: boolean) => {
+      if (!nativeWebView) {
+        return;
+      }
+      if (findDebounceTimerRef.current !== null) {
+        window.clearTimeout(findDebounceTimerRef.current);
+        findDebounceTimerRef.current = null;
+      }
+      const trimmed = findQuery.trim();
+      if (!trimmed) {
+        setFindMatch(EMPTY_FIND_MATCH);
+        void nativeWebView.stopFindInPage(resolvedTabKey);
+        return;
+      }
+      void nativeWebView.findInPage({
+        tabKey: resolvedTabKey,
+        text: findQuery,
+        forward,
+        findNext: true,
+      });
+    },
+    [nativeWebView, resolvedTabKey, findQuery]
+  );
 
   useEffect(() => {
+    if (findBarOpen) {
+      findInputRef.current?.focus();
+    }
+  }, [findBarOpen]);
+
+  useEffect(() => {
+    if (!isVisible && findBarOpen) {
+      closeFindBar();
+    }
+  }, [isVisible, findBarOpen, closeFindBar]);
+
+  // Subscribe to per-tabKey native WebView state, find-in-page, and shortcut events.
+  useEffect(() => {
+    if (!nativeWebView) {
+      return;
+    }
+    const unsubState = nativeWebView.onStateChange((state) => {
+      if (state.tabKey !== resolvedTabKey) {
+        return;
+      }
+      applyNativeState(state);
+    });
+    const unsubFind = nativeWebView.onFoundInPage((result) => {
+      if (result.tabKey !== resolvedTabKey) {
+        return;
+      }
+      setFindMatch({
+        activeMatchOrdinal: result.activeMatchOrdinal,
+        matches: result.matches,
+      });
+    });
+    const unsubShortcut = nativeWebView.onShortcutAction?.((action) => {
+      if (action.tabKey !== resolvedTabKey) {
+        return;
+      }
+      if (action.type === 'find') {
+        openFindBar();
+      }
+    });
+    return () => {
+      unsubState();
+      unsubFind();
+      unsubShortcut?.();
+    };
+  }, [nativeWebView, resolvedTabKey, applyNativeState, openFindBar]);
+
+  // Keep-alive lifecycle (Scheme A): NEVER call nativeWebView.destroy() on unmount.
+  // Only hide the native view if this component unmounts while currently visible.
+  useEffect(() => {
     if (!nativeWebView) {
       return;
     }
     return () => {
-      if (nativeMountedRef.current) {
-        nativeMountedRef.current = false;
-        lastSentUrlRef.current = null;
-        isHiddenByOverlayRef.current = false;
-        void nativeWebView.destroy();
+      if (
+        nativeShownKeyRef.current === resolvedTabKey &&
+        nativeVisibleRef.current
+      ) {
+        nativeVisibleRef.current = false;
+        void nativeWebView.setVisible({
+          tabKey: resolvedTabKey,
+          visible: false,
+        });
       }
     };
-  }, [nativeWebView]);
+  }, [nativeWebView, resolvedTabKey]);
 
+  // Synchronize show / navigate / visibility for this tabKey.
   useEffect(() => {
     if (!nativeWebView) {
       return;
     }
+
     if (!activeUrl) {
-      if (nativeMountedRef.current) {
-        nativeMountedRef.current = false;
-        lastSentUrlRef.current = null;
-        isHiddenByOverlayRef.current = false;
-        setNativeState(null);
-        void nativeWebView.destroy();
+      if (
+        nativeShownKeyRef.current === resolvedTabKey &&
+        nativeVisibleRef.current
+      ) {
+        nativeVisibleRef.current = false;
+        void nativeWebView.setVisible({
+          tabKey: resolvedTabKey,
+          visible: false,
+        });
+      }
+      return;
+    }
+
+    const blocked = hasBlockingOverlay();
+    isHiddenByOverlayRef.current = blocked;
+
+    if (!isVisible || blocked) {
+      if (
+        nativeShownKeyRef.current === resolvedTabKey &&
+        nativeVisibleRef.current
+      ) {
+        nativeVisibleRef.current = false;
+        void nativeWebView.setVisible({
+          tabKey: resolvedTabKey,
+          visible: false,
+        });
       }
       return;
     }
 
     let cancelled = false;
-    if (!nativeMountedRef.current) {
-      nativeMountedRef.current = true;
-      lastSentUrlRef.current = activeUrl;
+    const isAlreadyShownForKey = nativeShownKeyRef.current === resolvedTabKey;
+
+    if (!isAlreadyShownForKey || !nativeVisibleRef.current) {
+      const targetUrl =
+        isAlreadyShownForKey && lastSentUrlRef.current
+          ? lastSentUrlRef.current
+          : activeUrl;
+      nativeShownKeyRef.current = resolvedTabKey;
+      nativeVisibleRef.current = true;
+      lastSentUrlRef.current = targetUrl;
       const bounds = readHostBounds(nativeHostRef.current) ?? {
         x: 0,
         y: 0,
@@ -377,25 +617,21 @@ export function BrowserWebView({
         height: 0,
       };
       void nativeWebView
-        .show({ url: activeUrl, bounds })
+        .show({ tabKey: resolvedTabKey, url: targetUrl, bounds })
         .then((state) => {
-          if (!cancelled && state) {
+          if (!cancelled && state && state.tabKey === resolvedTabKey) {
             applyNativeState(state);
           }
         })
         .catch(() => {
           // Native errors are surfaced through onStateChange.
         });
-      if (hasBlockingOverlay()) {
-        isHiddenByOverlayRef.current = true;
-        void nativeWebView.setVisible(false);
-      }
     } else if (lastSentUrlRef.current !== activeUrl) {
       lastSentUrlRef.current = activeUrl;
       void nativeWebView
-        .navigate(activeUrl)
+        .navigate({ tabKey: resolvedTabKey, url: activeUrl })
         .then((state) => {
-          if (!cancelled && state) {
+          if (!cancelled && state && state.tabKey === resolvedTabKey) {
             applyNativeState(state);
           }
         })
@@ -407,37 +643,75 @@ export function BrowserWebView({
     return () => {
       cancelled = true;
     };
-  }, [nativeWebView, activeUrl, applyNativeState]);
+  }, [nativeWebView, resolvedTabKey, activeUrl, isVisible, applyNativeState]);
 
+  // Synchronize native host bounds and blocking overlay visibility while visible.
   useEffect(() => {
-    if (!nativeWebView || !activeUrl) {
+    if (!nativeWebView || !activeUrl || !isVisible) {
       return;
     }
 
     const syncBounds = () => {
-      if (!nativeMountedRef.current) {
+      if (
+        nativeShownKeyRef.current !== resolvedTabKey ||
+        !nativeVisibleRef.current
+      ) {
         return;
       }
       const bounds = readHostBounds(nativeHostRef.current);
       if (bounds) {
-        void nativeWebView.setBounds(bounds);
+        void nativeWebView.setBounds({ tabKey: resolvedTabKey, bounds });
       }
     };
 
     const syncOverlayVisibility = () => {
-      if (!nativeMountedRef.current) {
-        return;
-      }
       const blocked = hasBlockingOverlay();
       if (blocked === isHiddenByOverlayRef.current) {
         return;
       }
       isHiddenByOverlayRef.current = blocked;
+
       if (blocked) {
-        void nativeWebView.setVisible(false);
-      } else {
-        void nativeWebView.setVisible(true);
+        if (
+          nativeShownKeyRef.current === resolvedTabKey &&
+          nativeVisibleRef.current
+        ) {
+          nativeVisibleRef.current = false;
+          void nativeWebView.setVisible({
+            tabKey: resolvedTabKey,
+            visible: false,
+          });
+        }
+        return;
+      }
+
+      if (nativeShownKeyRef.current === resolvedTabKey) {
+        nativeVisibleRef.current = true;
+        void nativeWebView.setVisible({
+          tabKey: resolvedTabKey,
+          visible: true,
+        });
         syncBounds();
+      } else {
+        const bounds = readHostBounds(nativeHostRef.current) ?? {
+          x: 0,
+          y: 0,
+          width: 0,
+          height: 0,
+        };
+        nativeShownKeyRef.current = resolvedTabKey;
+        nativeVisibleRef.current = true;
+        lastSentUrlRef.current = activeUrl;
+        void nativeWebView
+          .show({ tabKey: resolvedTabKey, url: activeUrl, bounds })
+          .then((state) => {
+            if (state && state.tabKey === resolvedTabKey) {
+              applyNativeState(state);
+            }
+          })
+          .catch(() => {
+            // Native errors are surfaced through onStateChange.
+          });
       }
     };
 
@@ -475,21 +749,59 @@ export function BrowserWebView({
       mutationObserver?.disconnect();
       window.removeEventListener('resize', syncBounds);
     };
-  }, [nativeWebView, activeUrl]);
+  }, [nativeWebView, resolvedTabKey, activeUrl, isVisible, applyNativeState]);
 
+  // Re-sync bounds when viewport preset or find bar layout changes.
   useEffect(() => {
-    if (prevViewportRef.current === viewport) {
+    const viewportChanged = prevViewportRef.current !== viewport;
+    const findBarChanged = prevFindBarOpenRef.current !== findBarOpen;
+    prevViewportRef.current = viewport;
+    prevFindBarOpenRef.current = findBarOpen;
+
+    if (!viewportChanged && !findBarChanged) {
       return;
     }
-    prevViewportRef.current = viewport;
-    if (!nativeWebView || !activeUrl || !nativeMountedRef.current) {
+    if (
+      !nativeWebView ||
+      !activeUrl ||
+      !isVisible ||
+      nativeShownKeyRef.current !== resolvedTabKey ||
+      !nativeVisibleRef.current
+    ) {
       return;
     }
     const bounds = readHostBounds(nativeHostRef.current);
     if (bounds) {
-      void nativeWebView.setBounds(bounds);
+      void nativeWebView.setBounds({ tabKey: resolvedTabKey, bounds });
     }
-  }, [nativeWebView, activeUrl, viewport]);
+  }, [nativeWebView, resolvedTabKey, activeUrl, isVisible, viewport, findBarOpen]);
+
+  // Global Cmd/Ctrl + F shortcut and Escape to dismiss find bar when visible.
+  useEffect(() => {
+    if (!isVisible || !nativeWebView || !activeUrl) {
+      return;
+    }
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        (event.metaKey || event.ctrlKey) &&
+        !event.altKey &&
+        !event.shiftKey &&
+        event.key.toLowerCase() === 'f'
+      ) {
+        event.preventDefault();
+        openFindBar();
+        return;
+      }
+      if (event.key === 'Escape' && findBarOpen) {
+        event.preventDefault();
+        closeFindBar();
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isVisible, nativeWebView, activeUrl, findBarOpen, openFindBar, closeFindBar]);
 
   const navigateTo = (rawUrl: string) => {
     const normalized = normalizeWebViewUrl(rawUrl);
@@ -500,7 +812,7 @@ export function BrowserWebView({
     setAddressError(null);
     setAddressInput(normalized);
 
-    if (nativeWebView && nativeMountedRef.current) {
+    if (nativeWebView && nativeShownKeyRef.current === resolvedTabKey) {
       lastSentUrlRef.current = normalized;
       setNav((prev) => {
         const nextHistory = [
@@ -515,9 +827,9 @@ export function BrowserWebView({
         };
       });
       void nativeWebView
-        .navigate(normalized)
+        .navigate({ tabKey: resolvedTabKey, url: normalized })
         .then((state) => {
-          if (state) {
+          if (state && state.tabKey === resolvedTabKey) {
             applyNativeState(state);
           }
         })
@@ -525,6 +837,10 @@ export function BrowserWebView({
           // Native errors are surfaced through onStateChange.
         });
       return;
+    }
+
+    if (!nativeWebView) {
+      emitMetaIfChanged({ url: normalized });
     }
 
     setNav((prev) => {
@@ -560,13 +876,14 @@ export function BrowserWebView({
     }
     if (nativeWebView) {
       setAddressError(null);
-      void nativeWebView.goBack();
+      void nativeWebView.goBack(resolvedTabKey);
       return;
     }
     const nextIndex = nav.index - 1;
     const targetUrl = nav.history[nextIndex] ?? '';
     setAddressError(null);
     setAddressInput(targetUrl);
+    emitMetaIfChanged({ url: targetUrl });
     setNav((prev) => ({
       ...prev,
       index: nextIndex,
@@ -581,13 +898,14 @@ export function BrowserWebView({
     }
     if (nativeWebView) {
       setAddressError(null);
-      void nativeWebView.goForward();
+      void nativeWebView.goForward(resolvedTabKey);
       return;
     }
     const nextIndex = nav.index + 1;
     const targetUrl = nav.history[nextIndex] ?? '';
     setAddressError(null);
     setAddressInput(targetUrl);
+    emitMetaIfChanged({ url: targetUrl });
     setNav((prev) => ({
       ...prev,
       index: nextIndex,
@@ -601,7 +919,7 @@ export function BrowserWebView({
       return;
     }
     if (nativeWebView) {
-      void nativeWebView.reload();
+      void nativeWebView.reload(resolvedTabKey);
       return;
     }
     setNav((prev) => ({
@@ -632,17 +950,80 @@ export function BrowserWebView({
     }
   };
 
+  const handleCaptureToChat = async () => {
+    if (!onCaptureToChat || captureStatus === 'capturing') {
+      return;
+    }
+    setCaptureStatus('capturing');
+    try {
+      await onCaptureToChat(resolvedTabKey);
+      setCaptureStatus('done');
+      if (captureTimerRef.current !== null) {
+        window.clearTimeout(captureTimerRef.current);
+      }
+      captureTimerRef.current = window.setTimeout(() => {
+        setCaptureStatus('idle');
+        captureTimerRef.current = null;
+      }, 1600);
+    } catch {
+      setCaptureStatus('idle');
+    }
+  };
+
+  const handleFindInputChange = (nextValue: string) => {
+    setFindQuery(nextValue);
+    if (findDebounceTimerRef.current !== null) {
+      window.clearTimeout(findDebounceTimerRef.current);
+      findDebounceTimerRef.current = null;
+    }
+    if (!nativeWebView) {
+      return;
+    }
+    if (!nextValue.trim()) {
+      setFindMatch(EMPTY_FIND_MATCH);
+      void nativeWebView.stopFindInPage(resolvedTabKey);
+      return;
+    }
+    findDebounceTimerRef.current = window.setTimeout(() => {
+      findDebounceTimerRef.current = null;
+      void nativeWebView.findInPage({
+        tabKey: resolvedTabKey,
+        text: nextValue,
+        forward: true,
+        findNext: false,
+      });
+    }, FIND_DEBOUNCE_MS);
+  };
+
+  const handleFindInputKeyDown = (
+    event: ReactKeyboardEvent<HTMLInputElement>
+  ) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      stepFind(!event.shiftKey);
+      return;
+    }
+    if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
+      closeFindBar();
+    }
+  };
+
   const iframeTitle = title?.trim() || effectiveUrl || '网页预览';
+  const showFindBar = Boolean(findBarOpen && nativeWebView && activeUrl);
+  const hasFindQuery = findQuery.trim().length > 0;
 
   return (
     <div
       data-slot="browser-webview"
+      data-tab-key={resolvedTabKey}
       className={cn(
         'flex h-full min-h-[320px] flex-col overflow-hidden rounded-item border border-line bg-surface',
         className
       )}
     >
-      {/* Row 1: Navigation + URL bar + External actions */}
+      {/* Row 1: Navigation + URL bar + Page actions */}
       <div className="flex shrink-0 items-center gap-1.5 border-b border-line-subtle bg-surface-muted/80 px-2.5 py-2">
         <div className="flex shrink-0 items-center gap-0.5">
           <button
@@ -702,6 +1083,58 @@ export function BrowserWebView({
         </form>
 
         <div className="flex shrink-0 items-center gap-0.5">
+          {activeUrl && nativeWebView ? (
+            <>
+              <button
+                type="button"
+                aria-label="页内查找"
+                title="页内查找 (⌘F)"
+                aria-pressed={findBarOpen}
+                onClick={() => {
+                  if (findBarOpen) {
+                    closeFindBar();
+                  } else {
+                    openFindBar();
+                  }
+                }}
+                className={cn(
+                  'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md transition-colors',
+                  findBarOpen
+                    ? 'bg-brand-violet-soft text-brand-violet'
+                    : 'text-ink-secondary hover:bg-surface-hover hover:text-ink'
+                )}
+              >
+                <Search className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+              {onCaptureToChat ? (
+                <button
+                  type="button"
+                  aria-label="截图发送到对话"
+                  title="截图发送到对话"
+                  disabled={captureStatus === 'capturing'}
+                  onClick={() => {
+                    void handleCaptureToChat();
+                  }}
+                  className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {captureStatus === 'capturing' ? (
+                    <Loader2
+                      className="h-3.5 w-3.5 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : captureStatus === 'done' ? (
+                    <Check
+                      className="h-3.5 w-3.5 text-status-online"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Camera className="h-3.5 w-3.5" aria-hidden="true" />
+                  )}
+                </button>
+              ) : null}
+            </>
+          ) : null}
+
           <button
             type="button"
             aria-label="复制链接"
@@ -802,6 +1235,67 @@ export function BrowserWebView({
               className="pointer-events-none absolute top-0 right-0 left-0 z-10 h-0.5 overflow-hidden bg-surface-subtle"
             >
               <div className="h-full w-2/5 animate-pulse rounded-full bg-brand-violet" />
+            </div>
+          ) : null}
+
+          {showFindBar ? (
+            <div className="flex shrink-0 justify-end border-b border-line-subtle bg-surface-tint px-2.5 py-1.5">
+              <div
+                data-slot="webview-find-bar"
+                className="inline-flex max-w-full items-center gap-1 rounded-item border border-line bg-surface px-2 py-1 shadow-card"
+              >
+                <Search
+                  className="h-3.5 w-3.5 shrink-0 text-ink-subtle"
+                  aria-hidden="true"
+                />
+                <input
+                  ref={findInputRef}
+                  type="text"
+                  aria-label="页内查找内容"
+                  placeholder="在页面中查找..."
+                  value={findQuery}
+                  onChange={(event) => handleFindInputChange(event.target.value)}
+                  onKeyDown={handleFindInputKeyDown}
+                  className="h-6 w-40 min-w-0 bg-transparent text-ui-xs text-ink outline-none placeholder:text-ink-subtle"
+                />
+                {hasFindQuery ? (
+                  <span
+                    data-slot="webview-find-count"
+                    className="shrink-0 rounded-full bg-surface-subtle px-1.5 py-0.5 font-mono text-2xs text-ink-muted tabular-nums"
+                  >
+                    {findMatch.activeMatchOrdinal} / {findMatch.matches}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  aria-label="上一处"
+                  title="上一处 (Shift+Enter)"
+                  disabled={!hasFindQuery}
+                  onClick={() => stepFind(false)}
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="下一处"
+                  title="下一处 (Enter)"
+                  disabled={!hasFindQuery}
+                  onClick={() => stepFind(true)}
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-35"
+                >
+                  <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  aria-label="关闭页内查找"
+                  title="关闭页内查找 (Esc)"
+                  onClick={closeFindBar}
+                  className="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+                >
+                  <X className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              </div>
             </div>
           ) : null}
 

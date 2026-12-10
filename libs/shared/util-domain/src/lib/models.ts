@@ -662,3 +662,24 @@ export type PreviewItem =
       readonly title: string;
       readonly url: string;
     };
+
+export interface PreviewTab {
+  readonly id: string;
+  readonly scopeId: string;
+  readonly item: PreviewItem;
+  readonly faviconUrl?: string | null;
+  readonly createdAt: number;
+}
+
+export interface ScopeSidePanelState {
+  readonly isOpen: boolean;
+  readonly width: number;
+  readonly activeTabId: string | null;
+  readonly tabs: readonly PreviewTab[];
+}
+
+export interface PendingQuoteRequest {
+  readonly text: string;
+  readonly url?: string;
+  readonly nonce: number;
+}

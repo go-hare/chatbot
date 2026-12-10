@@ -4,6 +4,10 @@ import {
   type DesktopCapabilities,
   type DesktopDaemonBridge,
   type DesktopWebViewBridge,
+  type DesktopWebViewCaptureResult,
+  type DesktopWebViewContextMenuAction,
+  type DesktopWebViewFindResult,
+  type DesktopWebViewShortcutAction,
   type DesktopWebViewState,
   type ManagedDaemonStatus,
   getDesktopBridge,
@@ -106,7 +110,7 @@ describe('getDesktopBridge', () => {
     expect(throwingOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('returns window.chatbotDesktop when injected by Electron preload', () => {
+  it('returns window.chatbotDesktop when injected by Electron preload', async () => {
     const mockCapabilities: DesktopCapabilities = {
       isDesktop: true,
       platform: 'electron-mac',
@@ -120,24 +124,57 @@ describe('getDesktopBridge', () => {
     };
 
     const mockWebViewState: DesktopWebViewState = {
+      tabKey: 'scope-1:tab-1',
       url: 'https://example.com',
       title: 'Example',
+      faviconUrl: 'https://example.com/favicon.ico',
       isLoading: false,
       canGoBack: false,
       canGoForward: false,
       error: null,
     };
 
+    const mockCaptureResult: DesktopWebViewCaptureResult = {
+      pngBytes: new Uint8Array([137, 80, 78, 71]),
+      width: 800,
+      height: 600,
+    };
+
+    const findListeners: Array<(result: DesktopWebViewFindResult) => void> = [];
+    const contextMenuListeners: Array<
+      (action: DesktopWebViewContextMenuAction) => void
+    > = [];
+    const shortcutListeners: Array<
+      (action: DesktopWebViewShortcutAction) => void
+    > = [];
+
     const mockWebView: DesktopWebViewBridge = {
       show: vi.fn(async () => mockWebViewState),
       setBounds: vi.fn(async () => undefined),
       setVisible: vi.fn(async () => undefined),
+      hideAll: vi.fn(async () => undefined),
       navigate: vi.fn(async () => mockWebViewState),
       goBack: vi.fn(async () => undefined),
       goForward: vi.fn(async () => undefined),
       reload: vi.fn(async () => undefined),
       destroy: vi.fn(async () => undefined),
+      destroyScope: vi.fn(async () => undefined),
+      findInPage: vi.fn(async () => 42),
+      stopFindInPage: vi.fn(async () => undefined),
+      capturePage: vi.fn(async () => mockCaptureResult),
       onStateChange: vi.fn(() => () => undefined),
+      onFoundInPage: vi.fn((listener) => {
+        findListeners.push(listener);
+        return () => undefined;
+      }),
+      onContextMenuAction: vi.fn((listener) => {
+        contextMenuListeners.push(listener);
+        return () => undefined;
+      }),
+      onShortcutAction: vi.fn((listener) => {
+        shortcutListeners.push(listener);
+        return () => undefined;
+      }),
     };
 
     const mockDaemonStatus: ManagedDaemonStatus = {
@@ -184,5 +221,61 @@ describe('getDesktopBridge', () => {
     expect(bridge.getCapabilities()).toEqual(mockCapabilities);
     expect(bridge.webView).toBe(mockWebView);
     expect(bridge.daemon).toBe(mockDaemon);
+
+    const shown = await bridge.webView?.show({
+      tabKey: 'scope-1:tab-1',
+      url: 'https://example.com',
+      bounds: { x: 0, y: 0, width: 800, height: 600 },
+    });
+    expect(shown).toEqual(mockWebViewState);
+
+    const requestId = await bridge.webView?.findInPage({
+      tabKey: 'scope-1:tab-1',
+      text: 'example',
+      forward: true,
+      findNext: false,
+    });
+    expect(requestId).toBe(42);
+
+    const capture = await bridge.webView?.capturePage('scope-1:tab-1');
+    expect(capture).toEqual(mockCaptureResult);
+
+    await bridge.webView?.hideAll();
+    await bridge.webView?.destroyScope('scope-1');
+    expect(mockWebView.hideAll).toHaveBeenCalledTimes(1);
+    expect(mockWebView.destroyScope).toHaveBeenCalledWith('scope-1');
+
+    const onFindSpy = vi.fn();
+    const onContextMenuSpy = vi.fn();
+    const onShortcutSpy = vi.fn();
+    bridge.webView?.onFoundInPage(onFindSpy);
+    bridge.webView?.onContextMenuAction(onContextMenuSpy);
+    bridge.webView?.onShortcutAction?.(onShortcutSpy);
+
+    const findResult: DesktopWebViewFindResult = {
+      tabKey: 'scope-1:tab-1',
+      requestId: 42,
+      activeMatchOrdinal: 1,
+      matches: 3,
+      finalUpdate: true,
+    };
+    findListeners[0]?.(findResult);
+    expect(onFindSpy).toHaveBeenCalledWith(findResult);
+
+    const quoteAction: DesktopWebViewContextMenuAction = {
+      type: 'quote-selection',
+      tabKey: 'scope-1:tab-1',
+      text: 'Selected text',
+      url: 'https://example.com',
+    };
+    contextMenuListeners[0]?.(quoteAction);
+    expect(onContextMenuSpy).toHaveBeenCalledWith(quoteAction);
+
+    const shortcutAction: DesktopWebViewShortcutAction = {
+      type: 'find',
+      tabKey: 'scope-1:tab-1',
+    };
+    shortcutListeners[0]?.(shortcutAction);
+    expect(onShortcutSpy).toHaveBeenCalledWith(shortcutAction);
   });
 });

@@ -1,9 +1,12 @@
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useMessageStore } from '@chatbot/chat-data-access';
 import { useGroupStore } from '@chatbot/group-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { MockChatTransport } from '@chatbot/shared-data-access-api';
 import type {
   DesktopBridge,
+  DesktopWebViewBridge,
+  DesktopWebViewContextMenuAction,
   DesktopWindowState,
 } from '@chatbot/shared-util-desktop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1015,20 +1018,29 @@ describe('App', () => {
       expect(screen.queryByRole('heading', { name: '群信息' })).toBeNull();
     });
 
-    // Clicking 关闭预览 dismisses the sidebar
+    // Clicking 关闭预览 collapses the sidebar while keeping existing tabs alive with a count badge
     fireEvent.click(screen.getByRole('button', { name: '关闭预览' }));
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
 
-    // Clicking 打开网页预览 in ChatHeader opens the right-side BrowserWebView sidebar and toggles closed
     const webViewBtn = screen.getByRole('button', { name: '打开网页预览' });
     expect(webViewBtn).toHaveAttribute('aria-pressed', 'false');
-    fireEvent.click(webViewBtn);
+    expect(
+      webViewBtn.querySelector('[data-slot="preview-tab-count-badge"]')
+    ).toHaveTextContent('3');
 
+    // Clicking 打开网页预览 re-opens the preserved multi-tab sidebar; clicking + opens a new BrowserWebView tab
+    fireEvent.click(webViewBtn);
+    const restoredSidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(restoredSidebar).toHaveAttribute('data-kind', 'file');
+    expect(webViewBtn).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(screen.getByRole('button', { name: '新建网页标签' }));
     const webViewSidebar = await screen.findByRole('complementary', {
       name: '内容预览',
     });
     expect(webViewSidebar).toHaveAttribute('data-kind', 'webview');
-    expect(webViewSidebar).toHaveTextContent('WEBVIEW');
     expect(screen.getByLabelText('网页地址')).toBeInTheDocument();
     expect(screen.getByText('输入网址开始网页预览')).toBeInTheDocument();
     expect(webViewBtn).toHaveAttribute('aria-pressed', 'true');
@@ -1140,6 +1152,257 @@ describe('App', () => {
         'true'
       );
       expect(screen.queryByRole('heading', { name: '任务看板' })).toBeNull();
+    });
+
+    resetWorkspaceStores();
+  });
+
+  it('preserves multi-tab keep-alive state across tab creation, tab switching, collapsing, and re-opening via 打开网页预览', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    const toggleBtn = screen.getByRole('button', { name: '打开网页预览' });
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(toggleBtn).toHaveAttribute('title', '打开网页预览 (⇧⌘B)');
+    expect(
+      toggleBtn.querySelector('[data-slot="preview-tab-count-badge"]')
+    ).toBeNull();
+
+    // Opening when empty creates a new browser tab
+    fireEvent.click(toggleBtn);
+    const sidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(sidebar).toHaveAttribute('data-kind', 'webview');
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'true');
+    expect(toggleBtn).toHaveAttribute('title', '收起侧边栏 (⇧⌘B)');
+
+    const tablist = within(sidebar).getByRole('tablist', { name: '预览标签页' });
+    expect(within(tablist).getAllByRole('tab')).toHaveLength(1);
+
+    // Clicking + opens a second browser tab and makes it active
+    fireEvent.click(screen.getByRole('button', { name: '新建网页标签' }));
+    const twoTabs = within(tablist).getAllByRole('tab');
+    expect(twoTabs).toHaveLength(2);
+    expect(twoTabs[0]).toHaveAttribute('aria-selected', 'false');
+    expect(twoTabs[1]).toHaveAttribute('aria-selected', 'true');
+
+    // Switching back to the first tab updates selection
+    fireEvent.click(twoTabs[0]);
+    expect(within(tablist).getAllByRole('tab')[0]).toHaveAttribute(
+      'aria-selected',
+      'true'
+    );
+    expect(within(tablist).getAllByRole('tab')[1]).toHaveAttribute(
+      'aria-selected',
+      'false'
+    );
+
+    // Collapsing with 关闭预览 hides sidebar while keeping both tabs alive and showing badge count 2
+    fireEvent.click(screen.getByRole('button', { name: '关闭预览' }));
+    expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
+    expect(toggleBtn).toHaveAttribute('aria-pressed', 'false');
+    expect(toggleBtn).toHaveAttribute('title', '展开已打开的预览标签 (⇧⌘B)');
+    expect(
+      toggleBtn.querySelector('[data-slot="preview-tab-count-badge"]')
+    ).toHaveTextContent('2');
+
+    // Re-opening via 打开网页预览 restores both tabs and keeps the first tab selected
+    fireEvent.click(toggleBtn);
+    const reopenedSidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    const reopenedTabs = within(
+      within(reopenedSidebar).getByRole('tablist', { name: '预览标签页' })
+    ).getAllByRole('tab');
+    expect(reopenedTabs).toHaveLength(2);
+    expect(reopenedTabs[0]).toHaveAttribute('aria-selected', 'true');
+    expect(reopenedTabs[1]).toHaveAttribute('aria-selected', 'false');
+    expect(
+      toggleBtn.querySelector('[data-slot="preview-tab-count-badge"]')
+    ).toBeNull();
+
+    resetWorkspaceStores();
+  });
+
+  it('handles native WebView onContextMenuAction (open-in-new-tab, quote-selection, capture-to-chat) and hides/destroys scopes cleanly', async () => {
+    let contextMenuListener:
+      | ((action: DesktopWebViewContextMenuAction) => void)
+      | null = null;
+
+    const captureBytes = new Uint8Array([137, 80, 78, 71, 13, 10, 26, 10]);
+    const hideAll = vi.fn().mockResolvedValue(undefined);
+    const destroyScope = vi.fn().mockResolvedValue(undefined);
+    const capturePage = vi.fn().mockResolvedValue({
+      pngBytes: captureBytes,
+      width: 640,
+      height: 480,
+    });
+
+    const webViewBridge: DesktopWebViewBridge = {
+      show: vi.fn(async ({ tabKey, url }) => ({
+        tabKey,
+        url,
+        title: 'Example Guide Docs',
+        faviconUrl: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      })),
+      setBounds: vi.fn().mockResolvedValue(undefined),
+      setVisible: vi.fn().mockResolvedValue(undefined),
+      hideAll,
+      navigate: vi.fn(async ({ tabKey, url }) => ({
+        tabKey,
+        url,
+        title: url,
+        faviconUrl: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      })),
+      goBack: vi.fn().mockResolvedValue(undefined),
+      goForward: vi.fn().mockResolvedValue(undefined),
+      reload: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      destroyScope,
+      findInPage: vi.fn().mockResolvedValue(1),
+      stopFindInPage: vi.fn().mockResolvedValue(undefined),
+      capturePage,
+      onStateChange: vi.fn(() => () => undefined),
+      onFoundInPage: vi.fn(() => () => undefined),
+      onContextMenuAction: vi.fn((listener) => {
+        contextMenuListener = listener;
+        return () => {
+          if (contextMenuListener === listener) {
+            contextMenuListener = null;
+          }
+        };
+      }),
+    };
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: true,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+      openExternal: vi.fn().mockResolvedValue(true),
+      webView: webViewBridge,
+    };
+
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    const activeGroupId = useGroupStore.getState().activeGroupId;
+    expect(activeGroupId).toBe('grp-arch');
+    expect(contextMenuListener).toBeTruthy();
+
+    // 1. open-in-new-tab opens a new browser tab scoped to grp-arch
+    act(() => {
+      contextMenuListener?.({
+        type: 'open-in-new-tab',
+        tabKey: 'grp-arch:tab-web-1',
+        url: 'https://docs.example.com/guide',
+      });
+    });
+
+    const sidebar = await screen.findByRole('complementary', {
+      name: '内容预览',
+    });
+    expect(sidebar).toHaveAttribute('data-kind', 'webview');
+    const tablist = within(sidebar).getByRole('tablist', { name: '预览标签页' });
+    await waitFor(() => {
+      expect(
+        within(tablist).getByRole('tab', { name: 'Example Guide Docs' })
+      ).toHaveAttribute('aria-selected', 'true');
+    });
+
+    // 2. quote-selection populates composer with formatted blockquote + source URL
+    act(() => {
+      contextMenuListener?.({
+        type: 'quote-selection',
+        tabKey: 'grp-arch:tab-web-1',
+        text: 'Keep-alive side panel\nLine two',
+        url: 'https://docs.example.com/guide',
+      });
+    });
+
+    const composer = screen.getByPlaceholderText(
+      '以你自己的身份说点什么'
+    ) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(composer.value).toBe(
+        '> 来源：https://docs.example.com/guide\n> Keep-alive side panel\n> Line two\n\n'
+      );
+    });
+
+    // 3. capture-to-chat invokes capturePage(tabKey), adds PNG attachment to pendingAttachmentsByGroup, and shows role="status" toast
+    await act(async () => {
+      contextMenuListener?.({
+        type: 'capture-to-chat',
+        tabKey: 'grp-arch:tab-web-1',
+      });
+    });
+
+    await waitFor(() => {
+      expect(capturePage).toHaveBeenCalledWith('grp-arch:tab-web-1');
+      const pending =
+        useMessageStore.getState().pendingAttachmentsByGroup['grp-arch'] ?? [];
+      expect(pending).toHaveLength(1);
+      expect(pending[0]?.name).toMatch(/^browser-capture-\d+\.png$/);
+      expect(pending[0]?.mimeType).toBe('image/png');
+    });
+
+    const toast = screen.getByRole('status');
+    expect(toast).toHaveTextContent('已将网页截图加入待发附件');
+    expect(toast).not.toHaveAttribute('role', 'dialog');
+
+    // 4. Switching group scope calls hideAll while keeping grp-arch tabs alive
+    hideAll.mockClear();
+    const otherGroup = useGroupStore
+      .getState()
+      .groups.find((g) => g.id !== 'grp-arch');
+    if (!otherGroup) {
+      throw new Error('Expected a second group for scope-switch verification');
+    }
+
+    await act(async () => {
+      await useGroupStore.getState().selectGroup(otherGroup.id);
+    });
+    await waitFor(() => {
+      expect(hideAll).toHaveBeenCalled();
+    });
+
+    // 5. Logging out destroys active scopes cleanly
+    fireEvent.keyDown(window, { key: ',', metaKey: true });
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+    await waitFor(() => {
+      expect(destroyScope).toHaveBeenCalledWith('grp-arch');
     });
 
     resetWorkspaceStores();

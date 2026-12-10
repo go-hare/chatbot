@@ -1,13 +1,35 @@
 import {
   isSafeExternalHttpUrl,
   type DesktopWebViewBounds,
+  type DesktopWebViewCaptureResult,
+  type DesktopWebViewContextMenuAction,
+  type DesktopWebViewFindResult,
+  type DesktopWebViewShortcutAction,
   type DesktopWebViewState,
 } from '@chatbot/shared-util-desktop';
-import type { BrowserWindow, WebContentsView } from 'electron';
+import type {
+  BrowserWindow,
+  ContextMenuParams,
+  Event as ElectronEvent,
+  Input,
+  MenuItemConstructorOptions,
+  Result as FoundInPageResult,
+  WebContentsView,
+} from 'electron';
 
 export const WEBVIEW_PARTITION = 'persist:pachat-browser-preview';
+export const MAX_ACTIVE_VIEWS = 8;
 
 const ERR_ABORTED = -3;
+const DATA_IMAGE_URL_PREFIX = /^data:image\/[a-z0-9.+-]+[;,]/i;
+
+export function sanitizeTabKey(tabKey: string): string {
+  const trimmed = tabKey.trim();
+  if (!trimmed) {
+    throw new Error('WebView tabKey must be a non-empty string.');
+  }
+  return trimmed;
+}
 
 export function sanitizeWebViewBounds(
   bounds: DesktopWebViewBounds
@@ -37,222 +59,753 @@ export function resolveWebViewUrl(url: string): string {
   return new URL(trimmed).toString();
 }
 
-export interface WebViewControllerDeps {
+function resolveSafeFaviconUrl(favicons: readonly string[]): string | null {
+  for (const raw of favicons) {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      continue;
+    }
+    if (isSafeExternalHttpUrl(trimmed)) {
+      return new URL(trimmed).toString();
+    }
+    if (DATA_IMAGE_URL_PREFIX.test(trimmed)) {
+      return trimmed;
+    }
+  }
+  return null;
+}
+
+export interface WebViewContextMenuParams {
+  readonly linkURL: string;
+  readonly selectionText: string;
+  readonly isEditable: boolean;
+}
+
+export interface WebViewContextMenuTemplateOptions {
+  readonly tabKey: string;
+  readonly pageUrl: string;
+  readonly canGoBack: boolean;
+  readonly canGoForward: boolean;
+  readonly params: WebViewContextMenuParams;
+  readonly onContextMenuAction: (
+    action: DesktopWebViewContextMenuAction
+  ) => void;
+  readonly openExternal: (url: string) => Promise<void> | void;
+  readonly copyText: (text: string) => void;
+  readonly goBack: () => void;
+  readonly goForward: () => void;
+  readonly reload: () => void;
+}
+
+export function buildWebViewContextMenuTemplate(
+  options: WebViewContextMenuTemplateOptions
+): MenuItemConstructorOptions[] {
+  const sections: MenuItemConstructorOptions[][] = [];
+
+  const trimmedLinkUrl = options.params.linkURL.trim();
+  if (trimmedLinkUrl && isSafeExternalHttpUrl(trimmedLinkUrl)) {
+    const safeLinkUrl = new URL(trimmedLinkUrl).toString();
+    sections.push([
+      {
+        label: '在新标签打开链接',
+        click: () => {
+          options.onContextMenuAction({
+            type: 'open-in-new-tab',
+            tabKey: options.tabKey,
+            url: safeLinkUrl,
+          });
+        },
+      },
+      {
+        label: '在外部浏览器打开',
+        click: () => {
+          void options.openExternal(safeLinkUrl);
+        },
+      },
+      {
+        label: '复制链接地址',
+        click: () => {
+          options.copyText(safeLinkUrl);
+        },
+      },
+    ]);
+  }
+
+  const trimmedSelection = options.params.selectionText.trim();
+  if (trimmedSelection.length > 0) {
+    sections.push([
+      { label: '复制', role: 'copy' },
+      {
+        label: '引用到对话',
+        click: () => {
+          options.onContextMenuAction({
+            type: 'quote-selection',
+            tabKey: options.tabKey,
+            text: trimmedSelection,
+            url: options.pageUrl,
+          });
+        },
+      },
+    ]);
+  }
+
+  if (options.params.isEditable) {
+    sections.push([
+      { label: '剪切', role: 'cut' },
+      { label: '复制', role: 'copy' },
+      { label: '粘贴', role: 'paste' },
+      { label: '全选', role: 'selectAll' },
+    ]);
+  }
+
+  sections.push([
+    {
+      label: '截图发送到对话',
+      click: () => {
+        options.onContextMenuAction({
+          type: 'capture-to-chat',
+          tabKey: options.tabKey,
+        });
+      },
+    },
+    { type: 'separator' },
+    {
+      label: '后退',
+      enabled: options.canGoBack,
+      click: () => {
+        options.goBack();
+      },
+    },
+    {
+      label: '前进',
+      enabled: options.canGoForward,
+      click: () => {
+        options.goForward();
+      },
+    },
+    {
+      label: '刷新',
+      click: () => {
+        options.reload();
+      },
+    },
+  ]);
+
+  const template: MenuItemConstructorOptions[] = [];
+  for (let i = 0; i < sections.length; i += 1) {
+    if (i > 0) {
+      template.push({ type: 'separator' });
+    }
+    template.push(...sections[i]);
+  }
+  return template;
+}
+
+export interface WebViewRegistryDeps {
   readonly mainWindow: BrowserWindow;
   readonly createView: () => WebContentsView;
   readonly openExternal: (url: string) => Promise<void>;
+  readonly copyText: (text: string) => void;
+  readonly showContextMenu: (
+    template: MenuItemConstructorOptions[],
+    mainWindow: BrowserWindow
+  ) => void;
   readonly onStateChange: (state: DesktopWebViewState) => void;
+  readonly onFoundInPage: (result: DesktopWebViewFindResult) => void;
+  readonly onContextMenuAction: (
+    action: DesktopWebViewContextMenuAction
+  ) => void;
+  readonly onShortcutAction: (action: DesktopWebViewShortcutAction) => void;
+  readonly maxActiveViews?: number;
+  readonly now?: () => number;
 }
 
-const INITIAL_STATE: DesktopWebViewState = {
-  url: '',
-  title: '',
-  isLoading: false,
-  canGoBack: false,
-  canGoForward: false,
-  error: null,
-};
+interface WebViewEntry {
+  readonly tabKey: string;
+  readonly view: WebContentsView;
+  attached: boolean;
+  visible: boolean;
+  bounds: DesktopWebViewBounds;
+  state: DesktopWebViewState;
+  lastActiveAt: number;
+  cleanupListeners: () => void;
+}
 
-export class WebViewController {
-  private view: WebContentsView | null = null;
-  private attached = false;
-  private bounds: DesktopWebViewBounds = { x: 0, y: 0, width: 0, height: 0 };
-  private state: DesktopWebViewState = { ...INITIAL_STATE };
-  private readonly deps: WebViewControllerDeps;
+function createInitialState(tabKey: string): DesktopWebViewState {
+  return {
+    tabKey,
+    url: '',
+    title: '',
+    faviconUrl: null,
+    isLoading: false,
+    canGoBack: false,
+    canGoForward: false,
+    error: null,
+  };
+}
 
-  constructor(deps: WebViewControllerDeps) {
+export class WebViewRegistry {
+  private readonly entries = new Map<string, WebViewEntry>();
+  private readonly evictedLastUrlByTabKey = new Map<string, string>();
+  private readonly deps: WebViewRegistryDeps;
+  private readonly maxActiveViews: number;
+  private readonly nowFn: () => number;
+  private lastTimestamp = 0;
+
+  constructor(deps: WebViewRegistryDeps) {
     this.deps = deps;
+    const configuredMax = deps.maxActiveViews ?? MAX_ACTIVE_VIEWS;
+    this.maxActiveViews =
+      Number.isInteger(configuredMax) && configuredMax > 0
+        ? configuredMax
+        : MAX_ACTIVE_VIEWS;
+    this.nowFn = deps.now ?? (() => Date.now());
   }
 
-  getState(): DesktopWebViewState {
-    return { ...this.state };
+  getState(tabKey: string): DesktopWebViewState | null {
+    const entry = this.entries.get(sanitizeTabKey(tabKey));
+    return entry ? { ...entry.state } : null;
   }
 
   async show(options: {
+    readonly tabKey: string;
     readonly url: string;
     readonly bounds: DesktopWebViewBounds;
   }): Promise<DesktopWebViewState> {
-    const safeUrl = resolveWebViewUrl(options.url);
+    const tabKey = sanitizeTabKey(options.tabKey);
     const sanitizedBounds = sanitizeWebViewBounds(options.bounds);
-    const view = this.ensureView();
+    const trimmedUrl = options.url.trim();
+    const validatedUrl =
+      trimmedUrl.length > 0 ? resolveWebViewUrl(trimmedUrl) : null;
 
-    this.bounds = sanitizedBounds;
-    view.setBounds(sanitizedBounds);
-    view.setVisible(true);
-
-    if (this.state.url !== safeUrl) {
-      await this.loadUrlIntoView(view, safeUrl);
-    } else {
-      this.broadcastState();
+    let existing = this.entries.get(tabKey);
+    if (existing && existing.view.webContents.isDestroyed()) {
+      this.teardownEntry(tabKey, true);
+      existing = undefined;
     }
 
-    return this.getState();
-  }
-
-  setBounds(bounds: DesktopWebViewBounds): void {
-    const sanitized = sanitizeWebViewBounds(bounds);
-    this.bounds = sanitized;
-    if (this.view) {
-      this.view.setBounds(sanitized);
+    if (existing) {
+      this.hideOtherEntries(tabKey);
+      this.ensureAttached(existing);
+      existing.bounds = sanitizedBounds;
+      existing.view.setBounds(sanitizedBounds);
+      existing.view.setVisible(true);
+      existing.visible = true;
+      existing.lastActiveAt = this.nextTimestamp();
+      this.broadcastState(existing);
+      return { ...existing.state };
     }
+
+    const evictedUrl = this.evictedLastUrlByTabKey.get(tabKey);
+    const targetUrl = evictedUrl ?? validatedUrl;
+    if (!targetUrl) {
+      resolveWebViewUrl(options.url);
+      throw new Error(
+        `Unsupported WebView URL: only http:// and https:// URLs are allowed.`
+      );
+    }
+
+    this.hideOtherEntries(tabKey);
+    if (this.entries.size >= this.maxActiveViews) {
+      this.evictLeastRecentlyUsedEntry();
+    }
+
+    this.evictedLastUrlByTabKey.delete(tabKey);
+    const entry = this.createEntry(tabKey, sanitizedBounds);
+    entry.view.setBounds(sanitizedBounds);
+    entry.view.setVisible(true);
+    entry.visible = true;
+    entry.lastActiveAt = this.nextTimestamp();
+
+    await this.loadUrlIntoEntry(entry, targetUrl);
+    return { ...entry.state };
   }
 
-  setVisible(visible: boolean): void {
-    if (!this.view) {
+  setBounds(options: {
+    readonly tabKey: string;
+    readonly bounds: DesktopWebViewBounds;
+  }): void {
+    const tabKey = sanitizeTabKey(options.tabKey);
+    const sanitized = sanitizeWebViewBounds(options.bounds);
+    const entry = this.entries.get(tabKey);
+    if (!entry || entry.view.webContents.isDestroyed()) {
       return;
     }
-    if (visible) {
-      this.view.setBounds(this.bounds);
-    }
-    this.view.setVisible(visible);
+    entry.bounds = sanitized;
+    entry.view.setBounds(sanitized);
   }
 
-  async navigate(url: string): Promise<DesktopWebViewState> {
-    const safeUrl = resolveWebViewUrl(url);
-    const view = this.ensureView();
-    await this.loadUrlIntoView(view, safeUrl);
-    return this.getState();
-  }
-
-  goBack(): void {
-    if (!this.view || this.view.webContents.isDestroyed()) {
+  setVisible(options: {
+    readonly tabKey: string;
+    readonly visible: boolean;
+  }): void {
+    const tabKey = sanitizeTabKey(options.tabKey);
+    const entry = this.entries.get(tabKey);
+    if (!entry || entry.view.webContents.isDestroyed()) {
       return;
     }
-    if (this.view.webContents.navigationHistory.canGoBack()) {
-      this.view.webContents.navigationHistory.goBack();
-    }
-  }
-
-  goForward(): void {
-    if (!this.view || this.view.webContents.isDestroyed()) {
+    if (options.visible) {
+      this.hideOtherEntries(tabKey);
+      this.ensureAttached(entry);
+      entry.view.setBounds(entry.bounds);
+      entry.view.setVisible(true);
+      entry.visible = true;
+      entry.lastActiveAt = this.nextTimestamp();
       return;
     }
-    if (this.view.webContents.navigationHistory.canGoForward()) {
-      this.view.webContents.navigationHistory.goForward();
+    entry.view.setVisible(false);
+    entry.visible = false;
+  }
+
+  hideAll(): void {
+    for (const entry of this.entries.values()) {
+      if (entry.visible) {
+        if (!entry.view.webContents.isDestroyed()) {
+          entry.view.setVisible(false);
+        }
+        entry.visible = false;
+      }
     }
   }
 
-  reload(): void {
-    if (!this.view || this.view.webContents.isDestroyed()) {
+  async navigate(options: {
+    readonly tabKey: string;
+    readonly url: string;
+  }): Promise<DesktopWebViewState> {
+    const tabKey = sanitizeTabKey(options.tabKey);
+    const safeUrl = resolveWebViewUrl(options.url);
+
+    let entry = this.entries.get(tabKey);
+    if (entry && entry.view.webContents.isDestroyed()) {
+      this.teardownEntry(tabKey, false);
+      entry = undefined;
+    }
+
+    if (!entry) {
+      this.hideOtherEntries(tabKey);
+      if (this.entries.size >= this.maxActiveViews) {
+        this.evictLeastRecentlyUsedEntry();
+      }
+      this.evictedLastUrlByTabKey.delete(tabKey);
+      entry = this.createEntry(tabKey, { x: 0, y: 0, width: 0, height: 0 });
+      entry.view.setVisible(true);
+      entry.visible = true;
+    }
+
+    entry.lastActiveAt = this.nextTimestamp();
+    await this.loadUrlIntoEntry(entry, safeUrl);
+    return { ...entry.state };
+  }
+
+  goBack(tabKey: string): void {
+    const entry = this.entries.get(sanitizeTabKey(tabKey));
+    if (!entry || entry.view.webContents.isDestroyed()) {
       return;
     }
-    this.view.webContents.reload();
+    if (entry.view.webContents.navigationHistory.canGoBack()) {
+      entry.view.webContents.navigationHistory.goBack();
+    }
   }
 
-  destroy(): void {
-    const current = this.view;
-    this.view = null;
+  goForward(tabKey: string): void {
+    const entry = this.entries.get(sanitizeTabKey(tabKey));
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return;
+    }
+    if (entry.view.webContents.navigationHistory.canGoForward()) {
+      entry.view.webContents.navigationHistory.goForward();
+    }
+  }
 
-    if (current) {
-      if (this.attached && !this.deps.mainWindow.isDestroyed()) {
-        try {
-          this.deps.mainWindow.contentView.removeChildView(current);
-        } catch {
-          // Ignore teardown races when window is already closing.
+  reload(tabKey: string): void {
+    const entry = this.entries.get(sanitizeTabKey(tabKey));
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return;
+    }
+    entry.view.webContents.reload();
+  }
+
+  destroy(tabKey: string): void {
+    const normalizedKey = sanitizeTabKey(tabKey);
+    this.evictedLastUrlByTabKey.delete(normalizedKey);
+    this.teardownEntry(normalizedKey, false);
+  }
+
+  destroyScope(scopeId: string): void {
+    const trimmedScope = scopeId.trim();
+    if (!trimmedScope) {
+      return;
+    }
+    const prefix = `${trimmedScope}:`;
+    for (const tabKey of [...this.entries.keys()]) {
+      if (tabKey.startsWith(prefix)) {
+        this.teardownEntry(tabKey, false);
+      }
+    }
+    for (const tabKey of [...this.evictedLastUrlByTabKey.keys()]) {
+      if (tabKey.startsWith(prefix)) {
+        this.evictedLastUrlByTabKey.delete(tabKey);
+      }
+    }
+  }
+
+  destroyAll(): void {
+    for (const tabKey of [...this.entries.keys()]) {
+      this.teardownEntry(tabKey, false);
+    }
+    this.evictedLastUrlByTabKey.clear();
+  }
+
+  findInPage(options: {
+    readonly tabKey: string;
+    readonly text: string;
+    readonly forward?: boolean;
+    readonly findNext?: boolean;
+  }): number {
+    const tabKey = sanitizeTabKey(options.tabKey);
+    const entry = this.entries.get(tabKey);
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return 0;
+    }
+    if (!options.text.trim()) {
+      entry.view.webContents.stopFindInPage('clearSelection');
+      return 0;
+    }
+    return entry.view.webContents.findInPage(options.text, {
+      forward: options.forward ?? true,
+      findNext: options.findNext ?? false,
+    });
+  }
+
+  stopFindInPage(tabKey: string): void {
+    const entry = this.entries.get(sanitizeTabKey(tabKey));
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      return;
+    }
+    entry.view.webContents.stopFindInPage('clearSelection');
+  }
+
+  async capturePage(tabKey: string): Promise<DesktopWebViewCaptureResult> {
+    const entry = this.entries.get(sanitizeTabKey(tabKey));
+    if (!entry || entry.view.webContents.isDestroyed()) {
+      throw new Error('当前网页尚未打开，无法截图');
+    }
+    const image = await entry.view.webContents.capturePage();
+    const { width, height } = image.getSize();
+    if (width <= 0 || height <= 0) {
+      throw new Error('当前网页尚未渲染完成，无法截图');
+    }
+    const pngBuffer = image.toPNG();
+    return {
+      pngBytes: new Uint8Array(pngBuffer),
+      width,
+      height,
+    };
+  }
+
+  private nextTimestamp(): number {
+    const next = Math.max(this.lastTimestamp + 1, this.nowFn());
+    this.lastTimestamp = next;
+    return next;
+  }
+
+  private hideOtherEntries(activeTabKey: string): void {
+    for (const [key, entry] of this.entries) {
+      if (key === activeTabKey || !entry.visible) {
+        continue;
+      }
+      if (!entry.view.webContents.isDestroyed()) {
+        entry.view.setVisible(false);
+      }
+      entry.visible = false;
+    }
+  }
+
+  private evictLeastRecentlyUsedEntry(): void {
+    let candidate: WebViewEntry | null = null;
+    for (const entry of this.entries.values()) {
+      if (!entry.visible) {
+        if (!candidate || entry.lastActiveAt < candidate.lastActiveAt) {
+          candidate = entry;
         }
       }
-      if (!current.webContents.isDestroyed()) {
-        current.webContents.close();
+    }
+    if (!candidate) {
+      for (const entry of this.entries.values()) {
+        if (!candidate || entry.lastActiveAt < candidate.lastActiveAt) {
+          candidate = entry;
+        }
       }
     }
-
-    this.attached = false;
-    this.state = { ...INITIAL_STATE };
+    if (candidate) {
+      this.teardownEntry(candidate.tabKey, true);
+    }
   }
 
-  private ensureView(): WebContentsView {
-    if (this.view && !this.view.webContents.isDestroyed()) {
-      if (!this.attached && !this.deps.mainWindow.isDestroyed()) {
-        this.deps.mainWindow.contentView.addChildView(this.view);
-        this.attached = true;
-      }
-      return this.view;
-    }
-
+  private createEntry(
+    tabKey: string,
+    bounds: DesktopWebViewBounds
+  ): WebViewEntry {
     const view = this.deps.createView();
-    this.view = view;
-    if (!this.deps.mainWindow.isDestroyed()) {
-      this.deps.mainWindow.contentView.addChildView(view);
-      this.attached = true;
-    }
-    view.setBounds(this.bounds);
-    this.attachWebContentsListeners(view);
-    return view;
+    const entry: WebViewEntry = {
+      tabKey,
+      view,
+      attached: false,
+      visible: false,
+      bounds,
+      state: createInitialState(tabKey),
+      lastActiveAt: this.nextTimestamp(),
+      cleanupListeners: () => undefined,
+    };
+    this.entries.set(tabKey, entry);
+    this.ensureAttached(entry);
+    view.setBounds(bounds);
+    entry.cleanupListeners = this.attachWebContentsListeners(entry);
+    return entry;
   }
 
-  private attachWebContentsListeners(view: WebContentsView): void {
+  private ensureAttached(entry: WebViewEntry): void {
+    if (!entry.attached && !this.deps.mainWindow.isDestroyed()) {
+      this.deps.mainWindow.contentView.addChildView(entry.view);
+      entry.attached = true;
+    }
+  }
+
+  private teardownEntry(tabKey: string, preserveLastUrl: boolean): void {
+    const entry = this.entries.get(tabKey);
+    if (!entry) {
+      return;
+    }
+    this.entries.delete(tabKey);
+
+    if (preserveLastUrl) {
+      const liveUrl = !entry.view.webContents.isDestroyed()
+        ? entry.view.webContents.getURL()
+        : '';
+      const candidateUrl = (liveUrl || entry.state.url).trim();
+      if (candidateUrl && isSafeExternalHttpUrl(candidateUrl)) {
+        this.evictedLastUrlByTabKey.set(
+          tabKey,
+          new URL(candidateUrl).toString()
+        );
+      }
+    }
+
+    entry.cleanupListeners();
+
+    if (entry.attached && !this.deps.mainWindow.isDestroyed()) {
+      try {
+        this.deps.mainWindow.contentView.removeChildView(entry.view);
+      } catch {
+        // Ignore teardown races when window is already closing.
+      }
+    }
+    entry.attached = false;
+    entry.visible = false;
+
+    if (!entry.view.webContents.isDestroyed()) {
+      entry.view.webContents.close();
+    }
+  }
+
+  private attachWebContentsListeners(entry: WebViewEntry): () => void {
+    const { tabKey, view } = entry;
     const wc = view.webContents;
+    const isActiveEntry = (): boolean => this.entries.get(tabKey) === entry;
 
     wc.setWindowOpenHandler(({ url }) => {
-      if (!isSafeExternalHttpUrl(url)) {
-        return { action: 'deny' };
-      }
-      const safeTarget = new URL(url.trim()).toString();
-      if (!wc.isDestroyed()) {
-        void wc.loadURL(safeTarget).catch(() => {
-          void this.deps.openExternal(safeTarget);
+      if (isActiveEntry() && isSafeExternalHttpUrl(url)) {
+        const safeTarget = new URL(url.trim()).toString();
+        this.deps.onContextMenuAction({
+          type: 'open-in-new-tab',
+          tabKey,
+          url: safeTarget,
         });
-      } else {
-        void this.deps.openExternal(safeTarget);
       }
       return { action: 'deny' };
     });
 
-    wc.on('did-start-loading', () => {
-      this.updateState({
+    const onDidStartLoading = (): void => {
+      if (!isActiveEntry()) {
+        return;
+      }
+      this.updateEntryState(entry, {
         isLoading: true,
         error: null,
       });
-    });
+    };
 
-    wc.on('did-stop-loading', () => {
-      this.syncFromWebContents(view, { isLoading: false });
-    });
-
-    wc.on('did-navigate', (_event, navigatedUrl) => {
-      this.syncFromWebContents(view, {
-        url: navigatedUrl,
-        error: null,
-      });
-    });
-
-    wc.on('did-navigate-in-page', (_event, navigatedUrl) => {
-      this.syncFromWebContents(view, {
-        url: navigatedUrl,
-        error: null,
-      });
-    });
-
-    wc.on('page-title-updated', (_event, title) => {
-      this.updateState({ title });
-    });
-
-    wc.on(
-      'did-fail-load',
-      (_event, errorCode, errorDescription, _validatedURL, isMainFrame) => {
-        if (!isMainFrame || errorCode === ERR_ABORTED) {
-          return;
-        }
-        this.syncFromWebContents(view, {
-          isLoading: false,
-          error: `${errorDescription} (${errorCode})`,
-        });
+    const onDidStopLoading = (): void => {
+      if (!isActiveEntry()) {
+        return;
       }
-    );
+      this.syncEntryFromWebContents(entry, { isLoading: false });
+    };
+
+    const onDidNavigate = (
+      _event: ElectronEvent,
+      navigatedUrl: string
+    ): void => {
+      if (!isActiveEntry()) {
+        return;
+      }
+      this.syncEntryFromWebContents(entry, {
+        url: navigatedUrl,
+        error: null,
+      });
+    };
+
+    const onDidNavigateInPage = (
+      _event: ElectronEvent,
+      navigatedUrl: string
+    ): void => {
+      if (!isActiveEntry()) {
+        return;
+      }
+      this.syncEntryFromWebContents(entry, {
+        url: navigatedUrl,
+        error: null,
+      });
+    };
+
+    const onPageTitleUpdated = (_event: ElectronEvent, title: string): void => {
+      if (!isActiveEntry()) {
+        return;
+      }
+      this.updateEntryState(entry, { title });
+    };
+
+    const onPageFaviconUpdated = (
+      _event: ElectronEvent,
+      favicons: string[]
+    ): void => {
+      if (!isActiveEntry()) {
+        return;
+      }
+      const faviconUrl = resolveSafeFaviconUrl(favicons);
+      if (faviconUrl) {
+        this.updateEntryState(entry, { faviconUrl });
+      }
+    };
+
+    const onDidFailLoad = (
+      _event: ElectronEvent,
+      errorCode: number,
+      errorDescription: string,
+      _validatedURL: string,
+      isMainFrame: boolean
+    ): void => {
+      if (!isActiveEntry() || !isMainFrame || errorCode === ERR_ABORTED) {
+        return;
+      }
+      this.syncEntryFromWebContents(entry, {
+        isLoading: false,
+        error: `${errorDescription} (${errorCode})`,
+      });
+    };
+
+    const onFoundInPage = (
+      _event: ElectronEvent,
+      result: FoundInPageResult
+    ): void => {
+      if (!isActiveEntry()) {
+        return;
+      }
+      this.deps.onFoundInPage({
+        tabKey,
+        requestId: result.requestId,
+        activeMatchOrdinal: result.activeMatchOrdinal,
+        matches: result.matches,
+        finalUpdate: result.finalUpdate,
+      });
+    };
+
+    const onContextMenu = (
+      _event: ElectronEvent,
+      params: ContextMenuParams
+    ): void => {
+      if (!isActiveEntry() || this.deps.mainWindow.isDestroyed()) {
+        return;
+      }
+      const template = buildWebViewContextMenuTemplate({
+        tabKey,
+        pageUrl: entry.state.url,
+        canGoBack: entry.state.canGoBack,
+        canGoForward: entry.state.canGoForward,
+        params: {
+          linkURL: params.linkURL,
+          selectionText: params.selectionText,
+          isEditable: params.isEditable,
+        },
+        onContextMenuAction: this.deps.onContextMenuAction,
+        openExternal: this.deps.openExternal,
+        copyText: this.deps.copyText,
+        goBack: () => this.goBack(tabKey),
+        goForward: () => this.goForward(tabKey),
+        reload: () => this.reload(tabKey),
+      });
+      this.deps.showContextMenu(template, this.deps.mainWindow);
+    };
+
+    const onBeforeInputEvent = (event: ElectronEvent, input: Input): void => {
+      if (!isActiveEntry()) {
+        return;
+      }
+      if (
+        input.type === 'keyDown' &&
+        (input.meta || input.control) &&
+        !input.alt &&
+        !input.shift &&
+        input.key.toLowerCase() === 'f'
+      ) {
+        event.preventDefault();
+        this.deps.onShortcutAction({ type: 'find', tabKey });
+      }
+    };
+
+    wc.on('did-start-loading', onDidStartLoading);
+    wc.on('did-stop-loading', onDidStopLoading);
+    wc.on('did-navigate', onDidNavigate);
+    wc.on('did-navigate-in-page', onDidNavigateInPage);
+    wc.on('page-title-updated', onPageTitleUpdated);
+    wc.on('page-favicon-updated', onPageFaviconUpdated);
+    wc.on('did-fail-load', onDidFailLoad);
+    wc.on('found-in-page', onFoundInPage);
+    wc.on('context-menu', onContextMenu);
+    wc.on('before-input-event', onBeforeInputEvent);
+
+    return () => {
+      if (wc.isDestroyed() || typeof wc.removeListener !== 'function') {
+        return;
+      }
+      wc.removeListener('did-start-loading', onDidStartLoading);
+      wc.removeListener('did-stop-loading', onDidStopLoading);
+      wc.removeListener('did-navigate', onDidNavigate);
+      wc.removeListener('did-navigate-in-page', onDidNavigateInPage);
+      wc.removeListener('page-title-updated', onPageTitleUpdated);
+      wc.removeListener('page-favicon-updated', onPageFaviconUpdated);
+      wc.removeListener('did-fail-load', onDidFailLoad);
+      wc.removeListener('found-in-page', onFoundInPage);
+      wc.removeListener('context-menu', onContextMenu);
+      wc.removeListener('before-input-event', onBeforeInputEvent);
+    };
   }
 
-  private async loadUrlIntoView(
-    view: WebContentsView,
+  private async loadUrlIntoEntry(
+    entry: WebViewEntry,
     safeUrl: string
   ): Promise<void> {
-    this.updateState({
+    this.updateEntryState(entry, {
       url: safeUrl,
       isLoading: true,
       error: null,
     });
     try {
-      await view.webContents.loadURL(safeUrl);
+      await entry.view.webContents.loadURL(safeUrl);
     } catch (error) {
+      if (this.entries.get(entry.tabKey) !== entry) {
+        return;
+      }
       const code =
         typeof error === 'object' &&
         error !== null &&
@@ -265,39 +818,43 @@ export class WebViewController {
       }
       const message =
         error instanceof Error ? error.message : 'Failed to load page';
-      this.updateState({
+      this.updateEntryState(entry, {
         isLoading: false,
         error: message,
       });
     }
   }
 
-  private syncFromWebContents(
-    view: WebContentsView,
+  private syncEntryFromWebContents(
+    entry: WebViewEntry,
     patch: Partial<DesktopWebViewState>
   ): void {
-    const wc = view.webContents;
+    const wc = entry.view.webContents;
     if (wc.isDestroyed()) {
       return;
     }
-    this.updateState({
-      url: wc.getURL() || this.state.url,
-      title: wc.getTitle() || this.state.title,
+    this.updateEntryState(entry, {
+      url: wc.getURL() || entry.state.url,
+      title: wc.getTitle() || entry.state.title,
       canGoBack: wc.navigationHistory.canGoBack(),
       canGoForward: wc.navigationHistory.canGoForward(),
       ...patch,
     });
   }
 
-  private updateState(patch: Partial<DesktopWebViewState>): void {
-    this.state = {
-      ...this.state,
+  private updateEntryState(
+    entry: WebViewEntry,
+    patch: Partial<DesktopWebViewState>
+  ): void {
+    entry.state = {
+      ...entry.state,
       ...patch,
+      tabKey: entry.tabKey,
     };
-    this.broadcastState();
+    this.broadcastState(entry);
   }
 
-  private broadcastState(): void {
-    this.deps.onStateChange(this.getState());
+  private broadcastState(entry: WebViewEntry): void {
+    this.deps.onStateChange({ ...entry.state });
   }
 }

@@ -41,27 +41,94 @@ export interface DesktopWebViewBounds {
 }
 
 export interface DesktopWebViewState {
+  readonly tabKey: string;
   readonly url: string;
   readonly title: string;
+  readonly faviconUrl?: string | null;
   readonly isLoading: boolean;
   readonly canGoBack: boolean;
   readonly canGoForward: boolean;
   readonly error?: string | null;
 }
 
+export interface DesktopWebViewFindResult {
+  readonly tabKey: string;
+  readonly requestId: number;
+  readonly activeMatchOrdinal: number;
+  readonly matches: number;
+  readonly finalUpdate: boolean;
+}
+
+export interface DesktopWebViewCaptureResult {
+  readonly pngBytes: Uint8Array;
+  readonly width: number;
+  readonly height: number;
+}
+
+export type DesktopWebViewContextMenuAction =
+  | {
+      readonly type: 'open-in-new-tab';
+      readonly tabKey: string;
+      readonly url: string;
+    }
+  | {
+      readonly type: 'quote-selection';
+      readonly tabKey: string;
+      readonly text: string;
+      readonly url: string;
+    }
+  | {
+      readonly type: 'capture-to-chat';
+      readonly tabKey: string;
+    };
+
+export type DesktopWebViewShortcutAction = {
+  readonly type: 'find';
+  readonly tabKey: string;
+};
+
 export interface DesktopWebViewBridge {
   show(options: {
+    readonly tabKey: string;
     readonly url: string;
     readonly bounds: DesktopWebViewBounds;
   }): Promise<DesktopWebViewState>;
-  setBounds(bounds: DesktopWebViewBounds): Promise<void>;
-  setVisible(visible: boolean): Promise<void>;
-  navigate(url: string): Promise<DesktopWebViewState>;
-  goBack(): Promise<void>;
-  goForward(): Promise<void>;
-  reload(): Promise<void>;
-  destroy(): Promise<void>;
+  setBounds(options: {
+    readonly tabKey: string;
+    readonly bounds: DesktopWebViewBounds;
+  }): Promise<void>;
+  setVisible(options: {
+    readonly tabKey: string;
+    readonly visible: boolean;
+  }): Promise<void>;
+  hideAll(): Promise<void>;
+  navigate(options: {
+    readonly tabKey: string;
+    readonly url: string;
+  }): Promise<DesktopWebViewState>;
+  goBack(tabKey: string): Promise<void>;
+  goForward(tabKey: string): Promise<void>;
+  reload(tabKey: string): Promise<void>;
+  destroy(tabKey: string): Promise<void>;
+  destroyScope(scopeId: string): Promise<void>;
+  findInPage(options: {
+    readonly tabKey: string;
+    readonly text: string;
+    readonly forward?: boolean;
+    readonly findNext?: boolean;
+  }): Promise<number>;
+  stopFindInPage(tabKey: string): Promise<void>;
+  capturePage(tabKey: string): Promise<DesktopWebViewCaptureResult>;
   onStateChange(listener: (state: DesktopWebViewState) => void): () => void;
+  onFoundInPage(
+    listener: (result: DesktopWebViewFindResult) => void
+  ): () => void;
+  onContextMenuAction(
+    listener: (action: DesktopWebViewContextMenuAction) => void
+  ): () => void;
+  onShortcutAction?(
+    listener: (action: DesktopWebViewShortcutAction) => void
+  ): () => void;
 }
 
 export type ManagedDaemonRunState =

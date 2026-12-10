@@ -1,7 +1,15 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type PointerEvent as ReactPointerEvent,
+} from 'react';
 import {
   formatByteSize,
   type PreviewItem,
+  type PreviewTab,
 } from '@chatbot/shared-util-domain';
 import { FileTypeBadge, cn } from '@chatbot/shared-ui';
 import {
@@ -17,7 +25,11 @@ import {
   GitBranch,
   Globe,
   Image as ImageIcon,
+  Maximize2,
+  Minimize2,
+  PanelRightClose,
   Paperclip,
+  Plus,
   RotateCcw,
   X,
   ZoomIn,
@@ -26,13 +38,17 @@ import {
 import { BrowserWebView } from './browser-webview';
 import { FileTree } from './file-tree';
 import { MermaidDiagram } from './mermaid-diagram';
+import {
+  DEFAULT_SIDE_PANEL_WIDTH,
+  MAX_SIDE_PANEL_WIDTH,
+  MIN_SIDE_PANEL_WIDTH,
+  buildPreviewTabKey,
+  clampSidePanelWidth,
+  type PreviewTabMetaPatch,
+} from './preview-context';
 import { ShikiCodeBlock } from './shiki-code-block';
 import { StandaloneMarkdown } from './standalone-markdown';
 import { WebPreview } from './web-preview';
-
-const DEFAULT_SIDEBAR_WIDTH = 480;
-const MIN_SIDEBAR_WIDTH = 340;
-const MAX_SIDEBAR_WIDTH = 720;
 
 const MIN_IMAGE_ZOOM = 0.5;
 const MAX_IMAGE_ZOOM = 3;
@@ -114,6 +130,14 @@ export type FilePreviewRoute =
     }
   | { readonly kind: 'binary' };
 
+type WebViewPreviewTab = PreviewTab & {
+  readonly item: Extract<PreviewItem, { readonly kind: 'webview' }>;
+};
+
+function isWebViewTab(tab: PreviewTab): tab is WebViewPreviewTab {
+  return tab.item.kind === 'webview';
+}
+
 function extractExtension(filename: string): string {
   const clean = filename.split('?')[0]?.split('#')[0] ?? filename;
   const lastDot = clean.lastIndexOf('.');
@@ -168,10 +192,6 @@ export function classifyFilePreview(
   return { kind: 'binary' };
 }
 
-function clampSidebarWidth(width: number): number {
-  return Math.min(MAX_SIDEBAR_WIDTH, Math.max(MIN_SIDEBAR_WIDTH, width));
-}
-
 function triggerUrlDownload(url: string, filename: string): void {
   if (!url || typeof document === 'undefined') {
     return;
@@ -186,7 +206,10 @@ function triggerUrlDownload(url: string, filename: string): void {
 }
 
 function triggerTextDownload(text: string, filename: string): void {
-  if (typeof document === 'undefined' || typeof URL.createObjectURL !== 'function') {
+  if (
+    typeof document === 'undefined' ||
+    typeof URL.createObjectURL !== 'function'
+  ) {
     return;
   }
   const blob = new Blob([text], { type: 'text/plain;charset=utf-8' });
@@ -247,30 +270,65 @@ function resolveTypePill(
 
 function renderKindIcon(
   item: PreviewItem,
-  fileRoute: FilePreviewRoute | null
+  fileRoute: FilePreviewRoute | null,
+  sizeClass = 'h-4 w-4'
 ) {
+  const iconClass = cn(sizeClass, 'shrink-0 text-ink-secondary');
   switch (item.kind) {
     case 'code':
-      return <FileCode2 className="h-4 w-4 shrink-0 text-ink-secondary" />;
+      return <FileCode2 className={iconClass} aria-hidden="true" />;
     case 'html':
-      return <Globe className="h-4 w-4 shrink-0 text-ink-secondary" />;
+      return <Globe className={iconClass} aria-hidden="true" />;
     case 'markdown':
-      return <FileText className="h-4 w-4 shrink-0 text-ink-secondary" />;
+      return <FileText className={iconClass} aria-hidden="true" />;
     case 'mermaid':
-      return <GitBranch className="h-4 w-4 shrink-0 text-ink-secondary" />;
+      return <GitBranch className={iconClass} aria-hidden="true" />;
     case 'file-tree':
-      return <FolderGit2 className="h-4 w-4 shrink-0 text-ink-secondary" />;
+      return <FolderGit2 className={iconClass} aria-hidden="true" />;
     case 'webview':
-      return <Globe className="h-4 w-4 shrink-0 text-ink-secondary" />;
+      return <Globe className={iconClass} aria-hidden="true" />;
     case 'file':
       if (fileRoute?.kind === 'raster-image' || fileRoute?.kind === 'svg') {
-        return <ImageIcon className="h-4 w-4 shrink-0 text-ink-secondary" />;
+        return <ImageIcon className={iconClass} aria-hidden="true" />;
       }
       if (fileRoute?.kind === 'text') {
-        return <FileCode2 className="h-4 w-4 shrink-0 text-ink-secondary" />;
+        return <FileCode2 className={iconClass} aria-hidden="true" />;
       }
-      return <Paperclip className="h-4 w-4 shrink-0 text-ink-secondary" />;
+      return <Paperclip className={iconClass} aria-hidden="true" />;
   }
+}
+
+function resolveTabTitle(item: PreviewItem): string {
+  if (item.kind === 'webview') {
+    return item.title.trim() || '网页预览';
+  }
+  return item.title;
+}
+
+function TabLeadingIcon({ tab }: { readonly tab: PreviewTab }) {
+  const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
+  const tabFileRoute = useMemo<FilePreviewRoute | null>(
+    () =>
+      tab.item.kind === 'file'
+        ? classifyFilePreview(tab.item.mimeType, tab.item.title)
+        : null,
+    [tab.item]
+  );
+
+  const faviconUrl = tab.faviconUrl?.trim() || null;
+  if (faviconUrl && failedFaviconUrl !== faviconUrl) {
+    return (
+      <img
+        src={faviconUrl}
+        alt=""
+        aria-hidden="true"
+        onError={() => setFailedFaviconUrl(faviconUrl)}
+        className="h-3.5 w-3.5 shrink-0 rounded-[3px] object-contain"
+      />
+    );
+  }
+
+  return renderKindIcon(tab.item, tabFileRoute, 'h-3.5 w-3.5');
 }
 
 type FetchOutcome =
@@ -278,17 +336,85 @@ type FetchOutcome =
   | { readonly key: string; readonly status: 'error'; readonly message: string };
 
 export interface CanvasPreviewSidebarProps {
-  readonly item: PreviewItem | null;
+  readonly item?: PreviewItem | null;
+  readonly isOpen?: boolean;
+  readonly scopeId?: string;
+  readonly tabs?: readonly PreviewTab[];
+  readonly activeTabId?: string | null;
+  readonly width?: number;
+  readonly onWidthChange?: (width: number) => void;
+  readonly onSelectTab?: (tabId: string) => void;
+  readonly onCloseTab?: (tabId: string) => void;
+  readonly onOpenNewBrowserTab?: () => void;
   readonly onClose: () => void;
+  readonly onUpdateTabMeta?: (
+    tabId: string,
+    patch: PreviewTabMetaPatch
+  ) => void;
+  readonly onCaptureToChat?: (tabKey: string) => void | Promise<void>;
   readonly className?: string;
 }
 
 export function CanvasPreviewSidebar({
-  item,
+  item = null,
+  isOpen: isOpenProp,
+  scopeId,
+  tabs: tabsProp,
+  activeTabId: activeTabIdProp,
+  width: widthProp,
+  onWidthChange,
+  onSelectTab,
+  onCloseTab,
+  onOpenNewBrowserTab,
   onClose,
+  onUpdateTabMeta,
+  onCaptureToChat,
   className,
 }: CanvasPreviewSidebarProps) {
-  const [width, setWidth] = useState(DEFAULT_SIDEBAR_WIDTH);
+  const isMultiTabMode = tabsProp !== undefined;
+  const effectiveScopeId = scopeId?.trim() || 'global';
+
+  const effectiveTabs = useMemo<readonly PreviewTab[]>(() => {
+    if (tabsProp !== undefined) {
+      return tabsProp;
+    }
+    if (!item) {
+      return [];
+    }
+    return [
+      {
+        id: item.id || 'preview-single',
+        scopeId: effectiveScopeId,
+        item,
+        createdAt: 0,
+      },
+    ];
+  }, [tabsProp, item, effectiveScopeId]);
+
+  const activeTab = useMemo<PreviewTab | null>(() => {
+    if (effectiveTabs.length === 0) {
+      return null;
+    }
+    if (tabsProp !== undefined) {
+      return (
+        effectiveTabs.find((tab) => tab.id === activeTabIdProp) ??
+        effectiveTabs[0] ??
+        null
+      );
+    }
+    return effectiveTabs[0] ?? null;
+  }, [effectiveTabs, tabsProp, activeTabIdProp]);
+
+  const effectiveIsOpen =
+    isOpenProp !== undefined ? isOpenProp : activeTab !== null;
+  const activeItem = effectiveIsOpen ? (activeTab?.item ?? null) : null;
+  const webviewTabs = useMemo(
+    () => effectiveTabs.filter(isWebViewTab),
+    [effectiveTabs]
+  );
+
+  const [internalWidth, setInternalWidth] = useState(DEFAULT_SIDE_PANEL_WIDTH);
+  const [isExpanded, setIsExpanded] = useState(false);
   const [isResizing, setIsResizing] = useState(false);
   const [viewModeState, setViewModeState] = useState<{
     readonly itemId: string;
@@ -302,27 +428,43 @@ export function CanvasPreviewSidebar({
   const [fetchOutcome, setFetchOutcome] = useState<FetchOutcome | null>(null);
   const [retryToken, setRetryToken] = useState(0);
 
+  const asideRef = useRef<HTMLElement | null>(null);
   const copyTimerRef = useRef<number | null>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
 
+  const baseWidth =
+    widthProp !== undefined ? clampSidePanelWidth(widthProp) : internalWidth;
+
+  const updateWidth = useCallback(
+    (nextWidth: number) => {
+      const clamped = clampSidePanelWidth(nextWidth);
+      if (onWidthChange) {
+        onWidthChange(clamped);
+      } else {
+        setInternalWidth(clamped);
+      }
+    },
+    [onWidthChange]
+  );
+
   const fileRoute = useMemo<FilePreviewRoute | null>(() => {
-    if (!item || item.kind !== 'file') {
+    if (!activeItem || activeItem.kind !== 'file') {
       return null;
     }
-    return classifyFilePreview(item.mimeType, item.title);
-  }, [item]);
+    return classifyFilePreview(activeItem.mimeType, activeItem.title);
+  }, [activeItem]);
 
   const needsTextFetch = Boolean(
-    item &&
-      item.kind === 'file' &&
-      item.url &&
+    activeItem &&
+      activeItem.kind === 'file' &&
+      activeItem.url &&
       fileRoute &&
       (fileRoute.kind === 'text' || fileRoute.kind === 'svg')
   );
 
   const fetchKey =
-    item && item.kind === 'file' && needsTextFetch
-      ? `${item.id}:${item.url}:${retryToken}`
+    activeItem && activeItem.kind === 'file' && needsTextFetch
+      ? `${activeItem.id}:${activeItem.url}:${retryToken}`
       : null;
 
   useEffect(() => {
@@ -335,11 +477,11 @@ export function CanvasPreviewSidebar({
   }, []);
 
   useEffect(() => {
-    if (!item) {
+    if (!effectiveIsOpen || !activeTab) {
       return;
     }
     const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
         event.preventDefault();
         onClose();
       }
@@ -348,15 +490,15 @@ export function CanvasPreviewSidebar({
     return () => {
       window.removeEventListener('keydown', handleKeyDown);
     };
-  }, [item, onClose]);
+  }, [effectiveIsOpen, activeTab, onClose]);
 
   useEffect(() => {
-    if (!fetchKey || !item || item.kind !== 'file') {
+    if (!fetchKey || !activeItem || activeItem.kind !== 'file') {
       return;
     }
 
     const controller = new AbortController();
-    const targetUrl = item.url;
+    const targetUrl = activeItem.url;
 
     void (async () => {
       try {
@@ -384,20 +526,27 @@ export function CanvasPreviewSidebar({
     return () => {
       controller.abort();
     };
-  }, [fetchKey, item]);
+  }, [fetchKey, activeItem]);
 
   const handleResizeStart = useCallback(
-    (event: React.PointerEvent<HTMLDivElement>) => {
+    (event: ReactPointerEvent<HTMLDivElement>) => {
       event.preventDefault();
       resizeCleanupRef.current?.();
 
       const startX = event.clientX;
-      const startWidth = width;
+      const measuredWidth = asideRef.current?.getBoundingClientRect().width;
+      const startWidth =
+        isExpanded && measuredWidth && measuredWidth > 0
+          ? clampSidePanelWidth(measuredWidth)
+          : baseWidth;
+      if (isExpanded) {
+        setIsExpanded(false);
+      }
       setIsResizing(true);
 
       const handlePointerMove = (moveEvent: PointerEvent) => {
         const delta = startX - moveEvent.clientX;
-        setWidth(clampSidebarWidth(startWidth + delta));
+        updateWidth(startWidth + delta);
       };
 
       const handlePointerUp = () => {
@@ -417,29 +566,64 @@ export function CanvasPreviewSidebar({
       window.addEventListener('pointercancel', handlePointerUp);
       resizeCleanupRef.current = cleanup;
     },
-    [width]
+    [baseWidth, isExpanded, updateWidth]
   );
 
-  if (!item) {
-    return null;
+  const handleResizeDoubleClick = useCallback(() => {
+    setIsExpanded(false);
+    updateWidth(DEFAULT_SIDE_PANEL_WIDTH);
+  }, [updateWidth]);
+
+  // Scheme A keep-alive: when panel is collapsed, keep open webview tabs mounted hidden.
+  if (!effectiveIsOpen || !activeTab || !activeItem) {
+    if (webviewTabs.length === 0) {
+      return null;
+    }
+    return (
+      <div
+        hidden
+        aria-hidden="true"
+        data-slot="canvas-preview-sidebar-keepalive"
+        className="hidden"
+      >
+        {webviewTabs.map((tab) => {
+          const tabKey = buildPreviewTabKey(
+            tab.scopeId || effectiveScopeId,
+            tab.id
+          );
+          return (
+            <BrowserWebView
+              key={tabKey}
+              tabKey={tabKey}
+              initialUrl={tab.item.url}
+              title={tab.item.title}
+              isVisible={false}
+              onMetaChange={(patch) => onUpdateTabMeta?.(tab.id, patch)}
+              onCaptureToChat={onCaptureToChat}
+              className="h-full rounded-none border-0"
+            />
+          );
+        })}
+      </div>
+    );
   }
 
   const activeFetch =
     fetchKey && fetchOutcome?.key === fetchKey ? fetchOutcome : null;
 
   const viewMode: 'preview' | 'source' =
-    viewModeState.itemId === item.id ? viewModeState.mode : 'preview';
+    viewModeState.itemId === activeItem.id ? viewModeState.mode : 'preview';
 
   const setViewMode = (mode: 'preview' | 'source') => {
-    setViewModeState({ itemId: item.id, mode });
+    setViewModeState({ itemId: activeItem.id, mode });
   };
 
   const imageZoom =
-    imageZoomState.itemId === item.id ? imageZoomState.zoom : 1;
+    imageZoomState.itemId === activeItem.id ? imageZoomState.zoom : 1;
 
   const setImageZoom = (nextZoom: number) => {
     setImageZoomState({
-      itemId: item.id,
+      itemId: activeItem.id,
       zoom: Math.min(
         MAX_IMAGE_ZOOM,
         Math.max(MIN_IMAGE_ZOOM, Math.round(nextZoom * 100) / 100)
@@ -448,23 +632,23 @@ export function CanvasPreviewSidebar({
   };
 
   const supportsSourceToggle =
-    item.kind === 'markdown' ||
-    item.kind === 'mermaid' ||
-    (item.kind === 'file' &&
+    activeItem.kind === 'markdown' ||
+    activeItem.kind === 'mermaid' ||
+    (activeItem.kind === 'file' &&
       fileRoute?.kind === 'text' &&
       (fileRoute.subkind === 'markdown' || fileRoute.subkind === 'mermaid') &&
       activeFetch?.status === 'ready');
 
   const copyableText: string | null = (() => {
-    switch (item.kind) {
+    switch (activeItem.kind) {
       case 'code':
-        return item.code;
+        return activeItem.code;
       case 'html':
-        return item.html;
+        return activeItem.html;
       case 'markdown':
-        return item.markdown;
+        return activeItem.markdown;
       case 'mermaid':
-        return item.code;
+        return activeItem.code;
       case 'file':
         return activeFetch?.status === 'ready' ? activeFetch.text : null;
       case 'file-tree':
@@ -474,7 +658,8 @@ export function CanvasPreviewSidebar({
   })();
 
   const canDownload =
-    (item.kind === 'file' && Boolean(item.url)) || copyableText !== null;
+    (activeItem.kind === 'file' && Boolean(activeItem.url)) ||
+    copyableText !== null;
 
   const handleCopy = async () => {
     if (copyableText === null) {
@@ -496,21 +681,127 @@ export function CanvasPreviewSidebar({
   };
 
   const handleDownload = () => {
-    if (item.kind === 'file' && item.url) {
-      triggerUrlDownload(item.url, item.title);
+    if (activeItem.kind === 'file' && activeItem.url) {
+      triggerUrlDownload(activeItem.url, activeItem.title);
       return;
     }
     if (copyableText !== null) {
-      triggerTextDownload(copyableText, item.title);
+      triggerTextDownload(copyableText, activeItem.title);
     }
   };
 
-  const typePill = resolveTypePill(item, fileRoute);
-  const headerTitle =
-    item.kind === 'webview' ? item.title || '网页预览' : item.title;
+  const typePill = resolveTypePill(activeItem, fileRoute);
+  const headerTitle = resolveTabTitle(activeItem);
+
+  const renderContentActionControls = () => (
+    <>
+      {supportsSourceToggle ? (
+        <div
+          role="tablist"
+          aria-label="切换预览与源码"
+          className="mr-1 inline-flex items-center rounded-chip bg-surface-subtle p-0.5"
+        >
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'preview'}
+            onClick={() => setViewMode('preview')}
+            className={cn(
+              'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors',
+              viewMode === 'preview'
+                ? 'bg-surface text-ink shadow-card'
+                : 'text-ink-muted hover:text-ink'
+            )}
+          >
+            <Eye className="h-3 w-3" aria-hidden="true" />
+            <span>预览</span>
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={viewMode === 'source'}
+            onClick={() => setViewMode('source')}
+            className={cn(
+              'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors',
+              viewMode === 'source'
+                ? 'bg-surface text-ink shadow-card'
+                : 'text-ink-muted hover:text-ink'
+            )}
+          >
+            <Code2 className="h-3 w-3" aria-hidden="true" />
+            <span>源码</span>
+          </button>
+        </div>
+      ) : null}
+
+      {copyableText !== null ? (
+        <button
+          type="button"
+          aria-label="复制内容"
+          onClick={handleCopy}
+          className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+        >
+          {copied ? (
+            <>
+              <Check
+                className="h-3.5 w-3.5 text-status-online"
+                aria-hidden="true"
+              />
+              <span>已复制</span>
+            </>
+          ) : (
+            <>
+              <Copy className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>复制</span>
+            </>
+          )}
+        </button>
+      ) : null}
+
+      {canDownload ? (
+        <button
+          type="button"
+          aria-label="下载"
+          onClick={handleDownload}
+          className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+        >
+          <Download className="h-3.5 w-3.5" aria-hidden="true" />
+        </button>
+      ) : null}
+    </>
+  );
+
+  const renderPanelControls = () => (
+    <>
+      <button
+        type="button"
+        aria-label={isExpanded ? '还原侧边栏宽度' : '展开预览'}
+        aria-pressed={isExpanded}
+        title={isExpanded ? '还原侧边栏宽度' : '展开预览'}
+        onClick={() => setIsExpanded((prev) => !prev)}
+        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+      >
+        {isExpanded ? (
+          <Minimize2 className="h-3.5 w-3.5" aria-hidden="true" />
+        ) : (
+          <Maximize2 className="h-3.5 w-3.5" aria-hidden="true" />
+        )}
+      </button>
+
+      <button
+        type="button"
+        aria-label="关闭预览"
+        title="收起侧边栏 (⇧⌘B)"
+        onClick={onClose}
+        className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+      >
+        <PanelRightClose className="h-4 w-4" aria-hidden="true" />
+      </button>
+    </>
+  );
 
   const renderFileBody = () => {
-    if (item.kind !== 'file' || !fileRoute) {
+    if (activeItem.kind !== 'file' || !fileRoute) {
       return null;
     }
 
@@ -523,13 +814,13 @@ export function CanvasPreviewSidebar({
           >
             <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface px-3.5 py-2">
               <div className="flex items-center gap-2 text-2xs text-ink-muted tabular-nums">
-                {item.width && item.height ? (
+                {activeItem.width && activeItem.height ? (
                   <span>
-                    {item.width} × {item.height}
+                    {activeItem.width} × {activeItem.height}
                   </span>
                 ) : null}
-                {item.size !== undefined ? (
-                  <span>{formatByteSize(item.size)}</span>
+                {activeItem.size !== undefined ? (
+                  <span>{formatByteSize(activeItem.size)}</span>
                 ) : null}
               </div>
               <div className="flex items-center gap-1">
@@ -568,8 +859,8 @@ export function CanvasPreviewSidebar({
 
             <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-6">
               <img
-                src={item.url}
-                alt={item.title}
+                src={activeItem.url}
+                alt={activeItem.title}
                 style={{ transform: `scale(${imageZoom})` }}
                 className="max-h-full max-w-full rounded-item object-contain shadow-card transition-transform duration-150 select-none"
               />
@@ -580,11 +871,16 @@ export function CanvasPreviewSidebar({
       case 'audio':
         return (
           <div className="flex h-full flex-col items-center justify-center gap-4 p-6">
-            <FileTypeBadge filename={item.title} mimeType={item.mimeType} />
-            <div className="text-ui font-medium text-ink">{item.title}</div>
+            <FileTypeBadge
+              filename={activeItem.title}
+              mimeType={activeItem.mimeType}
+            />
+            <div className="text-ui font-medium text-ink">
+              {activeItem.title}
+            </div>
             <audio
               controls
-              src={item.url}
+              src={activeItem.url}
               className="w-full max-w-sm"
             />
           </div>
@@ -595,7 +891,7 @@ export function CanvasPreviewSidebar({
           <div className="flex h-full items-center justify-center bg-surface-tint p-4">
             <video
               controls
-              src={item.url}
+              src={activeItem.url}
               className="max-h-full max-w-full rounded-item shadow-card"
             />
           </div>
@@ -605,8 +901,8 @@ export function CanvasPreviewSidebar({
         return (
           <iframe
             data-slot="preview-pdf-iframe"
-            src={item.url}
-            title={item.title}
+            src={activeItem.url}
+            title={activeItem.title}
             className="h-full w-full border-0 bg-surface"
           />
         );
@@ -654,8 +950,8 @@ export function CanvasPreviewSidebar({
                   <span>重试</span>
                 </button>
                 <a
-                  href={item.url}
-                  download={item.title}
+                  href={activeItem.url}
+                  download={activeItem.title}
                   rel="noopener noreferrer"
                   className="inline-flex h-8 items-center gap-1.5 rounded-chip bg-surface-inverse px-3 text-ui-xs font-medium text-surface transition-colors hover:bg-surface-inverse-hover"
                 >
@@ -671,7 +967,7 @@ export function CanvasPreviewSidebar({
           return (
             <WebPreview
               html={activeFetch.text}
-              title={item.title}
+              title={activeItem.title}
               language="svg"
               className="h-full rounded-none border-0"
             />
@@ -683,7 +979,7 @@ export function CanvasPreviewSidebar({
             return (
               <WebPreview
                 html={activeFetch.text}
-                title={item.title}
+                title={activeItem.title}
                 language="html"
                 className="h-full rounded-none border-0"
               />
@@ -734,22 +1030,25 @@ export function CanvasPreviewSidebar({
             data-slot="preview-binary-card"
             className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center"
           >
-            <FileTypeBadge filename={item.title} mimeType={item.mimeType} />
+            <FileTypeBadge
+              filename={activeItem.title}
+              mimeType={activeItem.mimeType}
+            />
             <div className="space-y-1">
               <div className="max-w-xs truncate text-ui-base font-medium text-ink">
-                {item.title}
+                {activeItem.title}
               </div>
               <div className="text-ui-xs text-ink-muted tabular-nums">
-                {item.mimeType || 'application/octet-stream'}
-                {item.size !== undefined
-                  ? ` · ${formatByteSize(item.size)}`
+                {activeItem.mimeType || 'application/octet-stream'}
+                {activeItem.size !== undefined
+                  ? ` · ${formatByteSize(activeItem.size)}`
                   : ''}
               </div>
             </div>
-            {item.url ? (
+            {activeItem.url ? (
               <a
-                href={item.url}
-                download={item.title}
+                href={activeItem.url}
+                download={activeItem.title}
                 rel="noopener noreferrer"
                 className="inline-flex h-9 items-center gap-1.5 rounded-chip bg-surface-inverse px-4 text-ui-sm font-medium text-surface transition-colors hover:bg-surface-inverse-hover"
               >
@@ -762,13 +1061,13 @@ export function CanvasPreviewSidebar({
     }
   };
 
-  const renderBody = () => {
-    switch (item.kind) {
+  const renderNonWebViewBody = () => {
+    switch (activeItem.kind) {
       case 'code':
         return (
           <ShikiCodeBlock
-            code={item.code}
-            language={item.language}
+            code={activeItem.code}
+            language={activeItem.language}
             showHeader={false}
             className="h-full rounded-none border-0"
           />
@@ -776,75 +1075,72 @@ export function CanvasPreviewSidebar({
       case 'html':
         return (
           <WebPreview
-            html={item.html}
-            title={item.title}
-            language={item.language ?? 'html'}
+            html={activeItem.html}
+            title={activeItem.title}
+            language={activeItem.language ?? 'html'}
             className="h-full rounded-none border-0"
           />
         );
       case 'markdown':
         return viewMode === 'source' ? (
           <ShikiCodeBlock
-            code={item.markdown}
+            code={activeItem.markdown}
             language="markdown"
             showHeader={false}
             className="h-full rounded-none border-0"
           />
         ) : (
           <div className="h-full overflow-auto p-5">
-            {item.meta ? (
+            {activeItem.meta ? (
               <div className="mb-3 rounded-chip border border-line-subtle bg-surface-tint px-3 py-1.5 text-ui-xs text-ink-muted">
-                {item.meta}
+                {activeItem.meta}
               </div>
             ) : null}
-            <StandaloneMarkdown content={item.markdown} />
+            <StandaloneMarkdown content={activeItem.markdown} />
           </div>
         );
       case 'mermaid':
         return viewMode === 'source' ? (
           <ShikiCodeBlock
-            code={item.code}
+            code={activeItem.code}
             language="text"
             showHeader={false}
             className="h-full rounded-none border-0"
           />
         ) : (
           <div className="h-full overflow-auto p-4">
-            <MermaidDiagram code={item.code} />
+            <MermaidDiagram code={activeItem.code} />
           </div>
         );
       case 'file-tree':
         return (
           <div className="h-full overflow-auto p-4">
             <FileTree
-              files={item.files}
-              title={item.title}
-              summary={item.summary}
+              files={activeItem.files}
+              title={activeItem.title}
+              summary={activeItem.summary}
             />
           </div>
         );
-      case 'webview':
-        return (
-          <BrowserWebView
-            initialUrl={item.url}
-            title={item.title}
-            className="h-full rounded-none border-0"
-          />
-        );
       case 'file':
         return renderFileBody();
+      case 'webview':
+        return null;
     }
   };
 
   return (
     <aside
+      ref={asideRef}
       role="complementary"
       aria-label="内容预览"
       data-slot="canvas-preview-sidebar"
-      data-kind={item.kind}
-      style={{ width }}
+      data-kind={activeItem.kind}
+      data-expanded={isExpanded ? 'true' : 'false'}
+      style={isExpanded ? undefined : { width: baseWidth }}
       className={cn(
         'relative flex h-full shrink-0 flex-col border-l border-line bg-surface',
+        isExpanded && 'w-[min(68vw,920px)]',
         isResizing ? 'select-none' : 'select-text',
         className
       )}
@@ -854,18 +1150,25 @@ export function CanvasPreviewSidebar({
         role="separator"
         aria-orientation="vertical"
         aria-label="调整预览宽度"
-        aria-valuenow={width}
-        aria-valuemin={MIN_SIDEBAR_WIDTH}
-        aria-valuemax={MAX_SIDEBAR_WIDTH}
+        aria-valuenow={baseWidth}
+        aria-valuemin={MIN_SIDE_PANEL_WIDTH}
+        aria-valuemax={MAX_SIDE_PANEL_WIDTH}
         tabIndex={0}
         onPointerDown={handleResizeStart}
+        onDoubleClick={handleResizeDoubleClick}
         onKeyDown={(event) => {
           if (event.key === 'ArrowLeft') {
             event.preventDefault();
-            setWidth((prev) => clampSidebarWidth(prev + 24));
+            if (isExpanded) {
+              setIsExpanded(false);
+            }
+            updateWidth(baseWidth + 24);
           } else if (event.key === 'ArrowRight') {
             event.preventDefault();
-            setWidth((prev) => clampSidebarWidth(prev - 24));
+            if (isExpanded) {
+              setIsExpanded(false);
+            }
+            updateWidth(baseWidth - 24);
           }
         }}
         className="desktop-no-drag group/resize absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center focus:outline-none"
@@ -880,106 +1183,165 @@ export function CanvasPreviewSidebar({
         />
       </div>
 
-      {/* Header */}
-      <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
-        <div className="flex min-w-0 items-center gap-2">
-          {renderKindIcon(item, fileRoute)}
-          <h2
-            title={headerTitle}
-            className="truncate text-ui-md font-semibold text-ink"
-          >
-            {headerTitle}
-          </h2>
-          <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-2xs font-medium text-ink-secondary">
-            {typePill}
-          </span>
-        </div>
-
-        <div className="desktop-no-drag flex shrink-0 items-center gap-1">
-          {supportsSourceToggle ? (
+      {/* Row 1: 56px Header aligned with ChatHeader */}
+      {isMultiTabMode ? (
+        <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5">
+          <div className="desktop-no-drag flex min-w-0 flex-1 items-center gap-1">
             <div
               role="tablist"
-              aria-label="切换预览与源码"
-              className="mr-1 inline-flex items-center rounded-chip bg-surface-subtle p-0.5"
+              aria-label="预览标签页"
+              className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
             >
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'preview'}
-                onClick={() => setViewMode('preview')}
-                className={cn(
-                  'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors',
-                  viewMode === 'preview'
-                    ? 'bg-surface text-ink shadow-card'
-                    : 'text-ink-muted hover:text-ink'
-                )}
-              >
-                <Eye className="h-3 w-3" />
-                <span>预览</span>
-              </button>
-              <button
-                type="button"
-                role="tab"
-                aria-selected={viewMode === 'source'}
-                onClick={() => setViewMode('source')}
-                className={cn(
-                  'inline-flex cursor-pointer items-center gap-1 rounded-md px-2 py-0.5 text-2xs font-medium transition-colors',
-                  viewMode === 'source'
-                    ? 'bg-surface text-ink shadow-card'
-                    : 'text-ink-muted hover:text-ink'
-                )}
-              >
-                <Code2 className="h-3 w-3" />
-                <span>源码</span>
-              </button>
+              {effectiveTabs.map((tab) => {
+                const isTabActive = tab.id === activeTab.id;
+                const tabTitle = resolveTabTitle(tab.item);
+                return (
+                  <div
+                    key={tab.id}
+                    data-tab-id={tab.id}
+                    className={cn(
+                      'group/tab relative flex shrink-0 items-center rounded-[10px] transition-colors',
+                      isTabActive
+                        ? 'bg-surface-subtle text-ink shadow-2xs'
+                        : 'text-ink-muted hover:bg-surface-hover/70 hover:text-ink'
+                    )}
+                  >
+                    <button
+                      type="button"
+                      role="tab"
+                      aria-selected={isTabActive}
+                      title={tabTitle}
+                      onClick={() => onSelectTab?.(tab.id)}
+                      className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] py-1 pr-1.5 pl-2.5 text-left focus:outline-none"
+                    >
+                      <TabLeadingIcon tab={tab} />
+                      <span className="max-w-[148px] truncate text-ui-xs font-medium">
+                        {tabTitle}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`关闭标签 ${tabTitle}`}
+                      title={`关闭标签 ${tabTitle}`}
+                      onClick={(event) => {
+                        event.stopPropagation();
+                        if (onCloseTab) {
+                          onCloseTab(tab.id);
+                        } else {
+                          onClose();
+                        }
+                      }}
+                      className={cn(
+                        'mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-opacity hover:bg-surface-hover hover:text-ink',
+                        isTabActive
+                          ? 'opacity-80 hover:opacity-100'
+                          : 'opacity-0 group-hover/tab:opacity-80 focus:opacity-100 hover:opacity-100'
+                      )}
+                    >
+                      <X className="h-3 w-3" aria-hidden="true" />
+                    </button>
+                  </div>
+                );
+              })}
             </div>
-          ) : null}
 
-          {copyableText !== null ? (
-            <button
-              type="button"
-              aria-label="复制内容"
-              onClick={handleCopy}
-              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+            {onOpenNewBrowserTab ? (
+              <button
+                type="button"
+                aria-label="新建网页标签"
+                title="新建网页标签"
+                onClick={onOpenNewBrowserTab}
+                className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="desktop-no-drag flex shrink-0 items-center gap-1">
+            {renderPanelControls()}
+          </div>
+        </header>
+      ) : (
+        <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
+          <div className="flex min-w-0 items-center gap-2">
+            {renderKindIcon(activeItem, fileRoute)}
+            <h2
+              title={headerTitle}
+              className="truncate text-ui-md font-semibold text-ink"
             >
-              {copied ? (
-                <>
-                  <Check className="h-3.5 w-3.5 text-status-online" />
-                  <span>已复制</span>
-                </>
-              ) : (
-                <>
-                  <Copy className="h-3.5 w-3.5" />
-                  <span>复制</span>
-                </>
-              )}
-            </button>
-          ) : null}
+              {headerTitle}
+            </h2>
+            <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-2xs font-medium text-ink-secondary">
+              {typePill}
+            </span>
+          </div>
 
-          {canDownload ? (
-            <button
-              type="button"
-              aria-label="下载"
-              onClick={handleDownload}
-              className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+          <div className="desktop-no-drag flex shrink-0 items-center gap-1">
+            {renderContentActionControls()}
+            {renderPanelControls()}
+          </div>
+        </header>
+      )}
+
+      {/* Row 2: Compact contextual sub-toolbar for non-webview tabs in multi-tab mode */}
+      {isMultiTabMode && activeItem.kind !== 'webview' ? (
+        <div
+          data-slot="canvas-preview-subtoolbar"
+          className="flex h-[38px] shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface px-3"
+        >
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-2xs font-medium text-ink-secondary">
+              {typePill}
+            </span>
+            <span
+              title={headerTitle}
+              className="truncate text-ui-xs font-medium text-ink-secondary"
             >
-              <Download className="h-3.5 w-3.5" />
-            </button>
-          ) : null}
-
-          <button
-            type="button"
-            aria-label="关闭预览"
-            onClick={onClose}
-            className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
-          >
-            <X className="h-4 w-4" />
-          </button>
+              {headerTitle}
+            </span>
+          </div>
+          <div className="flex shrink-0 items-center gap-1">
+            {renderContentActionControls()}
+          </div>
         </div>
-      </header>
+      ) : null}
 
-      {/* Body */}
-      <div className="min-h-0 flex-1 overflow-hidden">{renderBody()}</div>
+      {/* Body with drag-shield during pointer resize and Scheme A keep-alive for webview tabs */}
+      <div
+        data-slot="canvas-preview-sidebar-body"
+        className={cn(
+          'min-h-0 flex-1 overflow-hidden',
+          isResizing && 'pointer-events-none'
+        )}
+      >
+        {webviewTabs.map((tab) => {
+          const tabKey = buildPreviewTabKey(
+            tab.scopeId || effectiveScopeId,
+            tab.id
+          );
+          const isTabActive = activeTab.id === tab.id;
+          return (
+            <div
+              key={tabKey}
+              data-slot="canvas-preview-webview-pane"
+              data-tab-id={tab.id}
+              className={cn('h-full w-full', !isTabActive && 'hidden')}
+            >
+              <BrowserWebView
+                tabKey={tabKey}
+                initialUrl={tab.item.url}
+                title={tab.item.title}
+                isVisible={effectiveIsOpen && isTabActive}
+                onMetaChange={(patch) => onUpdateTabMeta?.(tab.id, patch)}
+                onCaptureToChat={onCaptureToChat}
+                className="h-full rounded-none border-0"
+              />
+            </div>
+          );
+        })}
+        {activeItem.kind !== 'webview' ? renderNonWebViewBody() : null}
+      </div>
     </aside>
   );
 }

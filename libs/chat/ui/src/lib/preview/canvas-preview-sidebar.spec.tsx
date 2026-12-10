@@ -4,12 +4,17 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
-import type { PreviewItem } from '@chatbot/shared-util-domain';
+import type { PreviewItem, PreviewTab } from '@chatbot/shared-util-domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactCard } from './artifact-card';
 import { CanvasPreviewSidebar } from './canvas-preview-sidebar';
-import { PreviewProvider, usePreview } from './preview-context';
+import {
+  DEFAULT_SIDE_PANEL_WIDTH,
+  PreviewProvider,
+  usePreview,
+} from './preview-context';
 
 vi.mock('mermaid', () => ({
   default: {
@@ -252,5 +257,195 @@ describe('CanvasPreviewSidebar', () => {
     ) as HTMLIFrameElement;
     expect(iframe).toBeTruthy();
     expect(iframe.getAttribute('src')).toBe('https://www.assistant-ui.com/');
+  });
+
+  it('renders multi-tab TabStrip, switches tabs, handles new/close/expand/resize reset/drag-shield, and keeps webviews alive when inactive or collapsed', () => {
+    const onSelectTab = vi.fn();
+    const onCloseTab = vi.fn();
+    const onOpenNewBrowserTab = vi.fn();
+    const onWidthChange = vi.fn();
+    const onClose = vi.fn();
+
+    const tabs: readonly PreviewTab[] = [
+      {
+        id: 'tab-web-1',
+        scopeId: 'group-1',
+        item: {
+          kind: 'webview',
+          id: 'tab-web-1',
+          title: 'Local App',
+          url: 'http://localhost:3000',
+        },
+        faviconUrl: 'http://localhost:3000/favicon.ico',
+        createdAt: 1,
+      },
+      {
+        id: 'tab-web-2',
+        scopeId: 'group-1',
+        item: {
+          kind: 'webview',
+          id: 'tab-web-2',
+          title: 'Docs Site',
+          url: 'https://docs.example.test',
+        },
+        faviconUrl: null,
+        createdAt: 2,
+      },
+      {
+        id: 'tab-code-1',
+        scopeId: 'group-1',
+        item: {
+          kind: 'code',
+          id: 'tab-code-1',
+          title: 'router.ts',
+          language: 'typescript',
+          code: 'export const route = "/home";',
+        },
+        createdAt: 3,
+      },
+    ];
+
+    const { rerender } = render(
+      <CanvasPreviewSidebar
+        isOpen={true}
+        scopeId="group-1"
+        tabs={tabs}
+        activeTabId="tab-web-1"
+        width={520}
+        onWidthChange={onWidthChange}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onOpenNewBrowserTab={onOpenNewBrowserTab}
+        onClose={onClose}
+      />
+    );
+
+    const aside = screen.getByRole('complementary', { name: '内容预览' });
+    expect(aside.style.width).toBe('520px');
+    expect(aside.querySelector('header')?.className).toContain('h-[56px]');
+
+    // Webview active tab does NOT render the contextual Row 2 sub-toolbar
+    expect(
+      document.querySelector('[data-slot="canvas-preview-subtoolbar"]')
+    ).toBeNull();
+
+    // TabStrip renders all tabs with active indicator
+    const tablist = screen.getByRole('tablist', { name: '预览标签页' });
+    const tabButtons = within(tablist).getAllByRole('tab');
+    expect(tabButtons).toHaveLength(3);
+    expect(tabButtons[0].getAttribute('aria-selected')).toBe('true');
+    expect(tabButtons[1].getAttribute('aria-selected')).toBe('false');
+
+    // Both webview iframes stay mounted; inactive one is hidden via CSS
+    const webPane1 = document.querySelector(
+      '[data-slot="canvas-preview-webview-pane"][data-tab-id="tab-web-1"]'
+    ) as HTMLElement;
+    const webPane2 = document.querySelector(
+      '[data-slot="canvas-preview-webview-pane"][data-tab-id="tab-web-2"]'
+    ) as HTMLElement;
+    expect(webPane1.className).not.toContain('hidden');
+    expect(webPane2.className).toContain('hidden');
+    const iframe1BeforeSwitch = webPane1.querySelector(
+      '[data-slot="browser-webview-iframe"]'
+    );
+    expect(iframe1BeforeSwitch).toBeTruthy();
+
+    // Clicking tab selects it
+    fireEvent.click(within(tablist).getByRole('tab', { name: 'router.ts' }));
+    expect(onSelectTab).toHaveBeenCalledWith('tab-code-1');
+
+    // Clicking + opens new browser tab
+    fireEvent.click(screen.getByRole('button', { name: '新建网页标签' }));
+    expect(onOpenNewBrowserTab).toHaveBeenCalledTimes(1);
+
+    // Clicking × closes only that tab without triggering onSelectTab
+    onSelectTab.mockClear();
+    fireEvent.click(screen.getByRole('button', { name: '关闭标签 Docs Site' }));
+    expect(onCloseTab).toHaveBeenCalledWith('tab-web-2');
+    expect(onSelectTab).not.toHaveBeenCalled();
+
+    // Expand / Restore toggles sidebar width
+    fireEvent.click(screen.getByRole('button', { name: '展开预览' }));
+    expect(aside.getAttribute('data-expanded')).toBe('true');
+    expect(aside.className).toContain('w-[min(68vw,920px)]');
+    expect(aside.style.width).toBe('');
+    expect(
+      screen.getByRole('button', { name: '还原侧边栏宽度' })
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '还原侧边栏宽度' }));
+    expect(aside.getAttribute('data-expanded')).toBe('false');
+    expect(aside.style.width).toBe('520px');
+
+    // Double-clicking resize handle resets width to DEFAULT_SIDE_PANEL_WIDTH (480)
+    const resizeHandle = screen.getByRole('separator', {
+      name: '调整预览宽度',
+    });
+    fireEvent.doubleClick(resizeHandle);
+    expect(onWidthChange).toHaveBeenCalledWith(DEFAULT_SIDE_PANEL_WIDTH);
+
+    // Drag-shield adds pointer-events-none on sidebar body during pointer resize
+    const body = document.querySelector(
+      '[data-slot="canvas-preview-sidebar-body"]'
+    ) as HTMLElement;
+    expect(body.className).not.toContain('pointer-events-none');
+    fireEvent.pointerDown(resizeHandle, { clientX: 600 });
+    expect(body.className).toContain('pointer-events-none');
+    fireEvent.pointerUp(window);
+    expect(body.className).not.toContain('pointer-events-none');
+
+    // Switching active tab to code shows contextual Row 2 sub-toolbar and preserves webview iframe DOM node hidden
+    rerender(
+      <CanvasPreviewSidebar
+        isOpen={true}
+        scopeId="group-1"
+        tabs={tabs}
+        activeTabId="tab-code-1"
+        width={520}
+        onWidthChange={onWidthChange}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onOpenNewBrowserTab={onOpenNewBrowserTab}
+        onClose={onClose}
+      />
+    );
+    expect(
+      document.querySelector('[data-slot="canvas-preview-subtoolbar"]')
+    ).toBeTruthy();
+    expect(screen.getByText('export const route = "/home";')).toBeTruthy();
+    const webPane1AfterSwitch = document.querySelector(
+      '[data-slot="canvas-preview-webview-pane"][data-tab-id="tab-web-1"]'
+    ) as HTMLElement;
+    expect(webPane1AfterSwitch.className).toContain('hidden');
+    expect(
+      webPane1AfterSwitch.querySelector('[data-slot="browser-webview-iframe"]')
+    ).toBe(iframe1BeforeSwitch);
+
+    // Collapsing panel (isOpen={false}) keeps open webviews mounted inside canvas-preview-sidebar-keepalive
+    rerender(
+      <CanvasPreviewSidebar
+        isOpen={false}
+        scopeId="group-1"
+        tabs={tabs}
+        activeTabId="tab-web-1"
+        width={520}
+        onWidthChange={onWidthChange}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onOpenNewBrowserTab={onOpenNewBrowserTab}
+        onClose={onClose}
+      />
+    );
+    expect(
+      screen.queryByRole('complementary', { name: '内容预览' })
+    ).toBeNull();
+    const keepalive = document.querySelector(
+      '[data-slot="canvas-preview-sidebar-keepalive"]'
+    ) as HTMLElement;
+    expect(keepalive).toBeTruthy();
+    expect(keepalive.hidden).toBe(true);
+    expect(keepalive.getAttribute('aria-hidden')).toBe('true');
+    expect(
+      keepalive.querySelectorAll('[data-slot="browser-webview"]')
+    ).toHaveLength(2);
   });
 });
