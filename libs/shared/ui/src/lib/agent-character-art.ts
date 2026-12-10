@@ -4,7 +4,7 @@ export type CrossPetCharacterId =
   | 'claude'
   | 'gpt'
   | 'deepseek'
-  | 'gemini'
+  | 'antigravity'
   | 'kimi'
   | 'qwen'
   | 'glm'
@@ -22,9 +22,10 @@ export interface CrossPetCharacterArt {
 
 function buildCrossPetEntry(
   characterId: CrossPetCharacterId,
-  surfaceClass: string
+  surfaceClass: string,
+  assetDir: string = characterId
 ): CrossPetCharacterArt {
-  const basePath = `/agents/crosspet/${characterId}`;
+  const basePath = `/agents/crosspet/${assetDir}`;
   return {
     characterId,
     avatarUrl: `${basePath}/avatar.webp`,
@@ -46,9 +47,10 @@ export const CROSSPET_CHARACTER_REGISTRY: Readonly<
     'deepseek',
     'bg-[#e5f3ff] ring-1 ring-[#0284c7]/15'
   ),
-  gemini: buildCrossPetEntry(
-    'gemini',
-    'bg-[#f3ebff] ring-1 ring-[#7c3aed]/15'
+  antigravity: buildCrossPetEntry(
+    'antigravity',
+    'bg-[#f3ebff] ring-1 ring-[#7c3aed]/15',
+    'gemini'
   ),
   kimi: buildCrossPetEntry('kimi', 'bg-[#f1effb] ring-1 ring-[#6d28d9]/15'),
   qwen: buildCrossPetEntry('qwen', 'bg-[#fff1e4] ring-1 ring-[#ea580c]/15'),
@@ -79,9 +81,9 @@ const CROSSPET_PLATFORM_ALIASES: readonly (readonly [
   ['deepseek', 'deepseek'],
   ['deep_seek', 'deepseek'],
   ['deep-seek', 'deepseek'],
-  ['gemini', 'gemini'],
-  ['antigravity', 'gemini'],
-  ['google', 'gemini'],
+  ['antigravity', 'antigravity'],
+  ['agy', 'antigravity'],
+  ['google', 'antigravity'],
   ['kimi', 'kimi'],
   ['moonshot', 'kimi'],
   ['qwen', 'qwen'],

@@ -35,12 +35,12 @@ export const PLATFORM_PICKER_OPTIONS: readonly AgentPlatformMeta[] = [
     aliases: ['deep_seek', 'deep-seek'],
   },
   {
-    id: 'gemini',
-    displayName: 'Gemini',
-    localizedName: '双子星',
-    platform: 'gemini',
-    badge: 'Gemini',
-    aliases: ['google', 'antigravity'],
+    id: 'antigravity',
+    displayName: 'Antigravity',
+    localizedName: '反重力引擎',
+    platform: 'antigravity',
+    badge: 'Antigravity',
+    aliases: ['google', 'agy'],
   },
   {
     id: 'cursor',

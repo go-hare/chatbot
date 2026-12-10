@@ -149,7 +149,7 @@ describe('IssueBoardView', () => {
       <IssueBoardView
         members={members}
         availableAgents={AVAILABLE_AGENTS}
-        filterAgentId="agent-gemini"
+        filterAgentId="agent-antigravity"
         onOpenIssueChat={vi.fn()}
       />
     );
@@ -158,7 +158,7 @@ describe('IssueBoardView', () => {
     expect(screen.queryByTestId('issue-card-TASK-1')).not.toBeInTheDocument();
 
     fireEvent.click(
-      screen.getByRole('button', { name: /仅看 Gemini 设计师/ })
+      screen.getByRole('button', { name: /仅看 Antigravity 设计师/ })
     );
     expect(screen.getByTestId('issue-card-TASK-1')).toBeInTheDocument();
     expect(screen.getByTestId('issue-card-TASK-2')).toBeInTheDocument();
@@ -192,11 +192,11 @@ describe('IssueBoardView', () => {
     fireEvent.click(within(switcher).getByRole('button', { name: /个人空间.*MY/ }));
     expect(onSwitchWorkspace).toHaveBeenCalledWith('ws-personal');
 
-    // In team workspace ws-design, only agents mounted in ws-design (Claude, Gemini) appear in CreateIssueModal
+    // In team workspace ws-design, only agents mounted in ws-design (Claude, Antigravity) appear in CreateIssueModal
     fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByRole('button', { name: /Claude 架构师/ })).toBeInTheDocument();
-    expect(within(dialog).getByRole('button', { name: /Gemini 设计师/ })).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: /Antigravity 设计师/ })).toBeInTheDocument();
     expect(within(dialog).queryByRole('button', { name: /Kimi 助手/ })).toBeNull();
     fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
 

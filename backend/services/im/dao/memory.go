@@ -1510,8 +1510,6 @@ func platformBadge(platform string) string {
 		return "Antigravity"
 	case "opencode":
 		return "OpenCode"
-	case "gemini":
-		return "Gemini"
 	case "kimi":
 		return "Kimi"
 	case "cursor":

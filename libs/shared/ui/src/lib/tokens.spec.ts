@@ -42,7 +42,9 @@ describe('ui tokens', () => {
     );
     expect(pickPlatformBadgeTone('Codex')).toBe(PLATFORM_BADGE_TONES.codex);
     expect(pickPlatformBadgeTone('OpenAI')).toBe(PLATFORM_BADGE_TONES.openai);
-    expect(pickPlatformBadgeTone('Gemini')).toBe(DEFAULT_PLATFORM_BADGE_TONE);
+    expect(pickPlatformBadgeTone('Antigravity')).toBe(
+      DEFAULT_PLATFORM_BADGE_TONE
+    );
     expect(pickPlatformBadgeTone('')).toBe(DEFAULT_PLATFORM_BADGE_TONE);
   });
 

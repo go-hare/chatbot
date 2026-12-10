@@ -78,7 +78,7 @@ describe('MockChatTransport', () => {
       name: '前端规范小组',
       topic: '审查组件封装',
       category: '研发架构',
-      agentIds: ['agent-claude', 'agent-gemini'],
+      agentIds: ['agent-claude', 'agent-antigravity'],
     });
 
     expect(created.name).toBe('前端规范小组');

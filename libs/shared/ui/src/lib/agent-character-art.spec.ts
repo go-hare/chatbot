@@ -46,43 +46,48 @@ const cursorAgent: AgentSender = {
 
 describe('CrossPet character art registry & AvatarThemeProvider', () => {
   it('resolves all supported platform aliases to their CrossPet WebP packs and returns null for unsupported platforms', () => {
-    const cases = [
-      ['claude', 'claude'],
-      ['claude_code', 'claude'],
-      ['Anthropic', 'claude'],
-      ['gpt', 'gpt'],
-      ['codex', 'gpt'],
-      ['OpenAI', 'gpt'],
-      ['chatgpt', 'gpt'],
-      ['deepseek', 'deepseek'],
-      ['gemini', 'gemini'],
-      ['antigravity', 'gemini'],
-      ['Google', 'gemini'],
-      ['kimi', 'kimi'],
-      ['moonshot', 'kimi'],
-      ['qwen', 'qwen'],
-      ['glm', 'glm'],
-      ['zhipu', 'glm'],
-      ['grok', 'grok'],
-      ['xai', 'grok'],
-      ['doubao', 'doubao'],
-      ['trae', 'doubao'],
-      ['minimax', 'minimax'],
-    ] as const;
+    const cases: readonly (readonly [string, string, string])[] = [
+      ['claude', 'claude', 'claude'],
+      ['claude_code', 'claude', 'claude'],
+      ['Anthropic', 'claude', 'claude'],
+      ['gpt', 'gpt', 'gpt'],
+      ['codex', 'gpt', 'gpt'],
+      ['OpenAI', 'gpt', 'gpt'],
+      ['chatgpt', 'gpt', 'gpt'],
+      ['deepseek', 'deepseek', 'deepseek'],
+      ['antigravity', 'antigravity', 'gemini'],
+      ['agy', 'antigravity', 'gemini'],
+      ['Google', 'antigravity', 'gemini'],
+      ['kimi', 'kimi', 'kimi'],
+      ['moonshot', 'kimi', 'kimi'],
+      ['qwen', 'qwen', 'qwen'],
+      ['glm', 'glm', 'glm'],
+      ['zhipu', 'glm', 'glm'],
+      ['grok', 'grok', 'grok'],
+      ['xai', 'grok', 'grok'],
+      ['doubao', 'doubao', 'doubao'],
+      ['trae', 'doubao', 'doubao'],
+      ['minimax', 'minimax', 'minimax'],
+    ];
 
-    for (const [input, expectedId] of cases) {
+    for (const [input, expectedId, expectedAssetDir] of cases) {
       const art = resolveCrossPetArt(input);
       expect(art).not.toBeNull();
       expect(art?.characterId).toBe(expectedId);
-      expect(art?.avatarUrl).toBe(`/agents/crosspet/${expectedId}/avatar.webp`);
-      expect(art?.idleUrl).toBe(`/agents/crosspet/${expectedId}/idle.webp`);
+      expect(art?.avatarUrl).toBe(
+        `/agents/crosspet/${expectedAssetDir}/avatar.webp`
+      );
+      expect(art?.idleUrl).toBe(
+        `/agents/crosspet/${expectedAssetDir}/idle.webp`
+      );
       expect(art?.thinkingUrl).toBe(
-        `/agents/crosspet/${expectedId}/thinking.webp`
+        `/agents/crosspet/${expectedAssetDir}/thinking.webp`
       );
       expect(art?.surfaceClass).toContain('bg-[#');
     }
 
     expect(Object.keys(CROSSPET_CHARACTER_REGISTRY)).toHaveLength(10);
+    expect(resolveCrossPetArt('gemini')).toBeNull();
     expect(resolveCrossPetArt('cursor')).toBeNull();
     expect(resolveCrossPetArt('unknown-vendor')).toBeNull();
   });

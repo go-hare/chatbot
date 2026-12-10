@@ -154,7 +154,9 @@ describe('App', () => {
 
     // Switch back to the arch group for knowledge base assertions
     fireEvent.click(
-      screen.getByRole('button', { name: /产品设计与架构评审 · 终版.*Gemini:/ })
+      screen.getByRole('button', {
+        name: /产品设计与架构评审 · 终版.*Antigravity:/,
+      })
     );
     await waitFor(() => {
       expect(
@@ -485,7 +487,7 @@ describe('App', () => {
       'Claude 架构师 和 Codex 工程师 正在思考'
     );
 
-    setThinkingAgents(['agent-claude', 'agent-codex', 'agent-gemini']);
+    setThinkingAgents(['agent-claude', 'agent-codex', 'agent-antigravity']);
     const thinking3 = screen.getByRole('status');
     expect(thinking3).toHaveTextContent(
       'Claude 架构师 和另外 2 个 agent 正在思考'
@@ -605,7 +607,7 @@ describe('App', () => {
     ).toBeInTheDocument();
     expect(screen.getByText('pachat-tokens-v1.json')).toBeInTheDocument();
 
-    // Seeded image attachment renders on Gemini's message and opens ImageLightbox on click
+    // Seeded image attachment renders on Antigravity's message and opens ImageLightbox on click
     const previewTrigger = screen.getByRole('button', {
       name: '预览图片 角色立绘规范预览.webp',
     });

@@ -237,7 +237,7 @@ function buildAgentResponse(
           .join('\n'),
       };
 
-    case 'agent-gemini':
+    case 'agent-antigravity':
       return {
         reasoning: `逐项核对视觉层级、色彩对比度与交互反馈的一致性。`,
         text: [

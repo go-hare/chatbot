@@ -23,10 +23,10 @@ const AGENTS: readonly AgentSender[] = [
   },
   {
     kind: 'agent',
-    id: 'agent-gemini',
-    name: 'Gemini 设计师',
-    platform: 'gemini',
-    badge: 'Gemini',
+    id: 'agent-antigravity',
+    name: 'Antigravity 设计师',
+    platform: 'antigravity',
+    badge: 'Antigravity',
     wakeState: 'online',
   },
 ];
@@ -57,9 +57,9 @@ describe('CreateGroupModal', () => {
       target: { value: '统一弹窗动效与层级' },
     });
 
-    // Deselect Codex (preselected) and select Gemini
+    // Deselect Codex (preselected) and select Antigravity
     fireEvent.click(screen.getByRole('button', { name: 'Codex 工程师' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Gemini 设计师' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Antigravity 设计师' }));
 
     fireEvent.click(screen.getByRole('button', { name: '创建群聊' }));
 
@@ -68,7 +68,7 @@ describe('CreateGroupModal', () => {
         name: '视觉体验专项',
         topic: '统一弹窗动效与层级',
         category: '设计创意',
-        agentIds: ['agent-claude', 'agent-gemini'],
+        agentIds: ['agent-claude', 'agent-antigravity'],
       });
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });

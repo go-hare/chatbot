@@ -733,9 +733,9 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 	// ListAgents (?scope=all and workspace-scoped) & GetGroup overlay live online presence truthfully.
 	assertAgentWakeState("/api/v1/agents?scope=all", "agent-claude", "online")
 	assertAgentWakeState("/api/v1/agents", "agent-claude", "online")
-	assertAgentWakeState("/api/v1/agents?scope=all", "agent-gemini", "offline")
+	assertAgentWakeState("/api/v1/agents?scope=all", "agent-antigravity", "offline")
 	assertGroupMemberWakeState("grp-arch", "agent-claude", "online")
-	assertGroupMemberWakeState("grp-arch", "agent-gemini", "offline")
+	assertGroupMemberWakeState("grp-arch", "agent-antigravity", "offline")
 
 	// 3. Disconnect WS -> agent.updated broadcast fires with wakeState="offline", and REST returns "offline".
 	sseCh, unsubscribe := sseHub.Subscribe("ws-default")

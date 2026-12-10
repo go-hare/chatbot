@@ -33,7 +33,7 @@ export interface MentionDirectory {
 }
 
 const DEFAULT_MENTION_DIRECTORY: MentionDirectory = {
-  agentTokens: ['claude', 'cursor', 'openclaw', 'gemini', 'codex'],
+  agentTokens: ['claude', 'cursor', 'openclaw', 'antigravity', 'codex'],
   humanTokens: ['林深', '周云'],
 };
 

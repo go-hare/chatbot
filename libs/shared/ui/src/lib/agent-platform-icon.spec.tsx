@@ -12,7 +12,7 @@ import { AvatarThemeProvider } from './avatar-theme-context';
 import { GroupMosaicAvatar } from './group-mosaic-avatar';
 
 describe('AgentPlatformIcon & avatar registry', () => {
-  it('renders distinct SVGs and pastel surfaces for claude, cursor, openclaw, codex, gemini, and unknown fallback', () => {
+  it('renders distinct SVGs and pastel surfaces for claude, cursor, openclaw, codex, antigravity, and unknown fallback', () => {
     const cases = [
       { input: 'claude', expectedKey: 'claude', expectedHex: '#fdebe3' },
       { input: 'claude_code', expectedKey: 'claude', expectedHex: '#fdebe3' },
@@ -21,8 +21,14 @@ describe('AgentPlatformIcon & avatar registry', () => {
       { input: 'openclaw', expectedKey: 'openclaw', expectedHex: '#e5f5ff' },
       { input: 'codex', expectedKey: 'codex', expectedHex: '#e7f7ef' },
       { input: 'OpenAI', expectedKey: 'codex', expectedHex: '#e7f7ef' },
-      { input: 'gemini', expectedKey: 'gemini', expectedHex: '#edf2ff' },
-      { input: 'antigravity', expectedKey: 'gemini', expectedHex: '#edf2ff' },
+      {
+        input: 'antigravity',
+        expectedKey: 'antigravity',
+        expectedHex: '#edf2ff',
+      },
+      { input: 'agy', expectedKey: 'antigravity', expectedHex: '#edf2ff' },
+      { input: 'Google', expectedKey: 'antigravity', expectedHex: '#edf2ff' },
+      { input: 'gemini', expectedKey: 'default', expectedHex: '#f3effd' },
       { input: 'unknown-vendor', expectedKey: 'default', expectedHex: '#f3effd' },
     ] as const;
 

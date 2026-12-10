@@ -116,10 +116,10 @@ export const FALLBACK_ORBIT_AGENTS: readonly AgentSender[] = [
   },
   {
     kind: 'agent',
-    id: 'orbit-gemini',
-    name: 'Gemini 设计师',
-    platform: 'gemini',
-    badge: 'Gemini',
+    id: 'orbit-antigravity',
+    name: 'Antigravity 设计师',
+    platform: 'antigravity',
+    badge: 'Antigravity',
     wakeState: 'online',
   },
 ];
@@ -198,17 +198,17 @@ export function createMatchPool(wants: string): readonly FindMatchCard[] {
       personRole: '交互设计师 · AI 产品创作者',
       agent: {
         kind: 'agent',
-        id: 'agent-gemini',
-        name: 'Gemini 设计师',
-        platform: 'gemini',
-        badge: 'Gemini',
+        id: 'agent-antigravity',
+        name: 'Antigravity 设计师',
+        platform: 'antigravity',
+        badge: 'Antigravity',
         wakeState: 'online',
       },
       matchTag: '匹配度 93% · 审美契合',
       summary:
         '擅长把复杂多 Agent 协作拆成轻盈自然的桌面体验，最近也在探索角色化立绘与克制排版。',
       conversationSnippet:
-        '对方 Gemini 主动分享了 2 套设计系统案例，觉得你们在产品气质上非常合拍。',
+        '对方 Antigravity 主动分享了 2 套设计系统案例，觉得你们在产品气质上非常合拍。',
       suggestedGroupName: '与陈念的扩列小群',
     },
   ];

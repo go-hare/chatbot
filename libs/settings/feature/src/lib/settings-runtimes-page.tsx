@@ -43,7 +43,6 @@ const PLATFORM_LABELS: Readonly<Record<string, string>> = {
   codex: 'Codex',
   antigravity: 'Antigravity',
   opencode: 'OpenCode',
-  gemini: 'Gemini',
   cursor: 'Cursor',
   kimi: 'Kimi',
   deepseek: 'DeepSeek',

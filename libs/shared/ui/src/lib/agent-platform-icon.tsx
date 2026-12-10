@@ -5,7 +5,7 @@ export type AgentPlatformKey =
   | 'cursor'
   | 'openclaw'
   | 'codex'
-  | 'gemini'
+  | 'antigravity'
   | 'default';
 
 export interface AgentPlatformIconSpec {
@@ -26,9 +26,9 @@ const PLATFORM_ALIASES: readonly (readonly [string, AgentPlatformKey])[] = [
   ['open-claw', 'openclaw'],
   ['codex', 'codex'],
   ['openai', 'codex'],
-  ['antigravity', 'gemini'],
-  ['gemini', 'gemini'],
-  ['google', 'gemini'],
+  ['antigravity', 'antigravity'],
+  ['agy', 'antigravity'],
+  ['google', 'antigravity'],
 ];
 
 function ClaudeMascotSvg({ className }: { readonly className?: string }) {
@@ -148,14 +148,14 @@ function CodexBlossomSvg({ className }: { readonly className?: string }) {
   );
 }
 
-function GeminiSparkleSvg({ className }: { readonly className?: string }) {
+function AntigravitySparkleSvg({ className }: { readonly className?: string }) {
   const gradientId = useId();
   return (
     <svg
       viewBox="0 0 32 32"
       fill="none"
       aria-hidden="true"
-      data-platform="gemini"
+      data-platform="antigravity"
       className={className}
     >
       <defs>
@@ -234,11 +234,11 @@ export const PLATFORM_ICON_REGISTRY: Readonly<
     surfaceClass: 'bg-[#e7f7ef] ring-1 ring-[#10a37f]/15',
     render: (className) => <CodexBlossomSvg className={className} />,
   },
-  gemini: {
-    key: 'gemini',
-    label: 'Gemini',
+  antigravity: {
+    key: 'antigravity',
+    label: 'Antigravity',
     surfaceClass: 'bg-[#edf2ff] ring-1 ring-[#4f46e5]/15',
-    render: (className) => <GeminiSparkleSvg className={className} />,
+    render: (className) => <AntigravitySparkleSvg className={className} />,
   },
   default: {
     key: 'default',

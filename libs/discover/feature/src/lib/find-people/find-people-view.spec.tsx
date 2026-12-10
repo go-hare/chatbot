@@ -89,7 +89,7 @@ describe('FindPeopleView', () => {
       document.querySelector('img[data-crosspet-character="deepseek"]')
     ).not.toBeNull();
 
-    // After 3.0s total -> step 3 & Match #2 (陈念 + Gemini CrossPet)
+    // After 3.0s total -> step 3 & Match #2 (陈念 + Antigravity CrossPet)
     act(() => {
       vi.advanceTimersByTime(1600);
     });
@@ -98,7 +98,7 @@ describe('FindPeopleView', () => {
     ).toBeTruthy();
     expect(screen.getByText('陈念')).toBeTruthy();
     expect(
-      document.querySelector('img[data-crosspet-character="gemini"]')
+      document.querySelector('img[data-crosspet-character="antigravity"]')
     ).not.toBeNull();
 
     // Clicking "拉群认识" on Match #1 calls onStartMatchGroup with match & selected agent

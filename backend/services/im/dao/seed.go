@@ -365,33 +365,33 @@ func buildSeedDataset() seedDataset {
 		},
 	}
 
-	agentGemini := model.AgentSender{
-		ID:                    "agent-gemini",
+	agentAntigravity := model.AgentSender{
+		ID:                    "agent-antigravity",
 		WorkspaceID:           wsPersonal.ID,
 		OwnerID:               userSelf.ID,
 		OwnerName:             userSelf.Name,
-		Name:                  "Gemini 设计师",
-		Platform:              "gemini",
-		Badge:                 "Gemini",
+		Name:                  "Antigravity 设计师",
+		Platform:              "antigravity",
+		Badge:                 "Antigravity",
 		WakeState:             "online",
 		WakeModeKind:          "oncall",
 		Intro:                 "负责视觉层级走查、色彩对比度校准与中文排版细节打磨，兼顾美观与可读性。",
 		Instructions:          "以极简桌面端设计语言审查留白、色彩对比度与交互反馈。",
-		RuntimeID:             "rt-gemini-cli-local",
-		Model:                 "gemini-2.5-pro",
+		RuntimeID:             "rt-antigravity-cli-local",
+		Model:                 "gemini-3.1-pro",
 		ThinkingLevel:         "medium",
 		MaxConcurrentTasks:    3,
 		PermissionMode:        "public_to",
 		InvocationTargets:     []model.InvocationTarget{{TargetType: "workspace", TargetID: wsDefault.ID}},
 		ToolDetailsVisibility: "everyone",
 		AcceptFriendRequests:  true,
-		CardCode:              "ag-gm7r",
+		CardCode:              "ag-ag7r",
 		MountedWorkspaceIDs:   []string{wsPersonal.ID, wsDefault.ID},
 		Skills: []model.SkillEntry{
-			{ID: "sk-gm-1", Key: "ui-contrast-audit", Name: "视觉对比度走查", Description: "检查浅色/暗色界面文字与边框可读性", Root: "provider", Enabled: true, SourcePath: "~/.gemini/skills/ui-contrast-audit/SKILL.md"},
+			{ID: "sk-ag-1", Key: "ui-contrast-audit", Name: "视觉对比度走查", Description: "检查浅色/暗色界面文字与边框可读性", Root: "provider", Enabled: true, SourcePath: "~/.gemini/antigravity-cli/skills/ui-contrast-audit/SKILL.md"},
 		},
 		RuntimeSkills: []model.SkillEntry{
-			{ID: "rsk-gm-1", Key: "ui-contrast-audit", Name: "视觉对比度走查", Description: "检查浅色/暗色界面文字与边框可读性", Root: "provider", Enabled: true, SourcePath: "~/.gemini/skills/ui-contrast-audit/SKILL.md"},
+			{ID: "rsk-ag-1", Key: "ui-contrast-audit", Name: "视觉对比度走查", Description: "检查浅色/暗色界面文字与边框可读性", Root: "provider", Enabled: true, SourcePath: "~/.gemini/antigravity-cli/skills/ui-contrast-audit/SKILL.md"},
 		},
 	}
 
@@ -436,7 +436,7 @@ func buildSeedDataset() seedDataset {
 		},
 	}
 
-	ds.agents = []model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentGemini, agentKimi}
+	ds.agents = []model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentAntigravity, agentKimi}
 
 	ds.agentEnvs[agentClaude.ID] = map[string]string{
 		"ANTHROPIC_BASE_URL": "https://api.anthropic.com",
@@ -457,7 +457,7 @@ func buildSeedDataset() seedDataset {
 	sClaude := model.SenderFromAgent(agentClaude)
 	sCodex := model.SenderFromAgent(agentCodex)
 	sDeepSeek := model.SenderFromAgent(agentDeepSeek)
-	sGemini := model.SenderFromAgent(agentGemini)
+	sAntigravity := model.SenderFromAgent(agentAntigravity)
 	sKimi := model.SenderFromAgent(agentKimi)
 
 	// Groups in ws-personal
@@ -508,12 +508,12 @@ func buildSeedDataset() seedDataset {
 		UnreadCount:        1,
 		LastSeq:            5,
 		ReadSeq:            4,
-		Members:            []model.Sender{sSelf, sZhou, sClaude, sCodex, sDeepSeek, sGemini},
+		Members:            []model.Sender{sSelf, sZhou, sClaude, sCodex, sDeepSeek, sAntigravity},
 		Visibility:         "private",
 		CreatedAt:          "2026-12-01T10:00:00Z",
 		OwnerID:            userSelf.ID,
 		Collab:             &model.GroupCollabConfig{Mode: "none"},
-		LastMessagePreview: "Gemini 设计师: @林深 视觉与角色立绘层级已对齐，可随时切换极简风格…",
+		LastMessagePreview: "Antigravity 设计师: @林深 视觉与角色立绘层级已对齐，可随时切换极简风格…",
 		UpdatedAt:          "2026-12-09T09:45:00Z",
 	}
 	grpMultiDemo := model.ChatGroup{
@@ -525,7 +525,7 @@ func buildSeedDataset() seedDataset {
 		UnreadCount:        1,
 		LastSeq:            3,
 		ReadSeq:            2,
-		Members:            []model.Sender{sSelf, sClaude, sCodex, sGemini},
+		Members:            []model.Sender{sSelf, sClaude, sCodex, sAntigravity},
 		Visibility:         "private",
 		CreatedAt:          "2026-12-03T10:00:00Z",
 		OwnerID:            userSelf.ID,
@@ -621,7 +621,7 @@ func buildSeedDataset() seedDataset {
 			Description: "统一 Hertz SSE 增量事件协议（reasoning / tool-call / text）并支持前端一键取消生成。",
 			Status:      "in_progress",
 			Priority:    "high",
-			AssigneeIDs: []string{agentClaude.ID, agentCodex.ID, agentGemini.ID},
+			AssigneeIDs: []string{agentClaude.ID, agentCodex.ID, agentAntigravity.ID},
 			GroupID:     grpMultiDemo.ID,
 			ChatMode:    "group",
 			CreatedAt:   "2026-12-03T10:00:00Z",
@@ -683,7 +683,7 @@ func buildSeedDataset() seedDataset {
 			Kind:      "message",
 			Sender:    sZhou,
 			Text:      "我们把前端拆成纯领域层、Transport 契约、HeroUI 设计原语与 assistant-ui 对话层，@Claude 架构师 你觉得边界怎么锁死最稳？",
-			ReadByIDs: []string{userSelf.ID, agentClaude.ID, agentCodex.ID, agentDeepSeek.ID, agentGemini.ID},
+			ReadByIDs: []string{userSelf.ID, agentClaude.ID, agentCodex.ID, agentDeepSeek.ID, agentAntigravity.ID},
 			CreatedAt: "2026-12-09T09:30:00Z",
 			Status:    "sent",
 		},
@@ -718,7 +718,7 @@ func buildSeedDataset() seedDataset {
 				},
 			},
 			ReplyToSeq: &seq1,
-			ReadByIDs:  []string{userSelf.ID, userZhou.ID, agentCodex.ID, agentDeepSeek.ID, agentGemini.ID},
+			ReadByIDs:  []string{userSelf.ID, userZhou.ID, agentCodex.ID, agentDeepSeek.ID, agentAntigravity.ID},
 			Reactions:  []model.MessageReaction{{Emoji: "👍", MemberIDs: []string{userSelf.ID, userZhou.ID}}},
 			CreatedAt:  "2026-12-09T09:32:00Z",
 			Status:     "sent",
@@ -730,7 +730,7 @@ func buildSeedDataset() seedDataset {
 			OpKey:   "seed-arch-3",
 			Kind:    "message",
 			Sender:  sSelf,
-			Text:    "很清晰！@Codex 工程师 和 @Gemini 设计师 顺便把视觉令牌与角色形象按极简风格统一，浅灰表面 `#f5f5f7` + 细腻边框 `#00000012`，支持附件卡片和思考过程折叠。",
+			Text:    "很清晰！@Codex 工程师 和 @Antigravity 设计师 顺便把视觉令牌与角色形象按极简风格统一，浅灰表面 `#f5f5f7` + 细腻边框 `#00000012`，支持附件卡片和思考过程折叠。",
 			Attachments: []model.MessageAttachment{
 				{
 					ID:       "att-design-spec",
@@ -740,7 +740,7 @@ func buildSeedDataset() seedDataset {
 					URL:      "data:application/json;charset=utf-8,%7B%22surface%22%3A%22%23f5f5f7%22%7D",
 				},
 			},
-			ReadByIDs: []string{userZhou.ID, agentClaude.ID, agentCodex.ID, agentGemini.ID},
+			ReadByIDs: []string{userZhou.ID, agentClaude.ID, agentCodex.ID, agentAntigravity.ID},
 			CreatedAt: "2026-12-09T09:38:00Z",
 			Status:    "sent",
 		},
@@ -755,7 +755,7 @@ func buildSeedDataset() seedDataset {
 			Summary:    "已整理好 Tailwind v4 + HeroUI v3 主题入口与圆角/缓动规范，并支持 @ 提及浮层。",
 			Text:       "@林深 已整理好主题入口与组件层级：\n\n```css\n@import \"tailwindcss\";\n@import \"@heroui/react/styles\";\n```\n\n- 弹窗与浮层统一采用 `24px–28px` 圆角、`backdrop-filter: blur(16px)`。\n- 在输入框直接输入 `@` 可以唤起成员提及浮层，指定某位 Agent 回复。",
 			ReplyToSeq: &seq3,
-			ReadByIDs:  []string{userSelf.ID, userZhou.ID, agentClaude.ID, agentGemini.ID},
+			ReadByIDs:  []string{userSelf.ID, userZhou.ID, agentClaude.ID, agentAntigravity.ID},
 			CreatedAt:  "2026-12-09T09:42:00Z",
 			Status:     "sent",
 		},
@@ -765,12 +765,12 @@ func buildSeedDataset() seedDataset {
 			Seq:       5,
 			OpKey:     "seed-arch-5",
 			Kind:      "message",
-			Sender:    sGemini,
+			Sender:    sAntigravity,
 			Reasoning: "检查每个 Agent 头像与思考态立绘在浅色界面的对比度：柔和粉彩圆底衬托角色轮廓。",
 			Text:      "@林深 视觉与角色立绘层级已对齐：每个 Agent 头像采用低饱和粉彩圆底，成员抽屉和思考态会呈现完整立绘；如需更克制的界面，可在偏好设置一键切换回极简图标。",
 			Attachments: []model.MessageAttachment{
 				{
-					ID:       "att-gemini-mascot-preview",
+					ID:       "att-antigravity-mascot-preview",
 					Name:     "角色立绘规范预览.webp",
 					MimeType: "image/webp",
 					Size:     48200,
@@ -822,7 +822,7 @@ func buildSeedDataset() seedDataset {
 			Kind:      "message",
 			Sender:    sSelf,
 			Text:      "【TASK-1】多 Agent 联调：流式消息协议\n\n统一 Hertz SSE 增量事件协议（reasoning / tool-call / text）并支持前端一键取消生成。",
-			ReadByIDs: []string{agentClaude.ID, agentCodex.ID, agentGemini.ID},
+			ReadByIDs: []string{agentClaude.ID, agentCodex.ID, agentAntigravity.ID},
 			CreatedAt: "2026-12-09T09:12:00Z",
 			Status:    "sent",
 		},
@@ -832,9 +832,9 @@ func buildSeedDataset() seedDataset {
 			Seq:       2,
 			OpKey:     "seed-multi-2",
 			Kind:      "message",
-			Sender:    sGemini,
+			Sender:    sAntigravity,
 			Reasoning: "确认设计师角色就绪，准备响应群聊中的界面走查与配色排版建议。",
-			Text:      "Gemini 设计师已在线。你可以用 `@Gemini` 指定我审阅布局层级、视觉细节或中文排版节奏。",
+			Text:      "Antigravity 设计师已在线。你可以用 `@Antigravity` 指定我审阅布局层级、视觉细节或中文排版节奏。",
 			ReadByIDs: []string{agentClaude.ID, agentCodex.ID},
 			CreatedAt: "2026-12-09T09:16:00Z",
 			Status:    "sent",
@@ -852,7 +852,7 @@ func buildSeedDataset() seedDataset {
 				{Type: "tool-call", ToolCallID: "tc-seed-1", ToolName: "Read", ArgsText: `{"path":"backend/gateway/sse/hub.go"}`, Result: `{"status":"ok","activeAgents":3}`},
 				{Type: "text", Text: "SSE 事件已对齐 `reasoning` / `tool-call` / `text` 三段结构，客户端可实时渲染折叠思考过程与工具调用卡片。"},
 			},
-			ReadByIDs: []string{agentGemini.ID},
+			ReadByIDs: []string{agentAntigravity.ID},
 			CreatedAt: "2026-12-09T09:20:00Z",
 			Status:    "sent",
 		},
