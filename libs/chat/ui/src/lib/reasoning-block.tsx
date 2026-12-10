@@ -32,7 +32,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
       >
         <span
           aria-hidden="true"
-          className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface-tint"
+          className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface/70"
         >
           <Sparkles
             className={cn(
@@ -46,7 +46,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
-          className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted/80"
+          className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
         >
           <span className="shrink-0 font-medium text-ink/85">
             {isStreaming ? '正在思考推演…' : '思考过程'}
@@ -74,7 +74,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
               transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
               className="overflow-hidden"
             >
-              <div className="mt-1.5 rounded-chip border border-line-subtle bg-surface px-2.5 py-2 text-ui-sm leading-relaxed whitespace-pre-wrap text-ink-muted">
+              <div className="mt-1.5 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-sm leading-relaxed whitespace-pre-wrap text-ink-muted">
                 {text}
               </div>
             </motion.div>
@@ -87,13 +87,13 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
   return (
     <div
       data-slot="reasoning-block"
-      className="mb-2.5 overflow-hidden rounded-xl border border-line bg-surface/75"
+      className="mb-2.5 overflow-hidden rounded-xl border border-line bg-surface/50"
     >
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-line-subtle"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
       >
         <Sparkles
           className={cn(

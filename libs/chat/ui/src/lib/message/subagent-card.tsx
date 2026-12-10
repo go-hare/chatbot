@@ -378,7 +378,7 @@ function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
     >
       <span
         aria-hidden="true"
-        className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface-tint"
+        className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface/70"
       >
         {isStepRunning ? (
           <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-violet" />
@@ -393,7 +393,7 @@ function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted/80"
+        className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
       >
         <span
           className={cn(
@@ -429,11 +429,11 @@ function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
             transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
             className="overflow-hidden"
           >
-            <div className="mt-1.5 space-y-2 rounded-chip border border-line-subtle bg-surface px-2.5 py-2 text-ui-xs">
+            <div className="mt-1.5 space-y-2 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-xs">
               {formattedArgs ? (
                 <div>
                   <div className="mb-1 font-medium text-ink-muted">输入参数</div>
-                  <pre className="max-h-44 overflow-auto rounded-chip border border-line-subtle bg-surface-muted p-2 font-mono text-2xs leading-relaxed text-ink">
+                  <pre className="max-h-44 overflow-auto rounded-chip border border-line-subtle bg-ink/[0.035] p-2 font-mono text-2xs leading-relaxed text-ink">
                     {formattedArgs}
                   </pre>
                 </div>
@@ -454,7 +454,7 @@ function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
                       'max-h-48 overflow-auto rounded-chip border p-2 font-mono text-2xs leading-relaxed',
                       isError
                         ? 'border-danger/20 bg-danger-bg text-danger'
-                        : 'border-line-subtle bg-surface-muted text-ink'
+                        : 'border-line-subtle bg-ink/[0.035] text-ink'
                     )}
                   >
                     {formattedResult}
@@ -496,7 +496,7 @@ function TimelineTextRow({ kind, text }: TimelineTextRowProps) {
     >
       <span
         aria-hidden="true"
-        className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface-tint"
+        className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface/70"
       >
         {isReasoning ? (
           <Sparkles className="h-3.5 w-3.5 text-brand-violet" />
@@ -509,7 +509,7 @@ function TimelineTextRow({ kind, text }: TimelineTextRowProps) {
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted/80"
+        className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
       >
         <span className="shrink-0 font-medium text-ink/85">
           {isReasoning ? '思考过程' : '过程输出'}
@@ -537,7 +537,7 @@ function TimelineTextRow({ kind, text }: TimelineTextRowProps) {
             transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
             className="overflow-hidden"
           >
-            <div className="mt-1.5 rounded-chip border border-line-subtle bg-surface px-2.5 py-2 text-ui-xs leading-relaxed whitespace-pre-wrap text-ink-secondary">
+            <div className="mt-1.5 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-xs leading-relaxed whitespace-pre-wrap text-ink-secondary">
               {trimmed}
             </div>
           </motion.div>
@@ -698,7 +698,7 @@ export function SubagentCard({
       <div
         data-testid="subagent-card-restricted"
         className={cn(
-          'flex items-center gap-2 rounded-item border border-line bg-surface px-3 py-2 text-ui-xs text-ink-muted',
+          'flex items-center gap-2 rounded-item border border-line bg-surface/50 px-3 py-2 text-ui-xs text-ink-muted',
           !inParallelGroup && 'mb-2.5'
         )}
       >
@@ -765,11 +765,11 @@ export function SubagentCard({
       data-testid="subagent-card"
       data-subagent-status={subagentStatus}
       className={cn(
-        'overflow-hidden rounded-item border border-line bg-surface',
+        'overflow-hidden rounded-item border border-line bg-surface/50',
         !inParallelGroup && 'mb-2.5'
       )}
     >
-      <div className="flex items-center gap-1.5 px-3 py-2 transition-colors hover:bg-surface-muted/60">
+      <div className="flex items-center gap-1.5 px-3 py-2 transition-colors hover:bg-ink/[0.04]">
         <button
           type="button"
           aria-expanded={expanded}
@@ -788,7 +788,7 @@ export function SubagentCard({
           </span>
 
           {meta.model ? (
-            <span className="hidden shrink-0 rounded-chip bg-surface-muted px-1.5 py-0.5 font-mono text-2xs text-ink-secondary sm:inline-flex">
+            <span className="hidden shrink-0 rounded-chip bg-ink/[0.045] px-1.5 py-0.5 font-mono text-2xs text-ink-secondary sm:inline-flex">
               {meta.model}
             </span>
           ) : null}
@@ -815,7 +815,7 @@ export function SubagentCard({
           type="button"
           aria-label="侧栏展开子代理"
           onClick={handleOpenSidebar}
-          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface px-2 font-sans text-2xs font-medium text-ink transition-colors hover:bg-surface-hover"
+          className="inline-flex h-6 shrink-0 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface/65 px-2 font-sans text-2xs font-medium text-ink transition-colors hover:bg-surface"
         >
           <PanelRightOpen className="h-3 w-3" aria-hidden="true" />
           <span>侧栏展开</span>
@@ -831,7 +831,7 @@ export function SubagentCard({
             transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
             className="overflow-hidden"
           >
-            <div className="border-t border-line-subtle bg-surface-tint px-3 py-2.5">
+            <div className="border-t border-line-subtle bg-surface/35 px-3 py-2.5">
               <SubagentStepTimeline
                 steps={childSteps}
                 compact
@@ -842,7 +842,7 @@ export function SubagentCard({
             {!isRunning && resultExcerpt ? (
               <div
                 data-slot="subagent-result-summary"
-                className="border-t border-line-subtle bg-surface px-3 py-2 text-ui-xs"
+                className="border-t border-line-subtle px-3 py-2 text-ui-xs"
               >
                 <div className="mb-1 flex items-center justify-between gap-2">
                   <span
@@ -941,13 +941,13 @@ export function SubagentParallelGroup({
     <div
       data-testid="subagent-parallel-group"
       data-slot="subagent-parallel-group"
-      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface-tint"
+      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface/40"
     >
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center gap-2 bg-surface-muted/60 px-3 py-2 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted"
+        className="flex w-full cursor-pointer items-center gap-2 bg-ink/[0.02] px-3 py-2 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
       >
         {counts.running > 0 ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-violet" />

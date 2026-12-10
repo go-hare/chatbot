@@ -448,18 +448,18 @@ export function FileTree({
     <div
       data-slot="file-tree"
       className={cn(
-        'flex flex-col overflow-hidden rounded-item border border-line bg-surface',
+        'flex flex-col overflow-hidden rounded-item border border-line bg-surface/50',
         className
       )}
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted/80 px-3 py-2">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-line-subtle bg-ink/[0.03] px-3 py-2">
         <div className="flex min-w-0 items-center gap-2">
           <span className="truncate text-ui-xs font-semibold text-ink">
             {title}
           </span>
           <span
             data-slot="file-tree-count"
-            className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 text-2xs font-medium text-ink-secondary tabular-nums"
+            className="shrink-0 rounded-full bg-ink/[0.05] px-2 py-0.5 text-2xs font-medium text-ink-secondary tabular-nums"
           >
             {grouped.totalFiles} 个文件变更
           </span>
@@ -486,7 +486,7 @@ export function FileTree({
             <button
               type="button"
               onClick={onExpand}
-              className="ml-1 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface px-2 font-sans text-2xs font-medium text-ink transition-colors hover:bg-surface-hover"
+              className="ml-1 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface/65 px-2 font-sans text-2xs font-medium text-ink transition-colors hover:bg-surface"
             >
               <PanelRightOpen className="h-3 w-3" />
               <span>侧栏展开</span>
@@ -496,7 +496,7 @@ export function FileTree({
       </div>
 
       {summary ? (
-        <div className="border-b border-line-subtle bg-surface-tint px-3 py-2 text-ui-xs text-ink-secondary">
+        <div className="border-b border-line-subtle bg-ink/[0.02] px-3 py-2 text-ui-xs text-ink-secondary">
           {summary}
         </div>
       ) : null}
@@ -523,7 +523,7 @@ export function FileTree({
                   type="button"
                   aria-expanded={!isCollapsed}
                   onClick={() => toggleFolder(section.folder)}
-                  className="flex w-full cursor-pointer items-center gap-1.5 bg-surface-tint/60 px-3 py-1.5 text-left text-2xs font-medium text-ink-secondary transition-colors hover:bg-surface-hover"
+                  className="flex w-full cursor-pointer items-center gap-1.5 bg-ink/[0.025] px-3 py-1.5 text-left text-2xs font-medium text-ink-secondary transition-colors hover:bg-ink/[0.05]"
                 >
                   {isCollapsed ? (
                     <ChevronRight className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
@@ -557,7 +557,7 @@ export function FileTree({
                             className={cn(
                               'flex w-full items-center gap-2 py-1.5 pr-3 pl-7 text-left text-ui-xs text-ink transition-colors',
                               onSelectFile
-                                ? 'cursor-pointer hover:bg-surface-muted'
+                                ? 'cursor-pointer hover:bg-ink/[0.04]'
                                 : 'cursor-default'
                             )}
                           >

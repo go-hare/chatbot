@@ -139,13 +139,13 @@ export function ProcessGroup({ part, children }: ProcessGroupProps) {
     <div
       data-testid="process-group"
       data-slot="process-group"
-      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface"
+      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface/50"
     >
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
       >
         {summary.isRunning ? (
           <Loader2 className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-violet" />
@@ -163,13 +163,13 @@ export function ProcessGroup({ part, children }: ProcessGroupProps) {
               {summary.categories.map((cat) => (
                 <span
                   key={cat.label}
-                  className="inline-flex max-w-full items-center truncate rounded-chip bg-surface-muted px-1.5 py-0.5 font-mono text-2xs text-ink-secondary"
+                  className="inline-flex max-w-full items-center truncate rounded-chip bg-ink/[0.045] px-1.5 py-0.5 font-mono text-2xs text-ink-secondary"
                 >
                   {cat.label} ×{cat.count}
                 </span>
               ))}
               {summary.extraCategoryCount > 0 ? (
-                <span className="inline-flex items-center rounded-chip bg-surface-muted px-1.5 py-0.5 font-mono text-2xs text-ink-subtle">
+                <span className="inline-flex items-center rounded-chip bg-ink/[0.045] px-1.5 py-0.5 font-mono text-2xs text-ink-subtle">
                   +{summary.extraCategoryCount}
                 </span>
               ) : null}
@@ -196,7 +196,7 @@ export function ProcessGroup({ part, children }: ProcessGroupProps) {
           >
             <div
               data-slot="process-timeline"
-              className="max-h-72 overflow-y-auto border-t border-line-subtle bg-surface-tint px-3 py-2.5"
+              className="max-h-72 overflow-y-auto border-t border-line-subtle bg-surface/35 px-3 py-2.5"
             >
               <ProcessTimelineContext.Provider value={true}>
                 {children}

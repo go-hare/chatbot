@@ -502,7 +502,7 @@ export function OptionListCard(
     return (
       <div
         data-testid="option-list-card-restricted"
-        className="mb-2.5 flex items-center gap-2 rounded-item border border-line bg-surface px-3 py-2 text-ui-xs text-ink-muted"
+        className="mb-2.5 flex items-center gap-2 rounded-item border border-line bg-surface/55 px-3 py-2 text-ui-xs text-ink-muted"
       >
         <ListChecks
           className="h-3.5 w-3.5 shrink-0 text-brand-violet"
@@ -522,7 +522,7 @@ export function OptionListCard(
       return (
         <div
           data-testid="option-list-loading"
-          className="mb-2.5 flex items-center gap-2 rounded-item border border-line bg-surface px-3.5 py-2.5 text-ui-xs text-ink-muted"
+          className="mb-2.5 flex items-center gap-2 rounded-item border border-line bg-surface/55 px-3.5 py-2.5 text-ui-xs text-ink-muted"
         >
           <Loader2
             className="h-3.5 w-3.5 shrink-0 animate-spin text-brand-violet"
@@ -555,7 +555,7 @@ export function OptionListCard(
     return (
       <div
         data-testid="option-list-receipt"
-        className="mb-2.5 rounded-item border border-line bg-surface px-3.5 py-3"
+        className="mb-2.5 rounded-item border border-line bg-surface/55 px-3.5 py-3"
       >
         <div className="flex items-start gap-2">
           <CheckCircle2
@@ -770,9 +770,9 @@ export function OptionListCard(
   return (
     <div
       data-testid="option-list-card"
-      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface shadow-card"
+      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface/55 shadow-card"
     >
-      <div className="flex flex-wrap items-start gap-2 border-b border-line-subtle bg-surface-tint px-3.5 py-2.5">
+      <div className="flex flex-wrap items-start gap-2 border-b border-line-subtle bg-ink/[0.025] px-3.5 py-2.5">
         <ListChecks
           className="mt-0.5 h-4 w-4 shrink-0 text-brand-violet"
           aria-hidden="true"
@@ -814,7 +814,7 @@ export function OptionListCard(
                         ? 'border-brand-violet bg-brand-violet-soft text-brand-violet'
                         : isDone
                           ? 'border-status-online/30 bg-status-online-bg text-status-online-ink hover:border-status-online/50'
-                          : 'border-line bg-surface text-ink-muted hover:bg-surface-muted'
+                          : 'border-line bg-surface/60 text-ink-muted hover:bg-surface/85'
                     )}
                   >
                     {isDone && !isCurrent ? (
@@ -857,7 +857,7 @@ export function OptionListCard(
                 'flex w-full items-start gap-2.5 rounded-chip border px-3 py-2 text-left transition-colors',
                 isSelected
                   ? 'border-brand-violet bg-brand-violet-soft/50'
-                  : 'border-line bg-surface hover:border-line-strong hover:bg-surface-muted/60',
+                  : 'border-line bg-surface/60 hover:border-line-strong hover:bg-surface/85',
                 isOptionDisabled
                   ? 'cursor-not-allowed opacity-55'
                   : 'cursor-pointer'
@@ -869,8 +869,8 @@ export function OptionListCard(
                   className={cn(
                     'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
                     isSelected
-                      ? 'border-brand-violet bg-surface'
-                      : 'border-line-strong bg-surface'
+                      ? 'border-brand-violet bg-surface/85'
+                      : 'border-line-strong bg-surface/85'
                   )}
                 >
                   {isSelected ? (
@@ -884,7 +884,7 @@ export function OptionListCard(
                     'mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors',
                     isSelected
                       ? 'border-brand-violet bg-brand-violet text-surface'
-                      : 'border-line-strong bg-surface'
+                      : 'border-line-strong bg-surface/85'
                   )}
                 >
                   {isSelected ? <Check className="h-3 w-3 stroke-[2.5]" /> : null}
@@ -918,7 +918,7 @@ export function OptionListCard(
               'rounded-chip border transition-colors',
               currentDraft.customSelected
                 ? 'border-brand-violet bg-brand-violet-soft/50'
-                : 'border-line bg-surface hover:border-line-strong hover:bg-surface-muted/60'
+                : 'border-line bg-surface/60 hover:border-line-strong hover:bg-surface/85'
             )}
           >
             <button
@@ -942,8 +942,8 @@ export function OptionListCard(
                   className={cn(
                     'flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors',
                     currentDraft.customSelected
-                      ? 'border-brand-violet bg-surface'
-                      : 'border-line-strong bg-surface'
+                      ? 'border-brand-violet bg-surface/85'
+                      : 'border-line-strong bg-surface/85'
                   )}
                 >
                   {currentDraft.customSelected ? (
@@ -957,7 +957,7 @@ export function OptionListCard(
                     'flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border transition-colors',
                     currentDraft.customSelected
                       ? 'border-brand-violet bg-brand-violet text-surface'
-                      : 'border-line-strong bg-surface'
+                      : 'border-line-strong bg-surface/85'
                   )}
                 >
                   {currentDraft.customSelected ? (
@@ -977,7 +977,7 @@ export function OptionListCard(
                   disabled={isDisabled}
                   onChange={(event) => handleCustomTextChange(event.target.value)}
                   placeholder="输入你的补充或自定义想法…"
-                  className="w-full rounded-chip border border-line-strong bg-surface px-2.5 py-1.5 text-ui-sm text-ink placeholder:text-ink-subtle focus:border-brand-violet focus:outline-none disabled:opacity-60"
+                  className="w-full rounded-chip border border-line-strong bg-surface/80 px-2.5 py-1.5 text-ui-sm text-ink placeholder:text-ink-subtle focus:border-brand-violet focus:outline-none disabled:opacity-60"
                 />
               </div>
             ) : null}
@@ -985,7 +985,7 @@ export function OptionListCard(
         ) : null}
       </div>
 
-      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle bg-surface-tint px-3.5 py-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-line-subtle bg-ink/[0.025] px-3.5 py-2.5">
         {isReadOnlyPerspective ? (
           <span className="text-ui-xs text-ink-subtle">
             切换到「我」后可作答
@@ -997,7 +997,7 @@ export function OptionListCard(
             type="button"
             disabled={clampedStep === 0 || isDisabled}
             onClick={() => setActiveStep((prev) => Math.max(0, prev - 1))}
-            className="inline-flex cursor-pointer items-center rounded-chip border border-line bg-surface px-2.5 py-1 text-ui-xs font-medium text-ink-secondary transition-colors hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex cursor-pointer items-center rounded-chip border border-line bg-surface/65 px-2.5 py-1 text-ui-xs font-medium text-ink-secondary transition-colors hover:bg-surface disabled:cursor-not-allowed disabled:opacity-45"
           >
             上一题
           </button>
@@ -1006,7 +1006,7 @@ export function OptionListCard(
             type="button"
             disabled={isDisabled}
             onClick={handleSkip}
-            className="inline-flex cursor-pointer items-center rounded-chip px-2 py-1 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
+            className="inline-flex cursor-pointer items-center rounded-chip px-2 py-1 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-ink/[0.04] hover:text-ink disabled:cursor-not-allowed disabled:opacity-45"
           >
             跳过
           </button>

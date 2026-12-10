@@ -243,7 +243,7 @@ export function ToolCallCard({
     : formatStructuredPayload(result);
 
   const statusBadge = isRunning ? (
-    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-surface-muted px-2 py-0.5 text-2xs font-medium text-ink-muted">
+    <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ink/[0.05] px-2 py-0.5 text-2xs font-medium text-ink-muted">
       <Loader2 className="h-3 w-3 animate-spin text-brand-violet" />
       <span>执行中</span>
     </span>
@@ -262,7 +262,7 @@ export function ToolCallCard({
   const timelineNodeIcon = (
     <span
       aria-hidden="true"
-      className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface-tint"
+      className="absolute top-[5px] left-0 flex h-[15px] w-[15px] items-center justify-center rounded-full bg-surface/70"
     >
       {isRunning ? (
         <Loader2 className="h-3.5 w-3.5 animate-spin text-brand-violet" />
@@ -279,7 +279,7 @@ export function ToolCallCard({
       {formattedArgs ? (
         <div>
           <div className="mb-1 font-medium text-ink-muted">输入参数</div>
-          <pre className="max-h-44 overflow-auto rounded-chip border border-line-subtle bg-surface-muted p-2 font-mono text-2xs leading-relaxed text-ink">
+          <pre className="max-h-44 overflow-auto rounded-chip border border-line-subtle bg-ink/[0.035] p-2 font-mono text-2xs leading-relaxed text-ink">
             {formattedArgs}
           </pre>
         </div>
@@ -300,7 +300,7 @@ export function ToolCallCard({
               'max-h-48 overflow-auto rounded-chip border p-2 font-mono text-2xs leading-relaxed',
               isError
                 ? 'border-danger/20 bg-danger-bg text-danger'
-                : 'border-line-subtle bg-surface-muted text-ink'
+                : 'border-line-subtle bg-ink/[0.035] text-ink'
             )}
           >
             {formattedResult}
@@ -350,7 +350,7 @@ export function ToolCallCard({
           type="button"
           aria-expanded={expanded}
           onClick={() => setExpanded((prev) => !prev)}
-          className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted/80"
+          className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
         >
           <span
             className={cn(
@@ -387,7 +387,7 @@ export function ToolCallCard({
               transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
               className="overflow-hidden"
             >
-              <div className="mt-1.5 space-y-2 rounded-chip border border-line-subtle bg-surface px-2.5 py-2 text-ui-xs">
+              <div className="mt-1.5 space-y-2 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-xs">
                 {detailsContent}
               </div>
             </motion.div>
@@ -401,7 +401,7 @@ export function ToolCallCard({
     return (
       <div
         data-testid="tool-call-card-restricted"
-        className="mb-2.5 flex items-center gap-2 rounded-item border border-line bg-surface px-3 py-2 text-ui-xs text-ink-muted"
+        className="mb-2.5 flex items-center gap-2 rounded-item border border-line bg-surface/50 px-3 py-2 text-ui-xs text-ink-muted"
       >
         <Wrench className="h-3.5 w-3.5 shrink-0 text-ink-subtle" />
         <span className="truncate font-mono font-medium text-ink">
@@ -419,13 +419,13 @@ export function ToolCallCard({
   return (
     <div
       data-testid="tool-call-card"
-      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface"
+      className="mb-2.5 overflow-hidden rounded-item border border-line bg-surface/50"
     >
       <button
         type="button"
         aria-expanded={expanded}
         onClick={() => setExpanded((prev) => !prev)}
-        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-ui-xs text-ink-muted transition-colors hover:bg-surface-muted"
+        className="flex w-full cursor-pointer items-center gap-2 px-3 py-2 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
       >
         <Wrench className="h-3.5 w-3.5 shrink-0 text-ink-secondary" />
         <span
@@ -463,7 +463,7 @@ export function ToolCallCard({
             transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
             className="overflow-hidden"
           >
-            <div className="space-y-2 border-t border-line-subtle bg-surface-tint px-3 py-2.5 text-ui-xs">
+            <div className="space-y-2 border-t border-line-subtle bg-surface/35 px-3 py-2.5 text-ui-xs">
               {detailsContent}
             </div>
           </motion.div>

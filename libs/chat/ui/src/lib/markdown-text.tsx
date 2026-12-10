@@ -233,7 +233,7 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
   };
 
   return (
-    <div className="mt-2.5 flex items-center justify-between rounded-t-xl border border-b-0 border-line bg-surface/85 px-3 py-1.5 text-2xs font-medium text-ink-muted">
+    <div className="mt-2.5 flex items-center justify-between rounded-t-xl border border-b-0 border-line bg-surface/45 px-3 py-1.5 text-2xs font-medium text-ink-muted">
       <span className="font-mono tracking-tight uppercase">
         {language || 'text'}
       </span>
@@ -242,7 +242,7 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
           type="button"
           aria-label="在侧边栏预览"
           onClick={handlePreview}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-ink/[0.05] hover:text-ink"
         >
           <PanelRightOpen className="h-3 w-3" />
           <span>预览</span>
@@ -250,7 +250,7 @@ function CodeHeader({ language, code }: CodeHeaderProps) {
         <button
           type="button"
           onClick={handleCopy}
-          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+          className="inline-flex cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 text-2xs text-ink-muted transition-colors hover:bg-ink/[0.05] hover:text-ink"
         >
           {copied ? (
             <>
@@ -314,7 +314,7 @@ function MarkdownCode({
     <code
       {...props}
       className={cn(
-        'rounded-md border border-line-subtle bg-surface/75 px-1.5 py-0.5 font-mono text-ui-sm text-ink',
+        'rounded-md border border-line-subtle bg-ink/[0.045] px-1.5 py-0.5 font-mono text-ui-sm text-ink',
         className
       )}
     />
@@ -524,7 +524,7 @@ function MarkdownImage({
           data-slot="markdown-local-image-loading"
           role="status"
           aria-label={`正在加载 ${displayName}`}
-          className="my-2 inline-flex h-28 w-44 animate-pulse items-center justify-center rounded-xl border border-line bg-surface-muted/80"
+          className="my-2 inline-flex h-28 w-44 animate-pulse items-center justify-center rounded-xl border border-line bg-ink/[0.04]"
         />
       );
     }
@@ -559,9 +559,9 @@ function MarkdownImage({
         onClick={handleOpenLocalFile}
         data-slot="markdown-local-image-fallback"
         className={cn(
-          'my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-line bg-surface-muted/80 px-2.5 py-1 text-ui-xs font-medium text-ink-secondary transition-colors',
+          'my-1 inline-flex max-w-full items-center gap-1.5 rounded-lg border border-line bg-ink/[0.04] px-2.5 py-1 text-ui-xs font-medium text-ink-secondary transition-colors',
           hasPreviewProvider
-            ? 'cursor-pointer hover:bg-surface-hover hover:text-ink'
+            ? 'cursor-pointer hover:bg-ink/[0.07] hover:text-ink'
             : 'cursor-default'
         )}
       >
@@ -638,7 +638,7 @@ export function MarkdownText() {
         </blockquote>
       ),
       table: ({ className, ...props }: ComponentPropsWithoutRef<'table'>) => (
-        <div className="my-2.5 overflow-x-auto rounded-xl border border-line bg-surface/80">
+        <div className="my-2.5 overflow-x-auto rounded-xl border border-line bg-surface/50">
           <table
             {...props}
             className={cn(
@@ -670,7 +670,7 @@ export function MarkdownText() {
         <pre
           {...props}
           className={cn(
-            'mt-0 mb-2.5 overflow-x-auto rounded-b-xl border border-line bg-surface/90 p-3 font-mono text-ui-sm leading-relaxed text-ink',
+            'mt-0 mb-2.5 overflow-x-auto rounded-b-xl border border-line bg-surface/55 p-3 font-mono text-ui-sm leading-relaxed text-ink',
             className
           )}
         />
