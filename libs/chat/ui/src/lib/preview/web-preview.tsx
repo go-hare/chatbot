@@ -183,7 +183,7 @@ export function WebPreview({
               data-slot="web-preview-iframe"
               data-reload-key={reloadKey}
               title={title ?? (language === 'svg' ? 'SVG 预览' : 'HTML 预览')}
-              sandbox="allow-scripts"
+              sandbox={language === 'svg' ? '' : 'allow-scripts'}
               srcDoc={preparedDoc}
               className="h-full min-h-[260px] w-full border-0 bg-surface"
             />

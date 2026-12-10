@@ -90,7 +90,50 @@ const SAFE_RASTER_IMAGE_MIMES: ReadonlySet<string> = new Set([
   'image/webp',
   'image/gif',
   'image/avif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
 ]);
+
+function dataUrlToBlobUrl(
+  dataUrl: string,
+  fallbackMime = 'application/pdf'
+): string | null {
+  if (
+    typeof URL === 'undefined' ||
+    typeof URL.createObjectURL !== 'function' ||
+    typeof atob !== 'function'
+  ) {
+    return null;
+  }
+  const match = /^data:([^;,]*)(;base64)?,(.*)$/i.exec(dataUrl);
+  if (!match) {
+    return null;
+  }
+  const mimeType = match[1]?.trim() || fallbackMime;
+  const isBase64 = Boolean(match[2]);
+  const payload = match[3] ?? '';
+  try {
+    let bytes: Uint8Array<ArrayBuffer>;
+    if (isBase64) {
+      const binary = atob(payload);
+      const buffer = new ArrayBuffer(binary.length);
+      bytes = new Uint8Array(buffer);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+    } else {
+      const decoded = decodeURIComponent(payload);
+      const encoded = new TextEncoder().encode(decoded);
+      const buffer = new ArrayBuffer(encoded.byteLength);
+      bytes = new Uint8Array(buffer);
+      bytes.set(encoded);
+    }
+    const blob = new Blob([bytes], { type: mimeType });
+    return URL.createObjectURL(blob);
+  } catch {
+    return null;
+  }
+}
 
 const EXTENSION_LANGUAGE_MAP: Readonly<Record<string, string>> = {
   md: 'markdown',
@@ -629,6 +672,10 @@ export function CanvasPreviewSidebar({
   }>({ itemId: '', zoom: 1 });
   const [copied, setCopied] = useState(false);
   const [fetchOutcome, setFetchOutcome] = useState<FetchOutcome | null>(null);
+  const [pdfBlobState, setPdfBlobState] = useState<{
+    readonly dataUrl: string;
+    readonly blobUrl: string | null;
+  } | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const [tabContextMenu, setTabContextMenu] =
     useState<TabContextMenuState | null>(null);
@@ -806,6 +853,34 @@ export function CanvasPreviewSidebar({
     };
   }, [fetchKey, activeItem, localFilePath]);
 
+  const activeFetch =
+    fetchKey && fetchOutcome?.key === fetchKey ? fetchOutcome : null;
+
+  const localPdfDataUrl =
+    fileRoute?.kind === 'pdf' &&
+    localFilePath !== null &&
+    activeFetch?.status === 'ready' &&
+    activeFetch.dataUrl
+      ? activeFetch.dataUrl
+      : null;
+
+  useEffect(() => {
+    if (!localPdfDataUrl) {
+      return;
+    }
+    const blobUrl = dataUrlToBlobUrl(localPdfDataUrl, 'application/pdf');
+    setPdfBlobState({ dataUrl: localPdfDataUrl, blobUrl });
+    return () => {
+      if (
+        blobUrl &&
+        typeof URL !== 'undefined' &&
+        typeof URL.revokeObjectURL === 'function'
+      ) {
+        URL.revokeObjectURL(blobUrl);
+      }
+    };
+  }, [localPdfDataUrl]);
+
   const handleResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       event.preventDefault();
@@ -918,6 +993,17 @@ export function CanvasPreviewSidebar({
       }
     },
     [dragOverTabId, onReorderTabs]
+  );
+
+  const handleTabDragLeave = useCallback(
+    (targetTabId: string, event: ReactDragEvent<HTMLDivElement>) => {
+      const related = event.relatedTarget as Node | null;
+      if (related && event.currentTarget.contains(related)) {
+        return;
+      }
+      setDragOverTabId((prev) => (prev === targetTabId ? null : prev));
+    },
+    []
   );
 
   const handleTabDrop = useCallback(
@@ -1067,54 +1153,35 @@ export function CanvasPreviewSidebar({
       contextMenuItems.length > 0
   );
 
-  // Scheme A keep-alive: when panel is collapsed, keep open webview tabs mounted hidden.
-  if (!effectiveIsOpen || !activeTab || !activeItem) {
-    if (webviewTabs.length === 0) {
-      return null;
-    }
-    return (
-      <div
-        hidden
-        aria-hidden="true"
-        data-slot="canvas-preview-sidebar-keepalive"
-        className="hidden"
-      >
-        {webviewTabs.map((tab) => {
-          const tabKey = buildPreviewTabKey(
-            tab.scopeId || effectiveScopeId,
-            tab.id
-          );
-          return (
-            <BrowserWebView
-              key={tabKey}
-              tabKey={tabKey}
-              initialUrl={tab.item.url}
-              title={tab.item.title}
-              isVisible={false}
-              onMetaChange={(patch) => onUpdateTabMeta?.(tab.id, patch)}
-              onCaptureToChat={onCaptureToChat}
-              className="h-full rounded-none border-0"
-            />
-          );
-        })}
-      </div>
-    );
+  const isCollapsedKeepAlive = !effectiveIsOpen || !activeTab || !activeItem;
+
+  // Scheme A keep-alive: return null only when collapsed with no mounted webviews;
+  // otherwise keep one stable <aside> so mounted BrowserWebView children preserve state.
+  if (isCollapsedKeepAlive && webviewTabs.length === 0) {
+    return null;
   }
 
-  const activeFetch =
-    fetchKey && fetchOutcome?.key === fetchKey ? fetchOutcome : null;
-
   const viewMode: 'preview' | 'source' =
-    viewModeState.itemId === activeItem.id ? viewModeState.mode : 'preview';
+    activeItem && viewModeState.itemId === activeItem.id
+      ? viewModeState.mode
+      : 'preview';
 
   const setViewMode = (mode: 'preview' | 'source') => {
+    if (!activeItem) {
+      return;
+    }
     setViewModeState({ itemId: activeItem.id, mode });
   };
 
   const imageZoom =
-    imageZoomState.itemId === activeItem.id ? imageZoomState.zoom : 1;
+    activeItem && imageZoomState.itemId === activeItem.id
+      ? imageZoomState.zoom
+      : 1;
 
   const setImageZoom = (nextZoom: number) => {
+    if (!activeItem) {
+      return;
+    }
     setImageZoomState({
       itemId: activeItem.id,
       zoom: Math.min(
@@ -1124,16 +1191,22 @@ export function CanvasPreviewSidebar({
     });
   };
 
-  const supportsSourceToggle =
-    activeItem.kind === 'markdown' ||
-    activeItem.kind === 'mermaid' ||
-    (activeItem.kind === 'file' &&
-      fileRoute?.kind === 'text' &&
-      (fileRoute.subkind === 'markdown' || fileRoute.subkind === 'mermaid') &&
-      activeFetch?.status === 'ready' &&
-      activeFetch.text !== undefined);
+  const supportsSourceToggle = Boolean(
+    activeItem &&
+      (activeItem.kind === 'markdown' ||
+        activeItem.kind === 'mermaid' ||
+        (activeItem.kind === 'file' &&
+          fileRoute?.kind === 'text' &&
+          (fileRoute.subkind === 'markdown' ||
+            fileRoute.subkind === 'mermaid') &&
+          activeFetch?.status === 'ready' &&
+          activeFetch.text !== undefined))
+  );
 
   const copyableText: string | null = (() => {
+    if (!activeItem) {
+      return null;
+    }
     switch (activeItem.kind) {
       case 'code':
         return activeItem.code;
@@ -1159,13 +1232,14 @@ export function CanvasPreviewSidebar({
     }
   })();
 
-  const canDownload =
-    activeItem.kind === 'file'
+  const canDownload = activeItem
+    ? activeItem.kind === 'file'
       ? localFilePath !== null
         ? activeFetch?.status === 'ready' &&
           (Boolean(activeFetch.dataUrl) || activeFetch.text !== undefined)
         : Boolean(activeItem.url)
-      : copyableText !== null;
+      : copyableText !== null
+    : false;
 
   const handleCopy = async () => {
     if (copyableText === null) {
@@ -1187,6 +1261,9 @@ export function CanvasPreviewSidebar({
   };
 
   const handleDownload = () => {
+    if (!activeItem) {
+      return;
+    }
     if (activeItem.kind === 'file') {
       if (localFilePath !== null) {
         if (activeFetch?.status === 'ready') {
@@ -1211,8 +1288,8 @@ export function CanvasPreviewSidebar({
     }
   };
 
-  const typePill = resolveTypePill(activeItem, fileRoute);
-  const headerTitle = resolveTabTitle(activeItem);
+  const typePill = activeItem ? resolveTypePill(activeItem, fileRoute) : '';
+  const headerTitle = activeItem ? resolveTabTitle(activeItem) : '';
 
   const renderContentActionControls = () => (
     <>
@@ -1322,7 +1399,7 @@ export function CanvasPreviewSidebar({
   );
 
   const renderFileBody = () => {
-    if (activeItem.kind !== 'file' || !fileRoute) {
+    if (!activeItem || activeItem.kind !== 'file' || !fileRoute) {
       return null;
     }
 
@@ -1509,10 +1586,17 @@ export function CanvasPreviewSidebar({
         if (media.kind === 'fallback') {
           return media.node;
         }
+        let pdfSrc = media.src;
+        if (localPdfDataUrl !== null) {
+          if (pdfBlobState?.dataUrl !== localPdfDataUrl) {
+            return renderFileLoading();
+          }
+          pdfSrc = pdfBlobState.blobUrl ?? localPdfDataUrl;
+        }
         return (
           <iframe
             data-slot="preview-pdf-iframe"
-            src={media.src}
+            src={pdfSrc}
             title={activeItem.title}
             className="h-full w-full border-0 bg-surface"
           />
@@ -1648,6 +1732,9 @@ export function CanvasPreviewSidebar({
   };
 
   const renderNonWebViewBody = () => {
+    if (!activeItem) {
+      return null;
+    }
     switch (activeItem.kind) {
       case 'code':
         return (
@@ -1728,205 +1815,223 @@ export function CanvasPreviewSidebar({
   return (
     <aside
       ref={asideRef}
-      role="complementary"
-      aria-label="内容预览"
-      data-slot="canvas-preview-sidebar"
-      data-kind={activeItem.kind}
+      role={isCollapsedKeepAlive ? undefined : 'complementary'}
+      aria-label={isCollapsedKeepAlive ? undefined : '内容预览'}
+      hidden={isCollapsedKeepAlive}
+      aria-hidden={isCollapsedKeepAlive ? 'true' : undefined}
+      data-slot={
+        isCollapsedKeepAlive
+          ? 'canvas-preview-sidebar-keepalive'
+          : 'canvas-preview-sidebar'
+      }
+      data-kind={activeItem?.kind}
       data-expanded={isExpanded ? 'true' : 'false'}
       data-browser-hole-transparent={
-        activeItem.kind === 'webview' ? 'true' : undefined
+        !isCollapsedKeepAlive && activeItem?.kind === 'webview'
+          ? 'true'
+          : undefined
       }
       style={isExpanded ? undefined : { width: baseWidth }}
       className={cn(
         'relative flex h-full shrink-0 flex-col border-l border-line bg-surface',
         isExpanded && 'w-[min(68vw,920px)]',
         isResizing ? 'select-none' : 'select-text',
+        isCollapsedKeepAlive && 'hidden',
         className
       )}
     >
       {/* Pointer-resizable left border handle */}
-      <div
-        role="separator"
-        aria-orientation="vertical"
-        aria-label="调整预览宽度"
-        aria-valuenow={baseWidth}
-        aria-valuemin={MIN_SIDE_PANEL_WIDTH}
-        aria-valuemax={MAX_SIDE_PANEL_WIDTH}
-        tabIndex={0}
-        onPointerDown={handleResizeStart}
-        onDoubleClick={handleResizeDoubleClick}
-        onKeyDown={(event) => {
-          if (event.key === 'ArrowLeft') {
-            event.preventDefault();
-            if (isExpanded) {
-              setIsExpanded(false);
+      {!isCollapsedKeepAlive ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="调整预览宽度"
+          aria-valuenow={baseWidth}
+          aria-valuemin={MIN_SIDE_PANEL_WIDTH}
+          aria-valuemax={MAX_SIDE_PANEL_WIDTH}
+          tabIndex={0}
+          onPointerDown={handleResizeStart}
+          onDoubleClick={handleResizeDoubleClick}
+          onKeyDown={(event) => {
+            if (event.key === 'ArrowLeft') {
+              event.preventDefault();
+              if (isExpanded) {
+                setIsExpanded(false);
+              }
+              updateWidth(baseWidth + 24);
+            } else if (event.key === 'ArrowRight') {
+              event.preventDefault();
+              if (isExpanded) {
+                setIsExpanded(false);
+              }
+              updateWidth(baseWidth - 24);
             }
-            updateWidth(baseWidth + 24);
-          } else if (event.key === 'ArrowRight') {
-            event.preventDefault();
-            if (isExpanded) {
-              setIsExpanded(false);
-            }
-            updateWidth(baseWidth - 24);
-          }
-        }}
-        className="desktop-no-drag group/resize absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center focus:outline-none"
-      >
-        <span
-          className={cn(
-            'h-12 w-0.5 rounded-full transition-colors',
-            isResizing
-              ? 'bg-brand-violet'
-              : 'bg-transparent group-hover/resize:bg-line-strong'
-          )}
-        />
-      </div>
+          }}
+          className="desktop-no-drag group/resize absolute inset-y-0 -left-1 z-20 flex w-2 cursor-col-resize items-center justify-center focus:outline-none"
+        >
+          <span
+            className={cn(
+              'h-12 w-0.5 rounded-full transition-colors',
+              isResizing
+                ? 'bg-brand-violet'
+                : 'bg-transparent group-hover/resize:bg-line-strong'
+            )}
+          />
+        </div>
+      ) : null}
 
       {/* Row 1: 56px Header aligned with ChatHeader */}
-      {isMultiTabMode ? (
-        <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5">
-          <div className="desktop-no-drag flex min-w-0 flex-1 items-center gap-1">
-            <div
-              role="tablist"
-              aria-label="预览标签页"
-              className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
-            >
-              {effectiveTabs.map((tab) => {
-                const isTabActive = tab.id === activeTab.id;
-                const resolvedTabItem = resolveLivePreviewItem
-                  ? resolveLivePreviewItem(tab.item)
-                  : tab.item;
-                const tabTitle = resolveTabTitle(resolvedTabItem);
-                const isPinned = Boolean(tab.isPinned);
-                const isPreview = Boolean(tab.isPreview) && !isPinned;
-                const isDragged = draggedTabId === tab.id;
-                const isDragOver = dragOverTabId === tab.id;
-                return (
-                  <div
-                    key={tab.id}
-                    data-tab-id={tab.id}
-                    data-preview-tab={isPreview ? 'true' : undefined}
-                    data-pinned-tab={isPinned ? 'true' : undefined}
-                    draggable={isMultiTabMode}
-                    onDragStart={(event) => handleTabDragStart(tab.id, event)}
-                    onDragOver={(event) => handleTabDragOver(tab.id, event)}
-                    onDrop={(event) => handleTabDrop(tab.id, event)}
-                    onDragEnd={handleTabDragEnd}
-                    onContextMenu={(event) => handleTabContextMenu(tab.id, event)}
-                    onAuxClick={(event) => {
-                      if (event.button === 1 && !isPinned) {
-                        event.preventDefault();
-                        closeTabOrPanel(tab.id);
+      {!isCollapsedKeepAlive && activeTab && activeItem ? (
+        isMultiTabMode ? (
+          <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5">
+            <div className="desktop-no-drag flex min-w-0 flex-1 items-center gap-1">
+              <div
+                role="tablist"
+                aria-label="预览标签页"
+                className="flex min-w-0 items-center gap-1 overflow-x-auto [scrollbar-width:none] [&::-webkit-scrollbar]:hidden"
+              >
+                {effectiveTabs.map((tab) => {
+                  const isTabActive = tab.id === activeTab.id;
+                  const resolvedTabItem = resolveLivePreviewItem
+                    ? resolveLivePreviewItem(tab.item)
+                    : tab.item;
+                  const tabTitle = resolveTabTitle(resolvedTabItem);
+                  const isPinned = Boolean(tab.isPinned);
+                  const isPreview = Boolean(tab.isPreview) && !isPinned;
+                  const isDragged = draggedTabId === tab.id;
+                  const isDragOver = dragOverTabId === tab.id;
+                  return (
+                    <div
+                      key={tab.id}
+                      data-tab-id={tab.id}
+                      data-preview-tab={isPreview ? 'true' : undefined}
+                      data-pinned-tab={isPinned ? 'true' : undefined}
+                      draggable={isMultiTabMode}
+                      onDragStart={(event) => handleTabDragStart(tab.id, event)}
+                      onDragOver={(event) => handleTabDragOver(tab.id, event)}
+                      onDragLeave={(event) => handleTabDragLeave(tab.id, event)}
+                      onDrop={(event) => handleTabDrop(tab.id, event)}
+                      onDragEnd={handleTabDragEnd}
+                      onContextMenu={(event) =>
+                        handleTabContextMenu(tab.id, event)
                       }
-                    }}
-                    className={cn(
-                      'group/tab relative flex shrink-0 items-center rounded-[10px] transition-colors',
-                      isDragged && 'opacity-50',
-                      isDragOver && 'ring-1 ring-brand-violet',
-                      isTabActive
-                        ? 'bg-surface-subtle text-ink shadow-2xs'
-                        : 'text-ink-muted hover:bg-surface-hover/70 hover:text-ink'
-                    )}
-                  >
-                    <button
-                      type="button"
-                      role="tab"
-                      aria-selected={isTabActive}
-                      title={tabTitle}
-                      onClick={() => onSelectTab?.(tab.id)}
-                      onDoubleClick={() => {
-                        if (isPreview) {
-                          onKeepTabOpen?.(tab.id);
+                      onAuxClick={(event) => {
+                        if (event.button === 1 && !isPinned) {
+                          event.preventDefault();
+                          closeTabOrPanel(tab.id);
                         }
                       }}
-                      className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] py-1 pr-1.5 pl-2.5 text-left focus:outline-none"
+                      className={cn(
+                        'group/tab relative flex shrink-0 items-center rounded-[10px] transition-colors',
+                        isDragged && 'opacity-50',
+                        isDragOver && 'ring-1 ring-brand-violet',
+                        isTabActive
+                          ? 'bg-surface-subtle text-ink shadow-2xs'
+                          : 'text-ink-muted hover:bg-surface-hover/70 hover:text-ink'
+                      )}
                     >
-                      <TabLeadingIcon tab={tab} item={resolvedTabItem} />
-                      <span
-                        className={cn(
-                          'max-w-[148px] truncate text-ui-xs font-medium',
-                          isPreview && 'italic'
-                        )}
-                      >
-                        {tabTitle}
-                      </span>
-                    </button>
-                    {isPinned ? (
                       <button
                         type="button"
-                        aria-label={`取消固定 ${tabTitle}`}
-                        title={`取消固定 ${tabTitle}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          onTogglePinTab?.(tab.id);
+                        role="tab"
+                        aria-selected={isTabActive}
+                        title={tabTitle}
+                        onClick={() => onSelectTab?.(tab.id)}
+                        onDoubleClick={() => {
+                          if (isPreview) {
+                            onKeepTabOpen?.(tab.id);
+                          }
                         }}
-                        className="mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted opacity-80 transition-opacity hover:bg-surface-hover hover:text-ink hover:opacity-100"
+                        className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] py-1 pr-1.5 pl-2.5 text-left focus:outline-none"
                       >
-                        <Pin className="h-3 w-3" aria-hidden="true" />
+                        <TabLeadingIcon tab={tab} item={resolvedTabItem} />
+                        <span
+                          className={cn(
+                            'max-w-[148px] truncate text-ui-xs font-medium',
+                            isPreview && 'italic'
+                          )}
+                        >
+                          {tabTitle}
+                        </span>
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        aria-label={`关闭标签 ${tabTitle}`}
-                        title={`关闭标签 ${tabTitle}`}
-                        onClick={(event) => {
-                          event.stopPropagation();
-                          closeTabOrPanel(tab.id);
-                        }}
-                        className={cn(
-                          'mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-opacity hover:bg-surface-hover hover:text-ink',
-                          isTabActive
-                            ? 'opacity-80 hover:opacity-100'
-                            : 'opacity-0 group-hover/tab:opacity-80 focus:opacity-100 hover:opacity-100'
-                        )}
-                      >
-                        <X className="h-3 w-3" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
-                );
-              })}
+                      {isPinned ? (
+                        <button
+                          type="button"
+                          aria-label={`取消固定 ${tabTitle}`}
+                          title={`取消固定 ${tabTitle}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            onTogglePinTab?.(tab.id);
+                          }}
+                          className="mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted opacity-80 transition-opacity hover:bg-surface-hover hover:text-ink hover:opacity-100"
+                        >
+                          <Pin className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`关闭标签 ${tabTitle}`}
+                          title={`关闭标签 ${tabTitle}`}
+                          onClick={(event) => {
+                            event.stopPropagation();
+                            closeTabOrPanel(tab.id);
+                          }}
+                          className={cn(
+                            'mr-1 inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-muted transition-opacity hover:bg-surface-hover hover:text-ink',
+                            isTabActive
+                              ? 'opacity-80 hover:opacity-100'
+                              : 'opacity-0 group-hover/tab:opacity-80 focus:opacity-100 hover:opacity-100'
+                          )}
+                        >
+                          <X className="h-3 w-3" aria-hidden="true" />
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+
+              {onOpenNewBrowserTab ? (
+                <button
+                  type="button"
+                  aria-label="新建网页标签"
+                  title="新建网页标签"
+                  onClick={onOpenNewBrowserTab}
+                  className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+                >
+                  <Plus className="h-3.5 w-3.5" aria-hidden="true" />
+                </button>
+              ) : null}
             </div>
 
-            {onOpenNewBrowserTab ? (
-              <button
-                type="button"
-                aria-label="新建网页标签"
-                title="新建网页标签"
-                onClick={onOpenNewBrowserTab}
-                className="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+            <div className="desktop-no-drag flex shrink-0 items-center gap-1">
+              {activeItem.kind !== 'webview'
+                ? renderContentActionControls()
+                : null}
+              {renderPanelControls()}
+            </div>
+          </header>
+        ) : (
+          <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
+            <div className="flex min-w-0 items-center gap-2">
+              {renderKindIcon(activeItem, fileRoute)}
+              <h2
+                title={headerTitle}
+                className="truncate text-ui-md font-semibold text-ink"
               >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-              </button>
-            ) : null}
-          </div>
+                {headerTitle}
+              </h2>
+              <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-2xs font-medium text-ink-secondary">
+                {typePill}
+              </span>
+            </div>
 
-          <div className="desktop-no-drag flex shrink-0 items-center gap-1">
-            {activeItem.kind !== 'webview' ? renderContentActionControls() : null}
-            {renderPanelControls()}
-          </div>
-        </header>
-      ) : (
-        <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
-          <div className="flex min-w-0 items-center gap-2">
-            {renderKindIcon(activeItem, fileRoute)}
-            <h2
-              title={headerTitle}
-              className="truncate text-ui-md font-semibold text-ink"
-            >
-              {headerTitle}
-            </h2>
-            <span className="shrink-0 rounded-full bg-surface-subtle px-2 py-0.5 font-mono text-2xs font-medium text-ink-secondary">
-              {typePill}
-            </span>
-          </div>
-
-          <div className="desktop-no-drag flex shrink-0 items-center gap-1">
-            {renderContentActionControls()}
-            {renderPanelControls()}
-          </div>
-        </header>
-      )}
+            <div className="desktop-no-drag flex shrink-0 items-center gap-1">
+              {renderContentActionControls()}
+              {renderPanelControls()}
+            </div>
+          </header>
+        )
+      ) : null}
 
       {/* Body with drag-shield during pointer resize and Scheme A keep-alive for webview tabs */}
       <div
@@ -1941,13 +2046,16 @@ export function CanvasPreviewSidebar({
             tab.scopeId || effectiveScopeId,
             tab.id
           );
-          const isTabActive = activeTab.id === tab.id;
+          const isTabActive = activeTab?.id === tab.id;
           return (
             <div
               key={tabKey}
               data-slot="canvas-preview-webview-pane"
               data-tab-id={tab.id}
-              className={cn('h-full w-full', !isTabActive && 'hidden')}
+              className={cn(
+                'h-full w-full',
+                (!effectiveIsOpen || !isTabActive) && 'hidden'
+              )}
             >
               <BrowserWebView
                 tabKey={tabKey}
@@ -1961,16 +2069,20 @@ export function CanvasPreviewSidebar({
             </div>
           );
         })}
-        {activeItem.kind !== 'webview' ? renderNonWebViewBody() : null}
+        {!isCollapsedKeepAlive && activeItem && activeItem.kind !== 'webview'
+          ? renderNonWebViewBody()
+          : null}
       </div>
 
-      <ContextMenu
-        open={contextMenuOpen}
-        x={tabContextMenu?.x ?? 0}
-        y={tabContextMenu?.y ?? 0}
-        items={contextMenuItems}
-        onClose={() => setTabContextMenu(null)}
-      />
+      {!isCollapsedKeepAlive ? (
+        <ContextMenu
+          open={contextMenuOpen}
+          x={tabContextMenu?.x ?? 0}
+          y={tabContextMenu?.y ?? 0}
+          items={contextMenuItems}
+          onClose={() => setTabContextMenu(null)}
+        />
+      ) : null}
     </aside>
   );
 }

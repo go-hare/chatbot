@@ -1,4 +1,12 @@
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
 import {
   AssistantRuntimeProvider,
   useAui,
@@ -21,8 +29,52 @@ import {
   type Sender,
   type UserSettings,
 } from '@chatbot/shared-util-domain';
-import { MentionPopover } from './mention-popover';
+import {
+  MentionPopover,
+  filterMentionCandidates,
+  insertMentionText,
+} from './mention-popover';
 import { convertChatMessageToThreadMessageLike } from './message-adapter';
+
+interface BrowserSpeechRecognitionAlternative {
+  readonly transcript: string;
+}
+
+interface BrowserSpeechRecognitionResult {
+  readonly isFinal?: boolean;
+  readonly [index: number]: BrowserSpeechRecognitionAlternative | undefined;
+}
+
+interface BrowserSpeechRecognitionEvent {
+  readonly results: {
+    readonly length: number;
+    readonly [index: number]: BrowserSpeechRecognitionResult | undefined;
+  };
+}
+
+interface BrowserSpeechRecognition {
+  lang: string;
+  interimResults: boolean;
+  continuous: boolean;
+  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
+  onerror: (() => void) | null;
+  onend: (() => void) | null;
+  start: () => void;
+  stop: () => void;
+}
+
+type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognition;
+
+function getSpeechRecognitionConstructor(): BrowserSpeechRecognitionCtor | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const win = window as unknown as {
+    SpeechRecognition?: BrowserSpeechRecognitionCtor;
+    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
+  };
+  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
+}
 
 export function formatQuotedComposerText(
   currentText: string,
@@ -116,12 +168,35 @@ function ChatWorkspaceInner({
   const [mentionState, setMentionState] = useState<{
     open: boolean;
     query: string;
-  }>({ open: false, query: '' });
+    activeIndex: number;
+  }>({ open: false, query: '', activeIndex: 0 });
   const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const speechRecognitionRef = useRef<BrowserSpeechRecognition | null>(null);
+  const speechRecognitionCtor = useMemo(
+    () => getSpeechRecognitionConstructor(),
+    []
+  );
 
   const groupAgents = useMemo(
     () => activeGroup.members.filter(isAgentSender),
     [activeGroup]
+  );
+
+  const mentionCandidates = useMemo<readonly Sender[]>(() => {
+    const otherHumans = activeGroup.members.filter(
+      (member) =>
+        member.kind === 'human' &&
+        (currentUser ? member.id !== currentUser.id : !member.isSelf)
+    );
+    return [...groupAgents, ...otherHumans];
+  }, [activeGroup.members, currentUser, groupAgents]);
+
+  const filteredMentionCandidates = useMemo(
+    () =>
+      mentionState.open
+        ? filterMentionCandidates(mentionCandidates, mentionState.query)
+        : [],
+    [mentionCandidates, mentionState.open, mentionState.query]
   );
 
   const messages = useMemo(
@@ -177,34 +252,155 @@ function ChatWorkspaceInner({
     onConsumeQuoteRequest?.();
   }, [aui, onConsumeQuoteRequest, pendingQuoteRequest]);
 
+  useEffect(() => {
+    return () => {
+      speechRecognitionRef.current?.stop();
+      speechRecognitionRef.current = null;
+    };
+  }, []);
+
+  const closeMentionMenu = useCallback(() => {
+    setMentionState({ open: false, query: '', activeIndex: 0 });
+  }, []);
+
+  const handleSelectMentionCandidate = useCallback(
+    (candidate: Sender) => {
+      const currentText = aui.composer().getState().text;
+      aui.composer().setText(insertMentionText(currentText, candidate.name));
+      setMentionState({ open: false, query: '', activeIndex: 0 });
+    },
+    [aui]
+  );
+
   const handleComposerInputChange = useCallback((value: string) => {
     const match = /(?:^|\s)@([^\s@]*)$/.exec(value);
     if (match) {
-      setMentionState({ open: true, query: match[1] ?? '' });
+      const nextQuery = match[1] ?? '';
+      setMentionState((prev) => ({
+        open: true,
+        query: nextQuery,
+        activeIndex: prev.open && prev.query === nextQuery ? prev.activeIndex : 0,
+      }));
     } else {
       setMentionState((prev) =>
-        prev.open ? { open: false, query: '' } : prev
+        prev.open ? { open: false, query: '', activeIndex: 0 } : prev
       );
     }
   }, []);
 
+  const handleComposerKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+      if (!mentionState.open) {
+        return;
+      }
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        closeMentionMenu();
+        return;
+      }
+      if (filteredMentionCandidates.length === 0) {
+        return;
+      }
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setMentionState((prev) => ({
+          ...prev,
+          activeIndex: (prev.activeIndex + 1) % filteredMentionCandidates.length,
+        }));
+        return;
+      }
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setMentionState((prev) => ({
+          ...prev,
+          activeIndex:
+            (prev.activeIndex - 1 + filteredMentionCandidates.length) %
+            filteredMentionCandidates.length,
+        }));
+        return;
+      }
+      if (
+        (event.key === 'Enter' &&
+          !event.shiftKey &&
+          !event.nativeEvent.isComposing) ||
+        event.key === 'Tab'
+      ) {
+        const clampedIndex = Math.min(
+          Math.max(mentionState.activeIndex, 0),
+          filteredMentionCandidates.length - 1
+        );
+        const targetCandidate = filteredMentionCandidates[clampedIndex];
+        if (targetCandidate) {
+          event.preventDefault();
+          handleSelectMentionCandidate(targetCandidate);
+        }
+      }
+    },
+    [
+      closeMentionMenu,
+      filteredMentionCandidates,
+      handleSelectMentionCandidate,
+      mentionState.activeIndex,
+      mentionState.open,
+    ]
+  );
+
   const handleToggleMentionMenu = useCallback(() => {
-    setMentionState((prev) => ({ open: !prev.open, query: '' }));
+    setMentionState((prev) => ({
+      open: !prev.open,
+      query: '',
+      activeIndex: 0,
+    }));
   }, []);
 
   const handleToggleVoice = useCallback(() => {
-    setIsRecordingVoice((prev) => {
-      const next = !prev;
-      if (prev) {
-        const current = aui.composer().getState().text;
-        const dictationSample = '请各位 Agent 汇总今天的模块边界检查结果。';
-        aui
-          .composer()
-          .setText(current ? `${current} ${dictationSample}` : dictationSample);
-      }
-      return next;
-    });
-  }, [aui]);
+    if (!speechRecognitionCtor) {
+      return;
+    }
+    if (speechRecognitionRef.current) {
+      speechRecognitionRef.current.stop();
+      speechRecognitionRef.current = null;
+      setIsRecordingVoice(false);
+      return;
+    }
+    try {
+      const recognition = new speechRecognitionCtor();
+      recognition.lang = 'zh-CN';
+      recognition.interimResults = false;
+      recognition.continuous = false;
+      recognition.onresult = (event) => {
+        const chunks: string[] = [];
+        for (let i = 0; i < event.results.length; i += 1) {
+          const transcript = event.results[i]?.[0]?.transcript?.trim();
+          if (transcript) {
+            chunks.push(transcript);
+          }
+        }
+        const spoken = chunks.join(' ').trim();
+        if (spoken) {
+          const current = aui.composer().getState().text;
+          aui
+            .composer()
+            .setText(current ? `${current} ${spoken}` : spoken);
+        }
+      };
+      recognition.onerror = () => {
+        speechRecognitionRef.current = null;
+        setIsRecordingVoice(false);
+      };
+      recognition.onend = () => {
+        speechRecognitionRef.current = null;
+        setIsRecordingVoice(false);
+      };
+      speechRecognitionRef.current = recognition;
+      setIsRecordingVoice(true);
+      recognition.start();
+    } catch {
+      speechRecognitionRef.current = null;
+      setIsRecordingVoice(false);
+    }
+  }, [aui, speechRecognitionCtor]);
 
   const handleReplyMessage = useCallback(
     (message: ChatMessage) => {
@@ -295,19 +491,28 @@ function ChatWorkspaceInner({
       attachmentError={attachmentErrorByGroup[groupId] ?? null}
       onSendAttachmentsOnly={handleSendAttachmentsOnly}
       topBannerSlot={topBannerSlot}
+      mentionMenuOpen={mentionState.open}
       onComposerInputChange={handleComposerInputChange}
+      onComposerKeyDown={handleComposerKeyDown}
       onToggleMentionMenu={handleToggleMentionMenu}
-      voiceEnabled={settings.voiceDictationEnabled}
+      voiceEnabled={Boolean(
+        settings.voiceDictationEnabled && speechRecognitionCtor
+      )}
       isRecordingVoice={isRecordingVoice}
-      onToggleVoice={handleToggleVoice}
+      onToggleVoice={speechRecognitionCtor ? handleToggleVoice : undefined}
       density={settings.density}
       onDropPreviewTab={handleDropPreviewTab}
       mentionPopoverSlot={
         <MentionPopover
           open={mentionState.open}
           query={mentionState.query}
-          agents={groupAgents}
-          onClose={() => setMentionState({ open: false, query: '' })}
+          candidates={mentionCandidates}
+          activeIndex={mentionState.activeIndex}
+          onActiveIndexChange={(nextIndex) =>
+            setMentionState((prev) => ({ ...prev, activeIndex: nextIndex }))
+          }
+          onSelectCandidate={handleSelectMentionCandidate}
+          onClose={closeMentionMenu}
         />
       }
     />

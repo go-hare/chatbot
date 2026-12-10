@@ -213,4 +213,58 @@ describe('MessageTldrCard expanded parts & persisted reactions', () => {
     fireEvent.click(party);
     expect(onToggleReaction).toHaveBeenCalledWith('msg-rx-1', '🎉');
   });
+
+  it('marks QuickReactionPicker and ChatThread drag overlay with data-native-overlay and dismisses picker on Escape/outside click', () => {
+    const outerEscapeSpy = vi.fn();
+    const handleOuterEscape = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !event.defaultPrevented) {
+        outerEscapeSpy();
+      }
+    };
+    window.addEventListener('keydown', handleOuterEscape);
+
+    const message: ChatMessage = {
+      id: 'msg-rx-overlay',
+      groupId: 'grp-arch',
+      seq: 21,
+      opKey: 'op-rx-21',
+      sender: AGENT_CLAUDE,
+      text: '请确认交互细节。',
+      parts: [{ type: 'text', text: '请确认交互细节。' }],
+      attachments: [],
+      createdAt: '2026-12-10T11:10:00.000Z',
+      status: 'sent',
+    };
+
+    try {
+      const { container } = render(
+        <ThreadHarness message={message} autoExpandLongMessages={true} />
+      );
+
+      const reactBtn = screen.getByRole('button', { name: '回应消息' });
+      fireEvent.click(reactBtn);
+
+      const picker = container.querySelector('[data-native-overlay="true"]');
+      expect(picker).toBeTruthy();
+
+      fireEvent.keyDown(window, { key: 'Escape' });
+      expect(container.querySelector('[data-native-overlay="true"]')).toBeNull();
+      expect(outerEscapeSpy).not.toHaveBeenCalled();
+
+      fireEvent.click(reactBtn);
+      expect(container.querySelector('[data-native-overlay="true"]')).toBeTruthy();
+      fireEvent.mouseDown(document.body);
+      expect(container.querySelector('[data-native-overlay="true"]')).toBeNull();
+
+      // Drag-drop overlay also carries data-native-overlay="true"
+      const root = container.firstElementChild as HTMLElement;
+      fireEvent.dragEnter(root, {
+        dataTransfer: { types: ['Files'], files: [] },
+      });
+      const dropOverlay = screen.getByRole('status', { name: '拖拽上传区域' });
+      expect(dropOverlay.getAttribute('data-native-overlay')).toBe('true');
+    } finally {
+      window.removeEventListener('keydown', handleOuterEscape);
+    }
+  });
 });

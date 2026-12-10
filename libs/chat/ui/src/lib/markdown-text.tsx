@@ -95,7 +95,10 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-function highlightMentionsInString(
+const PRECEDING_NON_MENTION_CHAR_RE = /[\p{L}\p{N}._+\-/\\@]/u;
+const FOLLOWING_DOMAIN_CONTINUATION_RE = /^\.[\p{L}\p{N}]/u;
+
+export function highlightMentionsInString(
   text: string,
   directory: MentionDirectory
 ): ReactNode {
@@ -109,36 +112,73 @@ function highlightMentionsInString(
 
   const tokenPattern =
     allTokens.length > 0
-      ? `(@(?:${allTokens.map(escapeRegex).join('|')}|[\\p{L}\\p{N}_-]+))`
-      : '(@[\\p{L}\\p{N}_-]+)';
+      ? `@(?:(?:${allTokens.map(escapeRegex).join('|')})(?![A-Za-z0-9_-])|[\\p{L}\\p{N}_-]+)`
+      : '@[\\p{L}\\p{N}_-]+';
 
   const regex = new RegExp(tokenPattern, 'giu');
-  const parts = text.split(regex);
-  if (parts.length === 1) {
-    return text;
-  }
+  const nodes: ReactNode[] = [];
+  let lastIndex = 0;
+  let matchCount = 0;
 
-  return parts.map((part, index) => {
-    if (!part.startsWith('@') || part.length < 2) {
-      return <Fragment key={index}>{part}</Fragment>;
+  for (const match of text.matchAll(regex)) {
+    const matched = match[0];
+    const start = match.index ?? 0;
+    const end = start + matched.length;
+    const prevChar = start > 0 ? text[start - 1] : '';
+    const afterText = text.slice(end);
+    const nextChar = afterText[0] ?? '';
+
+    const invalidBefore =
+      prevChar !== '' && PRECEDING_NON_MENTION_CHAR_RE.test(prevChar);
+    const invalidAfter =
+      nextChar === '/' ||
+      nextChar === '\\' ||
+      nextChar === '@' ||
+      FOLLOWING_DOMAIN_CONTINUATION_RE.test(afterText);
+
+    if (invalidBefore || invalidAfter) {
+      continue;
     }
-    const handle = part.slice(1).toLowerCase();
+
+    if (start > lastIndex) {
+      nodes.push(
+        <Fragment key={`t-${lastIndex}`}>
+          {text.slice(lastIndex, start)}
+        </Fragment>
+      );
+    }
+
+    const handle = matched.slice(1).toLowerCase();
     const isHuman = directory.humanTokens.some(
       (token) => handle === token || handle.startsWith(`${token} `)
     );
 
-    return (
+    nodes.push(
       <span
-        key={index}
+        key={`m-${start}`}
         className={cn(
           'font-medium',
           isHuman ? 'text-emerald-600' : 'text-sky-600'
         )}
       >
-        {part}
+        {matched}
       </span>
     );
-  });
+    lastIndex = end;
+    matchCount += 1;
+  }
+
+  if (matchCount === 0) {
+    return text;
+  }
+
+  if (lastIndex < text.length) {
+    nodes.push(
+      <Fragment key={`t-${lastIndex}`}>{text.slice(lastIndex)}</Fragment>
+    );
+  }
+
+  return nodes;
 }
 
 function highlightMentionsInChildren(

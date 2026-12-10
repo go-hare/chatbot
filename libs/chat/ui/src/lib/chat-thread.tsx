@@ -1,4 +1,11 @@
-import { useMemo, useRef, useState, type DragEvent, type ReactNode } from 'react';
+import {
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react';
 import { ThreadPrimitive } from '@assistant-ui/react';
 import {
   MAX_MESSAGE_ATTACHMENTS,
@@ -59,7 +66,9 @@ export interface ChatThreadProps {
   readonly onSendAttachmentsOnly?: () => void;
   readonly topBannerSlot?: ReactNode;
   readonly mentionPopoverSlot?: ReactNode;
+  readonly mentionMenuOpen?: boolean;
   readonly onComposerInputChange?: (value: string) => void;
+  readonly onComposerKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onToggleMentionMenu?: () => void;
   readonly voiceEnabled?: boolean;
   readonly isRecordingVoice?: boolean;
@@ -94,7 +103,9 @@ export function ChatThread({
   onSendAttachmentsOnly,
   topBannerSlot,
   mentionPopoverSlot,
+  mentionMenuOpen,
   onComposerInputChange,
+  onComposerKeyDown,
   onToggleMentionMenu,
   voiceEnabled,
   isRecordingVoice,
@@ -232,6 +243,7 @@ export function ChatThread({
         {!viewingAgent && dragKind ? (
           <div
             role="status"
+            data-native-overlay="true"
             aria-label={
               dragKind === 'preview-tab' ? '拖拽引用区域' : '拖拽上传区域'
             }
@@ -384,7 +396,9 @@ export function ChatThread({
               attachmentError={attachmentError}
               onSendAttachmentsOnly={onSendAttachmentsOnly}
               mentionPopoverSlot={mentionPopoverSlot}
+              mentionMenuOpen={mentionMenuOpen}
               onInputChange={onComposerInputChange}
+              onInputKeyDown={onComposerKeyDown}
               onToggleMentionMenu={onToggleMentionMenu}
               voiceEnabled={voiceEnabled}
               isRecordingVoice={isRecordingVoice}

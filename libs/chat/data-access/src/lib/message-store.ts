@@ -437,6 +437,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
         )
       : [];
 
+    const sentAttachmentIds = new Set(pendingAttachments.map((att) => att.id));
     if (includePendingAttachments) {
       for (const att of pendingAttachments) {
         pendingUploadsById.delete(att.id);
@@ -462,7 +463,9 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
         ? {
             pendingAttachmentsByGroup: {
               ...state.pendingAttachmentsByGroup,
-              [groupId]: [],
+              [groupId]: (state.pendingAttachmentsByGroup[groupId] ?? []).filter(
+                (att) => !sentAttachmentIds.has(att.id)
+              ),
             },
             attachmentErrorByGroup: {
               ...state.attachmentErrorByGroup,
@@ -686,17 +689,29 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
           return uploaded;
         },
         (error: unknown) => {
+          cleanupPendingAttachmentMeta(item.id);
           if (!cancelledAttachmentIds.has(item.id)) {
             const detail =
               error instanceof Error && error.message
                 ? `：${error.message}`
                 : '，请稍后重试。';
-            set((state) => ({
-              attachmentErrorByGroup: {
-                ...state.attachmentErrorByGroup,
-                [groupId]: `附件「${file.name}」上传失败${detail}`,
-              },
-            }));
+            set((state) => {
+              const current = state.pendingAttachmentsByGroup[groupId] ?? [];
+              const failed = current.find((att) => att.id === item.id);
+              if (failed) {
+                revokeBlobUrl(failed.url);
+              }
+              return {
+                pendingAttachmentsByGroup: {
+                  ...state.pendingAttachmentsByGroup,
+                  [groupId]: current.filter((att) => att.id !== item.id),
+                },
+                attachmentErrorByGroup: {
+                  ...state.attachmentErrorByGroup,
+                  [groupId]: `附件「${file.name}」上传失败${detail}`,
+                },
+              };
+            });
           }
           throw error;
         }

@@ -434,7 +434,7 @@ describe('CanvasPreviewSidebar', () => {
       webPane1AfterSwitch.querySelector('[data-slot="browser-webview-iframe"]')
     ).toBe(iframe1BeforeSwitch);
 
-    // Collapsing panel (isOpen={false}) keeps open webviews mounted inside canvas-preview-sidebar-keepalive
+    // Collapsing panel (isOpen={false}) keeps open webviews mounted inside one stable aside without unmounting iframes
     rerender(
       <CanvasPreviewSidebar
         isOpen={false}
@@ -456,11 +456,38 @@ describe('CanvasPreviewSidebar', () => {
       '[data-slot="canvas-preview-sidebar-keepalive"]'
     ) as HTMLElement;
     expect(keepalive).toBeTruthy();
+    expect(keepalive).toBe(aside);
     expect(keepalive.hidden).toBe(true);
     expect(keepalive.getAttribute('aria-hidden')).toBe('true');
     expect(
       keepalive.querySelectorAll('[data-slot="browser-webview"]')
     ).toHaveLength(2);
+    expect(
+      keepalive.querySelector(
+        '[data-slot="canvas-preview-webview-pane"][data-tab-id="tab-web-1"] [data-slot="browser-webview-iframe"]'
+      )
+    ).toBe(iframe1BeforeSwitch);
+
+    // Re-expanding panel preserves the exact same webview iframe DOM node
+    rerender(
+      <CanvasPreviewSidebar
+        isOpen={true}
+        scopeId="group-1"
+        tabs={tabs}
+        activeTabId="tab-web-1"
+        width={520}
+        onWidthChange={onWidthChange}
+        onSelectTab={onSelectTab}
+        onCloseTab={onCloseTab}
+        onOpenNewBrowserTab={onOpenNewBrowserTab}
+        onClose={onClose}
+      />
+    );
+    expect(
+      document.querySelector(
+        '[data-slot="canvas-preview-webview-pane"][data-tab-id="tab-web-1"] [data-slot="browser-webview-iframe"]'
+      )
+    ).toBe(iframe1BeforeSwitch);
   });
 
   it('renders semantic file icons per tab subtype and restricts the webview globe icon to webview tabs only', () => {
@@ -657,7 +684,7 @@ describe('CanvasPreviewSidebar', () => {
     expect(tablist.querySelectorAll('.lucide-globe')).toHaveLength(1);
   });
 
-  it('supports italic preview tabs, double-click keep-open, middle-click close, pin button, context menu, and drag reorder', () => {
+  it('supports italic preview tabs, double-click keep-open, middle-click close, pin button, context menu, and drag reorder', async () => {
     const onSelectTab = vi.fn();
     const onCloseTab = vi.fn();
     const onKeepTabOpen = vi.fn();
@@ -778,6 +805,22 @@ describe('CanvasPreviewSidebar', () => {
     );
     expect(onCloseOtherTabs).toHaveBeenCalledWith('tab-preview', 'left');
 
+    // Right-click opens ContextMenu, and pressing Escape closes only the menu without closing the sidebar
+    fireEvent.contextMenu(previewWrapper, { clientX: 200, clientY: 32 });
+    expect(screen.getByRole('menu')).toBeTruthy();
+    fireEvent.keyDown(window, { key: 'Escape' });
+    await waitFor(() => {
+      expect(screen.queryByRole('menu')).toBeNull();
+    });
+    expect(onClose).not.toHaveBeenCalled();
+
+    // Dragging tab-preview over tab-regular sets ring and dragLeave clears it
+    fireEvent.dragStart(previewWrapper);
+    fireEvent.dragOver(regularWrapper);
+    expect(regularWrapper.className).toContain('ring-brand-violet');
+    fireEvent.dragLeave(regularWrapper);
+    expect(regularWrapper.className).not.toContain('ring-brand-violet');
+
     // Dragging tab-preview onto tab-regular triggers onReorderTabs
     fireEvent.dragStart(previewWrapper);
     fireEvent.dragOver(regularWrapper);
@@ -787,6 +830,78 @@ describe('CanvasPreviewSidebar', () => {
       'tab-preview',
       'tab-regular',
     ]);
+  });
+
+  it('previews image/x-icon as a raster image and converts local PDF dataUrl to a revocable Blob URL', async () => {
+    const onClose = vi.fn();
+    const createObjectURL = vi
+      .spyOn(URL, 'createObjectURL')
+      .mockReturnValue('blob:local-pdf-preview-1');
+    const revokeObjectURL = vi
+      .spyOn(URL, 'revokeObjectURL')
+      .mockImplementation(() => undefined);
+
+    const readLocalFile = vi.fn().mockResolvedValue({
+      ok: true,
+      path: '/Users/demo/manual.pdf',
+      name: 'manual.pdf',
+      mimeType: 'application/pdf',
+      size: 128,
+      dataUrl: 'data:application/pdf;base64,JVBERi0xLjQ=',
+    });
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+      }),
+      showNotification: vi.fn(),
+      setBadgeCount: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn(),
+      openExternal: vi.fn(),
+      readLocalFile,
+    } satisfies DesktopBridge;
+
+    const icoItem: PreviewItem = {
+      kind: 'file',
+      id: 'file-ico',
+      title: 'favicon.ico',
+      url: 'https://cdn.example.test/favicon.ico',
+      mimeType: 'image/x-icon',
+    };
+
+    const { rerender, unmount } = render(
+      <CanvasPreviewSidebar item={icoItem} onClose={onClose} />
+    );
+
+    const icoImg = screen.getByRole('img', { name: 'favicon.ico' });
+    expect(icoImg.getAttribute('src')).toBe(
+      'https://cdn.example.test/favicon.ico'
+    );
+
+    const localPdfItem = buildLocalFilePreviewItem(
+      'file:///Users/demo/manual.pdf'
+    );
+    rerender(<CanvasPreviewSidebar item={localPdfItem} onClose={onClose} />);
+
+    await waitFor(() => {
+      const pdfIframe = document.querySelector(
+        '[data-slot="preview-pdf-iframe"]'
+      ) as HTMLIFrameElement | null;
+      expect(pdfIframe).toBeTruthy();
+      expect(pdfIframe?.getAttribute('src')).toBe('blob:local-pdf-preview-1');
+    });
+    expect(createObjectURL).toHaveBeenCalledTimes(1);
+
+    unmount();
+    expect(revokeObjectURL).toHaveBeenCalledWith('blob:local-pdf-preview-1');
   });
 
   it('renders kind: subagent tab icon, SubagentPreviewPanel details, and live updates via resolveLivePreviewItem', () => {

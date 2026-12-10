@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState, type RefObject } from 'react';
 import { ActionBarPrimitive } from '@assistant-ui/react';
 import type { AgentSender, ChatMessage, Sender } from '@chatbot/shared-util-domain';
 import { Check, Copy, CornerUpLeft, RotateCcw, SmilePlus } from 'lucide-react';
@@ -30,11 +30,48 @@ export interface MessageHeaderProps {
 
 function QuickReactionPicker({
   onSelect,
+  onClose,
+  triggerRef,
 }: {
   readonly onSelect: (emoji: string) => void;
+  readonly onClose: () => void;
+  readonly triggerRef: RefObject<HTMLButtonElement | null>;
 }) {
+  const pickerRef = useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (pickerRef.current?.contains(target) ||
+          triggerRef.current?.contains(target))
+      ) {
+        return;
+      }
+      onClose();
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown, true);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown, true);
+    };
+  }, [onClose, triggerRef]);
+
   return (
-    <div className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-md">
+    <div
+      ref={pickerRef}
+      data-native-overlay="true"
+      className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-md"
+    >
       {QUICK_REACTIONS.map((emoji) => (
         <button
           key={emoji}
@@ -61,6 +98,7 @@ type MessageActionBarProps = Pick<
   | 'onRecall'
 > & {
   readonly onTogglePicker: () => void;
+  readonly pickerTriggerRef: RefObject<HTMLButtonElement | null>;
 };
 
 function MessageActionBar({
@@ -71,6 +109,7 @@ function MessageActionBar({
   copied,
   onCopyFeedback,
   onTogglePicker,
+  pickerTriggerRef,
   onReply,
   onRecall,
 }: MessageActionBarProps) {
@@ -108,6 +147,7 @@ function MessageActionBar({
     >
       {!isViewingAgentPerspective ? (
         <button
+          ref={pickerTriggerRef}
           type="button"
           aria-label="回应消息"
           onClick={onTogglePicker}
@@ -163,6 +203,11 @@ export function MessageHeader({
   onToggleReaction,
 }: MessageHeaderProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
+  const pickerTriggerRef = useRef<HTMLButtonElement | null>(null);
+
+  const handleClosePicker = () => {
+    setPickerOpen(false);
+  };
 
   const handleSelectReaction = (emoji: string) => {
     onToggleReaction(emoji);
@@ -178,6 +223,7 @@ export function MessageHeader({
       copied={copied}
       onCopyFeedback={onCopyFeedback}
       onTogglePicker={() => setPickerOpen((prev) => !prev)}
+      pickerTriggerRef={pickerTriggerRef}
       onReply={onReply}
       onRecall={onRecall}
     />
@@ -188,7 +234,11 @@ export function MessageHeader({
       <div className="relative mb-1 flex items-center justify-end gap-2">
         {actionBar}
         {!isViewingAgentPerspective && pickerOpen ? (
-          <QuickReactionPicker onSelect={handleSelectReaction} />
+          <QuickReactionPicker
+            onSelect={handleSelectReaction}
+            onClose={handleClosePicker}
+            triggerRef={pickerTriggerRef}
+          />
         ) : null}
         <span className="text-ui-sm font-medium text-ink">
           {chatMessage.sender.name}
@@ -266,7 +316,11 @@ export function MessageHeader({
           </span>
         ) : null}
         {!isViewingAgentPerspective && pickerOpen ? (
-          <QuickReactionPicker onSelect={handleSelectReaction} />
+          <QuickReactionPicker
+            onSelect={handleSelectReaction}
+            onClose={handleClosePicker}
+            triggerRef={pickerTriggerRef}
+          />
         ) : null}
       </div>
     </div>

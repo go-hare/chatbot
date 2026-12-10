@@ -244,7 +244,7 @@ function createInitialNavState(
 }
 
 const OVERLAY_SELECTOR =
-  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"]';
+  '[role="dialog"], [role="alertdialog"], [role="menu"], [role="listbox"], [data-native-overlay="true"]';
 
 function readHostBounds(
   element: HTMLElement | null
@@ -916,7 +916,7 @@ export function BrowserWebView({
         childList: true,
         subtree: true,
         attributes: true,
-        attributeFilter: ['role'],
+        attributeFilter: ['role', 'data-native-overlay'],
       });
     }
 

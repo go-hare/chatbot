@@ -1,4 +1,5 @@
 import {
+  useEffect,
   useRef,
   useState,
   type ChangeEvent,
@@ -58,7 +59,9 @@ export interface ChatComposerProps {
   readonly attachmentError?: string | null;
   readonly onSendAttachmentsOnly?: () => void;
   readonly mentionPopoverSlot?: ReactNode;
+  readonly mentionMenuOpen?: boolean;
   readonly onInputChange?: (value: string) => void;
+  readonly onInputKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onToggleMentionMenu?: () => void;
   readonly voiceEnabled?: boolean;
   readonly isRecordingVoice?: boolean;
@@ -76,14 +79,19 @@ export function ChatComposer({
   attachmentError = null,
   onSendAttachmentsOnly,
   mentionPopoverSlot,
+  mentionMenuOpen = false,
   onInputChange,
+  onInputKeyDown,
   onToggleMentionMenu,
   voiceEnabled = true,
   isRecordingVoice = false,
   onToggleVoice,
 }: ChatComposerProps) {
+  const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
+  const emojiPickerRef = useRef<HTMLDivElement | null>(null);
+  const emojiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
 
   const aui = useAui();
@@ -92,6 +100,36 @@ export function ChatComposer({
     composerText.trim().length === 0 && pendingAttachments.length > 0;
   const hasContent =
     composerText.trim().length > 0 || pendingAttachments.length > 0;
+
+  useEffect(() => {
+    if (!emojiPickerOpen) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target as Node | null;
+      if (
+        target &&
+        (emojiPickerRef.current?.contains(target) ||
+          emojiTriggerRef.current?.contains(target))
+      ) {
+        return;
+      }
+      setEmojiPickerOpen(false);
+    };
+    const handleEscape = (event: globalThis.KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        event.stopPropagation();
+        setEmojiPickerOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', handlePointerDown);
+    window.addEventListener('keydown', handleEscape, true);
+    return () => {
+      window.removeEventListener('mousedown', handlePointerDown);
+      window.removeEventListener('keydown', handleEscape, true);
+    };
+  }, [emojiPickerOpen]);
 
   const handleFileChange = (event: ChangeEvent<HTMLInputElement>) => {
     if (event.target.files && event.target.files.length > 0) {
@@ -109,6 +147,10 @@ export function ChatComposer({
   };
 
   const handleKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
+    onInputKeyDown?.(event);
+    if (event.defaultPrevented) {
+      return;
+    }
     if (
       event.key === 'Enter' &&
       !event.shiftKey &&
@@ -130,6 +172,14 @@ export function ChatComposer({
     setEmojiPickerOpen(false);
   };
 
+  const replyPreviewText = replyTarget
+    ? replyTarget.text.trim()
+      ? replyTarget.text
+      : replyTarget.attachments.length > 0
+        ? '[附件]'
+        : ''
+    : '';
+
   return (
     <div className="relative mx-auto flex w-full max-w-[820px] flex-col gap-2">
       {mentionPopoverSlot}
@@ -142,7 +192,7 @@ export function ChatComposer({
               <span className="shrink-0 font-medium text-ink">
                 回复 {replyTarget.sender.name}
               </span>
-              <span className="truncate">{replyTarget.text}</span>
+              <span className="truncate">{replyPreviewText}</span>
             </div>
             <button
               type="button"
@@ -167,6 +217,7 @@ export function ChatComposer({
 
         <div className="pt-[10px] pr-[10px] pb-[8px] pl-[16px]">
           <ComposerPrimitive.Input
+            ref={inputRef}
             rows={1}
             autoFocus
             placeholder={placeholder}
@@ -221,20 +272,26 @@ export function ChatComposer({
               </AppTooltip>
 
               {onToggleMentionMenu ? (
-                <AppTooltip label="提及 Agent (@)">
+                <AppTooltip label="提及成员 (@)">
                   <button
                     type="button"
+                    data-mention-trigger="true"
                     aria-label="提及 Agent"
+                    aria-expanded={mentionMenuOpen}
                     onClick={() => {
+                      const willOpen = !mentionMenuOpen;
                       onToggleMentionMenu();
-                      const current = aui.composer().getState().text;
-                      if (!current.endsWith('@')) {
-                        aui
-                          .composer()
-                          .setText(
-                            `${current}${current && !current.endsWith(' ') ? ' ' : ''}@`
-                          );
+                      if (willOpen) {
+                        const current = aui.composer().getState().text;
+                        if (!current.endsWith('@')) {
+                          aui
+                            .composer()
+                            .setText(
+                              `${current}${current && !current.endsWith(' ') ? ' ' : ''}@`
+                            );
+                        }
                       }
+                      inputRef.current?.focus();
                     }}
                     className="flex h-8 w-8 items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
                   >
@@ -245,6 +302,7 @@ export function ChatComposer({
 
               <AppTooltip label="插入表情">
                 <button
+                  ref={emojiTriggerRef}
                   type="button"
                   aria-label="插入表情"
                   aria-expanded={emojiPickerOpen}
@@ -262,7 +320,9 @@ export function ChatComposer({
 
               {emojiPickerOpen ? (
                 <div
+                  ref={emojiPickerRef}
                   role="dialog"
+                  data-native-overlay="true"
                   aria-label="常用表情"
                   className="absolute bottom-full left-0 z-30 mb-2 grid w-[224px] grid-cols-8 gap-1 rounded-2xl border border-line bg-surface p-2 shadow-popover"
                 >

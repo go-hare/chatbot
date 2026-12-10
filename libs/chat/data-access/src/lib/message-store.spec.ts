@@ -767,4 +767,106 @@ describe('useMessageStore', () => {
       .messagesByGroup['grp-arch']?.find((m) => m.id === targetMessage.id);
     expect(afterRemove?.reactions).toEqual([]);
   });
+
+  it('cleans up failed attachment uploads cleanly so subsequent sendMessage calls are never wedged', async () => {
+    const transport = await hydrateArchGroup();
+    vi.spyOn(transport, 'uploadFile').mockRejectedValueOnce(
+      new Error('文件超过大小限制')
+    );
+    const sendSpy = vi.spyOn(transport, 'sendMessage');
+
+    const badFile = new File(['huge'], 'huge.bin', {
+      type: 'application/octet-stream',
+    });
+    useMessageStore.getState().addPendingAttachments('grp-arch', [badFile]);
+
+    await vi.waitFor(() => {
+      expect(
+        useMessageStore.getState().attachmentErrorByGroup['grp-arch']
+      ).toContain('附件「huge.bin」上传失败：文件超过大小限制');
+    });
+
+    // Failed attachment is removed so sendMessage is not permanently wedged
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toEqual([]);
+
+    await useMessageStore.getState().sendMessage('grp-arch', '改发纯文本消息');
+    expect(sendSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: 'grp-arch',
+        text: '改发纯文本消息',
+        attachments: [],
+      })
+    );
+  });
+
+  it('preserves attachments added concurrently while an earlier batch is still uploading during sendMessage', async () => {
+    const transport = await hydrateArchGroup();
+    let resolveFirstUpload!: (value: {
+      id: string;
+      name: string;
+      mimeType: string;
+      size: number;
+      url: string;
+    }) => void;
+    const firstUploadPromise = new Promise<{
+      id: string;
+      name: string;
+      mimeType: string;
+      size: number;
+      url: string;
+    }>((resolve) => {
+      resolveFirstUpload = resolve;
+    });
+
+    const uploadSpy = vi
+      .spyOn(transport, 'uploadFile')
+      .mockImplementationOnce(() => firstUploadPromise)
+      .mockResolvedValueOnce({
+        id: 'upl-second',
+        name: 'second.txt',
+        mimeType: 'text/plain',
+        size: 6,
+        url: '/api/v1/uploads/upl-second/second.txt',
+      });
+    const sendSpy = vi.spyOn(transport, 'sendMessage');
+
+    const firstFile = new File(['first'], 'first.txt', { type: 'text/plain' });
+    useMessageStore.getState().addPendingAttachments('grp-arch', [firstFile]);
+
+    // Start sending first batch while its upload is still in flight
+    const sendPromise = useMessageStore
+      .getState()
+      .sendMessage('grp-arch', '第一批附件');
+
+    // Add a second attachment concurrently before the first upload completes
+    const secondFile = new File(['second'], 'second.txt', {
+      type: 'text/plain',
+    });
+    useMessageStore.getState().addPendingAttachments('grp-arch', [secondFile]);
+    expect(uploadSpy).toHaveBeenCalledTimes(2);
+
+    resolveFirstUpload({
+      id: 'upl-first',
+      name: 'first.txt',
+      mimeType: 'text/plain',
+      size: 5,
+      url: '/api/v1/uploads/upl-first/first.txt',
+    });
+    await sendPromise;
+
+    expect(sendSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: '第一批附件',
+        attachments: [expect.objectContaining({ id: 'upl-first' })],
+      })
+    );
+
+    // Second attachment must remain pending instead of being wiped to []
+    const remaining =
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch'] ?? [];
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0]?.name).toBe('second.txt');
+  });
 });

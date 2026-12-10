@@ -59,7 +59,7 @@ describe('WebPreview', () => {
     const srcDoc = iframe.getAttribute('srcdoc') ?? '';
     expect(srcDoc).toContain('<!doctype html>');
     expect(srcDoc).toContain('<circle cx="5" cy="5" r="4" />');
-    expect(iframe.getAttribute('sandbox')).toBe('allow-scripts');
+    expect(iframe.getAttribute('sandbox')).toBe('');
   });
 
   it('switches desktop, tablet, and mobile viewports in preview mode while keeping strict sandbox', () => {

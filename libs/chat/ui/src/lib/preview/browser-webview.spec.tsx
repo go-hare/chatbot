@@ -1268,4 +1268,42 @@ describe('BrowserWebView', () => {
       window.removeEventListener('keydown', onBubbleEscape);
     }
   });
+
+  it('hides native WebView when a [data-native-overlay="true"] element enters the DOM and restores when removed', async () => {
+    const tabKey = 'scope-overlay:tab-1';
+    const harness = installNativeDesktopBridge();
+
+    render(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://overlay.example.test"
+        title="叠加检测"
+        isVisible={true}
+      />
+    );
+
+    await waitFor(() => {
+      expect(harness.webView.show).toHaveBeenCalled();
+    });
+
+    const overlay = document.createElement('div');
+    overlay.setAttribute('data-native-overlay', 'true');
+    document.body.appendChild(overlay);
+
+    await waitFor(() => {
+      expect(harness.webView.setVisible).toHaveBeenCalledWith({
+        tabKey,
+        visible: false,
+      });
+    });
+
+    document.body.removeChild(overlay);
+
+    await waitFor(() => {
+      expect(harness.webView.setVisible).toHaveBeenCalledWith({
+        tabKey,
+        visible: true,
+      });
+    });
+  });
 });
