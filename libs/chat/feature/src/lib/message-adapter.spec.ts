@@ -100,6 +100,19 @@ describe('convertChatMessageToThreadMessageLike', () => {
       senderName: '林深',
       excerpt: '请评审一下前端模块边界',
     });
+
+    const indexedLike = convertChatMessageToThreadMessageLike(
+      agentStreamingMessage,
+      [],
+      {
+        messagesBySeq: new Map([[selfMessage.seq, selfMessage]]),
+      }
+    );
+    expect(parseMessageCustomMetadata(indexedLike.metadata?.custom)?.replyTo).toEqual({
+      seq: 1,
+      senderName: '林深',
+      excerpt: '请评审一下前端模块边界',
+    });
   });
 
   it('clears content parts when a message is recalled', () => {

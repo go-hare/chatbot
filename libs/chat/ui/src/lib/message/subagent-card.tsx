@@ -363,13 +363,18 @@ function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
 
   const isError = part.isError === true;
   const isStepRunning = part.result === undefined && !isError && parentRunning;
-  const summaryHint = extractToolSummaryHint(
-    part.toolName,
-    undefined,
-    part.argsText
+  const summaryHint = useMemo(
+    () => extractToolSummaryHint(part.toolName, undefined, part.argsText),
+    [part.toolName, part.argsText]
   );
-  const formattedArgs = formatStructuredPayload(part.argsText);
-  const formattedResult = formatStructuredPayload(part.result);
+  const formattedArgs = useMemo(
+    () => (expanded ? formatStructuredPayload(part.argsText) : ''),
+    [expanded, part.argsText]
+  );
+  const formattedResult = useMemo(
+    () => (expanded ? formatStructuredPayload(part.result) : ''),
+    [expanded, part.result]
+  );
 
   return (
     <div

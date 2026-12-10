@@ -25,6 +25,7 @@ import {
   type ChatGroup,
   type ChatMessage,
   type HumanSender,
+  type MessageAttachment,
   type PendingQuoteRequest,
   type Sender,
   type UserSettings,
@@ -35,6 +36,9 @@ import {
   insertMentionText,
 } from './mention-popover';
 import { convertChatMessageToThreadMessageLike } from './message-adapter';
+
+const EMPTY_MESSAGES: readonly ChatMessage[] = [];
+const EMPTY_ATTACHMENTS: readonly MessageAttachment[] = [];
 
 interface BrowserSpeechRecognitionAlternative {
   readonly transcript: string;
@@ -150,12 +154,18 @@ function ChatWorkspaceInner({
 }: ChatWorkspaceInnerProps) {
   const aui = useAui();
   const groupId = activeGroup.id;
-  const messagesByGroup = useMessageStore((s) => s.messagesByGroup);
-  const replyTargetByGroup = useMessageStore((s) => s.replyTargetByGroup);
-  const pendingAttachmentsByGroup = useMessageStore(
-    (s) => s.pendingAttachmentsByGroup
+  const messages = useMessageStore(
+    (s) => s.messagesByGroup[groupId] ?? EMPTY_MESSAGES
   );
-  const attachmentErrorByGroup = useMessageStore((s) => s.attachmentErrorByGroup);
+  const replyTarget = useMessageStore(
+    (s) => s.replyTargetByGroup[groupId] ?? null
+  );
+  const pendingAttachments = useMessageStore(
+    (s) => s.pendingAttachmentsByGroup[groupId] ?? EMPTY_ATTACHMENTS
+  );
+  const attachmentError = useMessageStore(
+    (s) => s.attachmentErrorByGroup[groupId] ?? null
+  );
   const setReplyTarget = useMessageStore((s) => s.setReplyTarget);
   const sendMessage = useMessageStore((s) => s.sendMessage);
   const recallMessage = useMessageStore((s) => s.recallMessage);
@@ -197,11 +207,6 @@ function ChatWorkspaceInner({
         ? filterMentionCandidates(mentionCandidates, mentionState.query)
         : [],
     [mentionCandidates, mentionState.open, mentionState.query]
-  );
-
-  const messages = useMemo(
-    () => messagesByGroup[groupId] ?? [],
-    [messagesByGroup, groupId]
   );
 
   const streamingAgentIds = useMemo(() => {
@@ -440,16 +445,25 @@ function ChatWorkspaceInner({
     [groupId, sendMessage]
   );
 
+  const firstReplyByTargetSeq = useMemo(() => {
+    const map = new Map<number, ChatMessage>();
+    for (const msg of messages) {
+      if (
+        msg.replyToSeq !== undefined &&
+        msg.seq > msg.replyToSeq &&
+        msg.status !== 'recalled' &&
+        msg.sender.kind === 'human' &&
+        !map.has(msg.replyToSeq)
+      ) {
+        map.set(msg.replyToSeq, msg);
+      }
+    }
+    return map;
+  }, [messages]);
+
   const findReplyMessageForSeq = useCallback(
-    (seq: number) =>
-      messages.find(
-        (msg) =>
-          msg.seq > seq &&
-          msg.replyToSeq === seq &&
-          msg.status !== 'recalled' &&
-          msg.sender.kind === 'human'
-      ),
-    [messages]
+    (seq: number) => firstReplyByTargetSeq.get(seq),
+    [firstReplyByTargetSeq]
   );
 
   const handleDropPreviewTab = useCallback(
@@ -475,7 +489,7 @@ function ChatWorkspaceInner({
       members={activeGroup.members}
       thinkingAgents={thinkingAgents}
       isRunning={isRunning}
-      replyTarget={replyTargetByGroup[groupId] ?? null}
+      replyTarget={replyTarget}
       onClearReply={() => setReplyTarget(groupId, null)}
       onReplyMessage={handleReplyMessage}
       onRecallMessage={handleRecallMessage}
@@ -483,12 +497,12 @@ function ChatWorkspaceInner({
       onSelectSender={onSelectSender}
       onSubmitOptionSelection={handleSubmitOptionSelection}
       findReplyMessageForSeq={findReplyMessageForSeq}
-      pendingAttachments={pendingAttachmentsByGroup[groupId] ?? []}
+      pendingAttachments={pendingAttachments}
       onAddFiles={(files) => {
         addPendingAttachments(groupId, files);
       }}
       onRemoveAttachment={(id) => removePendingAttachment(groupId, id)}
-      attachmentError={attachmentErrorByGroup[groupId] ?? null}
+      attachmentError={attachmentError}
       onSendAttachmentsOnly={handleSendAttachmentsOnly}
       topBannerSlot={topBannerSlot}
       mentionMenuOpen={mentionState.open}
@@ -547,19 +561,26 @@ export function ChatWorkspace({
   onSelectSender,
 }: ChatWorkspaceProps) {
   const activeGroupId = activeGroup?.id ?? null;
-  const messagesByGroup = useMessageStore((s) => s.messagesByGroup);
-  const unreadBoundaryByGroup = useMessageStore((s) => s.unreadBoundaryByGroup);
+  const messages = useMessageStore((s) =>
+    activeGroupId
+      ? (s.messagesByGroup[activeGroupId] ?? EMPTY_MESSAGES)
+      : EMPTY_MESSAGES
+  );
+  const unreadBoundary = useMessageStore((s) =>
+    activeGroupId ? s.unreadBoundaryByGroup[activeGroupId] : undefined
+  );
   const sendMessage = useMessageStore((s) => s.sendMessage);
   const cancelResponse = useMessageStore((s) => s.cancelResponse);
 
-  const messages = useMemo(
-    () => (activeGroupId ? (messagesByGroup[activeGroupId] ?? []) : []),
-    [activeGroupId, messagesByGroup]
-  );
-
-  const unreadBoundary = activeGroupId
-    ? unreadBoundaryByGroup[activeGroupId]
-    : undefined;
+  const messagesBySeq = useMemo(() => {
+    const map = new Map<number, ChatMessage>();
+    for (const msg of messages) {
+      if (!map.has(msg.seq)) {
+        map.set(msg.seq, msg);
+      }
+    }
+    return map;
+  }, [messages]);
 
   const isRunning = useMemo(() => {
     const anyThinking = (activeGroup?.members ?? []).some(
@@ -577,8 +598,9 @@ export function ChatWorkspace({
         viewingAgent,
         unreadBoundarySeq: unreadBoundary?.readSeq,
         unreadCount: unreadBoundary?.count,
+        messagesBySeq,
       }),
-    [messages, currentUser, viewingAgent, unreadBoundary]
+    [messages, messagesBySeq, currentUser, viewingAgent, unreadBoundary]
   );
 
   const onNew = useCallback(

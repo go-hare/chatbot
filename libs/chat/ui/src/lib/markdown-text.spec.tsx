@@ -63,4 +63,16 @@ describe('highlightMentionsInString', () => {
     expect(spans[1]?.className).toContain('text-emerald-600');
     expect(spans[2]?.className).toContain('text-sky-600');
   });
+
+  it('produces consistent mention highlights across repeated calls with the same directory', () => {
+    const sample = '@Claude 请同步给 @周云';
+    for (let i = 0; i < 3; i += 1) {
+      const { container, unmount } = render(
+        <p>{highlightMentionsInString(sample, directory)}</p>
+      );
+      const spans = Array.from(container.querySelectorAll('span'));
+      expect(spans.map((el) => el.textContent)).toEqual(['@Claude', '@周云']);
+      unmount();
+    }
+  });
 });

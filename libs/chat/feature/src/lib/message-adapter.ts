@@ -21,6 +21,7 @@ export interface ConvertMessageOptions {
   readonly viewingAgent?: AgentSender | null;
   readonly unreadBoundarySeq?: number;
   readonly unreadCount?: number;
+  readonly messagesBySeq?: ReadonlyMap<number, ChatMessage>;
 }
 
 function mapMessageStatus(
@@ -72,12 +73,15 @@ function parseToolArgsObject(argsText: string): ReadonlyJsonObject {
 
 function buildReplyQuote(
   message: ChatMessage,
-  allMessages: readonly ChatMessage[]
+  allMessages: readonly ChatMessage[],
+  messagesBySeq?: ReadonlyMap<number, ChatMessage>
 ): ReplyQuoteMetadata | undefined {
   if (message.replyToSeq === undefined) {
     return undefined;
   }
-  const target = allMessages.find((item) => item.seq === message.replyToSeq);
+  const target = messagesBySeq
+    ? messagesBySeq.get(message.replyToSeq)
+    : allMessages.find((item) => item.seq === message.replyToSeq);
   if (!target) {
     return undefined;
   }
@@ -175,7 +179,9 @@ export function convertChatMessageToThreadMessageLike(
     });
   }
 
-  const replyTo = isSystem ? undefined : buildReplyQuote(message, allMessages);
+  const replyTo = isSystem
+    ? undefined
+    : buildReplyQuote(message, allMessages, options?.messagesBySeq);
   const unreadBoundarySeq = options?.unreadBoundarySeq;
   const unreadCount = options?.unreadCount ?? 0;
 

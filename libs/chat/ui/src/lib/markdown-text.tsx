@@ -95,17 +95,13 @@ function escapeRegex(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
+const REMARK_PLUGINS = [remarkGfm];
 const PRECEDING_NON_MENTION_CHAR_RE = /[\p{L}\p{N}._+\-/\\@]/u;
 const FOLLOWING_DOMAIN_CONTINUATION_RE = /^\.[\p{L}\p{N}]/u;
 
-export function highlightMentionsInString(
-  text: string,
-  directory: MentionDirectory
-): ReactNode {
-  if (!text.includes('@')) {
-    return text;
-  }
+const mentionRegexCache = new WeakMap<MentionDirectory, RegExp>();
 
+function compileMentionRegex(directory: MentionDirectory): RegExp {
   const allTokens = [...directory.agentTokens, ...directory.humanTokens]
     .filter(Boolean)
     .sort((a, b) => b.length - a.length);
@@ -115,7 +111,29 @@ export function highlightMentionsInString(
       ? `@(?:(?:${allTokens.map(escapeRegex).join('|')})(?![A-Za-z0-9_-])|[\\p{L}\\p{N}_-]+)`
       : '@[\\p{L}\\p{N}_-]+';
 
-  const regex = new RegExp(tokenPattern, 'giu');
+  return new RegExp(tokenPattern, 'giu');
+}
+
+function getMentionRegex(directory: MentionDirectory): RegExp {
+  let cached = mentionRegexCache.get(directory);
+  if (!cached) {
+    cached = compileMentionRegex(directory);
+    mentionRegexCache.set(directory, cached);
+  }
+  return cached;
+}
+
+export function highlightMentionsInString(
+  text: string,
+  directory: MentionDirectory,
+  compiledRegex?: RegExp
+): ReactNode {
+  if (!text.includes('@')) {
+    return text;
+  }
+
+  const regex = compiledRegex ?? getMentionRegex(directory);
+  regex.lastIndex = 0;
   const nodes: ReactNode[] = [];
   let lastIndex = 0;
   let matchCount = 0;
@@ -183,11 +201,12 @@ export function highlightMentionsInString(
 
 function highlightMentionsInChildren(
   children: ReactNode,
-  directory: MentionDirectory
+  directory: MentionDirectory,
+  compiledRegex?: RegExp
 ): ReactNode {
   return Children.map(children, (child) => {
     if (typeof child === 'string') {
-      return highlightMentionsInString(child, directory);
+      return highlightMentionsInString(child, directory, compiledRegex);
     }
     return child;
   });
@@ -629,13 +648,21 @@ function MarkdownImage({
 
 export function MarkdownText() {
   const mentionDirectory = useContext(MentionDirectoryContext);
+  const mentionRegex = useMemo(
+    () => getMentionRegex(mentionDirectory),
+    [mentionDirectory]
+  );
 
   const components = useMemo(
     () => ({
       CodeHeader,
       p: ({ className, children, ...props }: ComponentPropsWithoutRef<'p'>) => (
         <p {...props} className={cn('mb-2 last:mb-0', className)}>
-          {highlightMentionsInChildren(children, mentionDirectory)}
+          {highlightMentionsInChildren(
+            children,
+            mentionDirectory,
+            mentionRegex
+          )}
         </p>
       ),
       li: ({
@@ -644,7 +671,11 @@ export function MarkdownText() {
         ...props
       }: ComponentPropsWithoutRef<'li'>) => (
         <li {...props} className={className}>
-          {highlightMentionsInChildren(children, mentionDirectory)}
+          {highlightMentionsInChildren(
+            children,
+            mentionDirectory,
+            mentionRegex
+          )}
         </li>
       ),
       ul: ({ className, ...props }: ComponentPropsWithoutRef<'ul'>) => (
@@ -674,7 +705,11 @@ export function MarkdownText() {
             className
           )}
         >
-          {highlightMentionsInChildren(children, mentionDirectory)}
+          {highlightMentionsInChildren(
+            children,
+            mentionDirectory,
+            mentionRegex
+          )}
         </blockquote>
       ),
       table: ({ className, ...props }: ComponentPropsWithoutRef<'table'>) => (
@@ -719,12 +754,12 @@ export function MarkdownText() {
       a: MarkdownLink,
       img: MarkdownImage,
     }),
-    [mentionDirectory]
+    [mentionDirectory, mentionRegex]
   );
 
   return (
     <MarkdownTextPrimitive
-      remarkPlugins={[remarkGfm]}
+      remarkPlugins={REMARK_PLUGINS}
       urlTransform={markdownUrlTransform}
       smooth
       className="text-ui-lg leading-[1.45] break-words text-ink"

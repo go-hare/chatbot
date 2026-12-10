@@ -1,4 +1,4 @@
-import { useState, type MouseEvent } from 'react';
+import { memo, useState, type MouseEvent } from 'react';
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import {
   canRecallMessage,
@@ -69,10 +69,12 @@ function SenderAvatarSlot({
   );
 }
 
-function ChatMessageItemBody({
+const EMPTY_MEMBERS: readonly Sender[] = [];
+
+const ChatMessageItemBody = memo(function ChatMessageItemBody({
   currentUser = null,
   viewingAgent = null,
-  members = [],
+  members = EMPTY_MEMBERS,
   groupCollab,
   autoExpandLongMessages = true,
   onReply,
@@ -303,16 +305,41 @@ function ChatMessageItemBody({
       />
     </MessagePrimitive.Root>
   );
-}
+});
 
-export function ChatMessageItem() {
+export const ChatMessageItem = memo(function ChatMessageItem() {
   const ctx = useChatMessageContext();
-  return <ChatMessageItemBody {...ctx} />;
-}
+  return (
+    <ChatMessageItemBody
+      currentUser={ctx?.currentUser}
+      viewingAgent={ctx?.viewingAgent}
+      members={ctx?.members}
+      groupCollab={ctx?.groupCollab}
+      autoExpandLongMessages={ctx?.autoExpandLongMessages}
+      onReply={ctx?.onReply}
+      onRecall={ctx?.onRecall}
+      onToggleReaction={ctx?.onToggleReaction}
+      onSelectSender={ctx?.onSelectSender}
+    />
+  );
+});
 
 export function createChatMessageItem(props: ChatMessageActionsProps) {
-  return function BoundChatMessageItem() {
+  return memo(function BoundChatMessageItem() {
     const ctx = useChatMessageContext();
-    return <ChatMessageItemBody {...props} {...ctx} />;
-  };
+    const merged = ctx ? { ...props, ...ctx } : props;
+    return (
+      <ChatMessageItemBody
+        currentUser={merged.currentUser}
+        viewingAgent={merged.viewingAgent}
+        members={merged.members}
+        groupCollab={merged.groupCollab}
+        autoExpandLongMessages={merged.autoExpandLongMessages}
+        onReply={merged.onReply}
+        onRecall={merged.onRecall}
+        onToggleReaction={merged.onToggleReaction}
+        onSelectSender={merged.onSelectSender}
+      />
+    );
+  });
 }

@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
 import {
   useAuiState,
   type ToolCallMessagePartProps,
@@ -232,15 +232,25 @@ export function ToolCallCard({
 
   const isRunning =
     status.type === 'running' || (result === undefined && !isError);
-  const summaryHint = isRestrictedToOwner
-    ? null
-    : extractToolSummaryHint(toolName, args, argsText);
-  const formattedArgs = isRestrictedToOwner
-    ? ''
-    : formatStructuredPayload(argsText || args);
-  const formattedResult = isRestrictedToOwner
-    ? ''
-    : formatStructuredPayload(result);
+  const summaryHint = useMemo(
+    () =>
+      isRestrictedToOwner
+        ? null
+        : extractToolSummaryHint(toolName, args, argsText),
+    [isRestrictedToOwner, toolName, args, argsText]
+  );
+  const formattedArgs = useMemo(
+    () =>
+      !expanded || isRestrictedToOwner
+        ? ''
+        : formatStructuredPayload(argsText || args),
+    [expanded, isRestrictedToOwner, argsText, args]
+  );
+  const formattedResult = useMemo(
+    () =>
+      !expanded || isRestrictedToOwner ? '' : formatStructuredPayload(result),
+    [expanded, isRestrictedToOwner, result]
+  );
 
   const statusBadge = isRunning ? (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ink/[0.05] px-2 py-0.5 text-2xs font-medium text-ink-muted">
