@@ -196,4 +196,51 @@ describe('WcvZOrderController', () => {
     expect(controller.setAgentControlled('g1:t2', false)).toBe(1);
     expect(children).toEqual([clipView, hubView, guest.view]);
   });
+
+  it('preserves setOverlayActive(true) and setAgentControlled(true) called before guest registration', async () => {
+    const { win, children } = createMockParentWindow();
+    const { hubView } = createMockHubView();
+    const clipView = {} as unknown as View;
+    const controller = new WcvZOrderController({
+      parentWindow: win,
+      hubView,
+      clipView,
+    });
+
+    // Overlay arrives before the tab's WebContentsView is registered
+    expect(controller.setOverlayActive('g1:early-overlay', true)).toBe(0);
+    expect(controller.getZOrder('g1:early-overlay')).toBe(0);
+
+    const guest1 = createMockGuestView();
+    const initialZ = controller.registerOrSyncGuest({
+      tabKey: 'g1:early-overlay',
+      view: guest1.view,
+      visible: true,
+      attached: true,
+    });
+    expect(initialZ).toBe(0);
+    expect(children).toEqual([clipView, guest1.view, hubView]);
+    await Promise.resolve();
+    expect(guest1.insertCSS).toHaveBeenCalledTimes(1);
+
+    // Clearing overlay elevates to z=1
+    expect(controller.setOverlayActive('g1:early-overlay', false)).toBe(1);
+    expect(children).toEqual([clipView, hubView, guest1.view]);
+
+    // Agent control arriving before registration also starts demoted at z=0
+    expect(controller.setAgentControlled('g1:early-agent', true)).toBe(0);
+    const guest2 = createMockGuestView();
+    expect(
+      controller.registerOrSyncGuest({
+        tabKey: 'g1:early-agent',
+        view: guest2.view,
+        visible: true,
+        attached: true,
+      })
+    ).toBe(0);
+    expect(children).toEqual([clipView, guest2.view, hubView, guest1.view]);
+
+    expect(controller.setAgentControlled('g1:early-agent', false)).toBe(1);
+    expect(children).toEqual([clipView, hubView, guest1.view, guest2.view]);
+  });
 });

@@ -16,12 +16,34 @@ const BLOCKED_PATH_SEGMENTS = new Set([
   '.gnupg',
   '.npmrc',
   '.netrc',
+  '.kube',
+  '.docker',
+  '.pachat-daemon',
+]);
+
+const BLOCKED_BASENAMES = new Set([
+  '.zsh_history',
+  '.bash_history',
+  'credentials',
+  'credentials.json',
+  'secrets',
+  'secrets.json',
+  'secrets.yaml',
+  'secrets.yml',
+]);
+
+const ALLOWED_ENV_BASENAMES = new Set([
+  '.env.example',
+  '.env.sample',
+  '.env.template',
 ]);
 
 const BLOCKED_SYSTEM_PREFIXES = [
+  '/etc/passwd',
   '/etc/shadow',
   '/etc/sudoers',
   '/etc/sudoers.d',
+  '/private/etc/passwd',
   '/private/etc/shadow',
   '/private/etc/sudoers',
   '/private/etc/sudoers.d',
@@ -103,7 +125,9 @@ function buildFailure(
 }
 
 function isSensitiveLocalPath(targetPath: string): boolean {
-  const normalized = targetPath.replace(/\\/g, '/').toLowerCase();
+  const normalized = path.posix
+    .normalize(targetPath.replace(/\\/g, '/'))
+    .toLowerCase();
   for (const prefix of BLOCKED_SYSTEM_PREFIXES) {
     if (normalized === prefix || normalized.startsWith(`${prefix}/`)) {
       return true;
@@ -112,17 +136,34 @@ function isSensitiveLocalPath(targetPath: string): boolean {
   const segments = normalized
     .split('/')
     .filter((segment) => segment.length > 0);
-  for (const segment of segments) {
+  for (let i = 0; i < segments.length; i += 1) {
+    const segment = segments[i];
     if (BLOCKED_PATH_SEGMENTS.has(segment) || segment.includes('keychain')) {
       return true;
     }
+    if (segment === '.git' && segments[i + 1] === 'config') {
+      return true;
+    }
+  }
+  const basename = segments[segments.length - 1] ?? '';
+  if (BLOCKED_BASENAMES.has(basename)) {
+    return true;
+  }
+  if (
+    (basename === '.env' || basename.startsWith('.env.')) &&
+    !ALLOWED_ENV_BASENAMES.has(basename)
+  ) {
+    return true;
   }
   return false;
 }
 
 function resolveFileFormatSpec(fileName: string): FileFormatSpec | null {
   const lowerName = fileName.toLowerCase();
-  if (lowerName === '.env.example' || lowerName.endsWith('.env.example')) {
+  if (
+    ALLOWED_ENV_BASENAMES.has(lowerName) ||
+    lowerName.endsWith('.env.example')
+  ) {
     return { kind: 'text', mimeType: 'text/plain' };
   }
   const ext = path.extname(lowerName);

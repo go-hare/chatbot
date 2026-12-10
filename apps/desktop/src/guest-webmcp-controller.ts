@@ -1,4 +1,5 @@
 import type {
+  DesktopWebViewAgentState,
   DesktopWebViewWebMcpCallResult,
   DesktopWebViewWebMcpListResult,
   DesktopWebViewWebMcpTool,
@@ -166,6 +167,8 @@ export interface GuestWebMcpControllerDeps {
   readonly resolveTabKeyByWebContentsId?: (
     webContentsId: number
   ) => string | null;
+  readonly setAgentControlled?: (tabKey: string, active: boolean) => void;
+  readonly onAgentStateChange?: (state: DesktopWebViewAgentState) => void;
 }
 
 interface PendingInvocation {
@@ -201,11 +204,15 @@ export class GuestWebMcpController {
   private readonly resolveTabKeyByWebContentsId?: (
     webContentsId: number
   ) => string | null;
+  private readonly setAgentControlled?: (tabKey: string, active: boolean) => void;
+  private readonly onAgentStateChange?: (state: DesktopWebViewAgentState) => void;
   private nextCallSeq = 1;
 
   constructor(deps: GuestWebMcpControllerDeps = {}) {
     this.lockManager = deps.lockManager;
     this.resolveTabKeyByWebContentsId = deps.resolveTabKeyByWebContentsId;
+    this.setAgentControlled = deps.setAgentControlled;
+    this.onAgentStateChange = deps.onAgentStateChange;
   }
 
   async listTools(wc: WebContents): Promise<DesktopWebViewWebMcpListResult> {
@@ -237,6 +244,7 @@ export class GuestWebMcpController {
       `wc:${wc.id}`;
 
     let acquiredAgentId: string | null = null;
+    let resolvedAgentName = options.agentName?.trim() || undefined;
     if (this.lockManager) {
       const acquired = this.lockManager.acquire({
         tabKey: resolvedTabKey,
@@ -255,9 +263,11 @@ export class GuestWebMcpController {
         };
       }
       acquiredAgentId = acquired.lease.agentId;
+      resolvedAgentName = acquired.lease.agentName;
     }
 
     let lockForceReleased = false;
+    let agentControlEmitted = false;
     try {
       const ready = await this.ensureReady(wc);
       if ('ok' in ready) {
@@ -305,6 +315,19 @@ export class GuestWebMcpController {
         };
       }
 
+      const effectiveAgentId =
+        acquiredAgentId ?? (options.agentId?.trim() || undefined);
+      const effectiveAgentName = resolvedAgentName;
+      agentControlEmitted = true;
+      this.setAgentControlled?.(resolvedTabKey, true);
+      this.onAgentStateChange?.({
+        tabKey: resolvedTabKey,
+        active: true,
+        actionLabel: `WebMCP: ${options.name}`,
+        ...(effectiveAgentId ? { agentId: effectiveAgentId } : {}),
+        ...(effectiveAgentName ? { agentName: effectiveAgentName } : {}),
+      });
+
       const timeoutMs =
         typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)
           ? Math.min(MAX_CALL_TIMEOUT_MS, Math.max(1, Math.trunc(options.timeoutMs)))
@@ -349,6 +372,13 @@ export class GuestWebMcpController {
           );
       });
     } finally {
+      if (agentControlEmitted) {
+        this.setAgentControlled?.(resolvedTabKey, false);
+        this.onAgentStateChange?.({
+          tabKey: resolvedTabKey,
+          active: false,
+        });
+      }
       if (this.lockManager && acquiredAgentId && !lockForceReleased) {
         this.lockManager.finish(resolvedTabKey, acquiredAgentId);
       }

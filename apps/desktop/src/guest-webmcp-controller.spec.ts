@@ -316,4 +316,92 @@ describe('GuestWebMcpController', () => {
     controller.dispose();
     lockManager.dispose();
   });
+
+  it('emits takeover state and setAgentControlled during callTool execution and clears in finally', async () => {
+    const lockManager = new TabControlLockManager();
+    const controlCalls: Array<{ readonly tabKey: string; readonly active: boolean }> = [];
+    const emittedStates: Array<{
+      readonly tabKey: string;
+      readonly active: boolean;
+      readonly actionLabel?: string;
+      readonly agentId?: string;
+      readonly agentName?: string;
+    }> = [];
+
+    const controller = new GuestWebMcpController({
+      lockManager,
+      resolveTabKeyByWebContentsId: () => 'grp-1:tab-1',
+      setAgentControlled: (tabKey, active) =>
+        controlCalls.push({ tabKey, active }),
+      onAgentStateChange: (state) => emittedStates.push(state),
+    });
+
+    const guest = createMockWebMcpGuest({
+      url: 'https://docs.example.test/mcp',
+    });
+    await controller.listTools(guest.wc);
+    guest.dbgEmitter.emit('message', {}, 'WebMCP.toolsAdded', {
+      tools: [
+        {
+          frameId: 'main-frame-1',
+          name: 'search_docs',
+          description: 'Search docs',
+        },
+      ],
+    });
+
+    // Invalid args must NOT flash takeover state
+    const badArgsRes = await controller.callTool(guest.wc, {
+      tabKey: 'grp-1:tab-1',
+      name: 'search_docs',
+      argsJson: 'not-json',
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+    expect(badArgsRes.ok).toBe(false);
+    expect(badArgsRes.errorCode).toBe('INVALID_ARGS');
+    expect(controlCalls).toEqual([]);
+    expect(emittedStates).toEqual([]);
+
+    // Valid call emits active: true while running and active: false on completion
+    const callPromise = controller.callTool(guest.wc, {
+      tabKey: 'grp-1:tab-1',
+      name: 'search_docs',
+      argsJson: '{"q":"takeover"}',
+      agentId: 'agent-claude',
+      agentName: 'Claude',
+    });
+
+    await vi.waitFor(() => {
+      expect(emittedStates).toEqual([
+        {
+          tabKey: 'grp-1:tab-1',
+          active: true,
+          actionLabel: 'WebMCP: search_docs',
+          agentId: 'agent-claude',
+          agentName: 'Claude',
+        },
+      ]);
+    });
+    expect(controlCalls).toEqual([{ tabKey: 'grp-1:tab-1', active: true }]);
+
+    guest.dbgEmitter.emit('message', {}, 'WebMCP.toolResponded', {
+      invocationId: 'inv-1',
+      status: 'Completed',
+      output: { ok: true },
+    });
+
+    expect(await callPromise).toEqual({ ok: true, resultJson: '{"ok":true}' });
+    expect(controlCalls).toEqual([
+      { tabKey: 'grp-1:tab-1', active: true },
+      { tabKey: 'grp-1:tab-1', active: false },
+    ]);
+    expect(emittedStates.at(-1)).toEqual({
+      tabKey: 'grp-1:tab-1',
+      active: false,
+    });
+
+    controller.dispose();
+    lockManager.dispose();
+  });
 });

@@ -11,7 +11,7 @@ import { TabControlLockManager } from './tab-control-lock';
 import { isProtectedAutomationUrl } from './webview-upload-validation';
 
 export const DEFAULT_CDP_TIMEOUT_MS = 15_000;
-export const DEFAULT_CONTROL_HOLD_MS = 600;
+export const DEFAULT_CONTROL_HOLD_MS = 4_000;
 
 export const DOM_SNAPSHOT_SCRIPT = `(() => {
   const MAX_ELEMENTS = 80;

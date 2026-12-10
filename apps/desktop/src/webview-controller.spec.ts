@@ -5,12 +5,16 @@ import type {
   DesktopWebViewState,
 } from '@chatbot/shared-util-desktop';
 import type {
+  BaseWindow,
   BrowserWindow,
   MenuItemConstructorOptions,
+  View,
   WebContentsView,
 } from 'electron';
 import { describe, expect, it, vi } from 'vitest';
+import { WcvZOrderController } from './wcv-zorder-controller';
 import {
+  DEFAULT_AGENT_TAB_BOUNDS,
   MAX_ACTIVE_VIEWS,
   WebViewRegistry,
   buildWebViewContextMenuTemplate,
@@ -981,5 +985,181 @@ describe('WebViewRegistry', () => {
     harness.registry.destroyScope('grp-1');
     expect(harness.destroyedTabs).toContain('grp-1:user-tab');
     expect(harness.destroyedTabs).toContain(fgOpened.tabKey);
+  });
+
+  it('keeps openAgentTab(background: false) hidden when no visible same-scope sidebar bounds exist and reveals on renderer show()', async () => {
+    const harness = createHarness();
+
+    // Case 1: Cold start (no views open) -> must NOT paint 960x720 view at (0,0)
+    const coldOpened = await harness.registry.openAgentTab({
+      scopeId: 'grp-cold',
+      url: 'https://cold.example.com',
+      background: false,
+    });
+    expect(coldOpened.background).toBe(false);
+    const coldView = harness.createdViews[0];
+    expect(coldView.setBounds).toHaveBeenCalledWith(DEFAULT_AGENT_TAB_BOUNDS);
+    expect(coldView.setVisible).not.toHaveBeenCalledWith(true);
+    expect(coldView.setVisible).toHaveBeenLastCalledWith(false);
+    expect(
+      harness.registry
+        .listTabSummaries()
+        .find((t) => t.tabKey === coldOpened.tabKey)?.visible
+    ).toBe(false);
+
+    // Once renderer mounts BrowserWebView for grp-cold and calls show() with real sidebar bounds, it reveals without reloading
+    const sidebarBounds = { x: 640, y: 48, width: 780, height: 820 };
+    await harness.registry.show({
+      tabKey: coldOpened.tabKey,
+      url: 'https://cold.example.com',
+      bounds: sidebarBounds,
+    });
+    expect(coldView.setBounds).toHaveBeenLastCalledWith(sidebarBounds);
+    expect(coldView.setVisible).toHaveBeenLastCalledWith(true);
+    expect(coldView.loadURL).toHaveBeenCalledTimes(1);
+
+    // Case 2: Active visible view is in grp-cold, agent opens foreground tab in INACTIVE scope grp-other
+    const otherOpened = await harness.registry.openAgentTab({
+      scopeId: 'grp-other',
+      url: 'https://other.example.com',
+      background: false,
+    });
+    const otherView = harness.createdViews[1];
+    // Inactive scope must stay hidden and MUST NOT hide active scope grp-cold
+    expect(otherView.setVisible).not.toHaveBeenCalledWith(true);
+    expect(otherView.setVisible).toHaveBeenLastCalledWith(false);
+    expect(coldView.setVisible).toHaveBeenLastCalledWith(true);
+    expect(
+      harness.registry
+        .listTabSummaries()
+        .find((t) => t.tabKey === coldOpened.tabKey)?.visible
+    ).toBe(true);
+    expect(
+      harness.registry
+        .listTabSummaries()
+        .find((t) => t.tabKey === otherOpened.tabKey)?.visible
+    ).toBe(false);
+  });
+
+  it('registers tab in WcvZOrderController before loadURL and preserves setOverlayActive(true) before or during show()', async () => {
+    const children: View[] = [];
+    const clipView = {} as unknown as View;
+    const hubView = {
+      setBackgroundColor: vi.fn(),
+      webContents: { isDestroyed: () => false },
+    } as unknown as WebContentsView;
+    children.push(clipView, hubView);
+
+    const fakeWindow = {
+      isDestroyed: () => false,
+      contentView: {
+        children,
+        addChildView: vi.fn((view: View, index?: number) => {
+          if (typeof index === 'number') {
+            children.splice(
+              Math.max(0, Math.min(index, children.length)),
+              0,
+              view
+            );
+          } else {
+            children.push(view);
+          }
+        }),
+        removeChildView: vi.fn((view: View) => {
+          const idx = children.indexOf(view);
+          if (idx >= 0) {
+            children.splice(idx, 1);
+          }
+        }),
+      },
+    } as unknown as BaseWindow;
+
+    const createdViews: FakeViewHandle[] = [];
+    const states: DesktopWebViewState[] = [];
+    const registryRef: { current: WebViewRegistry | null } = { current: null };
+    const zOrderController = new WcvZOrderController({
+      parentWindow: fakeWindow,
+      hubView,
+      clipView,
+      onZOrderChange: (tabKey, zOrder) => {
+        registryRef.current?.handleZOrderChange(tabKey, zOrder);
+      },
+    });
+
+    const registry = new WebViewRegistry({
+      mainWindow: fakeWindow,
+      createView: () => {
+        const handle = createFakeViewHandle();
+        createdViews.push(handle);
+        return handle.view;
+      },
+      openExternal: vi.fn(async () => undefined),
+      copyText: vi.fn(),
+      showContextMenu: vi.fn(),
+      onStateChange: (state) => states.push(state),
+      onFoundInPage: vi.fn(),
+      onContextMenuAction: vi.fn(),
+      onShortcutAction: vi.fn(),
+      zOrderController,
+    });
+    registryRef.current = registry;
+
+    // Scenario A: setOverlayActive(true) arrives BEFORE show()
+    registry.setOverlayActive({ tabKey: 'grp-1:pre', overlayActive: true });
+    const preState = await registry.show({
+      tabKey: 'grp-1:pre',
+      url: 'https://pre.example.com',
+      bounds: { x: 400, y: 40, width: 600, height: 500 },
+    });
+    const preView = createdViews[0];
+    expect(preState.zOrder).toBe(0);
+    expect(zOrderController.getZOrder('grp-1:pre')).toBe(0);
+    expect(children).toEqual([clipView, preView.view, hubView]);
+
+    // Scenario B: setOverlayActive(true) arrives WHILE loadURL is still pending inside show()
+    let releaseSlowLoad!: () => void;
+    const slowRegistry = new WebViewRegistry({
+      mainWindow: fakeWindow,
+      createView: () => {
+        const handle = createFakeViewHandle();
+        handle.loadURL.mockImplementation(async (nextUrl: string) => {
+          handle.setCurrentUrl(nextUrl);
+          await new Promise<void>((resolve) => {
+            releaseSlowLoad = resolve;
+          });
+        });
+        createdViews.push(handle);
+        return handle.view;
+      },
+      openExternal: vi.fn(async () => undefined),
+      copyText: vi.fn(),
+      showContextMenu: vi.fn(),
+      onStateChange: (state) => states.push(state),
+      onFoundInPage: vi.fn(),
+      onContextMenuAction: vi.fn(),
+      onShortcutAction: vi.fn(),
+      zOrderController,
+    });
+    registryRef.current = slowRegistry;
+
+    const slowShowPromise = slowRegistry.show({
+      tabKey: 'grp-1:slow',
+      url: 'https://slow.example.com',
+      bounds: { x: 400, y: 40, width: 600, height: 500 },
+    });
+    const slowView = createdViews[createdViews.length - 1];
+    // View is already registered in WcvZOrderController BEFORE loadURL settles
+    expect(zOrderController.getZOrder('grp-1:slow')).toBe(1);
+
+    slowRegistry.setOverlayActive({ tabKey: 'grp-1:slow', overlayActive: true });
+    expect(zOrderController.getZOrder('grp-1:slow')).toBe(0);
+    expect(children.indexOf(slowView.view)).toBeLessThan(
+      children.indexOf(hubView)
+    );
+
+    releaseSlowLoad();
+    const slowState = await slowShowPromise;
+    expect(slowState.zOrder).toBe(0);
+    expect(zOrderController.getZOrder('grp-1:slow')).toBe(0);
   });
 });

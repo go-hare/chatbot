@@ -635,6 +635,12 @@ function createMainWindow(): BaseWindow {
     resolveTabKeyByWebContentsId: (webContentsId) =>
       webViewRegistry?.getGuestSummaryByWebContentsId(webContentsId)?.tabKey ??
       null,
+    setAgentControlled: (tabKey, active) => {
+      zOrderController?.setAgentControlled(tabKey, active);
+    },
+    onAgentStateChange: (state) => {
+      sendToRenderer(IPC_CHANNELS.WEBVIEW_AGENT_STATE, state);
+    },
   });
   sidebarBrowserAgent = new SidebarBrowserAgentDriver({
     getTargetByTabKey: (tabKey) =>

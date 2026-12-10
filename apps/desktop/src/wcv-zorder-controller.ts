@@ -85,6 +85,8 @@ function moveChildViewToIndex(
 export class WcvZOrderController {
   private readonly deps: WcvZOrderControllerDeps;
   private readonly tabs = new Map<string, ManagedTabRecord>();
+  private readonly pendingOverlayActive = new Set<string>();
+  private readonly pendingAgentControlled = new Set<string>();
   private hubTransparent = false;
   private disposed = false;
 
@@ -93,7 +95,17 @@ export class WcvZOrderController {
   }
 
   getZOrder(tabKey: string): DesktopWebViewZOrder {
-    return this.tabs.get(tabKey)?.zOrder ?? 1;
+    const rec = this.tabs.get(tabKey);
+    if (rec) {
+      return rec.zOrder;
+    }
+    if (
+      this.pendingOverlayActive.has(tabKey) ||
+      this.pendingAgentControlled.has(tabKey)
+    ) {
+      return 0;
+    }
+    return 1;
   }
 
   isNonElevated(tabKey: string): boolean {
@@ -108,19 +120,25 @@ export class WcvZOrderController {
     if (!rec || rec.view !== guest.view) {
       rec?.cleanupNavListeners();
       const preservedPromptSources = new Set(rec?.promptSources);
+      const initialOverlayActive =
+        rec?.overlayActive ?? this.pendingOverlayActive.has(guest.tabKey);
+      this.pendingOverlayActive.delete(guest.tabKey);
+      const initialAgentControlled =
+        rec?.agentControlled ?? this.pendingAgentControlled.has(guest.tabKey);
+      this.pendingAgentControlled.delete(guest.tabKey);
       rec = {
         tabKey: guest.tabKey,
         view: guest.view,
         visible: guest.visible,
-        overlayActive: rec?.overlayActive ?? false,
+        overlayActive: initialOverlayActive,
         promptSources: preservedPromptSources,
-        agentControlled: rec?.agentControlled ?? false,
+        agentControlled: initialAgentControlled,
         zOrder:
           guest.visible &&
           !(
-            rec?.overlayActive ||
+            initialOverlayActive ||
             preservedPromptSources.size > 0 ||
-            rec?.agentControlled
+            initialAgentControlled
           )
             ? 1
             : 0,
@@ -140,6 +158,11 @@ export class WcvZOrderController {
   setOverlayActive(tabKey: string, overlayActive: boolean): DesktopWebViewZOrder {
     const rec = this.tabs.get(tabKey);
     if (!rec) {
+      if (overlayActive) {
+        this.pendingOverlayActive.add(tabKey);
+        return 0;
+      }
+      this.pendingOverlayActive.delete(tabKey);
       return 1;
     }
     if (rec.overlayActive !== overlayActive) {
@@ -175,6 +198,11 @@ export class WcvZOrderController {
   ): DesktopWebViewZOrder {
     const rec = this.tabs.get(tabKey);
     if (!rec) {
+      if (agentControlled) {
+        this.pendingAgentControlled.add(tabKey);
+        return 0;
+      }
+      this.pendingAgentControlled.delete(tabKey);
       return 1;
     }
     if (rec.agentControlled !== agentControlled) {
@@ -185,6 +213,8 @@ export class WcvZOrderController {
   }
 
   unregisterGuest(tabKey: string): void {
+    this.pendingOverlayActive.delete(tabKey);
+    this.pendingAgentControlled.delete(tabKey);
     const rec = this.tabs.get(tabKey);
     if (!rec) {
       return;
@@ -271,6 +301,8 @@ export class WcvZOrderController {
       rec.cleanupNavListeners();
     }
     this.tabs.clear();
+    this.pendingOverlayActive.clear();
+    this.pendingAgentControlled.clear();
     this.syncHubSurfaceTransparency(false);
   }
 

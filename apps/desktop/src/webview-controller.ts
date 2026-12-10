@@ -259,6 +259,7 @@ interface WebViewEntry {
   attached: boolean;
   visible: boolean;
   bounds: DesktopWebViewBounds;
+  hasRendererBounds: boolean;
   state: DesktopWebViewState;
   lastActiveAt: number;
   cleanupListeners: () => void;
@@ -280,6 +281,7 @@ function createInitialState(tabKey: string): DesktopWebViewState {
 export class WebViewRegistry {
   private readonly entries = new Map<string, WebViewEntry>();
   private readonly evictedLastUrlByTabKey = new Map<string, string>();
+  private readonly overlayActiveTabs = new Set<string>();
   private readonly deps: WebViewRegistryDeps;
   private readonly maxActiveViews: number;
   private readonly nowFn: () => number;
@@ -376,20 +378,29 @@ export class WebViewRegistry {
     readonly overlayActive: boolean;
   }): void {
     const tabKey = sanitizeTabKey(options.tabKey);
-    const entry = this.entries.get(tabKey);
-    if (!entry || entry.view.webContents.isDestroyed()) {
-      return;
+    if (options.overlayActive) {
+      this.overlayActiveTabs.add(tabKey);
+    } else {
+      this.overlayActiveTabs.delete(tabKey);
     }
+
+    const entry = this.entries.get(tabKey);
     if (this.deps.zOrderController) {
       const zOrder = this.deps.zOrderController.setOverlayActive(
         tabKey,
         options.overlayActive
       );
-      this.syncZOrderState(entry, zOrder);
+      if (entry && !entry.view.webContents.isDestroyed()) {
+        this.syncZOrderState(entry, zOrder);
+      }
+      return;
+    }
+
+    if (!entry || entry.view.webContents.isDestroyed()) {
       return;
     }
     // Fallback when running without Z-order stack (for legacy mocks).
-    entry.view.setVisible(!options.overlayActive && entry.visible);
+    entry.view.setVisible(this.shouldExposeNativeView(entry));
   }
 
   handleZOrderChange(tabKey: string, zOrder: DesktopWebViewZOrder): void {
@@ -417,9 +428,14 @@ export class WebViewRegistry {
 
     const tabId = `tab-web-agent-${crypto.randomUUID().slice(0, 8)}`;
     const tabKey = `${scopeId}:${tabId}`;
-    const bounds = this.resolveDefaultAgentTabBounds(options.defaultBounds);
+    const sameScopeVisibleBounds = this.findVisibleSameScopeBounds(scopeId);
+    const shouldShowImmediately = !background && sameScopeVisibleBounds !== null;
+    const hasRendererBounds = sameScopeVisibleBounds !== null;
+    const bounds =
+      sameScopeVisibleBounds ??
+      this.resolveOffscreenAgentTabBounds(options.defaultBounds);
 
-    if (!background) {
+    if (shouldShowImmediately) {
       this.hideOtherEntries(tabKey);
     }
     if (this.entries.size >= this.maxActiveViews) {
@@ -427,12 +443,12 @@ export class WebViewRegistry {
     }
 
     this.evictedLastUrlByTabKey.delete(tabKey);
-    const entry = this.createEntry(tabKey, bounds);
+    const entry = this.createEntry(tabKey, bounds, hasRendererBounds);
     entry.view.setBounds(bounds);
-    entry.view.setVisible(!background);
-    entry.visible = !background;
+    entry.visible = shouldShowImmediately;
     entry.lastActiveAt = this.nextTimestamp();
     this.syncGuestZOrder(entry);
+    entry.view.setVisible(this.shouldExposeNativeView(entry));
 
     if (safeUrl) {
       await this.loadUrlIntoEntry(entry, safeUrl);
@@ -462,6 +478,8 @@ export class WebViewRegistry {
   }): Promise<DesktopWebViewState> {
     const tabKey = sanitizeTabKey(options.tabKey);
     const sanitizedBounds = sanitizeWebViewBounds(options.bounds);
+    const hasRendererBounds =
+      sanitizedBounds.width > 0 && sanitizedBounds.height > 0;
     const trimmedUrl = options.url.trim();
     const validatedUrl =
       trimmedUrl.length > 0 ? resolveWebViewUrl(trimmedUrl) : null;
@@ -476,11 +494,12 @@ export class WebViewRegistry {
       this.hideOtherEntries(tabKey);
       this.ensureAttached(existing);
       existing.bounds = sanitizedBounds;
+      existing.hasRendererBounds = hasRendererBounds;
       existing.view.setBounds(sanitizedBounds);
-      existing.view.setVisible(true);
       existing.visible = true;
       existing.lastActiveAt = this.nextTimestamp();
       this.syncGuestZOrder(existing);
+      existing.view.setVisible(this.shouldExposeNativeView(existing));
       this.broadcastState(existing);
       return { ...existing.state };
     }
@@ -500,12 +519,12 @@ export class WebViewRegistry {
     }
 
     this.evictedLastUrlByTabKey.delete(tabKey);
-    const entry = this.createEntry(tabKey, sanitizedBounds);
+    const entry = this.createEntry(tabKey, sanitizedBounds, hasRendererBounds);
     entry.view.setBounds(sanitizedBounds);
-    entry.view.setVisible(true);
     entry.visible = true;
     entry.lastActiveAt = this.nextTimestamp();
     this.syncGuestZOrder(entry);
+    entry.view.setVisible(this.shouldExposeNativeView(entry));
 
     await this.loadUrlIntoEntry(entry, targetUrl);
     return { ...entry.state };
@@ -522,6 +541,7 @@ export class WebViewRegistry {
       return;
     }
     entry.bounds = sanitized;
+    entry.hasRendererBounds = sanitized.width > 0 && sanitized.height > 0;
     entry.view.setBounds(sanitized);
   }
 
@@ -538,10 +558,10 @@ export class WebViewRegistry {
       this.hideOtherEntries(tabKey);
       this.ensureAttached(entry);
       entry.view.setBounds(entry.bounds);
-      entry.view.setVisible(true);
       entry.visible = true;
       entry.lastActiveAt = this.nextTimestamp();
       this.syncGuestZOrder(entry);
+      entry.view.setVisible(this.shouldExposeNativeView(entry));
       return;
     }
     entry.view.setVisible(false);
@@ -580,10 +600,10 @@ export class WebViewRegistry {
         this.evictLeastRecentlyUsedEntry();
       }
       this.evictedLastUrlByTabKey.delete(tabKey);
-      entry = this.createEntry(tabKey, { x: 0, y: 0, width: 0, height: 0 });
-      entry.view.setVisible(true);
+      entry = this.createEntry(tabKey, { x: 0, y: 0, width: 0, height: 0 }, false);
       entry.visible = true;
       this.syncGuestZOrder(entry);
+      entry.view.setVisible(this.shouldExposeNativeView(entry));
     }
 
     entry.lastActiveAt = this.nextTimestamp();
@@ -622,6 +642,7 @@ export class WebViewRegistry {
   destroy(tabKey: string): void {
     const normalizedKey = sanitizeTabKey(tabKey);
     this.evictedLastUrlByTabKey.delete(normalizedKey);
+    this.overlayActiveTabs.delete(normalizedKey);
     this.teardownEntry(normalizedKey, false);
   }
 
@@ -641,6 +662,11 @@ export class WebViewRegistry {
         this.evictedLastUrlByTabKey.delete(tabKey);
       }
     }
+    for (const tabKey of [...this.overlayActiveTabs]) {
+      if (tabKey.startsWith(prefix)) {
+        this.overlayActiveTabs.delete(tabKey);
+      }
+    }
   }
 
   destroyAll(): void {
@@ -648,6 +674,7 @@ export class WebViewRegistry {
       this.teardownEntry(tabKey, false);
     }
     this.evictedLastUrlByTabKey.clear();
+    this.overlayActiveTabs.clear();
   }
 
   findInPage(options: {
@@ -697,7 +724,25 @@ export class WebViewRegistry {
     };
   }
 
-  private resolveDefaultAgentTabBounds(
+  private findVisibleSameScopeBounds(
+    scopeId: string
+  ): DesktopWebViewBounds | null {
+    const prefix = `${scopeId}:`;
+    for (const entry of this.entries.values()) {
+      if (
+        entry.tabKey.startsWith(prefix) &&
+        entry.visible &&
+        entry.hasRendererBounds &&
+        entry.bounds.width > 0 &&
+        entry.bounds.height > 0
+      ) {
+        return { ...entry.bounds };
+      }
+    }
+    return null;
+  }
+
+  private resolveOffscreenAgentTabBounds(
     requested?: DesktopWebViewBounds
   ): DesktopWebViewBounds {
     if (requested) {
@@ -706,17 +751,17 @@ export class WebViewRegistry {
         return sanitized;
       }
     }
-    for (const entry of this.entries.values()) {
-      if (entry.visible && entry.bounds.width > 0 && entry.bounds.height > 0) {
-        return { ...entry.bounds };
-      }
-    }
-    for (const entry of this.entries.values()) {
-      if (entry.bounds.width > 0 && entry.bounds.height > 0) {
-        return { ...entry.bounds };
-      }
-    }
     return { ...DEFAULT_AGENT_TAB_BOUNDS };
+  }
+
+  private shouldExposeNativeView(entry: WebViewEntry): boolean {
+    if (!entry.visible) {
+      return false;
+    }
+    if (this.deps.zOrderController) {
+      return true;
+    }
+    return !this.overlayActiveTabs.has(entry.tabKey);
   }
 
   private nextTimestamp(): number {
@@ -741,6 +786,9 @@ export class WebViewRegistry {
   private syncGuestZOrder(entry: WebViewEntry): void {
     if (!this.deps.zOrderController) {
       return;
+    }
+    if (this.overlayActiveTabs.has(entry.tabKey)) {
+      this.deps.zOrderController.setOverlayActive(entry.tabKey, true);
     }
     const zOrder = this.deps.zOrderController.registerOrSyncGuest({
       tabKey: entry.tabKey,
@@ -787,7 +835,8 @@ export class WebViewRegistry {
 
   private createEntry(
     tabKey: string,
-    bounds: DesktopWebViewBounds
+    bounds: DesktopWebViewBounds,
+    hasRendererBounds: boolean
   ): WebViewEntry {
     const view = this.deps.createView();
     const entry: WebViewEntry = {
@@ -796,6 +845,7 @@ export class WebViewRegistry {
       attached: false,
       visible: false,
       bounds,
+      hasRendererBounds,
       state: createInitialState(tabKey),
       lastActiveAt: this.nextTimestamp(),
       cleanupListeners: () => undefined,

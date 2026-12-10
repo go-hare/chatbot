@@ -174,18 +174,92 @@ describe('readSafeLocalFile', () => {
     const symlinkToKey = path.join(dir, 'harmless-preview.svg');
     fs.symlinkSync(keyFile, symlinkToKey);
 
+    const envFile = path.join(dir, '.env');
+    fs.writeFileSync(envFile, 'SECRET_KEY=123\n', 'utf8');
+
+    const envLocalFile = path.join(dir, '.env.local');
+    fs.writeFileSync(envLocalFile, 'TOKEN=abc\n', 'utf8');
+
+    const daemonDir = path.join(dir, '.pachat-daemon');
+    fs.mkdirSync(daemonDir);
+    const daemonConfig = path.join(daemonDir, 'config.json');
+    fs.writeFileSync(daemonConfig, '{"token":"secret"}', 'utf8');
+
+    const kubeDir = path.join(dir, '.kube');
+    fs.mkdirSync(kubeDir);
+    const kubeConfig = path.join(kubeDir, 'config');
+    fs.writeFileSync(kubeConfig, 'apiVersion: v1', 'utf8');
+
+    const dockerDir = path.join(dir, '.docker');
+    fs.mkdirSync(dockerDir);
+    const dockerConfig = path.join(dockerDir, 'config.json');
+    fs.writeFileSync(dockerConfig, '{"auths":{}}', 'utf8');
+
+    const gitDir = path.join(dir, '.git');
+    fs.mkdirSync(gitDir);
+    const gitConfig = path.join(gitDir, 'config');
+    fs.writeFileSync(gitConfig, '[core]\n', 'utf8');
+
+    const zshHistory = path.join(dir, '.zsh_history');
+    fs.writeFileSync(zshHistory, ': 1700000000:0;export SECRET=1\n', 'utf8');
+
+    const bashHistory = path.join(dir, '.bash_history');
+    fs.writeFileSync(bashHistory, 'export TOKEN=1\n', 'utf8');
+
+    const credentialsJson = path.join(dir, 'credentials.json');
+    fs.writeFileSync(credentialsJson, '{"key":"secret"}', 'utf8');
+
+    const secretsJson = path.join(dir, 'secrets.json');
+    fs.writeFileSync(secretsJson, '{"key":"secret"}', 'utf8');
+
+    const secretsYaml = path.join(dir, 'secrets.yaml');
+    fs.writeFileSync(secretsYaml, 'api_key: secret\n', 'utf8');
+
+    const symlinkToEnv = path.join(dir, 'linked-config.ts');
+    fs.symlinkSync(envFile, symlinkToEnv);
+
     for (const blockedPath of [
       keyFile,
       awsCreds,
       npmrcFile,
       keychainFile,
       symlinkToKey,
+      envFile,
+      envLocalFile,
+      daemonConfig,
+      kubeConfig,
+      dockerConfig,
+      gitConfig,
+      zshHistory,
+      bashHistory,
+      credentialsJson,
+      secretsJson,
+      secretsYaml,
+      symlinkToEnv,
+      '/etc/passwd',
+      '/private/etc/passwd',
       '/etc/shadow',
       '/etc/sudoers',
     ]) {
       const res = await readSafeLocalFile(blockedPath);
       expect(res.ok).toBe(false);
       expect(res.error).toBe('安全策略禁止读取该敏感路径');
+    }
+
+    // Safe template env files and ordinary source/media files still succeed
+    const envExample = path.join(dir, '.env.example');
+    const envSample = path.join(dir, '.env.sample');
+    const envTemplate = path.join(dir, '.env.template');
+    const tsFile = path.join(dir, 'index.ts');
+    fs.writeFileSync(envExample, 'PORT=3000\n', 'utf8');
+    fs.writeFileSync(envSample, 'PORT=3000\n', 'utf8');
+    fs.writeFileSync(envTemplate, 'PORT=3000\n', 'utf8');
+    fs.writeFileSync(tsFile, 'export const ok = true;\n', 'utf8');
+
+    for (const allowedPath of [envExample, envSample, envTemplate, tsFile]) {
+      const res = await readSafeLocalFile(allowedPath);
+      expect(res.ok).toBe(true);
+      expect(res.mimeType).toBe('text/plain');
     }
   });
 

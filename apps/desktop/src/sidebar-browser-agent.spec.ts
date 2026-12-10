@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { describe, expect, it, vi } from 'vitest';
 import { startSidebarAgentBridgeServer } from './sidebar-agent-bridge-server';
 import {
+  DEFAULT_CONTROL_HOLD_MS,
   DOM_SNAPSHOT_SCRIPT,
   SidebarBrowserAgentDriver,
 } from './sidebar-browser-agent';
@@ -431,7 +432,8 @@ describe('SidebarBrowserAgentDriver', () => {
     expect(result.elements[0]?.selector).toBe('input[name="user\\"quote"]');
   });
 
-  it('holds agent control briefly across consecutive actions and releases immediately on takeOverControl or dispose', async () => {
+  it('holds agent control across consecutive actions using 4000ms default hold and releases immediately on takeOverControl or dispose', async () => {
+    expect(DEFAULT_CONTROL_HOLD_MS).toBe(4_000);
     vi.useFakeTimers();
     try {
       const mock = createMockDriverTarget();
@@ -445,19 +447,21 @@ describe('SidebarBrowserAgentDriver', () => {
         navigateTab: vi.fn(),
         setAgentControlled: (_tabKey, active) => controlEvents.push(active),
         onAgentStateChange: vi.fn(),
-        controlHoldMs: 600,
       });
 
       await driver.execute({ tabKey: 'grp:hold', kind: 'scroll', deltaY: 120 });
       // Still held immediately after completion
       expect(controlEvents).toEqual([true]);
 
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(2_000);
       await driver.execute({ tabKey: 'grp:hold', kind: 'scroll', deltaY: 120 });
-      // Never flashed false between consecutive actions
+      // Never flashed false between consecutive actions spaced 2s apart
       expect(controlEvents).toEqual([true, true]);
 
-      await vi.advanceTimersByTimeAsync(600);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(controlEvents).toEqual([true, true]);
+
+      await vi.advanceTimersByTimeAsync(1);
       expect(controlEvents.at(-1)).toBe(false);
 
       // Immediate release on dispose while hold timer is pending
