@@ -97,6 +97,7 @@ export function App() {
 
   const {
     setActiveView,
+    setSelectedIdentityId,
     setActivePaneTab,
     closeMembersDrawer,
     openNewBrowserTab,
@@ -237,6 +238,7 @@ export function App() {
           `browser-capture-${Date.now()}.png`,
           { type: 'image/png' }
         );
+        setSelectedIdentityId('self');
         setActiveView('chats');
         setActivePaneTab('messages');
         const err = useMessageStore
@@ -251,7 +253,7 @@ export function App() {
         showToastNotice('网页截图失败，请稍后重试', 'error');
       }
     },
-    [setActiveView, setActivePaneTab, showToastNotice]
+    [setSelectedIdentityId, setActiveView, setActivePaneTab, showToastNotice]
   );
 
   useEffect(() => {
@@ -263,6 +265,7 @@ export function App() {
           openNewBrowserTab(action.url, { scopeId });
           break;
         case 'quote-selection':
+          setSelectedIdentityId('self');
           setActiveView('chats');
           setActivePaneTab('messages');
           requestQuote({ text: action.text, url: action.url });
@@ -279,6 +282,7 @@ export function App() {
     openNewBrowserTab,
     requestQuote,
     handleCaptureWebViewToChat,
+    setSelectedIdentityId,
     setActiveView,
     setActivePaneTab,
   ]);
@@ -355,6 +359,7 @@ export function App() {
   };
 
   const handleOpenIssueChat = (groupId: string) => {
+    ui.setSelectedIdentityId('self');
     ui.setActivePaneTab('messages');
     ui.closeMembersDrawer();
     ui.setActiveView('chats');
@@ -443,6 +448,7 @@ export function App() {
       if (nextWorkspace) {
         await handleSwitchWorkspace(nextWorkspace.id);
       }
+      await refreshGlobalInbox();
     }
   };
 
@@ -810,6 +816,7 @@ export function App() {
             role="status"
             aria-live="polite"
             data-slot="workspace-toast"
+            data-native-overlay="true"
             className={cn(
               'pointer-events-none fixed bottom-5 left-1/2 z-50 -translate-x-1/2 rounded-full border px-3.5 py-1.5 text-ui-xs font-medium shadow-popover',
               toastNotice.tone === 'error'

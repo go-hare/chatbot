@@ -1,5 +1,6 @@
 import {
   useCallback,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -32,7 +33,7 @@ export interface KnowledgeBaseViewProps {
   readonly files?: readonly KnowledgeFile[];
   readonly uploader?: Sender | null;
   readonly onUploadFiles?: (files: FileList | readonly File[]) => void;
-  readonly onDeleteFile?: (fileId: string) => void;
+  readonly onDeleteFile?: (fileId: string) => void | Promise<void>;
   readonly onPreviewFile?: (item: PreviewItem) => void;
 }
 
@@ -70,6 +71,11 @@ export function KnowledgeBaseView({
   const [pendingDeleteFile, setPendingDeleteFile] =
     useState<KnowledgeFile | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+
+  useEffect(() => {
+    setUploadNotice(null);
+    setPendingDeleteFile(null);
+  }, [group.id]);
 
   const totalBytes = useMemo(
     () => files.reduce((sum, file) => sum + file.bytes, 0),
@@ -190,16 +196,27 @@ export function KnowledgeBaseView({
     [handleIncomingFiles]
   );
 
-  const handleConfirmDelete = useCallback(() => {
+  const handleConfirmDelete = useCallback(async () => {
     if (!pendingDeleteFile) {
       return;
     }
-    if (onDeleteFile) {
-      onDeleteFile(pendingDeleteFile.id);
-    } else {
-      void storeDeleteKnowledgeFile(group.id, pendingDeleteFile.id);
+    const targetFile = pendingDeleteFile;
+    setUploadNotice(null);
+    try {
+      if (onDeleteFile) {
+        await onDeleteFile(targetFile.id);
+      } else {
+        await storeDeleteKnowledgeFile(group.id, targetFile.id);
+      }
+      setPendingDeleteFile(null);
+    } catch (err) {
+      setPendingDeleteFile(null);
+      setUploadNotice(
+        err instanceof Error && err.message
+          ? err.message
+          : `删除「${targetFile.name}」失败，请稍后重试。`
+      );
     }
-    setPendingDeleteFile(null);
   }, [group.id, onDeleteFile, pendingDeleteFile, storeDeleteKnowledgeFile]);
 
   const activeUploadNotice = uploadNotice ?? storeUploadError;
@@ -213,7 +230,7 @@ export function KnowledgeBaseView({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       className={cn(
-        'kb flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface px-6 pt-5 pb-7 transition-colors',
+        'kb flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface transition-colors',
         isDragOver && 'kb-over bg-brand-violet-soft ring-2 ring-brand-violet/45 ring-inset'
       )}
     >
@@ -227,75 +244,83 @@ export function KnowledgeBaseView({
       />
 
       {activeUploadNotice ? (
-        <div
-          role="alert"
-          className="mb-3.5 flex items-center justify-between gap-3 rounded-item border border-status-warn/25 bg-status-warn-bg px-3.5 py-2 text-ui-sm text-status-warn-ink"
-        >
-          <span>{activeUploadNotice}</span>
-          <button
-            type="button"
-            aria-label="关闭提示"
-            onClick={() => {
-              setUploadNotice(null);
-              clearUploadError(group.id);
-            }}
-            className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-status-warn-ink/80 hover:bg-status-warn/15 hover:text-status-warn-ink"
+        <div className="flex-none px-6 pt-5">
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-3 rounded-item border border-status-warn/25 bg-status-warn-bg px-3.5 py-2 text-ui-sm text-status-warn-ink"
           >
-            <X className="h-3.5 w-3.5" />
-          </button>
+            <span>{activeUploadNotice}</span>
+            <button
+              type="button"
+              aria-label="关闭提示"
+              onClick={() => {
+                setUploadNotice(null);
+                clearUploadError(group.id);
+              }}
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-status-warn-ink/80 hover:bg-status-warn/15 hover:text-status-warn-ink"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
       ) : null}
 
       {files.length > 0 ? (
-        <div className="flex flex-col">
-          <KnowledgeHeader
-            fileCount={files.length}
-            totalBytes={totalBytes}
-            isNearLimit={isNearLimit}
-            barWidthPercent={barWidthPercent}
-            onUploadClick={openFilePicker}
-          />
-
-          <div className="kb-list -mx-2.5 divide-y divide-line">
-            {files.map((file) => (
-              <KnowledgeFileRow
-                key={file.id}
-                file={file}
-                onRequestDelete={setPendingDeleteFile}
-                onPreviewFile={onPreviewFile}
-              />
-            ))}
+        <>
+          <div className={cn('flex-none px-6', activeUploadNotice ? 'pt-3.5' : 'pt-5')}>
+            <KnowledgeHeader
+              fileCount={files.length}
+              totalBytes={totalBytes}
+              isNearLimit={isNearLimit}
+              barWidthPercent={barWidthPercent}
+              onUploadClick={openFilePicker}
+            />
           </div>
 
-          <button
-            type="button"
-            onClick={openFilePicker}
-            className={cn(
-              'kb-drop mt-3 flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-control border-[1.5px] border-dashed px-3 py-2 text-ui transition-colors',
-              isDragOver
-                ? 'border-brand-violet bg-brand-violet-soft text-brand-violet'
-                : 'border-line-strong text-ink-muted hover:border-ink-faint hover:text-ink-strong'
-            )}
-          >
-            <Upload className="h-3.5 w-3.5" />
-            <span>
-              {isDragOver
-                ? '松开即可上传到群知识库'
-                : '拖拽文件到这里，或点击上传（单文件上限 10 MB）'}
-            </span>
-          </button>
-        </div>
+          <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-7">
+            <div className="kb-list -mx-2.5 divide-y divide-line">
+              {files.map((file) => (
+                <KnowledgeFileRow
+                  key={file.id}
+                  file={file}
+                  onRequestDelete={setPendingDeleteFile}
+                  onPreviewFile={onPreviewFile}
+                />
+              ))}
+            </div>
+
+            <button
+              type="button"
+              onClick={openFilePicker}
+              className={cn(
+                'kb-drop mt-3 flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-control border-[1.5px] border-dashed px-3 py-2 text-ui transition-colors',
+                isDragOver
+                  ? 'border-brand-violet bg-brand-violet-soft text-brand-violet'
+                  : 'border-line-strong text-ink-muted hover:border-ink-faint hover:text-ink-strong'
+              )}
+            >
+              <Upload className="h-3.5 w-3.5" />
+              <span>
+                {isDragOver
+                  ? '松开即可上传到群知识库'
+                  : '拖拽文件到这里，或点击上传（单文件上限 10 MB）'}
+              </span>
+            </button>
+          </div>
+        </>
       ) : (
-        <KnowledgeEmptyState
-          isDragOver={isDragOver}
-          onUploadClick={openFilePicker}
-        />
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-6 pb-7">
+          <KnowledgeEmptyState
+            isDragOver={isDragOver}
+            onUploadClick={openFilePicker}
+          />
+        </div>
       )}
 
       <KnowledgeDeleteModal
         file={pendingDeleteFile}
         onClose={() => setPendingDeleteFile(null)}
-        onConfirmDelete={handleConfirmDelete}
+        onConfirmDelete={() => void handleConfirmDelete()}
       />
     </div>
   );

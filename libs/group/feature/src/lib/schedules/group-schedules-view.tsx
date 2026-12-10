@@ -75,10 +75,12 @@ export function GroupSchedulesView({
     null
   );
   const [busyJobId, setBusyJobId] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
 
   useEffect(() => {
     setExpandedRunJobIds({});
     setConfirmDeleteJobId(null);
+    setActionError(null);
     setModalState({ kind: 'closed' });
     void loadGroupSchedules(group.id);
   }, [group.id, loadGroupSchedules]);
@@ -139,9 +141,16 @@ export function GroupSchedulesView({
   const handleConfirmDelete = useCallback(
     async (jobId: string) => {
       setBusyJobId(jobId);
+      setActionError(null);
       try {
         await deleteSchedule(group.id, jobId);
         setConfirmDeleteJobId(null);
+      } catch (err) {
+        setActionError(
+          err instanceof Error && err.message
+            ? err.message
+            : '删除定时任务失败，请稍后重试'
+        );
       } finally {
         setBusyJobId((current) => (current === jobId ? null : current));
       }
@@ -160,13 +169,15 @@ export function GroupSchedulesView({
     [createSchedule, group.id, modalState, updateSchedule]
   );
 
+  const visibleError = actionError ?? error;
+
   return (
     <div
       data-schedules-group={group.id}
-      className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-surface px-6 pt-5 pb-7"
+      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface"
     >
-      <div className="mx-auto flex w-full max-w-[820px] flex-1 flex-col">
-        <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+      <div className="flex-none border-b border-line-subtle px-6 pt-5 pb-4">
+        <div className="mx-auto flex w-full max-w-[820px] flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-2.5">
             <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-ink">
               定时任务
@@ -185,19 +196,25 @@ export function GroupSchedulesView({
             <span>新建定时任务</span>
           </button>
         </div>
+      </div>
 
-        {error ? (
+      <div className="min-h-0 flex-1 overflow-y-auto px-6 pt-4 pb-7">
+        <div className="mx-auto flex min-h-full w-full max-w-[820px] flex-col">
+        {visibleError ? (
           <div
             role="alert"
             className="mb-4 flex items-center justify-between gap-3 rounded-item border border-danger/25 bg-danger-bg px-3.5 py-2.5 text-ui-sm text-danger"
           >
             <span className="flex items-center gap-2">
               <AlertCircle className="h-4 w-4 shrink-0" aria-hidden="true" />
-              <span>{error}</span>
+              <span>{visibleError}</span>
             </span>
             <button
               type="button"
-              onClick={() => void loadGroupSchedules(group.id)}
+              onClick={() => {
+                setActionError(null);
+                void loadGroupSchedules(group.id);
+              }}
               className="shrink-0 cursor-pointer rounded-full bg-surface px-3 py-1 text-ui-xs font-medium text-danger transition-colors hover:bg-surface-muted"
             >
               重试
@@ -536,6 +553,7 @@ export function GroupSchedulesView({
             })}
           </div>
         )}
+        </div>
       </div>
 
       <ScheduleFormModal

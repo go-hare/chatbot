@@ -272,4 +272,43 @@ describe('KnowledgeBaseView', () => {
       size: 4301,
     });
   });
+
+  it('pins KnowledgeHeader above a scrollable body, handles delete failures, and clears uploadNotice on group switch', async () => {
+    const onDeleteFile = vi
+      .fn<(fileId: string) => Promise<void>>()
+      .mockRejectedValueOnce(new Error('删除资料失败：网络中断'));
+
+    const { container, rerender } = render(
+      <KnowledgeBaseView
+        group={ARCH_GROUP}
+        files={SEEDED_ARCH_FILES}
+        onDeleteFile={onDeleteFile}
+      />
+    );
+
+    const root = container.querySelector(`[data-kb-group="${ARCH_GROUP.id}"]`);
+    expect(root).toHaveClass('h-full', 'overflow-hidden');
+    expect(root?.querySelector('.kb-head')?.parentElement).toHaveClass('flex-none');
+    expect(root?.querySelector('.min-h-0.flex-1.overflow-y-auto')).not.toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '更多操作 pachat-tokens-v1.json' })
+    );
+    fireEvent.click(await screen.findByText('删除'));
+    fireEvent.click(await screen.findByRole('button', { name: '删除' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('删除资料失败：网络中断');
+    });
+
+    // Switching group clears stale uploadNotice
+    rerender(
+      <KnowledgeBaseView
+        group={EMPTY_GROUP}
+        files={[]}
+        onDeleteFile={onDeleteFile}
+      />
+    );
+    expect(screen.queryByRole('alert')).toBeNull();
+  });
 });

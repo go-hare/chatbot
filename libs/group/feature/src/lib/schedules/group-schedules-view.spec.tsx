@@ -6,7 +6,7 @@ import {
   within,
 } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { resetScheduleStore } from '@chatbot/group-data-access';
+import { resetScheduleStore, useScheduleStore } from '@chatbot/group-data-access';
 import { AvatarThemeProvider } from '@chatbot/shared-ui';
 import type {
   AgentSender,
@@ -223,5 +223,45 @@ describe('GroupSchedulesView', () => {
       '防重叠跳过'
     );
     expect(formatScheduleStatusMeta(null)).toBeNull();
+  });
+
+  it('pins the header above an independently scrollable list body and shows an alert when delete fails', async () => {
+    const group = makeGroup('grp-sched-delete-err');
+    await useScheduleStore.getState().createSchedule(group.id, {
+      name: '每日同步',
+      agentId: OWN_AGENT.id,
+      prompt: '输出日报',
+      scheduleType: 'cron',
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+    });
+
+    const deleteSpy = vi
+      .spyOn(useScheduleStore.getState(), 'deleteSchedule')
+      .mockRejectedValueOnce(new Error('定时任务删除失败'));
+
+    const { container } = render(
+      <AvatarThemeProvider value="crosspet">
+        <GroupSchedulesView
+          group={group}
+          currentUser={SELF_USER}
+          onJumpToMessages={vi.fn()}
+        />
+      </AvatarThemeProvider>
+    );
+
+    const root = container.querySelector(`[data-schedules-group="${group.id}"]`);
+    expect(root).toHaveClass('h-full', 'overflow-hidden');
+    expect(root?.querySelector('.flex-none')).not.toBeNull();
+    expect(root?.querySelector('.min-h-0.flex-1.overflow-y-auto')).not.toBeNull();
+
+    const card = await screen.findByTestId('schedule-job-card');
+    fireEvent.click(within(card).getByRole('button', { name: '删除' }));
+    fireEvent.click(within(card).getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('定时任务删除失败');
+    });
+    expect(deleteSpy).toHaveBeenCalledTimes(1);
   });
 });

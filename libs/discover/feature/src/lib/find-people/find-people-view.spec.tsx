@@ -156,4 +156,22 @@ describe('FindPeopleView', () => {
     expect(onOpenPairingModal).toHaveBeenCalledTimes(1);
     expect(screen.queryByText('告诉你的 Agent，想认识谁？')).toBeNull();
   });
+
+  it('keeps CosmicSky pinned inside an overflow-hidden shell with a top drag strip and inner scroll container', () => {
+    const { container } = render(
+      <FindPeopleView
+        availableAgents={SAMPLE_AGENTS}
+        onStartMatchGroup={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+      />
+    );
+
+    const section = container.querySelector('section[aria-label="扩列"]');
+    expect(section).toHaveClass('overflow-hidden');
+    expect(section?.querySelector('.desktop-drag-region')).not.toBeNull();
+    expect(section?.querySelector('.overflow-y-auto')).not.toBeNull();
+    expect(
+      section?.querySelector('[aria-hidden="true"].pointer-events-none.absolute.inset-0')
+    ).not.toBeNull();
+  });
 });

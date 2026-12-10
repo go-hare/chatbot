@@ -85,11 +85,13 @@ export function StatusEditorModal({
   const [icon, setIcon] = useState<IssueStatusIcon>('circle');
   const [fallbackStatusKey, setFallbackStatusKey] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
       return;
     }
+    setSubmitError(null);
     if (editingStatus) {
       setName(editingStatus.name);
       setDescription(editingStatus.description ?? '');
@@ -113,6 +115,7 @@ export function StatusEditorModal({
       return;
     }
     setSubmitting(true);
+    setSubmitError(null);
     try {
       if (editingStatus) {
         await onUpdateStatus(editingStatus.id, {
@@ -131,6 +134,14 @@ export function StatusEditorModal({
         });
       }
       onOpenChange(false);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : editingStatus
+            ? '保存状态失败，请稍后重试'
+            : '添加状态失败，请稍后重试'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -141,9 +152,16 @@ export function StatusEditorModal({
       return;
     }
     setSubmitting(true);
+    setSubmitError(null);
     try {
       await onUpdateStatus(editingStatus.id, { archived: true });
       onOpenChange(false);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : '归档状态失败，请稍后重试'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -154,9 +172,16 @@ export function StatusEditorModal({
       return;
     }
     setSubmitting(true);
+    setSubmitError(null);
     try {
       await onDeleteStatus(editingStatus.id, fallbackStatusKey || undefined);
       onOpenChange(false);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : '删除状态失败，请稍后重试'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -375,6 +400,15 @@ export function StatusEditorModal({
                     ) : null}
                   </div>
                 </div>
+              ) : null}
+
+              {submitError ? (
+                <p
+                  role="alert"
+                  className="rounded-item border border-danger/20 bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
+                >
+                  {submitError}
+                </p>
               ) : null}
 
               <div className="flex items-center justify-end gap-2 pt-1">

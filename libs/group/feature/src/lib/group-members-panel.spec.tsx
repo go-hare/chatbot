@@ -325,4 +325,37 @@ describe('GroupMembersPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '删除' }));
     expect(onLeaveGroup).toHaveBeenCalledTimes(1);
   });
+
+  it('adds desktop drag classes, min-h-0 body scroll, and Escape key close handling on InfoDrawerShell', () => {
+    const onClose = vi.fn();
+
+    render(
+      <GroupMembersPanel
+        group={DIRECT_GROUP}
+        onClose={onClose}
+        onMentionAgent={vi.fn()}
+        onOpenAddMembers={vi.fn()}
+        onSelectSender={vi.fn()}
+        onUpdateGroupSettings={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onTransferOwner={vi.fn()}
+        onLeaveGroup={vi.fn()}
+        onDissolveGroup={vi.fn()}
+      />
+    );
+
+    const aside = screen.getByLabelText('聊天信息');
+    const closeBtn = screen.getByRole('button', { name: '关闭' });
+    expect(closeBtn).toHaveClass('desktop-no-drag');
+    expect(closeBtn.parentElement).toHaveClass('desktop-drag-region');
+    expect(aside.querySelector('.min-h-0.flex-1.overflow-y-auto')).not.toBeNull();
+
+    const escEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      cancelable: true,
+    });
+    window.dispatchEvent(escEvent);
+    expect(escEvent.defaultPrevented).toBe(true);
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

@@ -279,4 +279,116 @@ describe('IssueBoardView', () => {
       ).toBeInTheDocument();
     });
   });
+
+  it('applies desktop-drag-region to the header and desktop-no-drag to header controls', () => {
+    const workspaces = createInitialWorkspaces();
+
+    render(
+      <IssueBoardView
+        workspaces={workspaces}
+        activeWorkspaceId="ws-design"
+        currentUserId="human-self"
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        filterAgentId="agent-antigravity"
+        onSwitchWorkspace={vi.fn()}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    const header = screen.getByRole('banner');
+    expect(header).toHaveClass('desktop-drag-region');
+    expect(
+      within(header).getByRole('group', { name: '切换看板空间' })
+    ).toHaveClass('desktop-no-drag');
+    expect(
+      within(header).getByRole('button', { name: '添加状态' })
+    ).toHaveClass('desktop-no-drag');
+    expect(
+      within(header).getByRole('button', { name: '新建任务' })
+    ).toHaveClass('desktop-no-drag');
+    expect(
+      within(header).getByRole('button', { name: /仅看 Antigravity 设计师/ })
+    ).toHaveClass('desktop-no-drag');
+  });
+
+  it('resets CreateIssueModal stale assignees across reopens and workspace changes, and displays modal errors cleanly', async () => {
+    const workspaces = createInitialWorkspaces();
+    const createIssueSpy = vi
+      .spyOn(useIssueStore.getState(), 'createIssue')
+      .mockRejectedValueOnce(new Error('创建任务接口超时'));
+    const createStatusSpy = vi
+      .spyOn(useIssueStore.getState(), 'createStatus')
+      .mockRejectedValueOnce(new Error('状态名称重复'));
+
+    const { rerender } = render(
+      <IssueBoardView
+        workspaces={workspaces}
+        activeWorkspaceId="ws-design"
+        currentUserId="human-self"
+        members={members}
+        availableAgents={AVAILABLE_AGENTS}
+        onSwitchWorkspace={vi.fn()}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    // Select an agent in ws-design, cancel, switch to ws-personal -> selection must reset
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+    let dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: /Claude 架构师/ }));
+    expect(within(dialog).getByTestId('issue-chat-mode-badge')).toHaveTextContent(
+      '1 位成员'
+    );
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+
+    rerender(
+      <IssueBoardView
+        workspaces={workspaces}
+        activeWorkspaceId="ws-personal"
+        currentUserId="human-self"
+        members={members.slice(0, 1)}
+        availableAgents={AVAILABLE_AGENTS}
+        onSwitchWorkspace={vi.fn()}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+    dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getByTestId('issue-chat-mode-badge')).toHaveTextContent(
+      '未选成员'
+    );
+
+    // Failed createIssue shows role="alert" inside modal and stays open
+    fireEvent.change(within(dialog).getByLabelText('任务标题'), {
+      target: { value: '失败回显测试' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建任务' }));
+
+    await waitFor(() => {
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(
+        '创建任务接口超时'
+      );
+    });
+    expect(createIssueSpy).toHaveBeenCalledTimes(1);
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消' }));
+
+    // Failed StatusEditorModal submit shows role="alert"
+    fireEvent.click(screen.getByRole('button', { name: '添加状态' }));
+    const statusDialog = await screen.findByRole('dialog');
+    fireEvent.change(within(statusDialog).getByLabelText('状态名称'), {
+      target: { value: '重复状态' },
+    });
+    fireEvent.click(
+      within(statusDialog).getByRole('button', { name: '添加状态' })
+    );
+
+    await waitFor(() => {
+      expect(within(statusDialog).getByRole('alert')).toHaveTextContent(
+        '状态名称重复'
+      );
+    });
+    expect(createStatusSpy).toHaveBeenCalledTimes(1);
+  });
 });

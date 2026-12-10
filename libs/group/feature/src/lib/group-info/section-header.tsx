@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react';
+import { useEffect, type ReactNode } from 'react';
 import { X } from 'lucide-react';
 
 export interface SectionHeaderProps {
@@ -22,23 +22,37 @@ export interface InfoDrawerShellProps {
 }
 
 export function InfoDrawerShell({ title, onClose, children }: InfoDrawerShellProps) {
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.defaultPrevented) {
+        return;
+      }
+      event.preventDefault();
+      onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [onClose]);
+
   return (
     <aside
       aria-label={title}
       className="flex h-full w-[300px] shrink-0 flex-col overflow-hidden border-l border-line bg-surface-tint shadow-popover"
     >
-      <div className="flex h-[56px] shrink-0 items-center justify-between border-b border-line px-5">
+      <div className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between border-b border-line px-5">
         <h2 className="text-ui-lg font-bold text-ink">{title}</h2>
         <button
           type="button"
           aria-label="关闭"
           onClick={onClose}
-          className="ui-modal-close cursor-pointer"
+          className="desktop-no-drag ui-modal-close cursor-pointer"
         >
           <X className="h-4 w-4" />
         </button>
       </div>
-      <div className="flex-1 overflow-y-auto">{children}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto">{children}</div>
     </aside>
   );
 }

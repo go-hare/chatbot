@@ -33,9 +33,14 @@ export function CreateGroupModal({
     availableAgents.slice(0, 2).map((agent) => agent.id)
   );
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (isOpen && selectedIds.length === 0 && availableAgents.length > 0) {
+    if (!isOpen) {
+      return;
+    }
+    setSubmitError(null);
+    if (selectedIds.length === 0 && availableAgents.length > 0) {
       setSelectedIds(availableAgents.slice(0, 2).map((agent) => agent.id));
     }
   }, [isOpen, availableAgents, selectedIds.length]);
@@ -56,6 +61,7 @@ export function CreateGroupModal({
       return;
     }
     setSubmitting(true);
+    setSubmitError(null);
     try {
       await onCreateGroup({
         name: name.trim(),
@@ -68,6 +74,12 @@ export function CreateGroupModal({
       setCategory(GROUP_CATEGORIES[0]);
       setSelectedIds(availableAgents.slice(0, 2).map((agent) => agent.id));
       onOpenChange(false);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : '创建群聊失败，请稍后重试'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -193,48 +205,63 @@ export function CreateGroupModal({
                   已选 {selectedIds.length}
                 </span>
               </div>
-              <div className="grid max-h-[184px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
-                {availableAgents.map((agent) => {
-                  const selected = selectedIds.includes(agent.id);
-                  return (
-                    <button
-                      key={agent.id}
-                      type="button"
-                      aria-pressed={selected}
-                      onClick={() => toggleAgent(agent.id)}
-                      className={cn(
-                        'flex cursor-pointer items-center gap-2.5 rounded-card border-[1.5px] px-3 py-2 text-left transition-all',
-                        selected
-                          ? 'border-line-ink bg-surface shadow-2xs'
-                          : 'border-transparent bg-surface-muted hover:bg-surface-hover'
-                      )}
-                    >
-                      <span aria-hidden="true" className="inline-flex">
-                        <AgentAvatar
-                          sender={agent}
-                          size="sm"
-                          showStatusDot={false}
-                        />
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-ui font-semibold text-ink">
-                        {agent.name}
-                      </span>
-                      <span
-                        aria-hidden="true"
+              {availableAgents.length === 0 ? (
+                <div className="rounded-card border border-dashed border-line-strong bg-surface-muted/60 px-4 py-5 text-center text-ui-xs leading-relaxed text-ink-muted">
+                  还没有已接入的 Agent，可先创建群聊，稍后再邀请 Agent 或成员加入。
+                </div>
+              ) : (
+                <div className="grid max-h-[184px] grid-cols-2 gap-2 overflow-y-auto pr-0.5">
+                  {availableAgents.map((agent) => {
+                    const selected = selectedIds.includes(agent.id);
+                    return (
+                      <button
+                        key={agent.id}
+                        type="button"
+                        aria-pressed={selected}
+                        onClick={() => toggleAgent(agent.id)}
                         className={cn(
-                          'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition-colors',
+                          'flex cursor-pointer items-center gap-2.5 rounded-card border-[1.5px] px-3 py-2 text-left transition-all',
                           selected
-                            ? 'border-line-ink bg-surface-inverse text-white'
-                            : 'border-line-strong bg-surface'
+                            ? 'border-line-ink bg-surface shadow-2xs'
+                            : 'border-transparent bg-surface-muted hover:bg-surface-hover'
                         )}
                       >
-                        {selected ? <Check className="h-3 w-3" /> : null}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
+                        <span aria-hidden="true" className="inline-flex">
+                          <AgentAvatar
+                            sender={agent}
+                            size="sm"
+                            showStatusDot={false}
+                          />
+                        </span>
+                        <span className="min-w-0 flex-1 truncate text-ui font-semibold text-ink">
+                          {agent.name}
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'flex h-[18px] w-[18px] shrink-0 items-center justify-center rounded-full border transition-colors',
+                            selected
+                              ? 'border-line-ink bg-surface-inverse text-white'
+                              : 'border-line-strong bg-surface'
+                          )}
+                        >
+                          {selected ? <Check className="h-3 w-3" /> : null}
+                        </span>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
             </div>
+
+            {submitError ? (
+              <p
+                role="alert"
+                className="rounded-item border border-danger/20 bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
+              >
+                {submitError}
+              </p>
+            ) : null}
 
             <button
               type="submit"

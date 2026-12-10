@@ -601,7 +601,7 @@ export function WorkspaceDetailView({
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface select-text"
     >
       {/* Top Header */}
-      <header className="flex flex-none items-center justify-between gap-3 border-b border-line px-6 py-4">
+      <header className="desktop-drag-region flex flex-none items-center justify-between gap-3 border-b border-line px-6 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-item bg-brand-violet-soft text-brand-violet">
@@ -615,7 +615,7 @@ export function WorkspaceDetailView({
           {activeWorkspace ? (
             <>
               {/* Workspace Switcher Pill */}
-              <div ref={switcherRef} className="relative">
+              <div ref={switcherRef} className="desktop-no-drag relative">
                 <button
                   type="button"
                   aria-label="切换组织"
@@ -626,7 +626,7 @@ export function WorkspaceDetailView({
                     setSwitcherOpen((prev) => !prev);
                   }}
                   className={cn(
-                    'inline-flex h-8 max-w-[260px] cursor-pointer items-center gap-2 rounded-full border border-line bg-surface-muted px-3 text-ui font-semibold text-ink transition-colors hover:bg-surface-hover',
+                    'desktop-no-drag inline-flex h-8 max-w-[260px] cursor-pointer items-center gap-2 rounded-full border border-line bg-surface-muted px-3 text-ui font-semibold text-ink transition-colors hover:bg-surface-hover',
                     switcherOpen && 'border-line-strong bg-surface shadow-card'
                   )}
                 >
@@ -821,7 +821,7 @@ export function WorkspaceDetailView({
               </div>
 
               {/* Edit Workspace Button & Popover */}
-              <div ref={editRef} className="relative">
+              <div ref={editRef} className="desktop-no-drag relative">
                 <button
                   type="button"
                   aria-label="编辑组织信息"
@@ -830,7 +830,7 @@ export function WorkspaceDetailView({
                   aria-expanded={editOpen}
                   onClick={handleOpenEdit}
                   className={cn(
-                    'flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink',
+                    'desktop-no-drag flex h-8 w-8 cursor-pointer items-center justify-center rounded-full border border-line bg-surface text-ink-secondary transition-colors hover:bg-surface-muted hover:text-ink',
                     editOpen && 'border-line-strong bg-surface-muted text-ink'
                   )}
                 >
@@ -941,9 +941,9 @@ export function WorkspaceDetailView({
           ) : null}
         </div>
 
-        <div className="flex shrink-0 items-center gap-2">
+        <div className="desktop-no-drag flex shrink-0 items-center gap-2">
           {activeWorkspace && (onMountAgent || onUnmountAgent) ? (
-            <div ref={mountRef} className="relative">
+            <div ref={mountRef} className="desktop-no-drag relative">
               <button
                 type="button"
                 aria-haspopup="dialog"
@@ -955,7 +955,7 @@ export function WorkspaceDetailView({
                   setMountPopoverOpen((prev) => !prev);
                 }}
                 className={cn(
-                  'ui-btn-secondary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-semibold',
+                  'desktop-no-drag ui-btn-secondary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-semibold',
                   mountPopoverOpen && 'border-line-strong bg-surface-muted'
                 )}
               >
@@ -1071,7 +1071,7 @@ export function WorkspaceDetailView({
               type="button"
               disabled={creatingInvite}
               onClick={() => void handleGenerateInvite()}
-              className="ui-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+              className="desktop-no-drag ui-btn-primary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
             >
               <UserPlus className="h-4 w-4" />
               <span>{creatingInvite ? '生成中…' : '邀请成员'}</span>

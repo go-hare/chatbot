@@ -1397,6 +1397,7 @@ describe('App', () => {
 
     const toast = screen.getByRole('status');
     expect(toast).toHaveTextContent('已将网页截图加入待发附件');
+    expect(toast).toHaveAttribute('data-native-overlay', 'true');
     expect(toast).not.toHaveAttribute('role', 'dialog');
 
     // 4. Switching group scope calls hideAll while keeping grp-arch tabs alive
@@ -1937,6 +1938,181 @@ describe('App', () => {
     fireEvent.click(messagesTab);
     expect(messagesTab).toHaveAttribute('aria-selected', 'true');
     expect(screen.queryByRole('heading', { name: '定时任务' })).toBeNull();
+
+    resetWorkspaceStores();
+  });
+
+  it('resets observer identity to self when opening an issue chat or quoting/capturing from WebView, and refreshes inbox after leaving an org', async () => {
+    let contextMenuListener:
+      | ((action: DesktopWebViewContextMenuAction) => void)
+      | null = null;
+    const capturePage = vi.fn().mockResolvedValue({
+      pngBytes: new Uint8Array([137, 80, 78, 71]),
+      width: 100,
+      height: 100,
+    });
+    const webViewBridge: DesktopWebViewBridge = {
+      show: vi.fn(async ({ tabKey, url }) => ({
+        tabKey,
+        url,
+        title: url,
+        faviconUrl: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      })),
+      setBounds: vi.fn().mockResolvedValue(undefined),
+      setVisible: vi.fn().mockResolvedValue(undefined),
+      hideAll: vi.fn().mockResolvedValue(undefined),
+      destroy: vi.fn().mockResolvedValue(undefined),
+      destroyScope: vi.fn().mockResolvedValue(undefined),
+      navigate: vi.fn(async ({ tabKey, url }) => ({
+        tabKey,
+        url,
+        title: url,
+        faviconUrl: null,
+        isLoading: false,
+        canGoBack: false,
+        canGoForward: false,
+        error: null,
+      })),
+      goBack: vi.fn().mockResolvedValue(undefined),
+      goForward: vi.fn().mockResolvedValue(undefined),
+      reload: vi.fn().mockResolvedValue(undefined),
+      findInPage: vi.fn().mockResolvedValue(1),
+      stopFindInPage: vi.fn().mockResolvedValue(undefined),
+      capturePage,
+      onStateChange: vi.fn(() => () => undefined),
+      onFoundInPage: vi.fn(() => () => undefined),
+      onContextMenuAction: vi.fn((cb) => {
+        contextMenuListener = cb;
+        return () => {
+          contextMenuListener = null;
+        };
+      }),
+    };
+    const desktopBridge: DesktopBridge = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        isFullscreen: false,
+        supportsTrafficLightInset: true,
+        supportsNativeNotifications: false,
+        supportsLocalAgentFallback: false,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: false,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+      openExternal: vi.fn().mockResolvedValue(true),
+      webView: webViewBridge,
+    };
+    window.chatbotDesktop = desktopBridge;
+
+    const transport = new MockChatTransport();
+    const listGroupsSpy = vi.spyOn(transport, 'listGroups');
+    await bootstrapWorkspace(transport);
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // Switch into Agent observer mode (Claude 架构师)
+    const rail = screen.getByRole('navigation', { name: '身份与 Agent 导航' });
+    fireEvent.click(within(rail).getByRole('button', { name: '查看 Claude 参与的群' }));
+    expect(screen.queryByPlaceholderText('以你自己的身份说点什么')).toBeNull();
+
+    // 1. Open issue board and jump to an issue chat -> restores 'self' composer
+    fireEvent.click(within(rail).getByRole('button', { name: '看板' }));
+    const firstCard = await screen.findByTestId('issue-card-TASK-1');
+    fireEvent.click(
+      within(firstCard).getByRole('button', {
+        name: /完成 HttpChatTransport 与 SSE 事件流联调/,
+      })
+    );
+    await waitFor(() => {
+      expect(
+        screen.getByPlaceholderText('以你自己的身份说点什么')
+      ).toBeInTheDocument();
+    });
+
+    // 2. Re-enter Agent observer mode, trigger quote-selection -> restores 'self' and fills composer
+    fireEvent.click(within(rail).getByRole('button', { name: '查看 Claude 参与的群' }));
+    expect(screen.queryByPlaceholderText('以你自己的身份说点什么')).toBeNull();
+    act(() => {
+      contextMenuListener?.({
+        type: 'quote-selection',
+        tabKey: 'grp-arch:tab-web-1',
+        text: 'Observer mode quote',
+        url: 'https://example.com',
+      });
+    });
+    const composer = (await screen.findByPlaceholderText(
+      '以你自己的身份说点什么'
+    )) as HTMLTextAreaElement;
+    await waitFor(() => {
+      expect(composer.value).toContain('Observer mode quote');
+    });
+
+    // 3. Re-enter Agent observer mode, trigger capture-to-chat -> restores 'self' and shows overlay toast
+    fireEvent.click(within(rail).getByRole('button', { name: '查看 Claude 参与的群' }));
+    expect(screen.queryByPlaceholderText('以你自己的身份说点什么')).toBeNull();
+    await act(async () => {
+      contextMenuListener?.({
+        type: 'capture-to-chat',
+        tabKey: 'grp-arch:tab-web-1',
+      });
+    });
+    await waitFor(() => {
+      expect(
+        screen.getByPlaceholderText('以你自己的身份说点什么')
+      ).toBeInTheDocument();
+      expect(screen.getByRole('status')).toHaveAttribute(
+        'data-native-overlay',
+        'true'
+      );
+    });
+
+    // 4. Self leaving an organization refreshes global inbox groups/agents
+    const designWs = useSettingsStore
+      .getState()
+      .workspaces.find((ws) => ws.id === 'ws-design');
+    expect(designWs).toBeTruthy();
+    const removeSpy = vi
+      .spyOn(useSettingsStore.getState(), 'removeWorkspaceMember')
+      .mockResolvedValueOnce({
+        workspaceId: 'ws-design',
+        removedUserId: 'human-self',
+        unmountedAgentIds: [],
+      });
+    // Temporarily mark self as regular member in ws-design so 退出组织 button renders
+    act(() => {
+      useSettingsStore.setState((state) => ({
+        activeWorkspaceId: 'ws-design',
+        workspaceMembers: state.workspaceMembers.map((member) =>
+          member.userId === 'human-self'
+            ? { ...member, role: 'member' }
+            : member
+        ),
+      }));
+    });
+    fireEvent.click(within(rail).getByRole('button', { name: '组织' }));
+    const selfRow = await screen.findByTestId('org-member-row-human-self');
+    listGroupsSpy.mockClear();
+    fireEvent.click(within(selfRow).getByRole('button', { name: '退出组织' }));
+    fireEvent.click(within(selfRow).getByRole('button', { name: '确认退出' }));
+
+    await waitFor(() => {
+      expect(removeSpy).toHaveBeenCalledWith('ws-design', 'human-self');
+      expect(listGroupsSpy).toHaveBeenCalledWith('all');
+    });
 
     resetWorkspaceStores();
   });

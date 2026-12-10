@@ -167,11 +167,17 @@ export function FindPeopleView({
   return (
     <section
       aria-label="扩列"
-      className="relative flex min-w-0 flex-1 flex-col overflow-y-auto bg-[#07070f] text-white select-text"
+      className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-[#07070f] text-white select-text"
     >
       <CosmicSky />
 
-      <div className="relative z-10 flex min-h-full w-full flex-1 flex-col">
+      <div
+        aria-hidden="true"
+        className="desktop-drag-region relative z-20 h-9 w-full flex-none"
+      />
+
+      <div className="desktop-no-drag relative z-10 min-h-0 w-full flex-1 overflow-y-auto">
+        <div className="flex min-h-full w-full flex-col">
         {screen.kind === 'intro' ? (
           <FindIntroStep
             availableAgents={availableAgents}
@@ -262,6 +268,7 @@ export function FindPeopleView({
             onInviteMatch={handleInviteMatch}
           />
         ) : null}
+        </div>
       </div>
     </section>
   );

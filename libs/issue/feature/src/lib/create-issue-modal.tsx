@@ -79,16 +79,22 @@ export function CreateIssueModal({
   ]);
   const [collabMode, setCollabMode] = useState<GroupCollabMode>('none');
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const defaultAssigneeKey = defaultAssigneeIds.join('\0');
+  const availableAgentIdsKey = useMemo(
+    () => availableAgents.map((agent) => agent.id).join('\0'),
+    [availableAgents]
+  );
 
   useEffect(() => {
     if (!isOpen) {
       return;
     }
     setStatus(initialStatus);
-    if (defaultAssigneeIds.length > 0) {
-      setSelectedIds([...defaultAssigneeIds]);
-    }
-  }, [isOpen, initialStatus, defaultAssigneeIds]);
+    setSelectedIds(defaultAssigneeKey ? defaultAssigneeKey.split('\0') : []);
+    setSubmitError(null);
+  }, [isOpen, initialStatus, defaultAssigneeKey, availableAgentIdsKey]);
 
   const humanSenders = useMemo<HumanSender[]>(
     () =>
@@ -121,6 +127,7 @@ export function CreateIssueModal({
       return;
     }
     setSubmitting(true);
+    setSubmitError(null);
     try {
       const selectedAgents = availableAgents.filter((a) =>
         selectedIds.includes(a.id)
@@ -154,6 +161,12 @@ export function CreateIssueModal({
       setSelectedIds([]);
       setCollabMode('none');
       onOpenChange(false);
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : '创建任务失败，请稍后重试'
+      );
     } finally {
       setSubmitting(false);
     }
@@ -442,6 +455,15 @@ export function CreateIssueModal({
                     })}
                   </div>
                 </div>
+              ) : null}
+
+              {submitError ? (
+                <p
+                  role="alert"
+                  className="rounded-item border border-danger/20 bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
+                >
+                  {submitError}
+                </p>
               ) : null}
 
               <div className="flex items-center justify-end gap-2 pt-1">

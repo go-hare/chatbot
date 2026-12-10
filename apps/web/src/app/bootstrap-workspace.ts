@@ -247,8 +247,15 @@ export async function completeAuthentication(
   payload: AuthSessionPayload
 ): Promise<void> {
   useSettingsStore.getState().hydrateAuthAccount(payload.account);
-  useSettingsStore.getState().setAuthStatus('authenticated');
-  await hydrateWorkspaceFromTransport(getChatTransport());
+  try {
+    await hydrateWorkspaceFromTransport(getChatTransport());
+    useSettingsStore.getState().setAuthStatus('authenticated');
+  } catch (error) {
+    useSettingsStore.getState().setLoading(false);
+    useSettingsStore.getState().hydrateAuthAccount(null);
+    useSettingsStore.getState().setAuthStatus('unauthenticated');
+    throw error;
+  }
 }
 
 export async function logoutCurrentUser(): Promise<void> {
@@ -354,13 +361,14 @@ export async function bootstrapAppTransport(): Promise<void> {
         const session = await transport.getAuthSession();
         if (session) {
           useSettingsStore.getState().hydrateAuthAccount(session.account);
-          useSettingsStore.getState().setAuthStatus('authenticated');
           await hydrateWorkspaceFromTransport(transport);
+          useSettingsStore.getState().setAuthStatus('authenticated');
         } else {
           useSettingsStore.getState().hydrateAuthAccount(null);
           useSettingsStore.getState().setAuthStatus('unauthenticated');
         }
       } catch {
+        useSettingsStore.getState().setLoading(false);
         useSettingsStore.getState().hydrateAuthAccount(null);
         useSettingsStore.getState().setAuthStatus('unauthenticated');
       }

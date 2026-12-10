@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { useMessageStore } from '@chatbot/chat-data-access';
 import { useContactsStore } from '@chatbot/contacts-data-access';
@@ -173,5 +173,30 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
     );
     expect(useSettingsStore.getState().currentUser?.name).toBe('周云');
     expect(useGroupStore.getState().groups.length).toBeGreaterThan(0);
+  });
+
+  it('completeAuthentication waits for hydration before setting authenticated and rolls back to unauthenticated on failure', async () => {
+    const transport = new MockChatTransport();
+    await bootstrapWorkspace(transport);
+    await logoutCurrentUser();
+
+    const payload = await transport.login('zhou@pachat.local', 'password123');
+    let statusDuringHydration: string | null = null;
+    const listWorkspacesSpy = vi
+      .spyOn(transport, 'listWorkspaces')
+      .mockImplementationOnce(async () => {
+        statusDuringHydration = useSettingsStore.getState().authStatus;
+        throw new Error('初始化工作空间失败');
+      });
+
+    await expect(completeAuthentication(payload)).rejects.toThrow(
+      '初始化工作空间失败'
+    );
+    expect(statusDuringHydration).toBe('unauthenticated');
+    expect(useSettingsStore.getState().authStatus).toBe('unauthenticated');
+    expect(useSettingsStore.getState().authAccount).toBeNull();
+    expect(useSettingsStore.getState().isLoading).toBe(false);
+
+    listWorkspacesSpy.mockRestore();
   });
 });

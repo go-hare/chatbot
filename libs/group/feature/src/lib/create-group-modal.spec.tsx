@@ -73,4 +73,34 @@ describe('CreateGroupModal', () => {
       expect(onOpenChange).toHaveBeenCalledWith(false);
     });
   });
+
+  it('renders an empty agent state when no agents are available and displays an alert on submit error', async () => {
+    const onCreateGroup = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('创建群聊服务异常'));
+    const onOpenChange = vi.fn();
+
+    render(
+      <AvatarThemeProvider value="crosspet">
+        <CreateGroupModal
+          isOpen={true}
+          onOpenChange={onOpenChange}
+          availableAgents={[]}
+          onCreateGroup={onCreateGroup}
+        />
+      </AvatarThemeProvider>
+    );
+
+    expect(screen.getByText(/还没有已接入的 Agent/)).toBeTruthy();
+
+    fireEvent.change(screen.getByLabelText('群聊名称'), {
+      target: { value: '错误测试群' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建群聊' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('创建群聊服务异常');
+    });
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+  });
 });

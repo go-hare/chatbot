@@ -320,7 +320,7 @@ export function IssueBoardView({
       aria-label="团队任务看板"
       className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
     >
-      <header className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4">
+      <header className="desktop-drag-region flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <h1 className="text-[18px] font-bold tracking-[-0.015em] text-ink">
             任务看板
@@ -329,7 +329,7 @@ export function IssueBoardView({
             <div
               role="group"
               aria-label="切换看板空间"
-              className="inline-flex flex-wrap items-center gap-1 rounded-full border border-line bg-surface-muted p-0.5"
+              className="desktop-no-drag inline-flex flex-wrap items-center gap-1 rounded-full border border-line bg-surface-muted p-0.5"
             >
               {orderedWorkspaces.map((ws) => {
                 const isSelected = ws.id === activeWorkspace?.id;
@@ -345,7 +345,7 @@ export function IssueBoardView({
                       }
                     }}
                     className={cn(
-                      'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-ui-xs font-semibold transition-all',
+                      'desktop-no-drag inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full px-2.5 text-ui-xs font-semibold transition-all',
                       isSelected
                         ? 'bg-surface text-ink shadow-card'
                         : 'text-ink-muted hover:text-ink'
@@ -385,7 +385,7 @@ export function IssueBoardView({
               type="button"
               onClick={() => setShowAllDespiteAgentFilter((prev) => !prev)}
               className={cn(
-                'inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-ui-xs font-medium transition-colors',
+                'desktop-no-drag inline-flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-ui-xs font-medium transition-colors',
                 isAgentFilterActive
                   ? 'border-brand-violet/30 bg-brand-violet-soft text-brand-violet'
                   : 'border-line bg-surface-muted text-ink-secondary hover:bg-surface-hover'
@@ -401,11 +401,11 @@ export function IssueBoardView({
           ) : null}
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="desktop-no-drag flex items-center gap-2">
           <button
             type="button"
             onClick={handleOpenCreateStatus}
-            className="ui-btn-secondary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-medium"
+            className="desktop-no-drag ui-btn-secondary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-medium"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>添加状态</span>
@@ -413,7 +413,7 @@ export function IssueBoardView({
           <button
             type="button"
             onClick={() => handleOpenCreateIssue()}
-            className="ui-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold"
+            className="desktop-no-drag ui-btn-primary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-4 text-ui font-semibold"
           >
             <Plus className="h-3.5 w-3.5" />
             <span>新建任务</span>

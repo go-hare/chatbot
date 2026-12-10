@@ -682,4 +682,37 @@ describe('WorkspaceDetailView', () => {
       );
     });
   });
+
+  it('marks the top header as desktop-drag-region with desktop-no-drag on interactive controls', () => {
+    render(
+      <WorkspaceDetailView
+        currentUser={currentUser}
+        workspaces={sampleWorkspaces}
+        activeWorkspaceId="ws-default"
+        members={sampleMembers}
+        agents={[ownClaude]}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={vi.fn()}
+        onMountAgent={vi.fn()}
+      />
+    );
+
+    const header = screen.getByRole('banner');
+    expect(header).toHaveClass('desktop-drag-region');
+    expect(
+      within(header).getByRole('button', { name: '切换组织' })
+    ).toHaveClass('desktop-no-drag');
+    expect(
+      within(header).getByRole('button', { name: '编辑组织信息' })
+    ).toHaveClass('desktop-no-drag');
+    expect(
+      within(header).getByRole('button', { name: '挂载我的 Agent' })
+    ).toHaveClass('desktop-no-drag');
+    expect(
+      within(header).getByRole('button', { name: '邀请成员' })
+    ).toHaveClass('desktop-no-drag');
+  });
 });
