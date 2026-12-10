@@ -107,6 +107,72 @@ describe('useGroupStore', () => {
     expect(useGroupStore.getState().activeGroupId).toBe(humanDirect?.id);
   });
 
+  it('ignores task-bound 2-member chats and creates a dedicated non-issue direct chat', async () => {
+    await hydrateFromTransport();
+
+    useGroupStore.getState().upsertGroup({
+      id: 'grp-task-3',
+      name: '单聊任务：[TASK-3]',
+      topic: '处理 TASK-3',
+      category: '任务',
+      unreadCount: 0,
+      lastSeq: 1,
+      readSeq: 1,
+      members: [SELF_USER, AGENT_CODEX],
+      updatedAt: '2026-12-10T12:00:00.000Z',
+      issueId: 'issue-task-3',
+      issueIdentifier: 'TASK-3',
+    });
+
+    const countBefore = useGroupStore.getState().groups.length;
+    await useGroupStore
+      .getState()
+      .openDirectChatWith(AGENT_CODEX, SELF_USER, AVAILABLE_AGENTS);
+
+    const stateAfter = useGroupStore.getState();
+    expect(stateAfter.activeGroupId).not.toBe('grp-task-3');
+    expect(stateAfter.groups).toHaveLength(countBefore + 1);
+
+    const directGroup = stateAfter.groups.find(
+      (g) => g.id === stateAfter.activeGroupId
+    );
+    expect(directGroup?.issueId).toBeUndefined();
+    expect(directGroup?.isDirect).toBe(true);
+    expect(directGroup?.members.map((m) => m.id)).toEqual([
+      SELF_USER.id,
+      AGENT_CODEX.id,
+    ]);
+
+    // Reopening reuses the newly created non-issue direct chat, not the task chat
+    await useGroupStore
+      .getState()
+      .openDirectChatWith(AGENT_CODEX, SELF_USER, AVAILABLE_AGENTS);
+    expect(useGroupStore.getState().groups).toHaveLength(countBefore + 1);
+    expect(useGroupStore.getState().activeGroupId).toBe(directGroup?.id);
+  });
+
+  it('unhides and selects an existing non-issue direct chat when previously hidden', async () => {
+    const storage = createMemoryStorage();
+    vi.stubGlobal('localStorage', storage);
+    await hydrateFromTransport();
+
+    const countBefore = useGroupStore.getState().groups.length;
+    useGroupStore.getState().hideGroupFromList('grp-workbench');
+    expect(useGroupStore.getState().hiddenGroupIds).toContain('grp-workbench');
+    expect(useGroupStore.getState().activeGroupId).not.toBe('grp-workbench');
+
+    await useGroupStore
+      .getState()
+      .openDirectChatWith(AGENT_CLAUDE, SELF_USER, AVAILABLE_AGENTS);
+
+    expect(useGroupStore.getState().activeGroupId).toBe('grp-workbench');
+    expect(useGroupStore.getState().hiddenGroupIds).not.toContain(
+      'grp-workbench'
+    );
+    expect(storage.getItem(HIDDEN_GROUPS_STORAGE_KEY)).toBe(JSON.stringify([]));
+    expect(useGroupStore.getState().groups).toHaveLength(countBefore);
+  });
+
   it('updates group settings, emits system.notice on collab change & addMember, removes members, transfers owner, and leaves/dissolves groups', async () => {
     await hydrateFromTransport();
     const emitted: DomainEvent[] = [];

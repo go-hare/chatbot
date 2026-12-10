@@ -527,6 +527,7 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
 
     const existingDirect = get().groups.find(
       (group) =>
+        !group.issueId &&
         group.members.length === 2 &&
         group.members.some((member) => member.id === target.id) &&
         group.members.some((member) =>
@@ -537,6 +538,9 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
     );
 
     if (existingDirect) {
+      if (get().hiddenGroupIds.includes(existingDirect.id)) {
+        get().unhideGroupInList(existingDirect.id);
+      }
       await get().selectGroup(existingDirect.id);
       return;
     }
