@@ -1,16 +1,20 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"fmt"
 	"log/slog"
 	"os"
+	"strings"
+	"time"
 
 	"chatbot/backend/gateway/config"
 	"chatbot/backend/gateway/daemonws"
 	imhandler "chatbot/backend/gateway/handlers/im"
 	"chatbot/backend/gateway/router"
 	"chatbot/backend/gateway/rpc"
+	"chatbot/backend/gateway/scheduler"
 	"chatbot/backend/gateway/sse"
 	"chatbot/backend/pkg/boot"
 	applog "chatbot/backend/pkg/log"
@@ -42,13 +46,41 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	var schedStore scheduler.Store
+	if strings.TrimSpace(os.Getenv("DATABASE_DSN")) != "" {
+		dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
+		schedDB, dbErr := boot.InitDB(dbCtx, boot.DatabaseFromEnv(boot.DatabaseConf{
+			MaxOpenConns:           5,
+			MaxIdleConns:           2,
+			ConnMaxLifetimeSeconds: 300,
+			SQLLogLevel:            "warn",
+		}))
+		dbCancel()
+		if dbErr != nil {
+			return fmt.Errorf("初始化定时任务数据库失败: %w", dbErr)
+		}
+		defer schedDB.Close()
+		pgStore, pgErr := scheduler.NewPostgresStore(schedDB)
+		if pgErr != nil {
+			return fmt.Errorf("初始化定时任务表失败: %w", pgErr)
+		}
+		schedStore = pgStore
+		slog.Info("定时任务调度器已启用 PostgreSQL 持久化")
+	} else {
+		schedStore = scheduler.NewMemoryStore()
+		slog.Info("定时任务调度器使用内存存储（未设置 DATABASE_DSN）")
+	}
+
 	hub := sse.NewEventHub()
 	daemonHub := daemonws.NewHub()
 	responder := sse.NewAgentResponder(client, hub)
 	responder.SetDaemonHub(daemonHub)
+	schedulerEngine := scheduler.NewEngine(schedStore, client, hub, daemonHub, responder)
 	handler := imhandler.New(client, hub, responder, c.JWTSecret)
 	handler.SetDaemonHub(daemonHub)
+	handler.SetScheduler(schedulerEngine)
 	defer func() {
+		schedulerEngine.Stop()
 		daemonHub.Close()
 		responder.Shutdown()
 		hub.Close()
@@ -56,8 +88,10 @@ func run() error {
 	router.Register(h, handler, c.JWTSecret)
 	ctx, stop := boot.SignalContext()
 	defer stop()
+	schedulerEngine.Start(ctx)
 	go func() {
 		<-ctx.Done()
+		schedulerEngine.Stop()
 		daemonHub.Close()
 		responder.Shutdown()
 		hub.Close()

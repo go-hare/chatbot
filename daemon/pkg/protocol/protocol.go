@@ -245,3 +245,58 @@ type APIEnvelope[T any] struct {
 	Reason string `json:"reason,omitempty"`
 	Data   T      `json:"data,omitempty"`
 }
+
+// ScheduledJob represents a group-scoped scheduled job managed by the gateway.
+type ScheduledJob struct {
+	ID              string `json:"id"`
+	WorkspaceID     string `json:"workspaceId"`
+	GroupID         string `json:"groupId"`
+	Name            string `json:"name"`
+	Prompt          string `json:"prompt"`
+	AgentID         string `json:"agentId"`
+	AgentName       string `json:"agentName,omitempty"`
+	OwnerID         string `json:"ownerId"`
+	ScheduleType    string `json:"scheduleType"`
+	CronExpr        string `json:"cronExpr,omitempty"`
+	IntervalMinutes int    `json:"intervalMinutes,omitempty"`
+	RunAt           string `json:"runAt,omitempty"`
+	Timezone        string `json:"timezone"`
+	Enabled         bool   `json:"enabled"`
+	NextRunAt       string `json:"nextRunAt,omitempty"`
+	LastRunAt       string `json:"lastRunAt,omitempty"`
+	LastStatus      string `json:"lastStatus,omitempty"`
+	LastError       string `json:"lastError,omitempty"`
+	CreatedAt       string `json:"createdAt"`
+	UpdatedAt       string `json:"updatedAt"`
+}
+
+// ListGroupSchedulesResponse is returned by GET /api/v1/groups/{groupId}/schedules.
+type ListGroupSchedulesResponse struct {
+	Jobs []ScheduledJob `json:"jobs"`
+}
+
+// CreateScheduledJobRequest is posted to POST /api/v1/groups/{groupId}/schedules.
+type CreateScheduledJobRequest struct {
+	Name            string `json:"name"`
+	Prompt          string `json:"prompt"`
+	AgentID         string `json:"agentId"`
+	ScheduleType    string `json:"scheduleType"`
+	CronExpr        string `json:"cronExpr,omitempty"`
+	IntervalMinutes int    `json:"intervalMinutes,omitempty"`
+	RunAt           string `json:"runAt,omitempty"`
+	Timezone        string `json:"timezone,omitempty"`
+	Enabled         *bool  `json:"enabled,omitempty"`
+}
+
+// UpdateScheduledJobRequest is sent to PATCH /api/v1/groups/{groupId}/schedules/{jobId}.
+type UpdateScheduledJobRequest struct {
+	Name            *string `json:"name,omitempty"`
+	Prompt          *string `json:"prompt,omitempty"`
+	AgentID         *string `json:"agentId,omitempty"`
+	ScheduleType    *string `json:"scheduleType,omitempty"`
+	CronExpr        *string `json:"cronExpr,omitempty"`
+	IntervalMinutes *int    `json:"intervalMinutes,omitempty"`
+	RunAt           *string `json:"runAt,omitempty"`
+	Timezone        *string `json:"timezone,omitempty"`
+	Enabled         *bool   `json:"enabled,omitempty"`
+}

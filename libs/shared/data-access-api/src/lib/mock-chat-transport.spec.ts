@@ -229,4 +229,94 @@ describe('MockChatTransport', () => {
     const agentMsg = messagesAfterSelfRead.at(-1);
     expect(agentMsg?.readByIds).toContain(selfUser.id);
   });
+
+  it('supports group scheduled job CRUD, realtime events, manual run, and run history', async () => {
+    const transport = new MockChatTransport();
+    const events: RealtimeEvent[] = [];
+    const unsubscribe = transport.subscribe((event) => events.push(event));
+
+    expect(await transport.listGroupSchedules('grp-arch')).toEqual([]);
+
+    const created = await transport.createGroupSchedule('grp-arch', {
+      name: '架构巡检日报',
+      prompt: '汇总群聊今日待办并检查遗留风险',
+      agentId: 'agent-claude',
+      scheduleType: 'interval',
+      intervalMinutes: 30,
+      timezone: 'Asia/Shanghai',
+    });
+
+    expect(created.groupId).toBe('grp-arch');
+    expect(created.agentName).toBe('Claude 架构师');
+    expect(created.enabled).toBe(true);
+    expect(created.nextRunAt).toBeTruthy();
+    expect(created.lastRunAt).toBeNull();
+    expect(created.lastStatus).toBeNull();
+
+    const listedAfterCreate = await transport.listGroupSchedules('grp-arch');
+    expect(listedAfterCreate).toHaveLength(1);
+    expect(listedAfterCreate[0]?.id).toBe(created.id);
+
+    const disabled = await transport.updateGroupSchedule('grp-arch', created.id, {
+      name: '架构巡检周报',
+      enabled: false,
+    });
+    expect(disabled.name).toBe('架构巡检周报');
+    expect(disabled.enabled).toBe(false);
+    expect(disabled.nextRunAt).toBeNull();
+
+    const reenabled = await transport.updateGroupSchedule(
+      'grp-arch',
+      created.id,
+      {
+        scheduleType: 'once',
+        runAt: '2026-12-20T09:00:00.000Z',
+        enabled: true,
+      }
+    );
+    expect(reenabled.scheduleType).toBe('once');
+    expect(reenabled.nextRunAt).toBe('2026-12-20T09:00:00.000Z');
+
+    const run = await transport.runGroupScheduleNow('grp-arch', created.id);
+    expect(run.jobId).toBe(created.id);
+    expect(run.groupId).toBe('grp-arch');
+    expect(run.agentId).toBe('agent-claude');
+    expect(run.triggerType).toBe('manual');
+    expect(run.status).toBe('succeeded');
+    expect(run.finishedAt).toBeTruthy();
+
+    const runs = await transport.listScheduledJobRuns('grp-arch', created.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]?.id).toBe(run.id);
+
+    const listedAfterRun = await transport.listGroupSchedules('grp-arch');
+    expect(listedAfterRun[0]?.lastStatus).toBe('succeeded');
+    expect(listedAfterRun[0]?.lastRunAt).toBe(run.finishedAt);
+
+    await transport.deleteGroupSchedule('grp-arch', created.id);
+    unsubscribe();
+
+    expect(await transport.listGroupSchedules('grp-arch')).toEqual([]);
+    expect(
+      await transport.listScheduledJobRuns('grp-arch', created.id)
+    ).toEqual([]);
+
+    const updatedEvents = events.filter(
+      (e): e is Extract<RealtimeEvent, { readonly type: 'schedule.updated' }> =>
+        e.type === 'schedule.updated'
+    );
+    const deletedEvents = events.filter(
+      (e): e is Extract<RealtimeEvent, { readonly type: 'schedule.deleted' }> =>
+        e.type === 'schedule.deleted'
+    );
+    expect(updatedEvents).toHaveLength(4);
+    expect(updatedEvents[3]?.job.lastStatus).toBe('succeeded');
+    expect(deletedEvents).toEqual([
+      {
+        type: 'schedule.deleted',
+        groupId: 'grp-arch',
+        jobId: created.id,
+      },
+    ]);
+  });
 });

@@ -1906,4 +1906,34 @@ describe('App', () => {
 
     resetWorkspaceStores();
   });
+
+  it('switches to the 定时任务 tab in ChatHeader to render GroupSchedulesView and restores chat when switching back to 消息', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    const schedulesTab = screen.getByRole('tab', { name: '定时任务' });
+    expect(schedulesTab).toHaveAttribute('aria-selected', 'false');
+
+    fireEvent.click(schedulesTab);
+    expect(schedulesTab).toHaveAttribute('aria-selected', 'true');
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '定时任务' })
+      ).toBeInTheDocument();
+      expect(screen.getByText('还没有定时任务')).toBeInTheDocument();
+    });
+
+    const messagesTab = screen.getByRole('tab', { name: '消息' });
+    fireEvent.click(messagesTab);
+    expect(messagesTab).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('heading', { name: '定时任务' })).toBeNull();
+
+    resetWorkspaceStores();
+  });
 });

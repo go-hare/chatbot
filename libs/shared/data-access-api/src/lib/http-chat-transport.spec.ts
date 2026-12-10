@@ -959,4 +959,251 @@ describe('HttpChatTransport', () => {
       vi.useRealTimers();
     }
   });
+
+  it('parses schedule.updated and schedule.deleted SSE payloads and rejects malformed ones', () => {
+    const sampleJob = {
+      id: 'sched-1',
+      workspaceId: 'ws-default',
+      groupId: 'grp-arch',
+      name: '每日构建巡检',
+      prompt: '检查今日 CI 状态并汇总异常',
+      agentId: 'agent-claude',
+      agentName: 'Claude 架构师',
+      ownerId: 'user-self',
+      scheduleType: 'cron' as const,
+      cronExpr: '0 9 * * *',
+      timezone: 'Asia/Shanghai',
+      enabled: true,
+      nextRunAt: '2026-12-11T01:00:00.000Z',
+      lastRunAt: null,
+      lastStatus: null,
+      lastError: null,
+      createdAt: '2026-12-10T01:00:00.000Z',
+      updatedAt: '2026-12-10T01:00:00.000Z',
+    };
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'schedule.updated',
+          groupId: 'grp-arch',
+          job: sampleJob,
+        })
+      )
+    ).toEqual({
+      type: 'schedule.updated',
+      groupId: 'grp-arch',
+      job: sampleJob,
+    });
+
+    // Falls back to job.groupId when top-level groupId is omitted
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'schedule.updated',
+          job: sampleJob,
+        })
+      )
+    ).toEqual({
+      type: 'schedule.updated',
+      groupId: 'grp-arch',
+      job: sampleJob,
+    });
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'schedule.deleted',
+          groupId: 'grp-arch',
+          jobId: 'sched-1',
+        })
+      )
+    ).toEqual({
+      type: 'schedule.deleted',
+      groupId: 'grp-arch',
+      jobId: 'sched-1',
+    });
+
+    // Rejects malformed schedule events
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({ type: 'schedule.updated', groupId: 'grp-arch' })
+      )
+    ).toBeNull();
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({ type: 'schedule.updated', job: { id: 'sched-1' } })
+      )
+    ).toBeNull();
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({ type: 'schedule.deleted', groupId: 'grp-arch' })
+      )
+    ).toBeNull();
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'schedule.deleted',
+          groupId: '',
+          jobId: 'sched-1',
+        })
+      )
+    ).toBeNull();
+  });
+
+  it('performs group schedule CRUD, manual run, and runs listing with both envelope and array unpacking', async () => {
+    const calls: CapturedCall[] = [];
+    let listSchedulesCount = 0;
+    let listRunsCount = 0;
+
+    const sampleJob = {
+      id: 'sched-1',
+      workspaceId: 'ws-alpha',
+      groupId: 'grp/arch',
+      name: '每日站会提醒',
+      prompt: '总结昨日提交与今日待办',
+      agentId: 'agent-claude',
+      agentName: 'Claude 架构师',
+      ownerId: 'user-self',
+      scheduleType: 'interval' as const,
+      intervalMinutes: 60,
+      timezone: 'Asia/Shanghai',
+      enabled: true,
+      nextRunAt: '2026-12-10T10:00:00.000Z',
+      lastRunAt: null,
+      lastStatus: null,
+      lastError: null,
+      createdAt: '2026-12-10T09:00:00.000Z',
+      updatedAt: '2026-12-10T09:00:00.000Z',
+    };
+
+    const updatedJob = {
+      ...sampleJob,
+      enabled: false,
+      nextRunAt: null,
+      updatedAt: '2026-12-10T09:05:00.000Z',
+    };
+
+    const sampleRun = {
+      id: 'run-1',
+      jobId: 'sched-1',
+      groupId: 'grp/arch',
+      agentId: 'agent-claude',
+      triggerType: 'manual' as const,
+      status: 'succeeded' as const,
+      messageId: 'msg-42',
+      startedAt: '2026-12-10T09:06:00.000Z',
+      finishedAt: '2026-12-10T09:06:02.000Z',
+      durationMs: 2000,
+    };
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({
+        url,
+        method,
+        headers,
+        credentials: init?.credentials,
+        body,
+      });
+
+      if (url.endsWith('/schedules') && method === 'GET') {
+        listSchedulesCount += 1;
+        return createJsonResponse({
+          code: 200,
+          data: listSchedulesCount === 1 ? { jobs: [sampleJob] } : [sampleJob],
+        });
+      }
+      if (url.endsWith('/schedules') && method === 'POST') {
+        return createJsonResponse({ code: 200, data: sampleJob });
+      }
+      if (url.endsWith('/schedules/sched-1') && method === 'PATCH') {
+        return createJsonResponse({ code: 200, data: updatedJob });
+      }
+      if (url.endsWith('/schedules/sched-1/run') && method === 'POST') {
+        return createJsonResponse({ code: 200, data: sampleRun });
+      }
+      if (url.endsWith('/schedules/sched-1/runs') && method === 'GET') {
+        listRunsCount += 1;
+        return createJsonResponse({
+          code: 200,
+          data: listRunsCount === 1 ? { runs: [sampleRun] } : [sampleRun],
+        });
+      }
+      if (url.endsWith('/schedules/sched-1') && method === 'DELETE') {
+        return createJsonResponse({ code: 200, data: { deleted: true } });
+      }
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-alpha',
+      fetchImpl: fetchMock,
+    });
+
+    const created = await transport.createGroupSchedule('grp/arch', {
+      name: '每日站会提醒',
+      prompt: '总结昨日提交与今日待办',
+      agentId: 'agent-claude',
+      scheduleType: 'interval',
+      intervalMinutes: 60,
+      timezone: 'Asia/Shanghai',
+      enabled: true,
+    });
+    expect(created).toEqual(sampleJob);
+
+    const listedFromObject = await transport.listGroupSchedules('grp/arch');
+    expect(listedFromObject).toEqual([sampleJob]);
+
+    const listedFromArray = await transport.listGroupSchedules('grp/arch');
+    expect(listedFromArray).toEqual([sampleJob]);
+
+    const patched = await transport.updateGroupSchedule('grp/arch', 'sched-1', {
+      enabled: false,
+    });
+    expect(patched).toEqual(updatedJob);
+
+    const run = await transport.runGroupScheduleNow('grp/arch', 'sched-1');
+    expect(run).toEqual(sampleRun);
+
+    const runsFromObject = await transport.listScheduledJobRuns(
+      'grp/arch',
+      'sched-1'
+    );
+    expect(runsFromObject).toEqual([sampleRun]);
+
+    const runsFromArray = await transport.listScheduledJobRuns(
+      'grp/arch',
+      'sched-1'
+    );
+    expect(runsFromArray).toEqual([sampleRun]);
+
+    await transport.deleteGroupSchedule('grp/arch', 'sched-1');
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'POST http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules',
+      'GET http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules',
+      'GET http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules',
+      'PATCH http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules/sched-1',
+      'POST http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules/sched-1/run',
+      'GET http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules/sched-1/runs',
+      'GET http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules/sched-1/runs',
+      'DELETE http://127.0.0.1:7900/api/v1/groups/grp%2Farch/schedules/sched-1',
+    ]);
+    expect(calls[0]?.body).toEqual({
+      name: '每日站会提醒',
+      prompt: '总结昨日提交与今日待办',
+      agentId: 'agent-claude',
+      scheduleType: 'interval',
+      intervalMinutes: 60,
+      timezone: 'Asia/Shanghai',
+      enabled: true,
+    });
+    expect(calls[3]?.body).toEqual({ enabled: false });
+  });
 });

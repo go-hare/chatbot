@@ -478,6 +478,7 @@ func (h *Handler) CompleteDaemonTask(ctx context.Context, c *app.RequestContext)
 	active.Mu.Lock()
 	if active.Done {
 		active.Mu.Unlock()
+		active.NotifyTerminal("succeeded", active.Task.MessageID, "")
 		response.Success(c, map[string]any{"completed": true})
 		return
 	}
@@ -500,9 +501,15 @@ func (h *Handler) CompleteDaemonTask(ctx context.Context, c *app.RequestContext)
 
 	finalMsg, err := h.finalizeDaemonMessage(ctx, active, text, reasoning, parts, "sent")
 	if err != nil {
+		active.NotifyTerminal("failed", active.Task.MessageID, err.Error())
 		response.Reply(c, nil, err)
 		return
 	}
+	msgID := finalMsg.ID
+	if msgID == "" {
+		msgID = active.Task.MessageID
+	}
+	active.NotifyTerminal("succeeded", msgID, "")
 	response.Success(c, finalMsg)
 }
 
@@ -646,23 +653,31 @@ func (h *Handler) finalizeDaemonTaskFailure(ctx context.Context, active *daemonw
 	}
 	active.Done = true
 	status := "error"
+	termErr := strings.TrimSpace(errMsg)
 	if cancelled {
 		status = "cancelled"
+		if termErr == "" {
+			termErr = "任务已取消"
+		}
+	} else if termErr == "" {
+		termErr = "本地 Daemon 执行失败"
 	}
 	reasoning := active.ReasoningBuf.String()
 	text := active.TextBuf.String()
 	if strings.TrimSpace(text) == "" && !cancelled {
-		cleanErr := strings.TrimSpace(errMsg)
-		if cleanErr == "" {
-			cleanErr = "本地 Daemon 执行失败"
-		}
-		text = cleanErr
+		text = termErr
 		active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: text})
 	}
 	parts := dto.ToThriftParts(active.Parts)
 	active.Mu.Unlock()
 
-	return h.finalizeDaemonMessage(ctx, active, text, reasoning, parts, status)
+	finalMsg, err := h.finalizeDaemonMessage(ctx, active, text, reasoning, parts, status)
+	msgID := finalMsg.ID
+	if msgID == "" {
+		msgID = active.Task.MessageID
+	}
+	active.NotifyTerminal("failed", msgID, termErr)
+	return finalMsg, err
 }
 
 func (h *Handler) finalizeDaemonMessage(ctx context.Context, active *daemonws.ActiveTask, text, reasoning string, parts []*im.ContentPart, finalStatus string) (dto.ChatMessage, error) {

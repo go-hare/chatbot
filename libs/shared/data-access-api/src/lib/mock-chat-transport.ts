@@ -21,6 +21,7 @@ import {
   type CreateIssueInput,
   type CreateIssueResponse,
   type CreateIssueStatusInput,
+  type CreateScheduledJobInput,
   type CreateWorkspaceInput,
   type DaemonRuntimeStatus,
   type FriendRequest,
@@ -33,6 +34,9 @@ import {
   type PersonalAccessToken,
   type RealtimeEvent,
   type RegisterUserInput,
+  type ScheduledJob,
+  type ScheduledJobRun,
+  type ScheduledJobType,
   type SendMessageInput,
   type Sender,
   type SkillEntry,
@@ -41,6 +45,7 @@ import {
   type UpdateIssueInput,
   type UpdateIssueResponse,
   type UpdateIssueStatusInput,
+  type UpdateScheduledJobInput,
   type UpdateWorkspaceInput,
   type UploadedFileResult,
   type UserProfilePatch,
@@ -96,6 +101,40 @@ function slugify(value: string, fallback: string): string {
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '');
   return normalized || fallback;
+}
+
+function computeMockNextRunAt(
+  scheduleType: ScheduledJobType,
+  enabled: boolean,
+  options: { readonly intervalMinutes?: number; readonly runAt?: string },
+  nowMs: number
+): string | null {
+  if (!enabled) {
+    return null;
+  }
+  switch (scheduleType) {
+    case 'interval': {
+      const minutes =
+        typeof options.intervalMinutes === 'number' &&
+        Number.isFinite(options.intervalMinutes) &&
+        options.intervalMinutes > 0
+          ? options.intervalMinutes
+          : 60;
+      return new Date(nowMs + minutes * 60_000).toISOString();
+    }
+    case 'once': {
+      if (options.runAt) {
+        const parsed = Date.parse(options.runAt);
+        if (!Number.isNaN(parsed)) {
+          return new Date(parsed).toISOString();
+        }
+      }
+      return new Date(nowMs + 60 * 60_000).toISOString();
+    }
+    case 'cron': {
+      return new Date(nowMs + 60 * 60_000).toISOString();
+    }
+  }
 }
 
 function applyReadReceiptToMockMessages(
@@ -246,6 +285,8 @@ export class MockChatTransport implements ChatTransport {
   private groupInvitations: GroupInvitation[];
   private friends: Sender[];
   private knowledgeByGroup: Record<string, KnowledgeFile[]>;
+  private schedulesByGroup: Record<string, ScheduledJob[]>;
+  private scheduleRunsByJob: Record<string, ScheduledJobRun[]>;
   private invitesByCode: Record<string, WorkspaceInvite>;
   private idCounter = 100;
 
@@ -314,6 +355,8 @@ export class MockChatTransport implements ChatTransport {
     this.groupInvitations = createInitialGroupInvitations();
     this.friends = [...(createInitialFriendsByMemberId()[SELF_USER.id] ?? [])];
     this.knowledgeByGroup = createInitialKnowledgeFilesByGroup();
+    this.schedulesByGroup = {};
+    this.scheduleRunsByJob = {};
     this.invitesByCode = {};
   }
 
@@ -883,6 +926,10 @@ export class MockChatTransport implements ChatTransport {
   async dissolveGroup(groupId: string): Promise<void> {
     this.groups = this.groups.filter((g) => g.id !== groupId);
     delete this.messagesByGroup[groupId];
+    for (const job of this.schedulesByGroup[groupId] ?? []) {
+      delete this.scheduleRunsByJob[job.id];
+    }
+    delete this.schedulesByGroup[groupId];
   }
 
   async markGroupRead(groupId: string, readSeq: number): Promise<void> {
@@ -1751,6 +1798,232 @@ export class MockChatTransport implements ChatTransport {
     this.knowledgeByGroup[groupId] = (
       this.knowledgeByGroup[groupId] ?? []
     ).filter((f) => f.id !== fileId);
+  }
+
+  // ============================================================================
+  // Scheduled Jobs
+  // ============================================================================
+
+  private resolveScheduleAgentName(
+    groupId: string,
+    agentId: string
+  ): string | undefined {
+    const group = this.groups.find((g) => g.id === groupId);
+    const inGroup = group?.members.find((m) => m.id === agentId);
+    if (inGroup) {
+      return inGroup.name;
+    }
+    return this.availableAgents.find((a) => a.id === agentId)?.name;
+  }
+
+  async listGroupSchedules(groupId: string): Promise<readonly ScheduledJob[]> {
+    return (this.schedulesByGroup[groupId] ?? []).map((job) => ({ ...job }));
+  }
+
+  async createGroupSchedule(
+    groupId: string,
+    input: CreateScheduledJobInput
+  ): Promise<ScheduledJob> {
+    const name = input.name.trim();
+    const prompt = input.prompt.trim();
+    const agentId = input.agentId.trim();
+    if (!name) {
+      throw new Error('定时任务名称不能为空');
+    }
+    if (!prompt) {
+      throw new Error('定时任务提示词不能为空');
+    }
+    if (!agentId) {
+      throw new Error('请选择执行 Agent');
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const group = this.groups.find((g) => g.id === groupId);
+    const agentName = this.resolveScheduleAgentName(groupId, agentId);
+    const enabled = input.enabled ?? true;
+    const job: ScheduledJob = {
+      id: `sched-${++this.idCounter}`,
+      workspaceId: group?.workspaceId ?? this.workspaceId,
+      groupId,
+      name,
+      prompt,
+      agentId,
+      ...(agentName ? { agentName } : {}),
+      ownerId: this.currentUser.id,
+      scheduleType: input.scheduleType,
+      ...(input.cronExpr !== undefined ? { cronExpr: input.cronExpr } : {}),
+      ...(input.intervalMinutes !== undefined
+        ? { intervalMinutes: input.intervalMinutes }
+        : {}),
+      ...(input.runAt !== undefined ? { runAt: input.runAt } : {}),
+      timezone: input.timezone?.trim() || 'Asia/Shanghai',
+      enabled,
+      nextRunAt: computeMockNextRunAt(
+        input.scheduleType,
+        enabled,
+        { intervalMinutes: input.intervalMinutes, runAt: input.runAt },
+        nowMs
+      ),
+      lastRunAt: null,
+      lastStatus: null,
+      lastError: null,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    const existing = this.schedulesByGroup[groupId] ?? [];
+    this.schedulesByGroup[groupId] = [job, ...existing];
+    this.emit({ type: 'schedule.updated', groupId, job: { ...job } });
+    return { ...job };
+  }
+
+  async updateGroupSchedule(
+    groupId: string,
+    jobId: string,
+    patch: UpdateScheduledJobInput
+  ): Promise<ScheduledJob> {
+    const existing = this.schedulesByGroup[groupId] ?? [];
+    const current = existing.find((job) => job.id === jobId);
+    if (!current) {
+      throw new Error(`Unknown schedule: ${jobId}`);
+    }
+
+    const nowMs = Date.now();
+    const nowIso = new Date(nowMs).toISOString();
+    const nextAgentId =
+      patch.agentId !== undefined
+        ? patch.agentId.trim() || current.agentId
+        : current.agentId;
+    const nextAgentName =
+      patch.agentId !== undefined
+        ? this.resolveScheduleAgentName(groupId, nextAgentId)
+        : current.agentName;
+    const nextScheduleType = patch.scheduleType ?? current.scheduleType;
+    const nextCronExpr =
+      patch.cronExpr !== undefined ? patch.cronExpr : current.cronExpr;
+    const nextIntervalMinutes =
+      patch.intervalMinutes !== undefined
+        ? patch.intervalMinutes
+        : current.intervalMinutes;
+    const nextRunAtInput =
+      patch.runAt !== undefined ? patch.runAt : current.runAt;
+    const nextEnabled =
+      patch.enabled !== undefined ? patch.enabled : current.enabled;
+
+    const updated: ScheduledJob = {
+      ...current,
+      name:
+        patch.name !== undefined
+          ? patch.name.trim() || current.name
+          : current.name,
+      prompt:
+        patch.prompt !== undefined
+          ? patch.prompt.trim() || current.prompt
+          : current.prompt,
+      agentId: nextAgentId,
+      ...(nextAgentName !== undefined ? { agentName: nextAgentName } : {}),
+      scheduleType: nextScheduleType,
+      ...(nextCronExpr !== undefined ? { cronExpr: nextCronExpr } : {}),
+      ...(nextIntervalMinutes !== undefined
+        ? { intervalMinutes: nextIntervalMinutes }
+        : {}),
+      ...(nextRunAtInput !== undefined ? { runAt: nextRunAtInput } : {}),
+      timezone:
+        patch.timezone !== undefined
+          ? patch.timezone.trim() || current.timezone
+          : current.timezone,
+      enabled: nextEnabled,
+      nextRunAt: computeMockNextRunAt(
+        nextScheduleType,
+        nextEnabled,
+        { intervalMinutes: nextIntervalMinutes, runAt: nextRunAtInput },
+        nowMs
+      ),
+      updatedAt: nowIso,
+    };
+
+    this.schedulesByGroup[groupId] = existing.map((job) =>
+      job.id === jobId ? updated : job
+    );
+    this.emit({ type: 'schedule.updated', groupId, job: { ...updated } });
+    return { ...updated };
+  }
+
+  async deleteGroupSchedule(groupId: string, jobId: string): Promise<void> {
+    const existing = this.schedulesByGroup[groupId] ?? [];
+    const existed = existing.some((job) => job.id === jobId);
+    if (!existed) {
+      return;
+    }
+    this.schedulesByGroup[groupId] = existing.filter((job) => job.id !== jobId);
+    delete this.scheduleRunsByJob[jobId];
+    this.emit({ type: 'schedule.deleted', groupId, jobId });
+  }
+
+  async runGroupScheduleNow(
+    groupId: string,
+    jobId: string
+  ): Promise<ScheduledJobRun> {
+    const existing = this.schedulesByGroup[groupId] ?? [];
+    const current = existing.find((job) => job.id === jobId);
+    if (!current) {
+      throw new Error(`Unknown schedule: ${jobId}`);
+    }
+
+    const startedMs = Date.now();
+    const durationMs = 120;
+    const startedAt = new Date(startedMs).toISOString();
+    const finishedAt = new Date(startedMs + durationMs).toISOString();
+
+    const run: ScheduledJobRun = {
+      id: `sched-run-${++this.idCounter}`,
+      jobId,
+      groupId,
+      agentId: current.agentId,
+      triggerType: 'manual',
+      status: 'succeeded',
+      startedAt,
+      finishedAt,
+      durationMs,
+    };
+
+    this.scheduleRunsByJob[jobId] = [
+      run,
+      ...(this.scheduleRunsByJob[jobId] ?? []),
+    ];
+
+    const updatedJob: ScheduledJob = {
+      ...current,
+      lastRunAt: finishedAt,
+      lastStatus: 'succeeded',
+      lastError: null,
+      nextRunAt: computeMockNextRunAt(
+        current.scheduleType,
+        current.enabled,
+        {
+          intervalMinutes: current.intervalMinutes,
+          runAt: current.runAt,
+        },
+        startedMs + durationMs
+      ),
+      updatedAt: finishedAt,
+    };
+
+    this.schedulesByGroup[groupId] = existing.map((job) =>
+      job.id === jobId ? updatedJob : job
+    );
+    this.emit({ type: 'schedule.updated', groupId, job: { ...updatedJob } });
+    return { ...run };
+  }
+
+  async listScheduledJobRuns(
+    groupId: string,
+    jobId: string
+  ): Promise<readonly ScheduledJobRun[]> {
+    return (this.scheduleRunsByJob[jobId] ?? [])
+      .filter((run) => run.groupId === groupId)
+      .map((run) => ({ ...run }));
   }
 
   // ============================================================================

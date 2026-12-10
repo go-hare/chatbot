@@ -55,6 +55,20 @@ type ActiveTask struct {
 	SessionID    string
 	Started      bool
 	Done         bool
+	OnTerminal   func(status, messageID, errMsg string)
+	termOnce     sync.Once
+}
+
+// NotifyTerminal invokes OnTerminal at most once when the task reaches a terminal state.
+func (a *ActiveTask) NotifyTerminal(status, messageID, errMsg string) {
+	if a == nil {
+		return
+	}
+	a.termOnce.Do(func() {
+		if a.OnTerminal != nil {
+			a.OnTerminal(status, messageID, errMsg)
+		}
+	})
 }
 
 // Conn wraps one connected daemon WebSocket with serialized writes via writePump.
@@ -521,6 +535,9 @@ func (h *Hub) unregister(c *Conn) {
 		if cb != nil {
 			cb(orphaned)
 		}
+		for _, t := range orphaned {
+			t.NotifyTerminal("failed", t.Task.MessageID, "本地 Daemon 连接已断开")
+		}
 	}
 	if len(offlineNotices) > 0 {
 		h.cbMu.RLock()
@@ -554,6 +571,9 @@ func (h *Hub) Close() {
 
 func (h *Hub) EnqueueTask(active *ActiveTask) {
 	if h == nil || active == nil || active.Task.RuntimeID == "" || active.Task.TaskID == "" {
+		if active != nil {
+			active.NotifyTerminal("failed", active.Task.MessageID, "Daemon 任务入队参数无效")
+		}
 		return
 	}
 	if active.ToolCalls == nil {
@@ -668,6 +688,7 @@ func (h *Hub) CancelGroupTask(groupID string) (string, bool) {
 		if cb != nil {
 			cb(cancelledPending)
 		}
+		cancelledPending.NotifyTerminal("failed", cancelledPending.Task.MessageID, "任务已取消")
 	}
 
 	return taskID, true

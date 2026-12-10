@@ -184,3 +184,87 @@ func TestWSMessageAndTaskEventRoundTrip(t *testing.T) {
 		t.Fatalf("TaskEvent mismatch: got %+v want %+v", evOut, ev)
 	}
 }
+
+func TestScheduledJobDTOJSONRoundTrip(t *testing.T) {
+	t.Parallel()
+
+	enabledTrue := true
+	createReq := CreateScheduledJobRequest{
+		Name:         "Daily Standup Digest",
+		Prompt:       "Summarize open PRs and blockers.",
+		AgentID:      "agent-claude",
+		ScheduleType: "cron",
+		CronExpr:     "0 9 * * 1-5",
+		Timezone:     "Asia/Shanghai",
+		Enabled:      &enabledTrue,
+	}
+	createRaw, err := json.Marshal(createReq)
+	if err != nil {
+		t.Fatalf("marshal CreateScheduledJobRequest: %v", err)
+	}
+	var createWire map[string]any
+	if err := json.Unmarshal(createRaw, &createWire); err != nil {
+		t.Fatalf("unmarshal createWire: %v", err)
+	}
+	for _, key := range []string{"name", "prompt", "agentId", "scheduleType", "cronExpr", "timezone", "enabled"} {
+		if _, ok := createWire[key]; !ok {
+			t.Errorf("CreateScheduledJobRequest missing wire key %q in %s", key, string(createRaw))
+		}
+	}
+	if _, ok := createWire["intervalMinutes"]; ok {
+		t.Errorf("CreateScheduledJobRequest should omit zero intervalMinutes: %s", string(createRaw))
+	}
+
+	enabledFalse := false
+	newName := "Paused Digest"
+	updateReq := UpdateScheduledJobRequest{
+		Name:    &newName,
+		Enabled: &enabledFalse,
+	}
+	updateRaw, err := json.Marshal(updateReq)
+	if err != nil {
+		t.Fatalf("marshal UpdateScheduledJobRequest: %v", err)
+	}
+	var updateWire map[string]any
+	if err := json.Unmarshal(updateRaw, &updateWire); err != nil {
+		t.Fatalf("unmarshal updateWire: %v", err)
+	}
+	if len(updateWire) != 2 || updateWire["name"] != "Paused Digest" || updateWire["enabled"] != false {
+		t.Fatalf("unexpected partial UpdateScheduledJobRequest wire payload: %s", string(updateRaw))
+	}
+
+	listResp := ListGroupSchedulesResponse{
+		Jobs: []ScheduledJob{
+			{
+				ID:           "job-1",
+				WorkspaceID:  "ws-1",
+				GroupID:      "grp-1",
+				Name:         "Daily Standup Digest",
+				Prompt:       "Summarize open PRs and blockers.",
+				AgentID:      "agent-claude",
+				AgentName:    "Claude Code",
+				OwnerID:      "user-1",
+				ScheduleType: "cron",
+				CronExpr:     "0 9 * * 1-5",
+				Timezone:     "Asia/Shanghai",
+				Enabled:      true,
+				NextRunAt:    "2026-12-11T09:00:00+08:00",
+				LastRunAt:    "2026-12-10T09:00:00+08:00",
+				LastStatus:   "succeeded",
+				CreatedAt:    "2026-12-01T09:00:00+08:00",
+				UpdatedAt:    "2026-12-10T09:00:00+08:00",
+			},
+		},
+	}
+	listRaw, err := json.Marshal(listResp)
+	if err != nil {
+		t.Fatalf("marshal ListGroupSchedulesResponse: %v", err)
+	}
+	var decodedList ListGroupSchedulesResponse
+	if err := json.Unmarshal(listRaw, &decodedList); err != nil {
+		t.Fatalf("unmarshal ListGroupSchedulesResponse: %v", err)
+	}
+	if !reflect.DeepEqual(decodedList, listResp) {
+		t.Fatalf("ListGroupSchedulesResponse round-trip mismatch:\ngot:  %+v\nwant: %+v", decodedList, listResp)
+	}
+}

@@ -25,6 +25,10 @@ const (
 - When you need the user to choose between options, confirm preferences, or clarify requirements, call pachat_ask_options to render an interactive option card in chat instead of writing a plain numbered list.
 - Keep labels short, include description for tradeoffs, and set recommended: true when you have a clear recommendation.
 - After calling pachat_ask_options, end your turn briefly without repeating the options in plain text and wait for the user's reply.`
+
+	scheduleToolsCapabilitySection = `Scheduled Jobs (MCP tools: pachat_schedule_*):
+- When the user asks to create, list, pause, resume, edit, or delete recurring or one-time scheduled tasks or reminders in this chat, use pachat_schedule_create, pachat_schedule_list, pachat_schedule_update, and pachat_schedule_delete directly (do NOT use local shell crontab or sleep).
+- Confirm the created or updated schedule name, cadence, and next run time concisely in your reply.`
 )
 
 // BuildChatPromptOptions configures optional prompt sections for a daemon task turn.
@@ -32,6 +36,7 @@ type BuildChatPromptOptions struct {
 	LocalAttachments      []LocalAttachment
 	SidebarBrowserEnabled bool
 	AskOptionsEnabled     bool
+	ScheduleToolsEnabled  bool
 }
 
 // BuildChatPrompt assembles a clean IM chat prompt from group context,
@@ -76,6 +81,10 @@ func BuildChatPromptWithOptions(task protocol.DaemonTask, opts BuildChatPromptOp
 
 	if opts.AskOptionsEnabled && task.IsOwnerTurn {
 		sections = append(sections, askOptionsCapabilitySection)
+	}
+
+	if opts.ScheduleToolsEnabled && task.IsOwnerTurn {
+		sections = append(sections, scheduleToolsCapabilitySection)
 	}
 
 	if !task.IsOwnerTurn {

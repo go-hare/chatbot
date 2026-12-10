@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"chatbot/daemon/pkg/agent"
+	"chatbot/daemon/pkg/protocol"
 )
 
 type mockElectronBridge struct {
@@ -975,5 +976,446 @@ func TestMergeSidebarBrowserMcpConfigAndCodexCompatibility(t *testing.T) {
 	}
 	if strings.Contains(tomlText, `type = "http"`) {
 		t.Fatalf("Codex config.toml should strip type=\"http\":\n%s", tomlText)
+	}
+}
+
+func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
+	t.Parallel()
+
+	const patToken = "pat_schedule_secret_token_987"
+	var (
+		mu             sync.Mutex
+		jobsByGroup    = map[string][]protocol.ScheduledJob{
+			"grp-1": {
+				{
+					ID:           "job-existing",
+					WorkspaceID:  "ws-1",
+					GroupID:      "grp-1",
+					Name:         "Morning Brief",
+					Prompt:       "Give daily status",
+					AgentID:      "agent-claude-1",
+					ScheduleType: "cron",
+					CronExpr:     "0 9 * * *",
+					Timezone:     "Asia/Shanghai",
+					Enabled:      true,
+					NextRunAt:    "2026-12-11T09:00:00+08:00",
+				},
+			},
+			"grp-other": {
+				{
+					ID:           "job-secret",
+					WorkspaceID:  "ws-1",
+					GroupID:      "grp-other",
+					Name:         "Secret Other Group Job",
+					Prompt:       "Top secret",
+					AgentID:      "agent-other",
+					ScheduleType: "interval",
+					IntervalMinutes: 60,
+					Timezone:     "Asia/Shanghai",
+					Enabled:      true,
+				},
+			},
+		}
+		lastCreateGroup string
+		lastCreateBody  map[string]any
+		lastPatchGroup  string
+		lastPatchJobID  string
+		lastPatchBody   map[string]any
+		lastDeleteGroup string
+		lastDeleteJobID string
+		gatewayHits     int
+		forceStatus     int
+		forceReason     string
+		forceMsg        string
+	)
+
+	gwSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+patToken {
+			w.WriteHeader(http.StatusUnauthorized)
+			_ = json.NewEncoder(w).Encode(protocol.APIEnvelope[any]{
+				Code:   401,
+				Reason: "UNAUTHORIZED",
+				Msg:    "invalid bearer token",
+			})
+			return
+		}
+		mu.Lock()
+		gatewayHits++
+		errStatus, errReason, errMsg := forceStatus, forceReason, forceMsg
+		mu.Unlock()
+
+		if errStatus != 0 {
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(errStatus)
+			_ = json.NewEncoder(w).Encode(protocol.APIEnvelope[any]{
+				Code:   errStatus,
+				Reason: errReason,
+				Msg:    errMsg,
+			})
+			return
+		}
+
+		// Parse /api/v1/groups/{groupId}/schedules[/{jobId}]
+		trimmed := strings.TrimPrefix(r.URL.Path, "/api/v1/groups/")
+		groupID, rest, ok := strings.Cut(trimmed, "/schedules")
+		if !ok || groupID == "" {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		jobID := strings.TrimPrefix(rest, "/")
+
+		switch r.Method {
+		case http.MethodGet:
+			mu.Lock()
+			list := append([]protocol.ScheduledJob(nil), jobsByGroup[groupID]...)
+			mu.Unlock()
+			writeEnvelope(w, protocol.ListGroupSchedulesResponse{Jobs: list})
+
+		case http.MethodPost:
+			var rawBody map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&rawBody); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var req protocol.CreateScheduledJobRequest
+			rawBytes, _ := json.Marshal(rawBody)
+			_ = json.Unmarshal(rawBytes, &req)
+			enabled := true
+			if req.Enabled != nil {
+				enabled = *req.Enabled
+			}
+			created := protocol.ScheduledJob{
+				ID:              "job-created-1",
+				WorkspaceID:     "ws-1",
+				GroupID:         groupID,
+				Name:            req.Name,
+				Prompt:          req.Prompt,
+				AgentID:         req.AgentID,
+				ScheduleType:    req.ScheduleType,
+				CronExpr:        req.CronExpr,
+				IntervalMinutes: req.IntervalMinutes,
+				RunAt:           req.RunAt,
+				Timezone:        req.Timezone,
+				Enabled:         enabled,
+				NextRunAt:       "2026-12-11T09:00:00+08:00",
+			}
+			mu.Lock()
+			lastCreateGroup = groupID
+			lastCreateBody = rawBody
+			jobsByGroup[groupID] = append(jobsByGroup[groupID], created)
+			mu.Unlock()
+			writeEnvelope(w, created)
+
+		case http.MethodPatch:
+			var rawBody map[string]any
+			if err := json.NewDecoder(r.Body).Decode(&rawBody); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			var req protocol.UpdateScheduledJobRequest
+			rawBytes, _ := json.Marshal(rawBody)
+			_ = json.Unmarshal(rawBytes, &req)
+			mu.Lock()
+			lastPatchGroup = groupID
+			lastPatchJobID = jobID
+			lastPatchBody = rawBody
+			var updated *protocol.ScheduledJob
+			for i := range jobsByGroup[groupID] {
+				if jobsByGroup[groupID][i].ID == jobID {
+					j := &jobsByGroup[groupID][i]
+					if req.Name != nil {
+						j.Name = *req.Name
+					}
+					if req.Prompt != nil {
+						j.Prompt = *req.Prompt
+					}
+					if req.CronExpr != nil {
+						j.CronExpr = *req.CronExpr
+					}
+					if req.Enabled != nil {
+						j.Enabled = *req.Enabled
+					}
+					cp := *j
+					updated = &cp
+					break
+				}
+			}
+			mu.Unlock()
+			if updated == nil {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(protocol.APIEnvelope[any]{
+					Code:   404,
+					Reason: "NOT_FOUND",
+					Msg:    "scheduled job not found",
+				})
+				return
+			}
+			writeEnvelope(w, updated)
+
+		case http.MethodDelete:
+			mu.Lock()
+			lastDeleteGroup = groupID
+			lastDeleteJobID = jobID
+			jobs := jobsByGroup[groupID]
+			found := false
+			for i := range jobs {
+				if jobs[i].ID == jobID {
+					jobsByGroup[groupID] = append(jobs[:i], jobs[i+1:]...)
+					found = true
+					break
+				}
+			}
+			mu.Unlock()
+			if !found {
+				w.WriteHeader(http.StatusNotFound)
+				_ = json.NewEncoder(w).Encode(protocol.APIEnvelope[any]{
+					Code:   404,
+					Reason: "NOT_FOUND",
+					Msg:    "scheduled job not found",
+				})
+				return
+			}
+			writeEnvelope(w, map[string]any{"ok": true})
+
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(gwSrv.Close)
+
+	mcpSrv, err := NewSidebarBrowserMcpServer(nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("NewSidebarBrowserMcpServer: %v", err)
+	}
+	t.Cleanup(func() { _ = mcpSrv.Close() })
+
+	ep, tok := mcpSrv.IssueScope(SidebarMcpScope{
+		ScopeID:   "grp-1",
+		AgentID:   "agent-claude-1",
+		AgentName: "Claude Code",
+	})
+	_, tokGlobal := mcpSrv.IssueScope(SidebarMcpScope{
+		ScopeID:   "",
+		AgentID:   "agent-claude-1",
+		AgentName: "Claude Code",
+	})
+
+	// 1. Before SetGatewayClient, schedule tools are not listed and return SCHEDULE_UNAVAILABLE.
+	unavailRes := callMcpTool(t, ep, tok, "pachat_schedule_list", map[string]any{})
+	if !unavailRes.IsError || !strings.Contains(unavailRes.Content[0].Text, "SCHEDULE_UNAVAILABLE") {
+		t.Fatalf("expected SCHEDULE_UNAVAILABLE without gatewayClient, got %+v", unavailRes)
+	}
+
+	// 2. Attach gateway client -> tools/list exposes all 4 schedule tools for group scope,
+	//    but omits them for global scope.
+	mcpSrv.SetGatewayClient(NewClient(gwSrv.URL, patToken))
+
+	listToolsForToken := func(token string) []string {
+		resp, body := postMCPRequest(t, ep, token, "", map[string]any{
+			"jsonrpc": "2.0",
+			"id":      1,
+			"method":  "tools/list",
+		})
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("tools/list HTTP status = %d", resp.StatusCode)
+		}
+		var out struct {
+			Result struct {
+				Tools []mcpToolDefinition `json:"tools"`
+			} `json:"result"`
+		}
+		if err := json.Unmarshal(body, &out); err != nil {
+			t.Fatalf("unmarshal tools/list: %v", err)
+		}
+		names := make([]string, 0, len(out.Result.Tools))
+		for _, tool := range out.Result.Tools {
+			if tool.Description == "" || tool.InputSchema == nil {
+				t.Fatalf("tool %q missing description or inputSchema", tool.Name)
+			}
+			names = append(names, tool.Name)
+		}
+		return names
+	}
+
+	groupTools := listToolsForToken(tok)
+	wantGroupTools := []string{
+		"pachat_ask_options",
+		"pachat_schedule_list",
+		"pachat_schedule_create",
+		"pachat_schedule_update",
+		"pachat_schedule_delete",
+	}
+	if len(groupTools) != len(wantGroupTools) {
+		t.Fatalf("group tools/list = %v, want %v", groupTools, wantGroupTools)
+	}
+	groupToolSet := make(map[string]bool, len(groupTools))
+	for _, n := range groupTools {
+		groupToolSet[n] = true
+	}
+	for _, want := range wantGroupTools {
+		if !groupToolSet[want] {
+			t.Fatalf("group tools/list missing %q: %v", want, groupTools)
+		}
+	}
+
+	globalTools := listToolsForToken(tokGlobal)
+	if len(globalTools) != 1 || globalTools[0] != "pachat_ask_options" {
+		t.Fatalf("global scope tools/list = %v, want only [pachat_ask_options]", globalTools)
+	}
+
+	// 3. Global scope calls to any schedule tool are rejected before touching gateway.
+	for _, toolName := range []string{
+		"pachat_schedule_list",
+		"pachat_schedule_create",
+		"pachat_schedule_update",
+		"pachat_schedule_delete",
+	} {
+		res := callMcpTool(t, ep, tokGlobal, toolName, map[string]any{"jobId": "job-1"})
+		if !res.IsError || !strings.Contains(res.Content[0].Text, "INVALID_SCOPE") {
+			t.Fatalf("%s in global scope expected INVALID_SCOPE error, got %+v", toolName, res)
+		}
+	}
+	mu.Lock()
+	hitsAfterGlobal := gatewayHits
+	mu.Unlock()
+	if hitsAfterGlobal != 0 {
+		t.Fatalf("global scope schedule calls must never hit gateway, got %d hits", hitsAfterGlobal)
+	}
+
+	// 4. pachat_schedule_list returns only grp-1 jobs (cross-group isolation).
+	listRes := callMcpTool(t, ep, tok, "pachat_schedule_list", map[string]any{})
+	if listRes.IsError || len(listRes.Content) != 1 {
+		t.Fatalf("pachat_schedule_list failed: %+v", listRes)
+	}
+	var listPayload protocol.ListGroupSchedulesResponse
+	if err := json.Unmarshal([]byte(listRes.Content[0].Text), &listPayload); err != nil {
+		t.Fatalf("unmarshal schedule list: %v", err)
+	}
+	if len(listPayload.Jobs) != 1 || listPayload.Jobs[0].ID != "job-existing" || listPayload.Jobs[0].GroupID != "grp-1" {
+		t.Fatalf("unexpected schedule list result: %+v", listPayload)
+	}
+
+	// 5. pachat_schedule_create enforces scope.ScopeID & scope.AgentID, defaults timezone=Asia/Shanghai & enabled=true.
+	createRes := callMcpTool(t, ep, tok, "pachat_schedule_create", map[string]any{
+		"name":         "Weekday CI Check",
+		"prompt":       "Check CI health and post summary",
+		"scheduleType": "cron",
+		"cronExpr":     "0 9 * * 1-5",
+		"groupId":      "grp-other",
+		"agentId":      "agent-hijack",
+	})
+	if createRes.IsError || len(createRes.Content) != 1 {
+		t.Fatalf("pachat_schedule_create failed: %+v", createRes)
+	}
+	var createdJob protocol.ScheduledJob
+	if err := json.Unmarshal([]byte(createRes.Content[0].Text), &createdJob); err != nil {
+		t.Fatalf("unmarshal created job: %v", err)
+	}
+	if createdJob.ID != "job-created-1" || createdJob.GroupID != "grp-1" || createdJob.AgentID != "agent-claude-1" || createdJob.Timezone != "Asia/Shanghai" || !createdJob.Enabled {
+		t.Fatalf("unexpected created job: %+v", createdJob)
+	}
+	mu.Lock()
+	gotCreateGroup := lastCreateGroup
+	gotCreateBody := lastCreateBody
+	mu.Unlock()
+	if gotCreateGroup != "grp-1" {
+		t.Fatalf("create hit group %q, want grp-1", gotCreateGroup)
+	}
+	if gotCreateBody["agentId"] != "agent-claude-1" || gotCreateBody["timezone"] != "Asia/Shanghai" || gotCreateBody["enabled"] != true {
+		t.Fatalf("unexpected proxied create body: %+v", gotCreateBody)
+	}
+
+	// Missing required args rejected before hitting gateway.
+	mu.Lock()
+	hitsBeforeBad := gatewayHits
+	mu.Unlock()
+	badCreate := callMcpTool(t, ep, tok, "pachat_schedule_create", map[string]any{
+		"name":         "Missing Cron",
+		"prompt":       "Hello",
+		"scheduleType": "cron",
+	})
+	if !badCreate.IsError || !strings.Contains(badCreate.Content[0].Text, "INVALID_ARGS") {
+		t.Fatalf("expected INVALID_ARGS for missing cronExpr, got %+v", badCreate)
+	}
+	mu.Lock()
+	if gatewayHits != hitsBeforeBad {
+		mu.Unlock()
+		t.Fatal("invalid create args should be rejected before hitting gateway")
+	}
+	mu.Unlock()
+
+	// 6. pachat_schedule_update pauses/edits job within scope.ScopeID and ignores agentId spoofing.
+	updateRes := callMcpTool(t, ep, tok, "pachat_schedule_update", map[string]any{
+		"jobId":   "job-created-1",
+		"name":    "Weekday CI Check (Paused)",
+		"enabled": false,
+		"agentId": "agent-hijack",
+	})
+	if updateRes.IsError || len(updateRes.Content) != 1 {
+		t.Fatalf("pachat_schedule_update failed: %+v", updateRes)
+	}
+	var updatedJob protocol.ScheduledJob
+	if err := json.Unmarshal([]byte(updateRes.Content[0].Text), &updatedJob); err != nil {
+		t.Fatalf("unmarshal updated job: %v", err)
+	}
+	if updatedJob.Name != "Weekday CI Check (Paused)" || updatedJob.Enabled {
+		t.Fatalf("unexpected updated job: %+v", updatedJob)
+	}
+	mu.Lock()
+	if lastPatchGroup != "grp-1" || lastPatchJobID != "job-created-1" {
+		mu.Unlock()
+		t.Fatalf("patch targeted (%q, %q), want (grp-1, job-created-1)", lastPatchGroup, lastPatchJobID)
+	}
+	if _, spoofed := lastPatchBody["agentId"]; spoofed {
+		mu.Unlock()
+		t.Fatalf("patch body must not forward spoofed agentId: %+v", lastPatchBody)
+	}
+	mu.Unlock()
+
+	// 7. pachat_schedule_delete deletes job in scope.ScopeID.
+	delRes := callMcpTool(t, ep, tok, "pachat_schedule_delete", map[string]any{
+		"jobId": "job-created-1",
+	})
+	if delRes.IsError || !strings.Contains(delRes.Content[0].Text, `"deleted":true`) {
+		t.Fatalf("pachat_schedule_delete failed: %+v", delRes)
+	}
+	mu.Lock()
+	if lastDeleteGroup != "grp-1" || lastDeleteJobID != "job-created-1" {
+		mu.Unlock()
+		t.Fatalf("delete targeted (%q, %q), want (grp-1, job-created-1)", lastDeleteGroup, lastDeleteJobID)
+	}
+	mu.Unlock()
+
+	// 8. Gateway API validation / auth / not-found errors return clean MCP isError: true without leaking PAT.
+	errorCases := []struct {
+		status int
+		reason string
+		msg    string
+	}{
+		{http.StatusBadRequest, "INVALID_CRON", "invalid cron expression: expected 5 fields"},
+		{http.StatusForbidden, "FORBIDDEN", "only the job owner may modify this schedule"},
+		{http.StatusNotFound, "NOT_FOUND", "scheduled job not found"},
+	}
+	for _, tc := range errorCases {
+		mu.Lock()
+		forceStatus, forceReason, forceMsg = tc.status, tc.reason, tc.msg
+		mu.Unlock()
+
+		errRes := callMcpTool(t, ep, tok, "pachat_schedule_create", map[string]any{
+			"name":         "Bad Cron Job",
+			"prompt":       "Run check",
+			"scheduleType": "cron",
+			"cronExpr":     "not a cron",
+		})
+		if !errRes.IsError || len(errRes.Content) != 1 {
+			t.Fatalf("status %d expected MCP isError=true, got %+v", tc.status, errRes)
+		}
+		text := errRes.Content[0].Text
+		if !strings.Contains(text, tc.reason) || !strings.Contains(text, tc.msg) {
+			t.Fatalf("status %d error text missing (%q, %q): %s", tc.status, tc.reason, tc.msg, text)
+		}
+		if strings.Contains(text, patToken) {
+			t.Fatalf("error text leaked daemon PAT token: %s", text)
+		}
 	}
 }

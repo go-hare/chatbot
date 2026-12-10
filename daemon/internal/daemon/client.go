@@ -128,6 +128,87 @@ func (c *Client) SyncAgentSkills(ctx context.Context, agentID string, skills []p
 	return c.doJSON(ctx, http.MethodPost, path, protocol.SyncAgentSkillsRequest{Skills: skills}, nil)
 }
 
+// ListGroupSchedules calls GET /api/v1/groups/{groupID}/schedules.
+func (c *Client) ListGroupSchedules(ctx context.Context, groupID string) ([]protocol.ScheduledJob, error) {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil, errors.New("groupID is required")
+	}
+	var out protocol.ListGroupSchedulesResponse
+	endpoint := fmt.Sprintf("/api/v1/groups/%s/schedules", url.PathEscape(gid))
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &out); err != nil {
+		return nil, err
+	}
+	if out.Jobs == nil {
+		return []protocol.ScheduledJob{}, nil
+	}
+	return out.Jobs, nil
+}
+
+// CreateGroupSchedule calls POST /api/v1/groups/{groupID}/schedules.
+func (c *Client) CreateGroupSchedule(ctx context.Context, groupID string, req protocol.CreateScheduledJobRequest) (*protocol.ScheduledJob, error) {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil, errors.New("groupID is required")
+	}
+	var raw json.RawMessage
+	endpoint := fmt.Sprintf("/api/v1/groups/%s/schedules", url.PathEscape(gid))
+	if err := c.doJSON(ctx, http.MethodPost, endpoint, req, &raw); err != nil {
+		return nil, err
+	}
+	return decodeScheduledJobPayload(raw)
+}
+
+// UpdateGroupSchedule calls PATCH /api/v1/groups/{groupID}/schedules/{jobID}.
+func (c *Client) UpdateGroupSchedule(ctx context.Context, groupID, jobID string, req protocol.UpdateScheduledJobRequest) (*protocol.ScheduledJob, error) {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil, errors.New("groupID is required")
+	}
+	jid := strings.TrimSpace(jobID)
+	if jid == "" {
+		return nil, errors.New("jobID is required")
+	}
+	var raw json.RawMessage
+	endpoint := fmt.Sprintf("/api/v1/groups/%s/schedules/%s", url.PathEscape(gid), url.PathEscape(jid))
+	if err := c.doJSON(ctx, http.MethodPatch, endpoint, req, &raw); err != nil {
+		return nil, err
+	}
+	return decodeScheduledJobPayload(raw)
+}
+
+// DeleteGroupSchedule calls DELETE /api/v1/groups/{groupID}/schedules/{jobID}.
+func (c *Client) DeleteGroupSchedule(ctx context.Context, groupID, jobID string) error {
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return errors.New("groupID is required")
+	}
+	jid := strings.TrimSpace(jobID)
+	if jid == "" {
+		return errors.New("jobID is required")
+	}
+	endpoint := fmt.Sprintf("/api/v1/groups/%s/schedules/%s", url.PathEscape(gid), url.PathEscape(jid))
+	return c.doJSON(ctx, http.MethodDelete, endpoint, nil, nil)
+}
+
+func decodeScheduledJobPayload(raw json.RawMessage) (*protocol.ScheduledJob, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return &protocol.ScheduledJob{}, nil
+	}
+	var wrapped struct {
+		Job *protocol.ScheduledJob `json:"job"`
+	}
+	if err := json.Unmarshal(trimmed, &wrapped); err == nil && wrapped.Job != nil {
+		return wrapped.Job, nil
+	}
+	var job protocol.ScheduledJob
+	if err := json.Unmarshal(trimmed, &job); err != nil {
+		return nil, fmt.Errorf("decode scheduled job: %w", err)
+	}
+	return &job, nil
+}
+
 // DownloadAttachment safely downloads an uploaded attachment from the gateway
 // into destPath (mode 0600), enforcing same-origin /api/v1/uploads/ SSRF bounds
 // and a 20 MiB response cap. Partial files are removed on any error.

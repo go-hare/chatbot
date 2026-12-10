@@ -36,7 +36,7 @@ import {
   type Sender,
 } from '@chatbot/shared-util-domain';
 
-export type MainPaneTab = 'messages' | 'knowledge';
+export type MainPaneTab = 'messages' | 'knowledge' | 'schedules';
 export type ActiveView = 'chats' | 'issues' | 'workspace' | 'find';
 
 export const GLOBAL_SIDE_PANEL_SCOPE = 'global';

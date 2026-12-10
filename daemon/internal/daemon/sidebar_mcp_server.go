@@ -17,6 +17,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"chatbot/daemon/pkg/protocol"
 )
 
 const (
@@ -26,6 +28,7 @@ const (
 	SidebarBrowserMcpServerName = "pachat_browser"
 
 	defaultMcpProtocolVersion = "2025-03-26"
+	defaultScheduleTimezone   = "Asia/Shanghai"
 	maxSidebarMcpRequestBytes = 2 << 20 // 2 MiB
 	sidebarMcpTokenBytes      = 32
 )
@@ -65,6 +68,7 @@ type SidebarBrowserMcpServer struct {
 	allowedHosts map[string]struct{}
 
 	mu            sync.RWMutex
+	gatewayClient *Client
 	scopesByKey   map[SidebarMcpScope]string
 	scopesByToken map[string]SidebarMcpScope
 
@@ -128,6 +132,27 @@ func (s *SidebarBrowserMcpServer) EndpointURL() string {
 		return ""
 	}
 	return s.endpointURL
+}
+
+// SetGatewayClient attaches an optional gateway REST client so the MCP server
+// can expose group-scoped scheduled job management tools.
+func (s *SidebarBrowserMcpServer) SetGatewayClient(c *Client) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.gatewayClient = c
+	s.mu.Unlock()
+}
+
+func (s *SidebarBrowserMcpServer) getGatewayClient() *Client {
+	if s == nil {
+		return nil
+	}
+	s.mu.RLock()
+	c := s.gatewayClient
+	s.mu.RUnlock()
+	return c
 }
 
 // IssueScope returns the loopback endpoint URL and a stable 32-byte random hex
@@ -434,7 +459,7 @@ func (s *SidebarBrowserMcpServer) handleJSONRPC(w http.ResponseWriter, r *http.R
 			JSONRPC: "2.0",
 			ID:      trimmedID,
 			Result: map[string]any{
-				"tools": sidebarMcpToolDefinitions(s.browserAllowed(scope)),
+				"tools": sidebarMcpToolDefinitions(s.browserAllowed(scope), s.schedulesAllowed(scope)),
 			},
 		})
 
@@ -479,6 +504,15 @@ func (s *SidebarBrowserMcpServer) browserAllowed(scope SidebarMcpScope) bool {
 	return s != nil && s.client != nil && scope.AllowBrowser
 }
 
+func isValidScheduleGroupID(scopeID string) bool {
+	trimmed := strings.TrimSpace(scopeID)
+	return trimmed != "" && trimmed != "global"
+}
+
+func (s *SidebarBrowserMcpServer) schedulesAllowed(scope SidebarMcpScope) bool {
+	return s != nil && s.getGatewayClient() != nil && isValidScheduleGroupID(scope.ScopeID)
+}
+
 func (s *SidebarBrowserMcpServer) requireBrowserAccess(scope SidebarMcpScope) *mcpToolCallResult {
 	if s.client == nil {
 		return mcpToolError("BROWSER_UNAVAILABLE", "sidebar browser is not available in this session", "", "", "")
@@ -487,6 +521,17 @@ func (s *SidebarBrowserMcpServer) requireBrowserAccess(scope SidebarMcpScope) *m
 		return mcpToolError("BROWSER_FORBIDDEN", "sidebar browser tools are not enabled for this scope", "", "", "")
 	}
 	return nil
+}
+
+func (s *SidebarBrowserMcpServer) requireScheduleAccess(scope SidebarMcpScope) (*Client, *mcpToolCallResult) {
+	gw := s.getGatewayClient()
+	if gw == nil {
+		return nil, mcpToolError("SCHEDULE_UNAVAILABLE", "scheduled job management is not available in this session", "", "", "")
+	}
+	if !isValidScheduleGroupID(scope.ScopeID) {
+		return nil, mcpToolError("INVALID_SCOPE", "scheduled job tools require a specific chat group scope and cannot be used in global scope", "", "", "")
+	}
+	return gw, nil
 }
 
 func (s *SidebarBrowserMcpServer) callTool(
@@ -498,6 +543,14 @@ func (s *SidebarBrowserMcpServer) callTool(
 	switch name {
 	case "pachat_ask_options":
 		return s.toolAskOptions(rawArgs), nil
+	case "pachat_schedule_list":
+		return s.toolScheduleList(ctx, scope), nil
+	case "pachat_schedule_create":
+		return s.toolScheduleCreate(ctx, scope, rawArgs), nil
+	case "pachat_schedule_update":
+		return s.toolScheduleUpdate(ctx, scope, rawArgs), nil
+	case "pachat_schedule_delete":
+		return s.toolScheduleDelete(ctx, scope, rawArgs), nil
 	case "pachat_browser_open_tab",
 		"pachat_browser_list_tabs",
 		"pachat_browser_action",
@@ -652,6 +705,226 @@ func (s *SidebarBrowserMcpServer) toolAskOptions(rawArgs json.RawMessage) *mcpTo
 		Status:        "presented_to_user",
 		QuestionCount: len(questions),
 		Instruction:   askOptionsPresentedInstruction,
+	})
+}
+
+func isValidScheduleType(t string) bool {
+	switch t {
+	case "cron", "interval", "once":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *SidebarBrowserMcpServer) toolScheduleList(ctx context.Context, scope SidebarMcpScope) *mcpToolCallResult {
+	gw, errRes := s.requireScheduleAccess(scope)
+	if errRes != nil {
+		return errRes
+	}
+	jobs, err := gw.ListGroupSchedules(ctx, scope.ScopeID)
+	if err != nil {
+		return mcpToolErrorFromGateway(err)
+	}
+	if jobs == nil {
+		jobs = []protocol.ScheduledJob{}
+	}
+	return mcpToolJSONSuccess(protocol.ListGroupSchedulesResponse{Jobs: jobs})
+}
+
+func (s *SidebarBrowserMcpServer) toolScheduleCreate(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	gw, errRes := s.requireScheduleAccess(scope)
+	if errRes != nil {
+		return errRes
+	}
+	agentID := strings.TrimSpace(scope.AgentID)
+	if agentID == "" {
+		return mcpToolError("SCHEDULE_AGENT_REQUIRED", "current MCP scope is missing a bound agentId", "", "", "")
+	}
+
+	var args struct {
+		Name            string `json:"name"`
+		Prompt          string `json:"prompt"`
+		ScheduleType    string `json:"scheduleType"`
+		CronExpr        string `json:"cronExpr,omitempty"`
+		IntervalMinutes int    `json:"intervalMinutes,omitempty"`
+		RunAt           string `json:"runAt,omitempty"`
+		Timezone        string `json:"timezone,omitempty"`
+		Enabled         *bool  `json:"enabled,omitempty"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+
+	name := strings.TrimSpace(args.Name)
+	if name == "" {
+		return mcpToolError("INVALID_ARGS", "name is required", "", "", "")
+	}
+	prompt := strings.TrimSpace(args.Prompt)
+	if prompt == "" {
+		return mcpToolError("INVALID_ARGS", "prompt is required", "", "", "")
+	}
+	scheduleType := strings.TrimSpace(args.ScheduleType)
+	if !isValidScheduleType(scheduleType) {
+		return mcpToolError("INVALID_ARGS", fmt.Sprintf("scheduleType must be one of cron|interval|once, got %q", scheduleType), "", "", "")
+	}
+
+	cronExpr := strings.TrimSpace(args.CronExpr)
+	runAt := strings.TrimSpace(args.RunAt)
+	switch scheduleType {
+	case "cron":
+		if cronExpr == "" {
+			return mcpToolError("INVALID_ARGS", "cronExpr is required when scheduleType is \"cron\"", "", "", "")
+		}
+	case "interval":
+		if args.IntervalMinutes <= 0 {
+			return mcpToolError("INVALID_ARGS", "intervalMinutes must be > 0 when scheduleType is \"interval\"", "", "", "")
+		}
+	case "once":
+		if runAt == "" {
+			return mcpToolError("INVALID_ARGS", "runAt is required when scheduleType is \"once\"", "", "", "")
+		}
+	}
+
+	tz := strings.TrimSpace(args.Timezone)
+	if tz == "" {
+		tz = defaultScheduleTimezone
+	}
+	enabled := true
+	if args.Enabled != nil {
+		enabled = *args.Enabled
+	}
+
+	job, err := gw.CreateGroupSchedule(ctx, scope.ScopeID, protocol.CreateScheduledJobRequest{
+		Name:            name,
+		Prompt:          prompt,
+		AgentID:         agentID,
+		ScheduleType:    scheduleType,
+		CronExpr:        cronExpr,
+		IntervalMinutes: args.IntervalMinutes,
+		RunAt:           runAt,
+		Timezone:        tz,
+		Enabled:         &enabled,
+	})
+	if err != nil {
+		return mcpToolErrorFromGateway(err)
+	}
+	return mcpToolJSONSuccess(job)
+}
+
+func (s *SidebarBrowserMcpServer) toolScheduleUpdate(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	gw, errRes := s.requireScheduleAccess(scope)
+	if errRes != nil {
+		return errRes
+	}
+
+	var args struct {
+		JobID           string  `json:"jobId"`
+		Name            *string `json:"name,omitempty"`
+		Prompt          *string `json:"prompt,omitempty"`
+		ScheduleType    *string `json:"scheduleType,omitempty"`
+		CronExpr        *string `json:"cronExpr,omitempty"`
+		IntervalMinutes *int    `json:"intervalMinutes,omitempty"`
+		RunAt           *string `json:"runAt,omitempty"`
+		Timezone        *string `json:"timezone,omitempty"`
+		Enabled         *bool   `json:"enabled,omitempty"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+
+	jobID := strings.TrimSpace(args.JobID)
+	if jobID == "" {
+		return mcpToolError("INVALID_ARGS", "jobId is required", "", "", "")
+	}
+
+	req := protocol.UpdateScheduledJobRequest{
+		IntervalMinutes: args.IntervalMinutes,
+		Enabled:         args.Enabled,
+	}
+	hasUpdate := args.IntervalMinutes != nil || args.Enabled != nil
+
+	if args.IntervalMinutes != nil && *args.IntervalMinutes <= 0 {
+		return mcpToolError("INVALID_ARGS", "intervalMinutes must be > 0", "", "", "")
+	}
+	if args.Name != nil {
+		v := strings.TrimSpace(*args.Name)
+		if v == "" {
+			return mcpToolError("INVALID_ARGS", "name cannot be empty", "", "", "")
+		}
+		req.Name = &v
+		hasUpdate = true
+	}
+	if args.Prompt != nil {
+		v := strings.TrimSpace(*args.Prompt)
+		if v == "" {
+			return mcpToolError("INVALID_ARGS", "prompt cannot be empty", "", "", "")
+		}
+		req.Prompt = &v
+		hasUpdate = true
+	}
+	if args.ScheduleType != nil {
+		v := strings.TrimSpace(*args.ScheduleType)
+		if !isValidScheduleType(v) {
+			return mcpToolError("INVALID_ARGS", fmt.Sprintf("scheduleType must be one of cron|interval|once, got %q", v), "", "", "")
+		}
+		req.ScheduleType = &v
+		hasUpdate = true
+	}
+	if args.CronExpr != nil {
+		v := strings.TrimSpace(*args.CronExpr)
+		req.CronExpr = &v
+		hasUpdate = true
+	}
+	if args.RunAt != nil {
+		v := strings.TrimSpace(*args.RunAt)
+		req.RunAt = &v
+		hasUpdate = true
+	}
+	if args.Timezone != nil {
+		v := strings.TrimSpace(*args.Timezone)
+		if v == "" {
+			return mcpToolError("INVALID_ARGS", "timezone cannot be empty", "", "", "")
+		}
+		req.Timezone = &v
+		hasUpdate = true
+	}
+	if !hasUpdate {
+		return mcpToolError("INVALID_ARGS", "at least one field to update must be provided", "", "", "")
+	}
+
+	job, err := gw.UpdateGroupSchedule(ctx, scope.ScopeID, jobID, req)
+	if err != nil {
+		return mcpToolErrorFromGateway(err)
+	}
+	return mcpToolJSONSuccess(job)
+}
+
+func (s *SidebarBrowserMcpServer) toolScheduleDelete(ctx context.Context, scope SidebarMcpScope, rawArgs json.RawMessage) *mcpToolCallResult {
+	gw, errRes := s.requireScheduleAccess(scope)
+	if errRes != nil {
+		return errRes
+	}
+
+	var args struct {
+		JobID string `json:"jobId"`
+	}
+	if err := decodeToolArgs(rawArgs, &args); err != nil {
+		return mcpToolError("INVALID_ARGS", err.Error(), "", "", "")
+	}
+	jobID := strings.TrimSpace(args.JobID)
+	if jobID == "" {
+		return mcpToolError("INVALID_ARGS", "jobId is required", "", "", "")
+	}
+
+	if err := gw.DeleteGroupSchedule(ctx, scope.ScopeID, jobID); err != nil {
+		return mcpToolErrorFromGateway(err)
+	}
+	return mcpToolJSONSuccess(map[string]any{
+		"ok":      true,
+		"deleted": true,
+		"jobId":   jobID,
+		"groupId": scope.ScopeID,
 	})
 }
 
@@ -1013,6 +1286,22 @@ func mcpToolErrorFromBridge(err error) *mcpToolCallResult {
 	return mcpToolError("BRIDGE_ERROR", err.Error(), "", "", "")
 }
 
+func mcpToolErrorFromGateway(err error) *mcpToolCallResult {
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		code := strings.TrimSpace(apiErr.Reason)
+		if code == "" {
+			code = fmt.Sprintf("HTTP_%d", apiErr.Status)
+		}
+		msg := strings.TrimSpace(apiErr.Msg)
+		if msg == "" {
+			msg = apiErr.Error()
+		}
+		return mcpToolError(code, msg, "", "", "")
+	}
+	return mcpToolError("GATEWAY_ERROR", err.Error(), "", "", "")
+}
+
 func conflictHint(code string) string {
 	switch code {
 	case "TAB_LOCKED":
@@ -1158,154 +1447,277 @@ func askOptionsToolDefinition() mcpToolDefinition {
 	}
 }
 
-func sidebarMcpToolDefinitions(includeBrowser bool) []mcpToolDefinition {
-	if !includeBrowser {
-		return []mcpToolDefinition{askOptionsToolDefinition()}
-	}
+func scheduleToolDefinitions() []mcpToolDefinition {
 	return []mcpToolDefinition{
 		{
-			Name:        "pachat_browser_open_tab",
-			Description: "Open a new web page in Pachat's right-hand sidebar browser within the current conversation group. Defaults to foreground (background=false) so the user immediately sees the page.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"url": map[string]any{
-						"type":        "string",
-						"description": "HTTP or HTTPS URL to open in the sidebar browser.",
-					},
-					"background": map[string]any{
-						"type":        "boolean",
-						"description": "When true, open the tab in the background without stealing focus from the currently visible tab. Defaults to false.",
-					},
-				},
-				"required": []string{"url"},
-			},
-		},
-		{
-			Name:        "pachat_browser_list_tabs",
-			Description: "List open tabs in Pachat's sidebar browser scoped to the current conversation group, including active tab and agent lock ownership.",
+			Name:        "pachat_schedule_list",
+			Description: "List all scheduled jobs configured in the current chat group.",
 			InputSchema: map[string]any{
 				"type":       "object",
 				"properties": map[string]any{},
 			},
 		},
 		{
-			Name:        "pachat_browser_action",
-			Description: "Perform a browser automation step (navigate, snapshot, click, type, scroll, press, back, forward, reload) on a sidebar browser tab in the current conversation group. If tabKey is omitted, targets the active tab in this group.",
+			Name:        "pachat_schedule_create",
+			Description: "Create a recurring or one-time scheduled job in the current chat group bound to this agent.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"tabKey": map[string]any{
+					"name": map[string]any{
 						"type":        "string",
-						"description": "Optional scoped tabKey from pachat_browser_open_tab or pachat_browser_list_tabs. Defaults to the active tab in this conversation group.",
+						"description": "Short descriptive name for the scheduled job.",
 					},
-					"kind": map[string]any{
+					"prompt": map[string]any{
 						"type":        "string",
-						"enum":        []string{"navigate", "snapshot", "click", "type", "scroll", "press", "back", "forward", "reload"},
-						"description": "Browser action kind to execute.",
+						"description": "Prompt or instruction the agent will execute whenever the schedule triggers.",
 					},
-					"url": map[string]any{
+					"scheduleType": map[string]any{
 						"type":        "string",
-						"description": "Target HTTP/HTTPS URL (required when kind is navigate).",
+						"enum":        []string{"cron", "interval", "once"},
+						"description": "Schedule cadence type: \"cron\", \"interval\", or \"once\".",
 					},
-					"selector": map[string]any{
+					"cronExpr": map[string]any{
 						"type":        "string",
-						"description": "CSS selector for click or type actions.",
+						"description": "5-field cron expression (required when scheduleType is \"cron\", e.g. \"0 9 * * 1-5\").",
 					},
-					"x": map[string]any{
-						"type":        "number",
-						"description": "Viewport X coordinate for pointer actions.",
-					},
-					"y": map[string]any{
-						"type":        "number",
-						"description": "Viewport Y coordinate for pointer actions.",
-					},
-					"text": map[string]any{
-						"type":        "string",
-						"description": "Text to type when kind is type.",
-					},
-					"key": map[string]any{
-						"type":        "string",
-						"description": "Key name when kind is press (e.g. Enter, Tab, Escape).",
-					},
-					"modifiers": map[string]any{
+					"intervalMinutes": map[string]any{
 						"type":        "integer",
-						"description": "Optional keyboard modifier bitmask.",
+						"minimum":     1,
+						"description": "Repeat interval in minutes (required when scheduleType is \"interval\").",
 					},
-					"deltaX": map[string]any{
-						"type":        "number",
-						"description": "Horizontal scroll delta in pixels when kind is scroll.",
+					"runAt": map[string]any{
+						"type":        "string",
+						"description": "One-time execution timestamp in RFC3339 format (required when scheduleType is \"once\").",
 					},
-					"deltaY": map[string]any{
-						"type":        "number",
-						"description": "Vertical scroll delta in pixels when kind is scroll.",
+					"timezone": map[string]any{
+						"type":        "string",
+						"description": "IANA timezone name (defaults to \"Asia/Shanghai\").",
 					},
-					"clearFirst": map[string]any{
+					"enabled": map[string]any{
 						"type":        "boolean",
-						"description": "When true, clear existing field contents before typing.",
-					},
-					"includeScreenshot": map[string]any{
-						"type":        "boolean",
-						"description": "When true, return a PNG screenshot image block alongside the DOM/text snapshot.",
+						"description": "Whether the scheduled job starts enabled (defaults to true).",
 					},
 				},
-				"required": []string{"kind"},
+				"required": []string{"name", "prompt", "scheduleType"},
 			},
 		},
 		{
-			Name:        "pachat_browser_webmcp_list",
-			Description: "List WebMCP tools exposed natively by the web page loaded in a sidebar browser tab within the current conversation group.",
+			Name:        "pachat_schedule_update",
+			Description: "Update an existing scheduled job in the current chat group (edit name, prompt, cadence, timezone, or pause/resume via enabled).",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"tabKey": map[string]any{
+					"jobId": map[string]any{
 						"type":        "string",
-						"description": "Scoped tabKey of the sidebar browser tab.",
-					},
-				},
-				"required": []string{"tabKey"},
-			},
-		},
-		{
-			Name:        "pachat_browser_webmcp_call",
-			Description: "Invoke a page-provided WebMCP tool on a sidebar browser tab within the current conversation group.",
-			InputSchema: map[string]any{
-				"type": "object",
-				"properties": map[string]any{
-					"tabKey": map[string]any{
-						"type":        "string",
-						"description": "Scoped tabKey of the sidebar browser tab.",
+						"description": "ID of the scheduled job to update.",
 					},
 					"name": map[string]any{
 						"type":        "string",
-						"description": "WebMCP tool name returned by pachat_browser_webmcp_list.",
+						"description": "Updated name for the scheduled job.",
 					},
-					"argsJson": map[string]any{
+					"prompt": map[string]any{
 						"type":        "string",
-						"description": "JSON-encoded arguments object for the WebMCP tool. Defaults to \"{}\".",
+						"description": "Updated prompt or instruction to run on each trigger.",
 					},
-					"timeoutMs": map[string]any{
+					"scheduleType": map[string]any{
+						"type":        "string",
+						"enum":        []string{"cron", "interval", "once"},
+						"description": "Updated cadence type: \"cron\", \"interval\", or \"once\".",
+					},
+					"cronExpr": map[string]any{
+						"type":        "string",
+						"description": "Updated 5-field cron expression.",
+					},
+					"intervalMinutes": map[string]any{
 						"type":        "integer",
-						"description": "Optional execution timeout in milliseconds.",
+						"minimum":     1,
+						"description": "Updated repeat interval in minutes.",
+					},
+					"runAt": map[string]any{
+						"type":        "string",
+						"description": "Updated one-time RFC3339 execution timestamp.",
+					},
+					"timezone": map[string]any{
+						"type":        "string",
+						"description": "Updated IANA timezone name.",
+					},
+					"enabled": map[string]any{
+						"type":        "boolean",
+						"description": "Set false to pause or true to resume the scheduled job.",
 					},
 				},
-				"required": []string{"tabKey", "name"},
+				"required": []string{"jobId"},
 			},
 		},
 		{
-			Name:        "pachat_browser_release",
-			Description: "Release this agent's exclusive control lock on a sidebar browser tab when automation is complete.",
+			Name:        "pachat_schedule_delete",
+			Description: "Delete a scheduled job from the current chat group.",
 			InputSchema: map[string]any{
 				"type": "object",
 				"properties": map[string]any{
-					"tabKey": map[string]any{
+					"jobId": map[string]any{
 						"type":        "string",
-						"description": "Scoped tabKey of the sidebar browser tab to release.",
+						"description": "ID of the scheduled job to delete.",
 					},
 				},
-				"required": []string{"tabKey"},
+				"required": []string{"jobId"},
 			},
 		},
-		askOptionsToolDefinition(),
 	}
+}
+
+func sidebarMcpToolDefinitions(includeBrowser, includeSchedules bool) []mcpToolDefinition {
+	var tools []mcpToolDefinition
+	if includeBrowser {
+		tools = append(tools,
+			mcpToolDefinition{
+				Name:        "pachat_browser_open_tab",
+				Description: "Open a new web page in Pachat's right-hand sidebar browser within the current conversation group. Defaults to foreground (background=false) so the user immediately sees the page.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"url": map[string]any{
+							"type":        "string",
+							"description": "HTTP or HTTPS URL to open in the sidebar browser.",
+						},
+						"background": map[string]any{
+							"type":        "boolean",
+							"description": "When true, open the tab in the background without stealing focus from the currently visible tab. Defaults to false.",
+						},
+					},
+					"required": []string{"url"},
+				},
+			},
+			mcpToolDefinition{
+				Name:        "pachat_browser_list_tabs",
+				Description: "List open tabs in Pachat's sidebar browser scoped to the current conversation group, including active tab and agent lock ownership.",
+				InputSchema: map[string]any{
+					"type":       "object",
+					"properties": map[string]any{},
+				},
+			},
+			mcpToolDefinition{
+				Name:        "pachat_browser_action",
+				Description: "Perform a browser automation step (navigate, snapshot, click, type, scroll, press, back, forward, reload) on a sidebar browser tab in the current conversation group. If tabKey is omitted, targets the active tab in this group.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tabKey": map[string]any{
+							"type":        "string",
+							"description": "Optional scoped tabKey from pachat_browser_open_tab or pachat_browser_list_tabs. Defaults to the active tab in this conversation group.",
+						},
+						"kind": map[string]any{
+							"type":        "string",
+							"enum":        []string{"navigate", "snapshot", "click", "type", "scroll", "press", "back", "forward", "reload"},
+							"description": "Browser action kind to execute.",
+						},
+						"url": map[string]any{
+							"type":        "string",
+							"description": "Target HTTP/HTTPS URL (required when kind is navigate).",
+						},
+						"selector": map[string]any{
+							"type":        "string",
+							"description": "CSS selector for click or type actions.",
+						},
+						"x": map[string]any{
+							"type":        "number",
+							"description": "Viewport X coordinate for pointer actions.",
+						},
+						"y": map[string]any{
+							"type":        "number",
+							"description": "Viewport Y coordinate for pointer actions.",
+						},
+						"text": map[string]any{
+							"type":        "string",
+							"description": "Text to type when kind is type.",
+						},
+						"key": map[string]any{
+							"type":        "string",
+							"description": "Key name when kind is press (e.g. Enter, Tab, Escape).",
+						},
+						"modifiers": map[string]any{
+							"type":        "integer",
+							"description": "Optional keyboard modifier bitmask.",
+						},
+						"deltaX": map[string]any{
+							"type":        "number",
+							"description": "Horizontal scroll delta in pixels when kind is scroll.",
+						},
+						"deltaY": map[string]any{
+							"type":        "number",
+							"description": "Vertical scroll delta in pixels when kind is scroll.",
+						},
+						"clearFirst": map[string]any{
+							"type":        "boolean",
+							"description": "When true, clear existing field contents before typing.",
+						},
+						"includeScreenshot": map[string]any{
+							"type":        "boolean",
+							"description": "When true, return a PNG screenshot image block alongside the DOM/text snapshot.",
+						},
+					},
+					"required": []string{"kind"},
+				},
+			},
+			mcpToolDefinition{
+				Name:        "pachat_browser_webmcp_list",
+				Description: "List WebMCP tools exposed natively by the web page loaded in a sidebar browser tab within the current conversation group.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tabKey": map[string]any{
+							"type":        "string",
+							"description": "Scoped tabKey of the sidebar browser tab.",
+						},
+					},
+					"required": []string{"tabKey"},
+				},
+			},
+			mcpToolDefinition{
+				Name:        "pachat_browser_webmcp_call",
+				Description: "Invoke a page-provided WebMCP tool on a sidebar browser tab within the current conversation group.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tabKey": map[string]any{
+							"type":        "string",
+							"description": "Scoped tabKey of the sidebar browser tab.",
+						},
+						"name": map[string]any{
+							"type":        "string",
+							"description": "WebMCP tool name returned by pachat_browser_webmcp_list.",
+						},
+						"argsJson": map[string]any{
+							"type":        "string",
+							"description": "JSON-encoded arguments object for the WebMCP tool. Defaults to \"{}\".",
+						},
+						"timeoutMs": map[string]any{
+							"type":        "integer",
+							"description": "Optional execution timeout in milliseconds.",
+						},
+					},
+					"required": []string{"tabKey", "name"},
+				},
+			},
+			mcpToolDefinition{
+				Name:        "pachat_browser_release",
+				Description: "Release this agent's exclusive control lock on a sidebar browser tab when automation is complete.",
+				InputSchema: map[string]any{
+					"type": "object",
+					"properties": map[string]any{
+						"tabKey": map[string]any{
+							"type":        "string",
+							"description": "Scoped tabKey of the sidebar browser tab to release.",
+						},
+					},
+					"required": []string{"tabKey"},
+				},
+			},
+		)
+	}
+	tools = append(tools, askOptionsToolDefinition())
+	if includeSchedules {
+		tools = append(tools, scheduleToolDefinitions()...)
+	}
+	return tools
 }

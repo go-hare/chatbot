@@ -254,4 +254,52 @@ describe('useGroupStore', () => {
       .groups.find((g) => g.id === inactiveGroup!.id);
     expect(updatedInactive?.unreadCount).toBeGreaterThan(0);
   });
+
+  it('deduplicates newly created group when SSE group.updated upserts it before createGroup finishes', async () => {
+    const transport = await hydrateFromTransport();
+    const originalCreateGroup = transport.createGroup.bind(transport);
+    const originalListMessages = transport.listMessages.bind(transport);
+
+    let createdFromServerId = '';
+    vi.spyOn(transport, 'createGroup').mockImplementation(async (input) => {
+      const created = await originalCreateGroup(input);
+      createdFromServerId = created.id;
+      return created;
+    });
+    vi.spyOn(transport, 'listMessages').mockImplementation(async (groupId) => {
+      if (groupId === createdFromServerId) {
+        const latest = await transport.getGroup(groupId);
+        // Simulate SSE group.updated arriving before createGroup commits its set(...)
+        useGroupStore.getState().upsertGroup(latest);
+      }
+      return originalListMessages(groupId);
+    });
+
+    const created = await useGroupStore.getState().createGroup(
+      {
+        name: 'SSE 竞态回归测试群',
+        topic: '验证不会出现重复群组',
+        agentIds: [AGENT_CLAUDE.id],
+      },
+      SELF_USER,
+      AVAILABLE_AGENTS
+    );
+
+    const matching = useGroupStore
+      .getState()
+      .groups.filter((group) => group.id === created.id);
+    expect(matching).toHaveLength(1);
+    expect(useGroupStore.getState().activeGroupId).toBe(created.id);
+
+    // Also verify hydrateGroups deduplicates repeated IDs
+    const currentGroups = useGroupStore.getState().groups;
+    useGroupStore
+      .getState()
+      .hydrateGroups([created, ...currentGroups, created], created.id);
+    expect(
+      useGroupStore
+        .getState()
+        .groups.filter((group) => group.id === created.id)
+    ).toHaveLength(1);
+  });
 });

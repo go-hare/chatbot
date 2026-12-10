@@ -11,9 +11,10 @@ import {
 } from '@chatbot/chat-ui';
 import { ContactsPanel } from '@chatbot/contacts-feature';
 import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
-import { useGroupStore } from '@chatbot/group-data-access';
+import { useGroupStore, useScheduleStore } from '@chatbot/group-data-access';
 import {
   GroupMembersPanel,
+  GroupSchedulesView,
   GroupSidebar,
   IdentityRail,
   WorkspaceDetailView,
@@ -67,6 +68,12 @@ export function App() {
   const authStatus = useSettingsStore((s) => s.authStatus);
   const initialized = useSettingsStore((s) => s.initialized);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
+  const activeGroupSchedules = useScheduleStore((s) =>
+    activeGroupId ? s.jobsByGroup[activeGroupId] : undefined
+  );
+  const enabledScheduleCount = activeGroupSchedules
+    ? activeGroupSchedules.filter((job) => job.enabled).length
+    : 0;
   const messagesByGroup = useMessageStore((s) => s.messagesByGroup);
   const ui = useWorkspaceUiState(activeGroupId);
   const view = useWorkspaceView(ui.selectedIdentityId);
@@ -552,6 +559,7 @@ export function App() {
                 humansCount={view.activeHumans.length}
                 agentsCount={view.activeAgents.length}
                 activePaneTab={ui.activePaneTab}
+                enabledScheduleCount={enabledScheduleCount}
                 addMembersOpen={ui.addMembersAnchor !== null}
                 membersDrawerOpen={ui.membersDrawerOpen}
                 webViewOpen={ui.activeSidePanel.isOpen}
@@ -573,6 +581,12 @@ export function App() {
                     group={activeGroup}
                     uploader={view.currentUser ?? undefined}
                     onPreviewFile={ui.openPreview}
+                  />
+                ) : ui.activePaneTab === 'schedules' && activeGroup ? (
+                  <GroupSchedulesView
+                    group={activeGroup}
+                    currentUser={view.currentUser}
+                    onJumpToMessages={() => ui.setActivePaneTab('messages')}
                   />
                 ) : (
                   <ChatWorkspace

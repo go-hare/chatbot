@@ -14,6 +14,7 @@ import type {
   CreateIssueInput,
   CreateIssueResponse,
   CreateIssueStatusInput,
+  CreateScheduledJobInput,
   CreateWorkspaceInput,
   DaemonRuntimeStatus,
   GroupSettingsPatch,
@@ -27,6 +28,8 @@ import type {
   PersonalAccessToken,
   RealtimeEvent,
   RegisterUserInput,
+  ScheduledJob,
+  ScheduledJobRun,
   SendMessageInput,
   Sender,
   SkillEntry,
@@ -35,6 +38,7 @@ import type {
   UpdateIssueInput,
   UpdateIssueResponse,
   UpdateIssueStatusInput,
+  UpdateScheduledJobInput,
   UpdateWorkspaceInput,
   UploadedFileResult,
   UserProfilePatch,
@@ -93,6 +97,16 @@ export class HttpTransportError extends Error {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null;
+}
+
+function unpackListField<T>(payload: unknown, field: string): readonly T[] {
+  if (Array.isArray(payload)) {
+    return payload as readonly T[];
+  }
+  if (isRecord(payload) && Array.isArray(payload[field])) {
+    return payload[field] as readonly T[];
+  }
+  return [];
 }
 
 function isPartDeltaType(value: unknown): value is MessagePartDeltaType {
@@ -342,6 +356,43 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
       return {
         type: 'issue.statuses.updated',
         statuses: parsed['statuses'] as readonly IssueStatusEntry[],
+      };
+    }
+
+    case 'schedule.updated': {
+      if (!isRecord(parsed['job'])) {
+        return null;
+      }
+      const groupId =
+        typeof parsed['groupId'] === 'string' && parsed['groupId'].length > 0
+          ? parsed['groupId']
+          : typeof parsed['job']['groupId'] === 'string' &&
+              parsed['job']['groupId'].length > 0
+            ? parsed['job']['groupId']
+            : null;
+      if (!groupId) {
+        return null;
+      }
+      return {
+        type: 'schedule.updated',
+        groupId,
+        job: parsed['job'] as unknown as ScheduledJob,
+      };
+    }
+
+    case 'schedule.deleted': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        parsed['groupId'].length === 0 ||
+        typeof parsed['jobId'] !== 'string' ||
+        parsed['jobId'].length === 0
+      ) {
+        return null;
+      }
+      return {
+        type: 'schedule.deleted',
+        groupId: parsed['groupId'],
+        jobId: parsed['jobId'],
       };
     }
 
@@ -1071,6 +1122,66 @@ export class HttpChatTransport implements ChatTransport {
       'DELETE',
       `/api/v1/groups/${encodeURIComponent(groupId)}/knowledge/${encodeURIComponent(fileId)}`
     );
+  }
+
+  // ============================================================================
+  // Scheduled Jobs
+  // ============================================================================
+
+  async listGroupSchedules(groupId: string): Promise<readonly ScheduledJob[]> {
+    const resp = await this.request<unknown>(
+      'GET',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/schedules`
+    );
+    return unpackListField<ScheduledJob>(resp, 'jobs');
+  }
+
+  createGroupSchedule(
+    groupId: string,
+    input: CreateScheduledJobInput
+  ): Promise<ScheduledJob> {
+    return this.request<ScheduledJob>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/schedules`,
+      input
+    );
+  }
+
+  updateGroupSchedule(
+    groupId: string,
+    jobId: string,
+    patch: UpdateScheduledJobInput
+  ): Promise<ScheduledJob> {
+    return this.request<ScheduledJob>(
+      'PATCH',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/schedules/${encodeURIComponent(jobId)}`,
+      patch
+    );
+  }
+
+  async deleteGroupSchedule(groupId: string, jobId: string): Promise<void> {
+    await this.request<{ readonly deleted?: boolean }>(
+      'DELETE',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/schedules/${encodeURIComponent(jobId)}`
+    );
+  }
+
+  runGroupScheduleNow(groupId: string, jobId: string): Promise<ScheduledJobRun> {
+    return this.request<ScheduledJobRun>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/schedules/${encodeURIComponent(jobId)}/run`
+    );
+  }
+
+  async listScheduledJobRuns(
+    groupId: string,
+    jobId: string
+  ): Promise<readonly ScheduledJobRun[]> {
+    const resp = await this.request<unknown>(
+      'GET',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/schedules/${encodeURIComponent(jobId)}/runs`
+    );
+    return unpackListField<ScheduledJobRun>(resp, 'runs');
   }
 
   // ============================================================================

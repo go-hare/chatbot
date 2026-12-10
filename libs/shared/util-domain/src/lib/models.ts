@@ -452,6 +452,76 @@ export interface ChatGroup {
   readonly issueIdentifier?: string;
 }
 
+export type ScheduledJobType = 'cron' | 'interval' | 'once';
+
+export type ScheduledJobRunStatus =
+  | 'running'
+  | 'succeeded'
+  | 'failed'
+  | 'skipped_offline'
+  | 'skipped_overlap';
+
+export interface ScheduledJob {
+  readonly id: string;
+  readonly workspaceId: string;
+  readonly groupId: string;
+  readonly name: string;
+  readonly prompt: string;
+  readonly agentId: string;
+  readonly agentName?: string;
+  readonly ownerId: string;
+  readonly scheduleType: ScheduledJobType;
+  readonly cronExpr?: string;
+  readonly intervalMinutes?: number;
+  readonly runAt?: string;
+  readonly timezone: string;
+  readonly enabled: boolean;
+  readonly nextRunAt?: string | null;
+  readonly lastRunAt?: string | null;
+  readonly lastStatus?: ScheduledJobRunStatus | null;
+  readonly lastError?: string | null;
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+export interface ScheduledJobRun {
+  readonly id: string;
+  readonly jobId: string;
+  readonly groupId: string;
+  readonly agentId: string;
+  readonly triggerType: 'scheduled' | 'manual';
+  readonly status: ScheduledJobRunStatus;
+  readonly messageId?: string;
+  readonly error?: string;
+  readonly startedAt: string;
+  readonly finishedAt?: string | null;
+  readonly durationMs?: number;
+}
+
+export interface CreateScheduledJobInput {
+  readonly name: string;
+  readonly prompt: string;
+  readonly agentId: string;
+  readonly scheduleType: ScheduledJobType;
+  readonly cronExpr?: string;
+  readonly intervalMinutes?: number;
+  readonly runAt?: string;
+  readonly timezone?: string;
+  readonly enabled?: boolean;
+}
+
+export interface UpdateScheduledJobInput {
+  readonly name?: string;
+  readonly prompt?: string;
+  readonly agentId?: string;
+  readonly scheduleType?: ScheduledJobType;
+  readonly cronExpr?: string;
+  readonly intervalMinutes?: number;
+  readonly runAt?: string;
+  readonly timezone?: string;
+  readonly enabled?: boolean;
+}
+
 export type MessagePartDeltaType =
   | 'reasoning'
   | 'text'
@@ -531,6 +601,16 @@ export type RealtimeEvent =
   | {
       readonly type: 'issue.statuses.updated';
       readonly statuses: readonly IssueStatusEntry[];
+    }
+  | {
+      readonly type: 'schedule.updated';
+      readonly groupId: string;
+      readonly job: ScheduledJob;
+    }
+  | {
+      readonly type: 'schedule.deleted';
+      readonly groupId: string;
+      readonly jobId: string;
     };
 
 export interface SendMessageInput {

@@ -115,11 +115,14 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		logger.Info("sidebar browser bridge configured", "url", sidebarBrowser.BaseURL())
 	}
 
+	client := NewClient(cfg.ServerURL, cfg.Token)
+
 	var sidebarMcp *SidebarBrowserMcpServer
 	mcpSrv, mcpErr := NewSidebarBrowserMcpServer(sidebarBrowser, logger)
 	if mcpErr != nil {
 		logger.Warn("local pachat MCP server failed to start; interactive and sidebar browser tools disabled", "error", mcpErr)
 	} else {
+		mcpSrv.SetGatewayClient(client)
 		sidebarMcp = mcpSrv
 		if sidebarBrowser != nil {
 			logger.Info("local pachat MCP server listening", "url", mcpSrv.EndpointURL(), "sidebar_browser", true)
@@ -130,7 +133,7 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 
 	return &Daemon{
 		cfg:            cfg,
-		client:         NewClient(cfg.ServerURL, cfg.Token),
+		client:         client,
 		sidebarBrowser: sidebarBrowser,
 		sidebarMcp:     sidebarMcp,
 		logger:         logger,
@@ -536,9 +539,11 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 
 	sidebarBrowserEnabled := false
 	askOptionsEnabled := false
+	scheduleToolsEnabled := false
 	// Security boundary: only owner turns receive access to local daemon MCP
-	// tools (interactive option cards and, when available, the owner's
-	// persistent Electron sidebar browser session and cookies).
+	// tools (interactive option cards, group scheduled jobs, and, when
+	// available, the owner's persistent Electron sidebar browser session and
+	// cookies).
 	if d.sidebarMcp != nil && task.IsOwnerTurn {
 		scopeID := strings.TrimSpace(task.GroupID)
 		if scopeID == "" {
@@ -572,6 +577,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 				mcpConfig = merged
 				askOptionsEnabled = true
 				sidebarBrowserEnabled = allowBrowser
+				scheduleToolsEnabled = d.client != nil && strings.TrimSpace(task.GroupID) != ""
 			}
 		}
 	}
@@ -631,6 +637,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		LocalAttachments:      localAttachments,
 		SidebarBrowserEnabled: sidebarBrowserEnabled,
 		AskOptionsEnabled:     askOptionsEnabled,
+		ScheduleToolsEnabled:  scheduleToolsEnabled,
 	})
 	observer := &taskOutputObserver{}
 	observer.begin()

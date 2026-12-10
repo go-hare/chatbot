@@ -14,6 +14,7 @@ import type {
   CreateIssueInput,
   CreateIssueResponse,
   CreateIssueStatusInput,
+  CreateScheduledJobInput,
   CreateWorkspaceInput,
   DaemonRuntimeStatus,
   GroupSettingsPatch,
@@ -24,6 +25,8 @@ import type {
   PersonalAccessToken,
   RealtimeEvent,
   RegisterUserInput,
+  ScheduledJob,
+  ScheduledJobRun,
   SendMessageInput,
   Sender,
   SkillEntry,
@@ -32,6 +35,7 @@ import type {
   UpdateIssueInput,
   UpdateIssueResponse,
   UpdateIssueStatusInput,
+  UpdateScheduledJobInput,
   UpdateWorkspaceInput,
   UploadedFileResult,
   UserProfilePatch,
@@ -173,6 +177,24 @@ export interface ChatTransport {
     input: AddKnowledgeFileInput
   ): Promise<KnowledgeFile>;
   deleteKnowledgeFile(groupId: string, fileId: string): Promise<void>;
+
+  // Scheduled Jobs
+  listGroupSchedules(groupId: string): Promise<readonly ScheduledJob[]>;
+  createGroupSchedule(
+    groupId: string,
+    input: CreateScheduledJobInput
+  ): Promise<ScheduledJob>;
+  updateGroupSchedule(
+    groupId: string,
+    jobId: string,
+    patch: UpdateScheduledJobInput
+  ): Promise<ScheduledJob>;
+  deleteGroupSchedule(groupId: string, jobId: string): Promise<void>;
+  runGroupScheduleNow(groupId: string, jobId: string): Promise<ScheduledJobRun>;
+  listScheduledJobRuns(
+    groupId: string,
+    jobId: string
+  ): Promise<readonly ScheduledJobRun[]>;
 
   // Uploads & Local Daemon
   uploadFile(file: File): Promise<UploadedFileResult>;

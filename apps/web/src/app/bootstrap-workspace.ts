@@ -12,6 +12,7 @@ import {
   computeTotalUnread,
   resetGroupStore,
   useGroupStore,
+  useScheduleStore,
 } from '@chatbot/group-data-access';
 import { resetIssueStore, useIssueStore } from '@chatbot/issue-data-access';
 import {
@@ -52,6 +53,7 @@ function resetDomainStoresToUnauthenticated(): void {
   resetContactsStore();
   resetKnowledgeStore();
   resetGroupStore();
+  useScheduleStore.getState().resetScheduleStore();
   resetMessageStore();
   resetIssueStore();
   useSettingsStore.getState().setAuthStatus('unauthenticated');
@@ -76,6 +78,11 @@ function subscribeTransportEvents(transport: ChatTransport): void {
       useGroupStore.getState().upsertGroup(event.group);
     } else if (event.type === 'agent.updated') {
       useAgentStore.getState().upsertAgent(event.agent);
+    } else if (
+      event.type === 'schedule.updated' ||
+      event.type === 'schedule.deleted'
+    ) {
+      useScheduleStore.getState().applyScheduleEvent(event);
     }
 
     const groupState = useGroupStore.getState();
@@ -371,6 +378,7 @@ export function resetWorkspaceStores(): void {
   resetContactsStore();
   resetKnowledgeStore();
   resetGroupStore();
+  useScheduleStore.getState().resetScheduleStore();
   resetMessageStore();
   resetIssueStore();
   setChatTransport(new MockChatTransport());

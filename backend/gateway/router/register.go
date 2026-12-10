@@ -203,6 +203,14 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.POST("/groups/:id/knowledge", handler.AddKnowledgeFile)
 	api.DELETE("/groups/:id/knowledge/:fileId", handler.DeleteKnowledgeFile)
 
+	// Group Scheduled Jobs
+	api.GET("/groups/:id/schedules", handler.ListGroupSchedules)
+	api.POST("/groups/:id/schedules", handler.CreateGroupSchedule)
+	api.PATCH("/groups/:id/schedules/:jobId", handler.UpdateGroupSchedule)
+	api.DELETE("/groups/:id/schedules/:jobId", handler.DeleteGroupSchedule)
+	api.POST("/groups/:id/schedules/:jobId/run", handler.RunGroupScheduleNow)
+	api.GET("/groups/:id/schedules/:jobId/runs", handler.ListScheduledJobRuns)
+
 	// File & Image Uploads (cookie + Bearer authenticated)
 	api.POST("/uploads", handler.UploadFile)
 	api.GET("/uploads/:id/:filename", handler.GetUpload)

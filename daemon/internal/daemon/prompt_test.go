@@ -203,3 +203,51 @@ func TestBuildChatPromptWithAskOptions(t *testing.T) {
 		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
 	}
 }
+
+func TestBuildChatPromptWithScheduleTools(t *testing.T) {
+	t.Parallel()
+
+	ownerTask := protocol.DaemonTask{
+		GroupID:     "grp-ops-1",
+		GroupName:   "Ops",
+		SenderName:  "Alice",
+		Prompt:      "每天早上9点提醒我检查构建状态",
+		IsOwnerTurn: true,
+	}
+
+	withSchedule := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		ScheduleToolsEnabled: true,
+	})
+	for _, want := range []string{
+		"pachat_schedule_create",
+		"pachat_schedule_list",
+		"pachat_schedule_update",
+		"pachat_schedule_delete",
+		"crontab",
+		"sleep",
+		"next run time",
+	} {
+		if !strings.Contains(withSchedule, want) {
+			t.Errorf("owner schedule-enabled prompt missing %q:\n%s", want, withSchedule)
+		}
+	}
+
+	withoutSchedule := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		ScheduleToolsEnabled: false,
+	})
+	if strings.Contains(withoutSchedule, "pachat_schedule_create") {
+		t.Errorf("prompt with ScheduleToolsEnabled=false must not mention schedule tools:\n%s", withoutSchedule)
+	}
+
+	nonOwnerTask := ownerTask
+	nonOwnerTask.IsOwnerTurn = false
+	nonOwnerPrompt := BuildChatPromptWithOptions(nonOwnerTask, BuildChatPromptOptions{
+		ScheduleToolsEnabled: true,
+	})
+	if strings.Contains(nonOwnerPrompt, "pachat_schedule_create") {
+		t.Errorf("non-owner prompt must never include schedule tools even if option is true:\n%s", nonOwnerPrompt)
+	}
+	if !strings.Contains(nonOwnerPrompt, "non-owner chat participant") {
+		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
+	}
+}

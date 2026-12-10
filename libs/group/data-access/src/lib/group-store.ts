@@ -20,6 +20,21 @@ export function computeTotalUnread(groups: readonly ChatGroup[]): number {
   return groups.reduce((acc, group) => acc + group.unreadCount, 0);
 }
 
+function deduplicateGroupsById(
+  groups: readonly ChatGroup[]
+): readonly ChatGroup[] {
+  const seen = new Set<string>();
+  const result: ChatGroup[] = [];
+  for (const group of groups) {
+    if (seen.has(group.id)) {
+      continue;
+    }
+    seen.add(group.id);
+    result.push(group);
+  }
+  return result;
+}
+
 function isMatchingSelfSender(sender: Sender, selfUser: HumanSender): boolean {
   return (
     sender.kind === 'human' &&
@@ -149,8 +164,9 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
 
   hydrateGroups(groups: readonly ChatGroup[], activeGroupId: string | null) {
     ensureGroupStoreSubscriptions();
-    set({ groups, activeGroupId });
-    void getDesktopBridge().setBadgeCount(computeTotalUnread(groups));
+    const dedupedGroups = deduplicateGroupsById(groups);
+    set({ groups: dedupedGroups, activeGroupId });
+    void getDesktopBridge().setBadgeCount(computeTotalUnread(dedupedGroups));
   },
 
   upsertGroup(group: ChatGroup) {
@@ -225,10 +241,17 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => ({
       }),
     };
 
-    set((state) => ({
-      groups: [syncedGroup, ...state.groups],
-      activeGroupId: syncedGroup.id,
-    }));
+    set((state) => {
+      const exists = state.groups.some((group) => group.id === syncedGroup.id);
+      return {
+        groups: exists
+          ? state.groups.map((group) =>
+              group.id === syncedGroup.id ? syncedGroup : group
+            )
+          : [syncedGroup, ...state.groups],
+        activeGroupId: syncedGroup.id,
+      };
+    });
 
     domainEventBus.emit({
       type: 'group.created',

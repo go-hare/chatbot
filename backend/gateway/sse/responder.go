@@ -187,7 +187,7 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 	if explicitTarget != nil {
 		if dh != nil {
 			if runtimeID, online := dh.OnlineRuntimeForAgent(explicitTarget.ID); online {
-				r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *explicitTarget, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq)
+				r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *explicitTarget, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, nil)
 				return
 			}
 		}
@@ -199,7 +199,7 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 	if agent == nil {
 		return
 	}
-	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq)
+	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, nil)
 }
 
 // TriggerForIssue dispatches a real daemon task only when at least one agent in the issue group is online.
@@ -213,7 +213,55 @@ func (r *AgentResponder) TriggerForIssue(workspaceID, actorID, requestID string,
 		return
 	}
 	prompt := fmt.Sprintf("任务 %s：%s。%s", issue.Identifier, issue.Title, issue.Description)
-	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, openingMsg.Attachments, &openingMsg.Seq)
+	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, openingMsg.Attachments, &openingMsg.Seq, nil)
+}
+
+// TriggerForScheduledJob dispatches a daemon task directly targeting agent and wires onTerminal
+// onto the registered ActiveTask (and invokes onTerminal with "failed" if setup fails early).
+func (r *AgentResponder) TriggerForScheduledJob(
+	workspaceID, ownerID, requestID string,
+	group dto.ChatGroup,
+	agent dto.Sender,
+	triggerMsg dto.ChatMessage,
+	onTerminal func(status, messageID, errMsg string),
+) {
+	notifyFail := func(errMsg string) {
+		if onTerminal != nil {
+			onTerminal("failed", "", errMsg)
+		}
+	}
+	if r == nil || r.client == nil || r.hub == nil {
+		notifyFail("Agent Responder 未就绪")
+		return
+	}
+	if r.isClosed() {
+		notifyFail("网关正在关闭")
+		return
+	}
+	dh := r.getDaemonHub()
+	if dh == nil {
+		notifyFail("Daemon Hub 未就绪")
+		return
+	}
+	runtimeID, online := dh.OnlineRuntimeForAgent(agent.ID)
+	if !online {
+		notifyFail("Agent 当前离线")
+		return
+	}
+	r.startDaemonStream(
+		dh,
+		runtimeID,
+		workspaceID,
+		ownerID,
+		requestID,
+		group,
+		agent,
+		triggerMsg.Sender.Name,
+		triggerMsg.Text,
+		triggerMsg.Attachments,
+		&triggerMsg.Seq,
+		onTerminal,
+	)
 }
 
 func (r *AgentResponder) sendOfflineNotice(
@@ -288,8 +336,12 @@ func (r *AgentResponder) startDaemonStream(
 	senderName, prompt string,
 	attachments []dto.MessageAttachment,
 	replyToSeq *int64,
+	onTerminal func(status, messageID, errMsg string),
 ) {
 	if r.isClosed() {
+		if onTerminal != nil {
+			onTerminal("failed", "", "网关正在关闭")
+		}
 		return
 	}
 	dh.CancelGroupTask(group.ID)
@@ -330,6 +382,9 @@ func (r *AgentResponder) startDaemonStream(
 				"agentId":  agent.ID,
 				"thinking": false,
 			})
+			if onTerminal != nil {
+				onTerminal("failed", "", "创建流式消息失败: "+err.Error())
+			}
 			return
 		}
 		shellDTO := dto.FromMessage(shell)
@@ -464,6 +519,9 @@ func (r *AgentResponder) startDaemonStream(
 				"agentId":  agent.ID,
 				"thinking": false,
 			})
+			if onTerminal != nil {
+				onTerminal("failed", shell.Id, errText)
+			}
 			return
 		} else {
 			runtimeID = currentRuntimeID
@@ -494,6 +552,7 @@ func (r *AgentResponder) startDaemonStream(
 			RequestID:   requestID,
 			AgentName:   agent.Name,
 			ToolCalls:   make(map[string]*dto.ContentPart),
+			OnTerminal:  onTerminal,
 		}
 		dh.EnqueueTask(active)
 	}()

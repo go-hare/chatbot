@@ -9,6 +9,7 @@ import (
 
 	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/gateway/dto"
+	"chatbot/backend/gateway/scheduler"
 	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im/imservice"
 	"chatbot/backend/pkg/errno"
@@ -22,6 +23,7 @@ type Handler struct {
 	hub        *sse.EventHub
 	responder  *sse.AgentResponder
 	daemonHub  *daemonws.Hub
+	scheduler  *scheduler.Engine
 	jwtSecret  []byte
 	uploadsDir string
 }
@@ -101,6 +103,20 @@ func (h *Handler) DaemonHub() *daemonws.Hub {
 		return nil
 	}
 	return h.daemonHub
+}
+
+func (h *Handler) SetScheduler(eng *scheduler.Engine) {
+	if h == nil {
+		return
+	}
+	h.scheduler = eng
+}
+
+func (h *Handler) Scheduler() *scheduler.Engine {
+	if h == nil {
+		return nil
+	}
+	return h.scheduler
 }
 
 func workspaceID(c *app.RequestContext) string {

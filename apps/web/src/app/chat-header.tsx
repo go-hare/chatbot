@@ -10,6 +10,7 @@ import {
   BookOpen,
   Check,
   ChevronDown,
+  Clock,
   Kanban,
   MessageCircle,
   PanelRight,
@@ -24,6 +25,7 @@ export interface ChatHeaderProps {
   readonly humansCount: number;
   readonly agentsCount: number;
   readonly activePaneTab: MainPaneTab;
+  readonly enabledScheduleCount?: number;
   readonly addMembersOpen: boolean;
   readonly membersDrawerOpen: boolean;
   readonly webViewOpen?: boolean;
@@ -49,6 +51,7 @@ export function ChatHeader({
   humansCount,
   agentsCount,
   activePaneTab,
+  enabledScheduleCount = 0,
   addMembersOpen,
   membersDrawerOpen,
   webViewOpen = false,
@@ -230,6 +233,31 @@ export function ChatHeader({
           >
             <BookOpen className="h-3.5 w-3.5 shrink-0 @max-[640px]:hidden" aria-hidden="true" />
             <span>知识库</span>
+          </button>
+
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activePaneTab === 'schedules'}
+            onClick={() => onSelectPaneTab('schedules')}
+            className={cn(
+              'inline-flex h-[26px] cursor-pointer items-center gap-1 whitespace-nowrap rounded-[7px] px-2 text-ui-xs transition-colors',
+              activePaneTab === 'schedules'
+                ? 'bg-surface font-medium text-ink shadow-card'
+                : 'text-ink-muted hover:text-ink'
+            )}
+          >
+            <Clock className="h-3.5 w-3.5 shrink-0 @max-[640px]:hidden" aria-hidden="true" />
+            <span>定时任务</span>
+            {enabledScheduleCount > 0 ? (
+              <span
+                data-slot="schedule-count-badge"
+                aria-hidden="true"
+                className="inline-flex h-[16px] min-w-[16px] items-center justify-center rounded-full bg-brand-violet-soft px-1 text-[10px] leading-none font-semibold text-brand-violet tabular-nums"
+              >
+                {enabledScheduleCount > 99 ? '99+' : enabledScheduleCount}
+              </span>
+            ) : null}
           </button>
         </div>
       </div>

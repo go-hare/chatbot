@@ -48,6 +48,7 @@ type mockGateway struct {
 	failedByTask     map[string]protocol.TaskFailRequest
 	uploads          map[string][]byte
 	uploadRedirects  map[string]string
+	schedulesByGroup map[string][]protocol.ScheduledJob
 	completeSignalCh chan string
 	failSignalCh     chan string
 	wsClaimCount     int
@@ -67,6 +68,7 @@ func newMockGateway(t *testing.T) *mockGateway {
 		failedByTask:     make(map[string]protocol.TaskFailRequest),
 		uploads:          make(map[string][]byte),
 		uploadRedirects:  make(map[string]string),
+		schedulesByGroup: make(map[string][]protocol.ScheduledJob),
 		completeSignalCh: make(chan string, 16),
 		failSignalCh:     make(chan string, 16),
 	}
@@ -79,6 +81,7 @@ func newMockGateway(t *testing.T) *mockGateway {
 	mux.HandleFunc("/api/v1/daemon/tasks/", m.handleTaskAction)
 	mux.HandleFunc("/api/v1/daemon/agents/", m.handleAgentSkills)
 	mux.HandleFunc("/api/v1/uploads/", m.handleUpload)
+	mux.HandleFunc("/api/v1/groups/", m.handleGroupSchedules)
 
 	m.server = httptest.NewServer(mux)
 	t.Cleanup(m.server.Close)
@@ -167,6 +170,111 @@ func (m *mockGateway) handleUpload(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/octet-stream")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(data)
+}
+
+func (m *mockGateway) handleGroupSchedules(w http.ResponseWriter, r *http.Request) {
+	if r.Header.Get("Authorization") != "Bearer pat_test_token" {
+		w.WriteHeader(http.StatusUnauthorized)
+		_ = json.NewEncoder(w).Encode(protocol.APIEnvelope[any]{Code: 401, Reason: "UNAUTHORIZED", Msg: "invalid token"})
+		return
+	}
+	trimmed := strings.TrimPrefix(r.URL.Path, "/api/v1/groups/")
+	groupID, rest, ok := strings.Cut(trimmed, "/schedules")
+	if !ok || groupID == "" {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+	jobID := strings.TrimPrefix(rest, "/")
+
+	switch r.Method {
+	case http.MethodGet:
+		m.mu.Lock()
+		jobs := append([]protocol.ScheduledJob(nil), m.schedulesByGroup[groupID]...)
+		m.mu.Unlock()
+		writeEnvelope(w, protocol.ListGroupSchedulesResponse{Jobs: jobs})
+
+	case http.MethodPost:
+		var req protocol.CreateScheduledJobRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		enabled := true
+		if req.Enabled != nil {
+			enabled = *req.Enabled
+		}
+		job := protocol.ScheduledJob{
+			ID:              "job-1",
+			WorkspaceID:     "ws-1",
+			GroupID:         groupID,
+			Name:            req.Name,
+			Prompt:          req.Prompt,
+			AgentID:         req.AgentID,
+			ScheduleType:    req.ScheduleType,
+			CronExpr:        req.CronExpr,
+			IntervalMinutes: req.IntervalMinutes,
+			RunAt:           req.RunAt,
+			Timezone:        req.Timezone,
+			Enabled:         enabled,
+			NextRunAt:       "2026-12-11T09:00:00+08:00",
+		}
+		m.mu.Lock()
+		m.schedulesByGroup[groupID] = append(m.schedulesByGroup[groupID], job)
+		m.mu.Unlock()
+		writeEnvelope(w, job)
+
+	case http.MethodPatch:
+		var req protocol.UpdateScheduledJobRequest
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		m.mu.Lock()
+		var updated *protocol.ScheduledJob
+		for i := range m.schedulesByGroup[groupID] {
+			if m.schedulesByGroup[groupID][i].ID == jobID {
+				j := &m.schedulesByGroup[groupID][i]
+				if req.Name != nil {
+					j.Name = *req.Name
+				}
+				if req.Enabled != nil {
+					j.Enabled = *req.Enabled
+				}
+				cp := *j
+				updated = &cp
+				break
+			}
+		}
+		m.mu.Unlock()
+		if updated == nil {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(protocol.APIEnvelope[any]{Code: 404, Reason: "NOT_FOUND", Msg: "scheduled job not found"})
+			return
+		}
+		writeEnvelope(w, updated)
+
+	case http.MethodDelete:
+		m.mu.Lock()
+		jobs := m.schedulesByGroup[groupID]
+		found := false
+		for i := range jobs {
+			if jobs[i].ID == jobID {
+				m.schedulesByGroup[groupID] = append(jobs[:i], jobs[i+1:]...)
+				found = true
+				break
+			}
+		}
+		m.mu.Unlock()
+		if !found {
+			w.WriteHeader(http.StatusNotFound)
+			_ = json.NewEncoder(w).Encode(protocol.APIEnvelope[any]{Code: 404, Reason: "NOT_FOUND", Msg: "scheduled job not found"})
+			return
+		}
+		writeEnvelope(w, map[string]any{"ok": true})
+
+	default:
+		w.WriteHeader(http.StatusMethodNotAllowed)
+	}
 }
 
 func (m *mockGateway) popTaskForRuntime(runtimeID string) *protocol.DaemonTask {
@@ -1027,6 +1135,9 @@ func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *test
 	if !strings.Contains(cOwner1.prompt, "pachat_ask_options") {
 		t.Fatalf("owner turn prompt missing ask_options capability hint:\n%s", cOwner1.prompt)
 	}
+	if !strings.Contains(cOwner1.prompt, "pachat_schedule_create") {
+		t.Fatalf("owner turn prompt missing schedule tools capability hint:\n%s", cOwner1.prompt)
+	}
 
 	// Parse injected pachat_browser server and call it live over HTTP to verify end-to-end proxying!
 	var parsedMCP struct {
@@ -1070,7 +1181,9 @@ func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *test
 		strings.Contains(string(cGuest.mcpConfig), masterSecret) {
 		t.Fatalf("non-owner turn must not receive pachat_browser MCP access: %s", string(cGuest.mcpConfig))
 	}
-	if strings.Contains(cGuest.prompt, "pachat_browser_open_tab") || strings.Contains(cGuest.prompt, "pachat_ask_options") {
+	if strings.Contains(cGuest.prompt, "pachat_browser_open_tab") ||
+		strings.Contains(cGuest.prompt, "pachat_ask_options") ||
+		strings.Contains(cGuest.prompt, "pachat_schedule_create") {
 		t.Fatalf("non-owner turn prompt must not mention local MCP tools:\n%s", cGuest.prompt)
 	}
 	if !strings.Contains(cGuest.prompt, "non-owner chat participant") {
@@ -1152,6 +1265,11 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 	}
 	d.executeTask(context.Background(), ownerTask)
 
+	ownerGlobalTask := ownerTask
+	ownerGlobalTask.TaskID = "task-ask-owner-global"
+	ownerGlobalTask.GroupID = ""
+	d.executeTask(context.Background(), ownerGlobalTask)
+
 	guestTask := ownerTask
 	guestTask.TaskID = "task-ask-guest"
 	guestTask.IsOwnerTurn = false
@@ -1159,18 +1277,24 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 	d.executeTask(context.Background(), guestTask)
 
 	mu.Lock()
-	if len(captures) != 2 {
+	if len(captures) != 3 {
 		mu.Unlock()
-		t.Fatalf("expected 2 captured executions, got %d", len(captures))
+		t.Fatalf("expected 3 captured executions, got %d", len(captures))
 	}
-	cOwner, cGuest := captures[0], captures[1]
+	cOwner, cOwnerGlobal, cGuest := captures[0], captures[1], captures[2]
 	mu.Unlock()
 
 	if !strings.Contains(cOwner.prompt, "pachat_ask_options") {
 		t.Fatalf("owner turn prompt missing pachat_ask_options guidance:\n%s", cOwner.prompt)
 	}
+	if !strings.Contains(cOwner.prompt, "pachat_schedule_create") {
+		t.Fatalf("owner turn prompt with groupId missing pachat_schedule guidance:\n%s", cOwner.prompt)
+	}
 	if strings.Contains(cOwner.prompt, "pachat_browser_open_tab") {
 		t.Fatalf("owner turn prompt without browser bridge must not advertise sidebar browser tools:\n%s", cOwner.prompt)
+	}
+	if strings.Contains(cOwnerGlobal.prompt, "pachat_schedule_create") {
+		t.Fatalf("owner turn prompt with empty GroupID must not advertise schedule tools:\n%s", cOwnerGlobal.prompt)
 	}
 
 	var parsedMCP struct {
@@ -1205,8 +1329,20 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 	if err := json.Unmarshal(body, &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 1 || listResp.Result.Tools[0].Name != "pachat_ask_options" {
-		t.Fatalf("interaction-only owner tools/list = %+v, want only pachat_ask_options", listResp.Result.Tools)
+	wantOwnerTools := map[string]bool{
+		"pachat_ask_options":     true,
+		"pachat_schedule_list":   true,
+		"pachat_schedule_create": true,
+		"pachat_schedule_update": true,
+		"pachat_schedule_delete": true,
+	}
+	if len(listResp.Result.Tools) != len(wantOwnerTools) {
+		t.Fatalf("no-browser owner tools/list count = %d (%+v), want %d", len(listResp.Result.Tools), listResp.Result.Tools, len(wantOwnerTools))
+	}
+	for _, tool := range listResp.Result.Tools {
+		if !wantOwnerTools[tool.Name] {
+			t.Fatalf("unexpected tool %q in no-browser owner tools/list", tool.Name)
+		}
 	}
 
 	askRes := callMcpTool(t, srv.URL, scopeToken, "pachat_ask_options", map[string]any{
@@ -1219,6 +1355,19 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 	if askRes.IsError {
 		t.Fatalf("pachat_ask_options call failed: %+v", askRes)
 	}
+	schedCreateRes := callMcpTool(t, srv.URL, scopeToken, "pachat_schedule_create", map[string]any{
+		"name":         "Morning Check",
+		"prompt":       "Check build status",
+		"scheduleType": "cron",
+		"cronExpr":     "0 9 * * *",
+	})
+	if schedCreateRes.IsError || !strings.Contains(schedCreateRes.Content[0].Text, `"groupId":"grp-web-1"`) || !strings.Contains(schedCreateRes.Content[0].Text, `"agentId":"agent-claude"`) {
+		t.Fatalf("live pachat_schedule_create failed: %+v", schedCreateRes)
+	}
+	schedListRes := callMcpTool(t, srv.URL, scopeToken, "pachat_schedule_list", map[string]any{})
+	if schedListRes.IsError || !strings.Contains(schedListRes.Content[0].Text, `"Morning Check"`) {
+		t.Fatalf("live pachat_schedule_list failed: %+v", schedListRes)
+	}
 	browserRes := callMcpTool(t, srv.URL, scopeToken, "pachat_browser_open_tab", map[string]any{
 		"url": "https://example.test",
 	})
@@ -1226,11 +1375,13 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 		t.Fatalf("expected BROWSER_UNAVAILABLE when bridge is absent, got %+v", browserRes)
 	}
 
-	// Non-owner turn must NOT receive local MCP injection or pachat_ask_options prompt hint.
+	// Non-owner turn must NOT receive local MCP injection or local MCP prompt hints.
 	if len(bytes.TrimSpace(cGuest.mcpConfig)) != 0 {
 		t.Fatalf("non-owner turn must not receive MCP config: %s", string(cGuest.mcpConfig))
 	}
-	if strings.Contains(cGuest.prompt, "pachat_ask_options") || strings.Contains(cGuest.prompt, "pachat_browser_open_tab") {
+	if strings.Contains(cGuest.prompt, "pachat_ask_options") ||
+		strings.Contains(cGuest.prompt, "pachat_browser_open_tab") ||
+		strings.Contains(cGuest.prompt, "pachat_schedule_create") {
 		t.Fatalf("non-owner turn prompt must not mention local MCP tools:\n%s", cGuest.prompt)
 	}
 	if !strings.Contains(cGuest.prompt, "non-owner chat participant") {
