@@ -1,0 +1,42 @@
+{
+  "name": "backend-im",
+  "$schema": "../../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": ["scope:backend", "type:app"],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "dependsOn": [],
+      "inputs": [
+        "{projectRoot}/**/*.go",
+        "goBackendShared",
+        "!{projectRoot}/**/*_test.go"
+      ],
+      "outputs": ["{projectRoot}/bin/im"],
+      "options": {
+        "cwd": "backend",
+        "command": "go build -o ./services/im/bin/im ./services/im/cmd"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "dependsOn": [],
+      "inputs": ["{projectRoot}/**/*.go", "goBackendShared"],
+      "options": {
+        "cwd": "backend",
+        "command": "go test -race -count=1 ./services/im/..."
+      }
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "continuous": true,
+      "dependsOn": ["build"],
+      "options": {
+        "cwd": "backend",
+        "command": "./services/im/bin/im -c services/im/resources/config.postgres.yaml"
+      }
+    }
+  }
+}

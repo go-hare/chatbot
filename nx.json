@@ -12,7 +12,13 @@
       "!{projectRoot}/vitest.config.[jt]s",
       "!{projectRoot}/test-setup.[jt]s"
     ],
-    "sharedGlobals": []
+    "sharedGlobals": [],
+    "goBackendShared": [
+      "{workspaceRoot}/backend/go.mod",
+      "{workspaceRoot}/backend/go.sum",
+      "{workspaceRoot}/backend/pkg/**/*",
+      "{workspaceRoot}/backend/kitex_gen/**/*"
+    ]
   },
   "plugins": [
     {
@@ -28,13 +34,14 @@
           "watchDepsName": "watch-deps"
         }
       },
-      "exclude": ["apps/*"]
+      "exclude": ["apps/*", "backend/**", "daemon/**"]
     },
     {
       "plugin": "@nx/eslint/plugin",
       "options": {
         "targetName": "lint"
-      }
+      },
+      "exclude": ["backend/**", "daemon/**"]
     },
     {
       "plugin": "@nx/vite/plugin",
@@ -47,13 +54,15 @@
         "typecheckTargetName": "typecheck",
         "buildDepsTargetName": "build-deps",
         "watchDepsTargetName": "watch-deps"
-      }
+      },
+      "exclude": ["backend/**", "daemon/**"]
     },
     {
       "plugin": "@nx/vitest",
       "options": {
         "testTargetName": "test"
-      }
+      },
+      "exclude": ["backend/**", "daemon/**"]
     }
   ],
   "targetDefaults": {

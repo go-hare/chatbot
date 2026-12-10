@@ -1,0 +1,48 @@
+{
+  "name": "backend-gateway",
+  "$schema": "../../node_modules/nx/schemas/project-schema.json",
+  "projectType": "application",
+  "tags": ["scope:backend", "type:app"],
+  "implicitDependencies": ["backend-im"],
+  "targets": {
+    "build": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "dependsOn": [],
+      "inputs": [
+        "{projectRoot}/**/*.go",
+        "{workspaceRoot}/backend/services/im/**/*.go",
+        "goBackendShared",
+        "!{workspaceRoot}/backend/**/*_test.go"
+      ],
+      "outputs": ["{projectRoot}/bin/gateway"],
+      "options": {
+        "cwd": "backend",
+        "command": "go build -o ./gateway/bin/gateway ./gateway"
+      }
+    },
+    "test": {
+      "executor": "nx:run-commands",
+      "cache": true,
+      "dependsOn": [],
+      "inputs": [
+        "{projectRoot}/**/*.go",
+        "{workspaceRoot}/backend/services/im/**/*.go",
+        "goBackendShared"
+      ],
+      "options": {
+        "cwd": "backend",
+        "command": "go test -race -count=1 ./gateway/..."
+      }
+    },
+    "serve": {
+      "executor": "nx:run-commands",
+      "continuous": true,
+      "dependsOn": ["build"],
+      "options": {
+        "cwd": "backend",
+        "command": "./gateway/bin/gateway -c gateway/resources/config.example.yaml"
+      }
+    }
+  }
+}
