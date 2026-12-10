@@ -11,7 +11,7 @@ import {
   type ToolCallMessagePartProps,
 } from '@assistant-ui/react';
 import type { MessageContentPart } from '@chatbot/shared-util-domain';
-import { PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { AgentAvatar, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bot,
@@ -311,6 +311,38 @@ export function formatSubagentResultText(result: unknown): string {
   }
 
   return String(result);
+}
+
+const ASYNC_SUBAGENT_LAUNCH_PREFIX = /^async agent launched successfully\b/i;
+
+function findLastNonEmptyStepText(
+  steps: readonly MessageContentPart[]
+): string {
+  for (let index = steps.length - 1; index >= 0; index -= 1) {
+    const step = steps[index];
+    if (step.type === 'text') {
+      const trimmed = step.text.trim();
+      if (trimmed.length > 0) {
+        return trimmed;
+      }
+    }
+  }
+  return '';
+}
+
+export function resolveSubagentFinalReport(
+  steps: readonly MessageContentPart[],
+  rawResult: unknown
+): string {
+  const formatted = formatSubagentResultText(rawResult);
+  const lastStepText = findLastNonEmptyStepText(steps);
+  if (!formatted) {
+    return lastStepText;
+  }
+  if (ASYNC_SUBAGENT_LAUNCH_PREFIX.test(formatted) && lastStepText) {
+    return lastStepText;
+  }
+  return formatted;
 }
 
 function buildOneLineSnippet(text: string, maxLength = 56): string {
@@ -633,8 +665,11 @@ export function SubagentCard({
   );
 
   const resultText = useMemo(
-    () => (isRestrictedToOwner ? '' : formatSubagentResultText(result)),
-    [result, isRestrictedToOwner]
+    () =>
+      isRestrictedToOwner
+        ? ''
+        : resolveSubagentFinalReport(childSteps, result),
+    [childSteps, result, isRestrictedToOwner]
   );
 
   const statusIcon = isRunning ? (
@@ -643,6 +678,19 @@ export function SubagentCard({
     <XCircle className="h-3.5 w-3.5 shrink-0 text-danger" />
   ) : (
     <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-status-online" />
+  );
+
+  const parentAgent = sender?.kind === 'agent' ? sender : undefined;
+
+  const roleBadgeIcon = parentAgent ? (
+    <AgentAvatar
+      sender={parentAgent}
+      size="2xs"
+      showStatusDot={false}
+      data-testid="subagent-parent-avatar"
+    />
+  ) : (
+    <Bot className="h-3 w-3 shrink-0" aria-hidden="true" />
   );
 
   if (isRestrictedToOwner) {
@@ -656,7 +704,7 @@ export function SubagentCard({
       >
         {statusIcon}
         <span className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-brand-violet-soft px-1.5 py-0.5 text-2xs font-medium text-brand-violet">
-          <Bot className="h-3 w-3" aria-hidden="true" />
+          {roleBadgeIcon}
           <span>{meta.role}</span>
         </span>
         <span className="min-w-0 flex-1 truncate font-medium text-ink">
@@ -687,20 +735,24 @@ export function SubagentCard({
   const handleOpenSidebar = () => {
     const messageId = chatMessage?.id ?? messageState.id;
     const groupId = chatMessage?.groupId ?? '';
-    openPreview({
-      kind: 'subagent',
-      id: `subagent-${messageId}-${toolCallId}`,
-      title: meta.title,
-      messageId,
-      groupId,
-      toolCallId,
-      role: meta.role,
-      ...(meta.model ? { model: meta.model } : {}),
-      ...(meta.prompt ? { prompt: meta.prompt } : {}),
-      status: subagentStatus,
-      steps: childSteps,
-      ...(resultText ? { result: resultText } : {}),
-    });
+    openPreview(
+      {
+        kind: 'subagent',
+        id: `subagent-${messageId}-${toolCallId}`,
+        title: meta.title,
+        messageId,
+        groupId,
+        toolCallId,
+        role: meta.role,
+        ...(parentAgent ? { agent: parentAgent } : {}),
+        ...(meta.model ? { model: meta.model } : {}),
+        ...(meta.prompt ? { prompt: meta.prompt } : {}),
+        status: subagentStatus,
+        steps: childSteps,
+        ...(resultText ? { result: resultText } : {}),
+      },
+      { preview: false }
+    );
   };
 
   const isLongResult = resultText.length > MAX_INLINE_RESULT_LENGTH;
@@ -727,7 +779,7 @@ export function SubagentCard({
           {statusIcon}
 
           <span className="inline-flex shrink-0 items-center gap-1 rounded-chip bg-brand-violet-soft px-1.5 py-0.5 text-2xs font-medium text-brand-violet">
-            <Bot className="h-3 w-3" aria-hidden="true" />
+            {roleBadgeIcon}
             <span>{meta.role}</span>
           </span>
 

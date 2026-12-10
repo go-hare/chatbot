@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { PreviewItem } from '@chatbot/shared-util-domain';
-import { PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { AgentAvatar, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bot,
@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import {
   SubagentStepTimeline,
+  resolveSubagentFinalReport,
   summarizeSubagentSteps,
 } from '../message/subagent-card';
 import { FileTree, extractTouchedFilesFromParts } from './file-tree';
@@ -55,7 +56,10 @@ export function SubagentPreviewPanel({
     [item.steps]
   );
 
-  const resultText = item.result?.trim() ?? '';
+  const resultText = useMemo(
+    () => resolveSubagentFinalReport(item.steps, item.result),
+    [item.steps, item.result]
+  );
   const isRunning = item.status === 'running';
   const isError = item.status === 'error';
 
@@ -75,7 +79,16 @@ export function SubagentPreviewPanel({
       >
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded-chip bg-brand-violet-soft px-2 py-0.5 text-2xs font-medium text-brand-violet">
-            <Bot className="h-3.5 w-3.5" aria-hidden="true" />
+            {item.agent ? (
+              <AgentAvatar
+                sender={item.agent}
+                size="2xs"
+                showStatusDot={false}
+                data-testid="subagent-parent-avatar"
+              />
+            ) : (
+              <Bot className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            )}
             <span>{item.role}</span>
           </span>
 

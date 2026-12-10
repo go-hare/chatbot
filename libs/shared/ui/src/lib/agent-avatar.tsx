@@ -11,16 +11,18 @@ import {
 import { useAvatarTheme } from './avatar-theme-context';
 import { WAKE_STATE_META, pickSenderAvatarTone } from './tokens';
 
-export type AgentAvatarSize = 'xs' | 'sm' | 'md' | 'lg' | 'xl';
+export type AgentAvatarSize = '2xs' | 'xs' | 'sm' | 'md' | 'lg' | 'xl';
 
 export interface AgentAvatarProps {
   readonly sender: Sender;
   readonly size?: AgentAvatarSize;
   readonly showStatusDot?: boolean;
   readonly className?: string;
+  readonly 'data-testid'?: string;
 }
 
 const SIZE_CLASSES: Record<AgentAvatarSize, string> = {
+  '2xs': 'h-4 w-4 text-[9px]',
   xs: 'h-5 w-5 text-[10px]',
   sm: 'h-7 w-7 text-2xs',
   md: 'h-9 w-9 text-ui',
@@ -29,6 +31,7 @@ const SIZE_CLASSES: Record<AgentAvatarSize, string> = {
 };
 
 const AGENT_ICON_SIZE_CLASSES: Record<AgentAvatarSize, string> = {
+  '2xs': 'h-3 w-3',
   xs: 'h-3.5 w-3.5',
   sm: 'h-5 w-5',
   md: 'h-[26px] w-[26px]',
@@ -37,6 +40,7 @@ const AGENT_ICON_SIZE_CLASSES: Record<AgentAvatarSize, string> = {
 };
 
 const HEROUI_SIZE_MAP: Record<AgentAvatarSize, 'sm' | 'md' | 'lg'> = {
+  '2xs': 'sm',
   xs: 'sm',
   sm: 'sm',
   md: 'md',
@@ -57,6 +61,7 @@ export function AgentAvatar({
   size = 'md',
   showStatusDot = true,
   className,
+  'data-testid': testId,
 }: AgentAvatarProps) {
   const avatarTheme = useAvatarTheme();
   const [failedSrc, setFailedSrc] = useState<string | null>(null);
@@ -82,7 +87,10 @@ export function AgentAvatar({
   const wakeMeta = isAgent ? WAKE_STATE_META[sender.wakeState] : null;
 
   return (
-    <div className={cn('relative inline-flex shrink-0', className)}>
+    <div
+      data-testid={testId}
+      className={cn('relative inline-flex shrink-0', className)}
+    >
       <Avatar
         size={HEROUI_SIZE_MAP[size]}
         className={cn(
@@ -119,7 +127,7 @@ export function AgentAvatar({
               />
             </span>
           ) : (
-            initialsForName(sender.name, size === 'xs' ? 1 : 2)
+            initialsForName(sender.name, size === '2xs' || size === 'xs' ? 1 : 2)
           )}
         </Avatar.Fallback>
       </Avatar>

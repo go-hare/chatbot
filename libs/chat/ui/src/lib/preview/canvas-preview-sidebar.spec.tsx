@@ -6,7 +6,11 @@ import {
   waitFor,
   within,
 } from '@testing-library/react';
-import type { PreviewItem, PreviewTab } from '@chatbot/shared-util-domain';
+import type {
+  AgentSender,
+  PreviewItem,
+  PreviewTab,
+} from '@chatbot/shared-util-domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ArtifactCard } from './artifact-card';
 import { CanvasPreviewSidebar } from './canvas-preview-sidebar';
@@ -833,7 +837,7 @@ describe('CanvasPreviewSidebar', () => {
     const aside = screen.getByRole('complementary', { name: '内容预览' });
     expect(aside.getAttribute('data-kind')).toBe('subagent');
 
-    // Tab renders Bot icon with data-icon-kind="subagent"
+    // Without agent, tab strip and header cleanly fall back to Bot icon
     const tablist = screen.getByRole('tablist', { name: '预览标签页' });
     const subagentTab = within(tablist).getByRole('tab', {
       name: '重构预览侧栏',
@@ -841,12 +845,23 @@ describe('CanvasPreviewSidebar', () => {
     expect(
       subagentTab.querySelector('[data-icon-kind="subagent"]')
     ).toBeTruthy();
+    expect(subagentTab.querySelector('.lucide-bot')).toBeTruthy();
+    expect(
+      within(subagentTab).queryByTestId('subagent-parent-avatar')
+    ).toBeNull();
 
     // Panel shows metadata, prompt, timeline, and running placeholder (no FileTree yet)
     const panel = document.querySelector(
       '[data-slot="subagent-preview-panel"]'
     ) as HTMLElement;
     expect(panel).toBeTruthy();
+    const initialHeader = panel.querySelector(
+      '[data-slot="subagent-preview-header"]'
+    ) as HTMLElement;
+    expect(initialHeader.querySelector('.lucide-bot')).toBeTruthy();
+    expect(
+      within(initialHeader).queryByTestId('subagent-parent-avatar')
+    ).toBeNull();
     expect(panel.getAttribute('data-subagent-status')).toBe('running');
     expect(panel.textContent).toContain('Implementer');
     expect(panel.textContent).toContain('claude-sonnet-4-6');
@@ -861,9 +876,18 @@ describe('CanvasPreviewSidebar', () => {
       panel.querySelector('[data-slot="subagent-preview-files"]')
     ).toBeNull();
 
-    // Stream live updates via resolveLivePreviewItem: adds Edit step + completed status + markdown report
+    // Stream live updates via resolveLivePreviewItem: adds parent agent + Edit step + completed status + markdown report
+    const parentAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-claude',
+      name: 'Claude 架构师',
+      platform: 'claude',
+      badge: 'Claude',
+      wakeState: 'online',
+    };
     const completedLiveItem: Extract<PreviewItem, { kind: 'subagent' }> = {
       ...initialSubagentItem,
+      agent: parentAgent,
       status: 'completed',
       steps: [
         ...initialSubagentItem.steps,
@@ -898,9 +922,28 @@ describe('CanvasPreviewSidebar', () => {
       />
     );
 
+    // With parent agent available, both tab strip and panel header render AgentAvatar instead of Bot icon
+    const updatedTab = within(tablist).getByRole('tab', {
+      name: '重构预览侧栏',
+    });
+    expect(
+      updatedTab.querySelector('[data-icon-kind="subagent"]')
+    ).toBeTruthy();
+    expect(
+      within(updatedTab).getByTestId('subagent-parent-avatar')
+    ).toBeTruthy();
+    expect(updatedTab.querySelector('.lucide-bot')).toBeNull();
+
     const updatedPanel = document.querySelector(
       '[data-slot="subagent-preview-panel"]'
     ) as HTMLElement;
+    const updatedHeader = updatedPanel.querySelector(
+      '[data-slot="subagent-preview-header"]'
+    ) as HTMLElement;
+    expect(
+      within(updatedHeader).getByTestId('subagent-parent-avatar')
+    ).toBeTruthy();
+    expect(updatedHeader.querySelector('.lucide-bot')).toBeNull();
     expect(updatedPanel.getAttribute('data-subagent-status')).toBe('completed');
     expect(updatedPanel.textContent).toContain('已完成');
     expect(updatedPanel.textContent).toContain('2 步');
@@ -922,5 +965,48 @@ describe('CanvasPreviewSidebar', () => {
 
     // Copy button is enabled in header
     expect(screen.getByRole('button', { name: '复制内容' })).toBeTruthy();
+  });
+
+  it('displays the last child text step instead of async launch boilerplate in SubagentPreviewPanel final report', () => {
+    const onClose = vi.fn();
+    const parentAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-claude-bg',
+      name: 'Claude',
+      platform: 'claude',
+      badge: 'Claude',
+      wakeState: 'online',
+    };
+    const asyncItem: Extract<PreviewItem, { kind: 'subagent' }> = {
+      kind: 'subagent',
+      id: 'subagent-m2-tc-bg',
+      title: '计算 1 加 5',
+      messageId: 'm-2',
+      groupId: 'grp-1',
+      toolCallId: 'tc-bg',
+      role: 'general-purpose',
+      agent: parentAgent,
+      status: 'completed',
+      steps: [
+        {
+          type: 'text',
+          text: '1 + 5 = 6',
+          parentCallId: 'tc-bg',
+        },
+      ],
+      result:
+        'Async agent launched successfully.\nagentId: bg-999\nThe agent is working in the background.',
+    };
+
+    render(<CanvasPreviewSidebar item={asyncItem} onClose={onClose} />);
+
+    const reportSection = document.querySelector(
+      '[data-slot="subagent-preview-report"]'
+    ) as HTMLElement;
+    expect(reportSection).toBeTruthy();
+    expect(reportSection.textContent).toContain('1 + 5 = 6');
+    expect(reportSection.textContent).not.toContain(
+      'Async agent launched successfully'
+    );
   });
 });

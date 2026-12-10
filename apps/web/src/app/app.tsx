@@ -6,8 +6,8 @@ import {
   CanvasPreviewSidebar,
   PreviewProvider,
   extractSubagentChildParts,
-  formatSubagentResultText,
   parseSubagentMeta,
+  resolveSubagentFinalReport,
 } from '@chatbot/chat-ui';
 import { ContactsPanel } from '@chatbot/contacts-feature';
 import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
@@ -174,7 +174,10 @@ export function App() {
         undefined,
         parentPart.argsText
       );
-      const liveResult = formatSubagentResultText(parentPart.result);
+      const liveResult = resolveSubagentFinalReport(
+        liveSteps,
+        parentPart.result
+      );
       const isError = Boolean(parentPart.isError);
       const isRunning =
         parentPart.result === undefined &&
@@ -185,8 +188,11 @@ export function App() {
         : isError
           ? 'error'
           : 'completed';
+      const liveAgent =
+        message.sender.kind === 'agent' ? message.sender : item.agent;
       return {
         ...item,
+        ...(liveAgent ? { agent: liveAgent } : {}),
         title: liveMeta.title || item.title,
         role: liveMeta.role || item.role,
         ...(liveMeta.model ? { model: liveMeta.model } : {}),

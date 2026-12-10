@@ -20,12 +20,13 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatThread } from '../chat-thread';
 import { buildMessageCustomMetadata } from '../message-metadata';
-import { PreviewProvider } from '../preview';
+import { PreviewProvider, type OpenPreviewOptions } from '../preview';
 import {
   extractSubagentChildParts,
   formatSubagentResultText,
   isSubagentToolName,
   parseSubagentMeta,
+  resolveSubagentFinalReport,
 } from './subagent-card';
 
 if (typeof window !== 'undefined' && !window.ResizeObserver) {
@@ -57,7 +58,10 @@ function ThreadHarness({
 }: {
   readonly message: ChatMessage;
   readonly currentUser?: HumanSender;
-  readonly onOpenPreview?: (item: PreviewItem) => void;
+  readonly onOpenPreview?: (
+    item: PreviewItem,
+    options?: OpenPreviewOptions
+  ) => void;
 }) {
   const runtime = useExternalStoreRuntime<ChatMessage>({
     isRunning: message.status === 'streaming',
@@ -165,10 +169,33 @@ describe('SubagentCard and SubagentParallelGroup', () => {
 
     expect(formatSubagentResultText([{ type: 'text', text: 'OK' }])).toBe('OK');
     expect(formatSubagentResultText('"简单结果"')).toBe('简单结果');
+
+    // resolveSubagentFinalReport replaces async launcher boilerplate with child text output
+    const asyncSteps: readonly MessageContentPart[] = [
+      { type: 'text', text: '开始计算…', parentCallId: 'tc-bg' },
+      { type: 'text', text: '1 + 5 = 6', parentCallId: 'tc-bg' },
+    ];
+    expect(
+      resolveSubagentFinalReport(
+        asyncSteps,
+        'Async agent launched successfully.\nagentId: bg-123'
+      )
+    ).toBe('1 + 5 = 6');
+    expect(resolveSubagentFinalReport(asyncSteps, '')).toBe('1 + 5 = 6');
+    expect(
+      resolveSubagentFinalReport(
+        [],
+        'Async agent launched successfully.\nagentId: bg-123'
+      )
+    ).toBe('Async agent launched successfully.\nagentId: bg-123');
+    expect(resolveSubagentFinalReport(asyncSteps, '常规最终汇报')).toBe(
+      '常规最终汇报'
+    );
   });
 
   it('renders a single Task subagent card, expands nested vertical timeline, and opens sidebar preview with steps and result', () => {
-    const onOpenPreview = vi.fn<(item: PreviewItem) => void>();
+    const onOpenPreview =
+      vi.fn<(item: PreviewItem, options?: OpenPreviewOptions) => void>();
 
     const childSteps: readonly MessageContentPart[] = [
       {
@@ -243,6 +270,8 @@ describe('SubagentCard and SubagentParallelGroup', () => {
     expect(card.textContent).toContain('Explore');
     expect(card.textContent).toContain('核查侧边栏入口与挂载位置');
     expect(card.textContent).toContain('3 步');
+    expect(within(card).getByTestId('subagent-parent-avatar')).toBeTruthy();
+    expect(card.querySelector('.lucide-bot')).toBeNull();
 
     // Expand inline nested vertical timeline
     const expandButton = card.querySelector('button') as HTMLButtonElement;
@@ -264,20 +293,24 @@ describe('SubagentCard and SubagentParallelGroup', () => {
     });
     fireEvent.click(sidebarButton);
 
-    expect(onOpenPreview).toHaveBeenCalledWith({
-      kind: 'subagent',
-      id: 'subagent-m-sub-single-tc-sub-1',
-      title: '核查侧边栏入口与挂载位置',
-      messageId: 'm-sub-single',
-      groupId: 'grp-sub',
-      toolCallId: 'tc-sub-1',
-      role: 'Explore',
-      model: 'claude-sonnet-4-6',
-      prompt: '查找 CanvasPreviewSidebar 的挂载位置并汇总依赖。',
-      status: 'completed',
-      steps: extractSubagentChildParts(message.parts, 'tc-sub-1'),
-      result: '已确认 `CanvasPreviewSidebar` 挂载于 `apps/web/src/app/app.tsx`。',
-    });
+    expect(onOpenPreview).toHaveBeenCalledWith(
+      {
+        kind: 'subagent',
+        id: 'subagent-m-sub-single-tc-sub-1',
+        title: '核查侧边栏入口与挂载位置',
+        messageId: 'm-sub-single',
+        groupId: 'grp-sub',
+        toolCallId: 'tc-sub-1',
+        role: 'Explore',
+        agent: message.sender,
+        model: 'claude-sonnet-4-6',
+        prompt: '查找 CanvasPreviewSidebar 的挂载位置并汇总依赖。',
+        status: 'completed',
+        steps: extractSubagentChildParts(message.parts, 'tc-sub-1'),
+        result: '已确认 `CanvasPreviewSidebar` 挂载于 `apps/web/src/app/app.tsx`。',
+      },
+      { preview: false }
+    );
   });
 
   it('groups adjacent subagent calls in SubagentParallelGroup with live completion and running counts', async () => {
@@ -419,6 +452,10 @@ describe('SubagentCard and SubagentParallelGroup', () => {
     expect(restricted.textContent).toContain('Auditor');
     expect(restricted.textContent).toContain('内部权限审计');
     expect(restricted.textContent).toContain('子代理明细仅归属人可见');
+    expect(
+      within(restricted).getByTestId('subagent-parent-avatar')
+    ).toBeTruthy();
+    expect(restricted.querySelector('.lucide-bot')).toBeNull();
 
     expect(restricted.textContent).not.toContain('TOP_SECRET_PROMPT_TOKEN');
     expect(restricted.textContent).not.toContain('SECRET_AUDIT_FINDING_999');
@@ -428,5 +465,48 @@ describe('SubagentCard and SubagentParallelGroup', () => {
       screen.queryByRole('button', { name: '侧栏展开子代理' })
     ).toBeNull();
     expect(screen.queryByTestId('subagent-card')).toBeNull();
+  });
+
+  it('falls back to Bot icon and omits agent from openPreview when sender is not an AgentSender', () => {
+    const onOpenPreview =
+      vi.fn<(item: PreviewItem, options?: OpenPreviewOptions) => void>();
+
+    const message: ChatMessage = {
+      id: 'm-sub-human-fallback',
+      groupId: 'grp-sub',
+      seq: 4,
+      opKey: 'op-sub-4',
+      sender: SELF_USER,
+      text: '完成',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-fallback-1',
+          toolName: 'Task',
+          argsText: JSON.stringify({
+            subagent_type: 'Helper',
+            description: '无 AgentSender 兜底检查',
+          }),
+          result: 'done',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-10T10:03:00.000Z',
+      status: 'sent',
+    };
+
+    render(<ThreadHarness message={message} onOpenPreview={onOpenPreview} />);
+
+    const card = screen.getByTestId('subagent-card');
+    expect(within(card).queryByTestId('subagent-parent-avatar')).toBeNull();
+    expect(card.querySelector('.lucide-bot')).toBeTruthy();
+
+    fireEvent.click(
+      within(card).getByRole('button', { name: '侧栏展开子代理' })
+    );
+    expect(onOpenPreview).toHaveBeenCalledWith(
+      expect.not.objectContaining({ agent: expect.anything() }),
+      { preview: false }
+    );
   });
 });

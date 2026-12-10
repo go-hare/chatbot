@@ -14,6 +14,7 @@ import {
   type PreviewTab,
 } from '@chatbot/shared-util-domain';
 import {
+  AgentAvatar,
   ContextMenu,
   FileTypeBadge,
   cn,
@@ -67,6 +68,7 @@ import {
 } from './preview-context';
 import { ShikiCodeBlock } from './shiki-code-block';
 import { StandaloneMarkdown } from './standalone-markdown';
+import { resolveSubagentFinalReport } from '../message/subagent-card';
 import { SubagentPreviewPanel } from './subagent-preview-panel';
 import { WebPreview } from './web-preview';
 
@@ -344,6 +346,22 @@ function renderKindIcon(
         />
       );
     case 'subagent':
+      if (item.agent) {
+        return (
+          <span
+            data-icon-kind="subagent"
+            aria-hidden="true"
+            className="inline-flex shrink-0 items-center"
+          >
+            <AgentAvatar
+              sender={item.agent}
+              size="2xs"
+              showStatusDot={false}
+              data-testid="subagent-parent-avatar"
+            />
+          </span>
+        );
+      }
       return (
         <Bot
           className={cn(sizeClass, 'shrink-0 text-brand-violet')}
@@ -441,14 +459,20 @@ function resolveTabTitle(item: PreviewItem): string {
   return item.title;
 }
 
-function TabLeadingIcon({ tab }: { readonly tab: PreviewTab }) {
+function TabLeadingIcon({
+  tab,
+  item = tab.item,
+}: {
+  readonly tab: PreviewTab;
+  readonly item?: PreviewItem;
+}) {
   const [failedFaviconUrl, setFailedFaviconUrl] = useState<string | null>(null);
   const tabFileRoute = useMemo<FilePreviewRoute | null>(
     () =>
-      tab.item.kind === 'file'
-        ? classifyFilePreview(tab.item.mimeType, tab.item.title)
+      item.kind === 'file'
+        ? classifyFilePreview(item.mimeType, item.title)
         : null,
-    [tab.item]
+    [item]
   );
 
   const faviconUrl = tab.faviconUrl?.trim() || null;
@@ -464,7 +488,7 @@ function TabLeadingIcon({ tab }: { readonly tab: PreviewTab }) {
     );
   }
 
-  return renderKindIcon(tab.item, tabFileRoute, 'h-3.5 w-3.5');
+  return renderKindIcon(item, tabFileRoute, 'h-3.5 w-3.5');
 }
 
 type FetchOutcome =
@@ -1041,7 +1065,11 @@ export function CanvasPreviewSidebar({
       case 'file':
         return activeFetch?.status === 'ready' ? activeFetch.text : null;
       case 'subagent':
-        return activeItem.result || activeItem.prompt || activeItem.title;
+        return (
+          resolveSubagentFinalReport(activeItem.steps, activeItem.result) ||
+          activeItem.prompt ||
+          activeItem.title
+        );
       case 'file-tree':
       case 'webview':
         return null;
@@ -1590,7 +1618,10 @@ export function CanvasPreviewSidebar({
             >
               {effectiveTabs.map((tab) => {
                 const isTabActive = tab.id === activeTab.id;
-                const tabTitle = resolveTabTitle(tab.item);
+                const resolvedTabItem = resolveLivePreviewItem
+                  ? resolveLivePreviewItem(tab.item)
+                  : tab.item;
+                const tabTitle = resolveTabTitle(resolvedTabItem);
                 const isPinned = Boolean(tab.isPinned);
                 const isPreview = Boolean(tab.isPreview) && !isPinned;
                 const isDragged = draggedTabId === tab.id;
@@ -1635,7 +1666,7 @@ export function CanvasPreviewSidebar({
                       }}
                       className="flex h-8 cursor-pointer items-center gap-1.5 rounded-[10px] py-1 pr-1.5 pl-2.5 text-left focus:outline-none"
                     >
-                      <TabLeadingIcon tab={tab} />
+                      <TabLeadingIcon tab={tab} item={resolvedTabItem} />
                       <span
                         className={cn(
                           'max-w-[148px] truncate text-ui-xs font-medium',

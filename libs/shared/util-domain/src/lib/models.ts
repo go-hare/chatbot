@@ -681,6 +681,7 @@ export type PreviewItem =
       readonly groupId: string;
       readonly toolCallId: string;
       readonly role: string;
+      readonly agent?: AgentSender;
       readonly model?: string;
       readonly prompt?: string;
       readonly status: 'running' | 'completed' | 'error';
