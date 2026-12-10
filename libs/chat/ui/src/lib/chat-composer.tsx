@@ -12,7 +12,7 @@ import type {
   HumanSender,
   MessageAttachment,
 } from '@chatbot/shared-util-domain';
-import { AgentAvatar, AppTooltip, cn } from '@chatbot/shared-ui';
+import { AppTooltip, cn } from '@chatbot/shared-ui';
 import {
   ArrowUp,
   AtSign,
@@ -66,7 +66,6 @@ export interface ChatComposerProps {
 }
 
 export function ChatComposer({
-  currentUser,
   placeholder = '以你自己的身份说点什么',
   isRunning,
   replyTarget,
@@ -134,16 +133,6 @@ export function ChatComposer({
   return (
     <div className="relative mx-auto flex w-full max-w-[820px] flex-col gap-2">
       {mentionPopoverSlot}
-
-      {currentUser ? (
-        <div className="flex items-center gap-[7px] pl-1 text-ui-sm text-ink-secondary">
-          <AgentAvatar sender={currentUser} size="xs" showStatusDot={false} />
-          <span>
-            以 <b className="font-semibold text-ink">{currentUser.name}</b>{' '}
-            的身份发言
-          </span>
-        </div>
-      ) : null}
 
       <ComposerPrimitive.Root className="rounded-panel border border-line-strong bg-surface transition-all focus-within:border-line-ink focus-within:ring-4 focus-within:ring-line">
         {replyTarget ? (
