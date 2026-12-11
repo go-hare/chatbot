@@ -17,6 +17,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Building2,
+  ChevronDown,
   Filter,
   MessageSquare,
   Pencil,
@@ -601,24 +602,30 @@ export function IssueBoardView({
                               ) : null}
                             </div>
 
-                            <select
-                              aria-label={`切换任务 ${issue.identifier} 状态`}
-                              value={issue.status}
-                              onClick={(event) => event.stopPropagation()}
-                              onChange={(event) => {
-                                event.stopPropagation();
-                                void updateIssue(issue.id, {
-                                  status: event.target.value,
-                                });
-                              }}
-                              className="cursor-pointer rounded-chip border border-line bg-surface-muted px-2 py-1 text-2xs font-medium text-ink-secondary transition-colors hover:border-line-strong hover:text-ink"
-                            >
-                              {activeStatuses.map((st) => (
-                                <option key={st.id} value={st.key}>
-                                  {st.name}
-                                </option>
-                              ))}
-                            </select>
+                            <div className="relative inline-flex shrink-0 items-center">
+                              <select
+                                aria-label={`切换任务 ${issue.identifier} 状态`}
+                                value={issue.status}
+                                onClick={(event) => event.stopPropagation()}
+                                onChange={(event) => {
+                                  event.stopPropagation();
+                                  void updateIssue(issue.id, {
+                                    status: event.target.value,
+                                  });
+                                }}
+                                className="h-6 cursor-pointer appearance-none rounded-chip border border-line bg-surface-muted pr-6 pl-2.5 text-2xs leading-none font-medium text-ink-secondary transition-colors hover:border-line-strong hover:text-ink focus:border-line-ink focus:outline-none"
+                              >
+                                {activeStatuses.map((st) => (
+                                  <option key={st.id} value={st.key}>
+                                    {st.name}
+                                  </option>
+                                ))}
+                              </select>
+                              <ChevronDown
+                                className="pointer-events-none absolute right-2 h-3 w-3 text-ink-muted"
+                                aria-hidden="true"
+                              />
+                            </div>
                           </div>
                         </article>
                       );

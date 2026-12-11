@@ -7,7 +7,7 @@ import type {
   UpdateIssueStatusInput,
 } from '@chatbot/shared-util-domain';
 import { Modal, cn } from '@chatbot/shared-ui';
-import { Archive, Trash2 } from 'lucide-react';
+import { Archive, ChevronDown, Trash2 } from 'lucide-react';
 import { IssueStatusIconBadge } from './status-icon';
 
 const CATEGORY_OPTIONS: readonly {
@@ -362,20 +362,26 @@ export function StatusEditorModal({
                     >
                       删除时将原有任务迁移至
                     </label>
-                    <select
-                      id="fallback-status-select"
-                      value={fallbackStatusKey}
-                      onChange={(event) =>
-                        setFallbackStatusKey(event.target.value)
-                      }
-                      className="ui-input w-full px-3 py-1.5 text-ui-xs"
-                    >
-                      {fallbackCandidates.map((candidate) => (
-                        <option key={candidate.id} value={candidate.key}>
-                          {candidate.name}
-                        </option>
-                      ))}
-                    </select>
+                    <div className="relative">
+                      <select
+                        id="fallback-status-select"
+                        value={fallbackStatusKey}
+                        onChange={(event) =>
+                          setFallbackStatusKey(event.target.value)
+                        }
+                        className="ui-input w-full appearance-none py-1.5 pr-8 pl-3 text-ui-xs"
+                      >
+                        {fallbackCandidates.map((candidate) => (
+                          <option key={candidate.id} value={candidate.key}>
+                            {candidate.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
                   <div className="flex items-center gap-2">
                     <button

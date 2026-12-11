@@ -9,7 +9,7 @@ import type {
   WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, Modal, cn } from '@chatbot/shared-ui';
-import { Check, MessageSquare, Users } from 'lucide-react';
+import { Check, ChevronDown, MessageSquare, Users } from 'lucide-react';
 import { IssueStatusIconBadge } from './status-icon';
 
 const PRIORITY_OPTIONS: readonly {
@@ -264,7 +264,7 @@ export function CreateIssueModal({
                       id="issue-status-select"
                       value={status}
                       onChange={(event) => setStatus(event.target.value)}
-                      className="ui-input w-full py-2 pr-3 pl-9 text-ui"
+                      className="ui-input w-full appearance-none py-2 pr-8 pl-9 text-ui"
                     >
                       {activeStatuses.map((st) => (
                         <option key={st.id} value={st.key}>
@@ -272,6 +272,10 @@ export function CreateIssueModal({
                         </option>
                       ))}
                     </select>
+                    <ChevronDown
+                      className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                      aria-hidden="true"
+                    />
                   </div>
                 </div>
 
