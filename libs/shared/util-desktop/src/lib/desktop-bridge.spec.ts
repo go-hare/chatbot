@@ -1,9 +1,11 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  type AppUpdateState,
   type DesktopBridge,
   type DesktopCapabilities,
   type DesktopDaemonBridge,
   type DesktopLocalFileResult,
+  type DesktopUpdaterBridge,
   type DesktopWebViewAgentActionRequest,
   type DesktopWebViewAgentActionResult,
   type DesktopWebViewAgentErrorCode,
@@ -17,8 +19,10 @@ import {
   type DesktopWebViewState,
   type DesktopWebViewWebMcpCallResult,
   type ManagedDaemonStatus,
+  compareSemver,
   getDesktopBridge,
   isSafeExternalHttpUrl,
+  parseAppVersionPayload,
   parseLocalFileUrl,
   toLocalFileUrl,
 } from './desktop-bridge';
@@ -579,5 +583,233 @@ describe('getDesktopBridge', () => {
     };
     agentTabOpenedListeners[0]?.(tabOpenedEvent);
     expect(onAgentTabOpenedSpy).toHaveBeenCalledWith(tabOpenedEvent);
+  });
+
+  it('exposes typed updater bridge on injected DesktopBridge', async () => {
+    const updaterState: AppUpdateState = {
+      currentVersion: '0.0.1',
+      status: 'available',
+      available: {
+        version: '0.2.0',
+        notes: 'New features',
+        downloadUrl: 'https://downloads.example.com/ChatBot-0.2.0.dmg',
+      },
+      progressPercent: 0,
+      transferredBytes: 0,
+      totalBytes: 0,
+      downloadedFilePath: null,
+      checkedAt: '2026-12-11T00:00:00.000Z',
+      error: null,
+      supportsAutoInstall: true,
+    };
+
+    const mockUpdater: DesktopUpdaterBridge = {
+      getState: vi.fn(async () => updaterState),
+      checkForUpdates: vi.fn(async () => updaterState),
+      downloadUpdate: vi.fn(async () => updaterState),
+      installUpdate: vi.fn(async () => true),
+      onStateChange: vi.fn(() => () => undefined),
+    };
+
+    const injectedBridge: DesktopBridge = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn(async () => undefined),
+      setBadgeCount: vi.fn(async () => undefined),
+      copyText: vi.fn(async () => true),
+      requestLocalAgentConsent: vi.fn(async () => ({ granted: true })),
+      openExternal: vi.fn(async () => true),
+      updater: mockUpdater,
+    };
+
+    vi.stubGlobal('window', { chatbotDesktop: injectedBridge });
+
+    const bridge = getDesktopBridge();
+    expect(bridge.updater).toBe(mockUpdater);
+    expect(await bridge.updater?.getState()).toEqual(updaterState);
+    expect(await bridge.updater?.installUpdate()).toBe(true);
+  });
+});
+
+describe('compareSemver', () => {
+  it('compares major, minor, patch, and optional leading v prefix', () => {
+    expect(compareSemver('0.0.1', '0.0.1')).toBe(0);
+    expect(compareSemver('v1.2.3', '1.2.3')).toBe(0);
+    expect(compareSemver('V1.2.4', '1.2.3')).toBe(1);
+    expect(compareSemver('1.10.0', '1.2.9')).toBe(1);
+    expect(compareSemver('2.0.0', '1.99.99')).toBe(1);
+    expect(compareSemver('0.0.1', '0.0.2')).toBe(-1);
+    expect(compareSemver('1.2', '1.2.0')).toBe(0);
+  });
+
+  it('orders prerelease and build metadata per SemVer 2.0.0', () => {
+    expect(compareSemver('1.0.0', '1.0.0-alpha')).toBe(1);
+    expect(compareSemver('1.0.0-alpha', '1.0.0')).toBe(-1);
+    expect(compareSemver('1.0.0-alpha.1', '1.0.0-alpha')).toBe(1);
+    expect(compareSemver('1.0.0-alpha.2', '1.0.0-alpha.10')).toBe(-1);
+    expect(compareSemver('1.0.0-alpha', '1.0.0-beta')).toBe(-1);
+    expect(compareSemver('1.0.0-1', '1.0.0-alpha')).toBe(-1);
+    expect(compareSemver('1.0.0+build.1', '1.0.0+build.99')).toBe(0);
+  });
+});
+
+describe('parseAppVersionPayload', () => {
+  it('unwraps { data } envelope and accepts direct objects', () => {
+    expect(
+      parseAppVersionPayload({
+        data: {
+          version: '1.2.0',
+          hasUpdate: true,
+          notes: 'Release notes',
+          mandatory: true,
+          downloadUrl: 'https://cdn.example.com/ChatBot-1.2.0.dmg',
+          releasePageUrl: 'https://example.com/releases/1.2.0',
+          sha256: 'abc123',
+          size: 4096,
+        },
+      })
+    ).toEqual({
+      info: {
+        version: '1.2.0',
+        notes: 'Release notes',
+        mandatory: true,
+        downloadUrl: 'https://cdn.example.com/ChatBot-1.2.0.dmg',
+        releasePageUrl: 'https://example.com/releases/1.2.0',
+        sha256: 'abc123',
+        size: 4096,
+      },
+      hasUpdate: true,
+    });
+
+    expect(parseAppVersionPayload({ version: '0.1.0' })).toEqual({
+      info: { version: '0.1.0' },
+    });
+
+    expect(parseAppVersionPayload({})).toBeNull();
+    expect(parseAppVersionPayload(null)).toBeNull();
+  });
+});
+
+describe('browserFallbackBridge.updater', () => {
+  it('checks /api/v1/app/version, notifies listeners, and installs via safe URL or page reload', async () => {
+    const openSpy = vi.fn(() => null);
+    const reloadSpy = vi.fn();
+    vi.stubGlobal('window', {
+      __CHATBOT_VERSION__: '0.1.0',
+      open: openSpy,
+      location: { reload: reloadSpy },
+    });
+
+    const fetchMock = vi.fn<
+      (input: string, init?: RequestInit) => Promise<{
+        ok: boolean;
+        status: number;
+        json: () => Promise<unknown>;
+      }>
+    >(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: {
+          version: '0.2.0',
+          notes: 'Bug fixes',
+          releasePageUrl: 'https://example.com/releases/v0.2.0',
+          downloadUrl: 'https://example.com/download/v0.2.0',
+        },
+      }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const bridge = getDesktopBridge();
+    const updater = bridge.updater;
+    if (!updater) {
+      throw new Error('Expected browserFallbackBridge.updater to be defined');
+    }
+
+    const observedStatuses: string[] = [];
+    const unsubscribe = updater.onStateChange((next) => {
+      observedStatuses.push(next.status);
+    });
+
+    try {
+      const checked = await updater.checkForUpdates();
+      expect(fetchMock).toHaveBeenCalledWith(
+        '/api/v1/app/version?platform=web&currentVersion=0.1.0',
+        expect.objectContaining({ headers: { Accept: 'application/json' } })
+      );
+      expect(observedStatuses).toEqual(['checking', 'available']);
+      expect(checked.status).toBe('available');
+      expect(checked.currentVersion).toBe('0.1.0');
+      expect(checked.available?.version).toBe('0.2.0');
+      expect(checked.supportsAutoInstall).toBe(false);
+
+      const installed = await updater.installUpdate();
+      expect(installed).toBe(true);
+      expect(openSpy).toHaveBeenCalledWith(
+        'https://example.com/releases/v0.2.0',
+        '_blank',
+        'noopener,noreferrer'
+      );
+      expect(reloadSpy).not.toHaveBeenCalled();
+
+      // When version has no external links, installUpdate reloads the page cleanly
+      fetchMock.mockResolvedValueOnce({
+        ok: true,
+        status: 200,
+        json: async () => ({
+          data: {
+            version: '0.3.0',
+            releasePageUrl: 'javascript:alert(1)',
+          },
+        }),
+      });
+      await updater.checkForUpdates();
+      expect(await updater.installUpdate()).toBe(true);
+      expect(reloadSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      unsubscribe();
+    }
+  });
+
+  it('transitions to up-to-date and error states cleanly', async () => {
+    vi.stubGlobal('window', { __CHATBOT_VERSION__: '1.0.0' });
+    const fetchMock = vi.fn<
+      (input: string, init?: RequestInit) => Promise<{
+        ok: boolean;
+        status: number;
+        json: () => Promise<unknown>;
+      }>
+    >(async () => ({
+      ok: true,
+      status: 200,
+      json: async () => ({
+        data: { version: '1.0.0' },
+      }),
+    }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    const updater = getDesktopBridge().updater;
+    if (!updater) {
+      throw new Error('Expected browserFallbackBridge.updater to be defined');
+    }
+    const upToDate = await updater.checkForUpdates();
+    expect(upToDate.status).toBe('up-to-date');
+    expect(upToDate.available).toBeNull();
+    expect(upToDate.error).toBeNull();
+
+    fetchMock.mockRejectedValueOnce(new Error('network offline'));
+    const failed = await updater.checkForUpdates();
+    expect(failed.status).toBe('error');
+    expect(failed.error).toContain('检查更新失败');
+    expect(failed.error).toContain('network offline');
   });
 });

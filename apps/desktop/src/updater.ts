@@ -1,0 +1,653 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  isSafeExternalHttpUrl,
+  isUpdateVersionNewer,
+  parseAppVersionPayload,
+  type AppUpdateInfo,
+  type AppUpdateState,
+} from '@chatbot/shared-util-desktop';
+
+declare const __CHATBOT_APP_VERSION__: string | undefined;
+
+const DEFAULT_API_ORIGIN = 'http://127.0.0.1:7900';
+const DEFAULT_INITIAL_CHECK_DELAY_MS = 8_000;
+const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_PROGRESS_THROTTLE_MS = 120;
+const MAX_FILENAME_LENGTH = 180;
+
+export interface AppUpdaterOptions {
+  readonly currentVersion: string;
+  readonly endpointUrl: string;
+  readonly downloadsDir: string;
+  readonly platform?: NodeJS.Platform | string;
+  readonly arch?: string;
+  readonly fetchFn?: typeof fetch;
+  readonly openPathFn?: (filePath: string) => Promise<string>;
+  readonly showItemInFolderFn?: (filePath: string) => void;
+  readonly openExternalFn?: (url: string) => Promise<void> | void;
+  readonly onStateChange?: (state: AppUpdateState) => void;
+  readonly initialCheckDelayMs?: number;
+  readonly checkIntervalMs?: number;
+  readonly progressThrottleMs?: number;
+  readonly nowFn?: () => number;
+}
+
+export interface CreateAppUpdaterOptions {
+  readonly fallbackVersion?: string;
+  readonly currentVersion?: string;
+  readonly endpointUrl?: string;
+  readonly downloadsDir: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly platform?: NodeJS.Platform | string;
+  readonly arch?: string;
+  readonly fetchFn?: typeof fetch;
+  readonly openPathFn?: (filePath: string) => Promise<string>;
+  readonly showItemInFolderFn?: (filePath: string) => void;
+  readonly openExternalFn?: (url: string) => Promise<void> | void;
+  readonly onStateChange?: (state: AppUpdateState) => void;
+  readonly initialCheckDelayMs?: number;
+  readonly checkIntervalMs?: number;
+  readonly progressThrottleMs?: number;
+  readonly nowFn?: () => number;
+}
+
+export function resolveCurrentAppVersion(
+  fallbackVersion?: string,
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const envVersion = env.CHATBOT_APP_VERSION?.trim();
+  if (envVersion) {
+    return envVersion;
+  }
+  if (
+    typeof __CHATBOT_APP_VERSION__ === 'string' &&
+    __CHATBOT_APP_VERSION__.trim().length > 0
+  ) {
+    return __CHATBOT_APP_VERSION__.trim();
+  }
+  const fallback = fallbackVersion?.trim();
+  return fallback && fallback.length > 0 ? fallback : '0.0.1';
+}
+
+export function resolveUpdateEndpointUrl(
+  env: NodeJS.ProcessEnv = process.env
+): string {
+  const explicit = env.CHATBOT_UPDATE_URL?.trim();
+  if (explicit) {
+    return explicit;
+  }
+  const apiOrigin = (
+    env.CHATBOT_API_ORIGIN?.trim() ||
+    env.CHATBOT_BACKEND_URL?.trim() ||
+    DEFAULT_API_ORIGIN
+  ).replace(/\/+$/, '');
+  return `${apiOrigin}/api/v1/app/version`;
+}
+
+function defaultInstallerExtension(platform: string): string {
+  switch (platform) {
+    case 'darwin':
+      return '.dmg';
+    case 'win32':
+      return '.exe';
+    default:
+      return '.AppImage';
+  }
+}
+
+export function sanitizeInstallerFileName(
+  downloadUrl: string,
+  version: string,
+  platform: string,
+  arch: string
+): string {
+  let rawBase = '';
+  try {
+    const parsed = new URL(downloadUrl);
+    const decodedPath = decodeURIComponent(parsed.pathname);
+    rawBase = path.posix.basename(decodedPath);
+  } catch {
+    rawBase = '';
+  }
+
+  const cleaned = rawBase
+    .replace(/[\\/\0]/g, '_')
+    .replace(/[^A-Za-z0-9._-]/g, '_')
+    .replace(/^\.+/, '')
+    .slice(0, MAX_FILENAME_LENGTH);
+
+  if (cleaned && cleaned !== '.' && cleaned !== '..') {
+    return cleaned;
+  }
+
+  const safeVersion = version.replace(/[^A-Za-z0-9._-]/g, '_') || 'latest';
+  const safePlatform = platform.replace(/[^A-Za-z0-9_-]/g, '_') || 'desktop';
+  const safeArch = arch.replace(/[^A-Za-z0-9_-]/g, '_') || 'any';
+  return `ChatBot-${safeVersion}-${safePlatform}-${safeArch}${defaultInstallerExtension(platform)}`;
+}
+
+function resolveContainedFilePath(baseDir: string, fileName: string): string {
+  const resolvedBase = path.resolve(baseDir);
+  const candidate = path.resolve(resolvedBase, fileName);
+  const baseWithSep = resolvedBase.endsWith(path.sep)
+    ? resolvedBase
+    : `${resolvedBase}${path.sep}`;
+  if (!candidate.startsWith(baseWithSep)) {
+    throw new Error('安装包目标路径超出下载目录边界');
+  }
+  return candidate;
+}
+
+async function safeUnlink(filePath: string): Promise<void> {
+  try {
+    await fs.promises.unlink(filePath);
+  } catch {
+    // Ignore ENOENT or already-removed temp files.
+  }
+}
+
+async function writeChunkToStream(
+  stream: fs.WriteStream,
+  chunk: Uint8Array,
+  streamErrorRef: { error: Error | null }
+): Promise<void> {
+  if (streamErrorRef.error) {
+    throw streamErrorRef.error;
+  }
+  if (stream.write(chunk)) {
+    return;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = (): void => {
+      stream.off('drain', onDrain);
+      stream.off('error', onError);
+    };
+    const onDrain = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onError = (err: Error): void => {
+      cleanup();
+      reject(err);
+    };
+    stream.once('drain', onDrain);
+    stream.once('error', onError);
+  });
+}
+
+async function finishWriteStream(
+  stream: fs.WriteStream,
+  streamErrorRef: { error: Error | null }
+): Promise<void> {
+  if (streamErrorRef.error) {
+    throw streamErrorRef.error;
+  }
+  await new Promise<void>((resolve, reject) => {
+    const cleanup = (): void => {
+      stream.off('finish', onFinish);
+      stream.off('error', onError);
+    };
+    const onFinish = (): void => {
+      cleanup();
+      resolve();
+    };
+    const onError = (err: Error): void => {
+      cleanup();
+      reject(err);
+    };
+    stream.once('finish', onFinish);
+    stream.once('error', onError);
+    stream.end();
+  });
+}
+
+function parseContentLength(response: Response): number {
+  const raw = response.headers?.get?.('content-length');
+  if (!raw) {
+    return 0;
+  }
+  const parsed = Number.parseInt(raw, 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : 0;
+}
+
+function formatErrorReason(error: unknown): string {
+  if (error instanceof Error && error.message.trim().length > 0) {
+    return error.message.trim();
+  }
+  return String(error || '未知错误');
+}
+
+export class AppUpdaterController {
+  private readonly currentVersion: string;
+  private readonly endpointUrl: string;
+  private readonly downloadsDir: string;
+  private readonly platform: string;
+  private readonly arch: string;
+  private readonly fetchFn: typeof fetch;
+  private readonly openPathFn: (filePath: string) => Promise<string>;
+  private readonly showItemInFolderFn: (filePath: string) => void;
+  private readonly openExternalFn: (url: string) => Promise<void> | void;
+  private readonly onStateChange?: (state: AppUpdateState) => void;
+  private readonly initialCheckDelayMs: number;
+  private readonly checkIntervalMs: number;
+  private readonly progressThrottleMs: number;
+  private readonly nowFn: () => number;
+
+  private state: AppUpdateState;
+  private inFlightCheck: Promise<AppUpdateState> | null = null;
+  private inFlightDownload: Promise<AppUpdateState> | null = null;
+  private initialTimer: ReturnType<typeof setTimeout> | null = null;
+  private intervalTimer: ReturnType<typeof setInterval> | null = null;
+
+  constructor(options: AppUpdaterOptions) {
+    this.currentVersion = options.currentVersion.trim() || '0.0.1';
+    this.endpointUrl = options.endpointUrl.trim();
+    this.downloadsDir = options.downloadsDir;
+    this.platform = options.platform ?? process.platform;
+    this.arch = options.arch ?? process.arch;
+    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.openPathFn = options.openPathFn ?? (async () => '');
+    this.showItemInFolderFn = options.showItemInFolderFn ?? (() => undefined);
+    this.openExternalFn = options.openExternalFn ?? (() => undefined);
+    this.onStateChange = options.onStateChange;
+    this.initialCheckDelayMs =
+      options.initialCheckDelayMs ?? DEFAULT_INITIAL_CHECK_DELAY_MS;
+    this.checkIntervalMs =
+      options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
+    this.progressThrottleMs =
+      options.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS;
+    this.nowFn = options.nowFn ?? (() => Date.now());
+
+    this.state = {
+      currentVersion: this.currentVersion,
+      status: 'idle',
+      available: null,
+      progressPercent: 0,
+      transferredBytes: 0,
+      totalBytes: 0,
+      downloadedFilePath: null,
+      checkedAt: null,
+      error: null,
+      supportsAutoInstall: true,
+    };
+  }
+
+  getState(): AppUpdateState {
+    return { ...this.state };
+  }
+
+  checkForUpdates(): Promise<AppUpdateState> {
+    if (this.inFlightCheck) {
+      return this.inFlightCheck;
+    }
+    if (this.inFlightDownload) {
+      return Promise.resolve(this.getState());
+    }
+
+    const previousState = this.state;
+    this.inFlightCheck = (async () => {
+      this.setState({
+        ...this.state,
+        status: 'checking',
+        error: null,
+      });
+
+      try {
+        if (!isSafeExternalHttpUrl(this.endpointUrl)) {
+          throw new Error('更新检查地址无效');
+        }
+        const requestUrl = new URL(this.endpointUrl);
+        requestUrl.searchParams.set('platform', this.platform);
+        requestUrl.searchParams.set('arch', this.arch);
+        requestUrl.searchParams.set('currentVersion', this.currentVersion);
+
+        const response = await this.fetchFn(requestUrl.toString(), {
+          headers: { Accept: 'application/json' },
+        });
+        if (!response.ok) {
+          throw new Error(`HTTP ${response.status}`);
+        }
+
+        const parsed = parseAppVersionPayload(await response.json());
+        if (!parsed) {
+          throw new Error('版本响应缺少有效版本号');
+        }
+
+        const checkedAt = new Date(this.nowFn()).toISOString();
+        if (isUpdateVersionNewer(parsed, this.currentVersion)) {
+          const alreadyDownloadedSameVersion =
+            previousState.status === 'ready' &&
+            previousState.available?.version === parsed.info.version &&
+            previousState.downloadedFilePath !== null &&
+            fs.existsSync(previousState.downloadedFilePath);
+
+          if (alreadyDownloadedSameVersion) {
+            return this.setState({
+              ...previousState,
+              available: parsed.info,
+              checkedAt,
+              error: null,
+            });
+          }
+
+          return this.setState({
+            ...this.state,
+            status: 'available',
+            available: parsed.info,
+            progressPercent: 0,
+            transferredBytes: 0,
+            totalBytes: parsed.info.size ?? 0,
+            downloadedFilePath: null,
+            checkedAt,
+            error: null,
+          });
+        }
+
+        return this.setState({
+          ...this.state,
+          status: 'up-to-date',
+          available: null,
+          progressPercent: 0,
+          transferredBytes: 0,
+          totalBytes: 0,
+          downloadedFilePath: null,
+          checkedAt,
+          error: null,
+        });
+      } catch (error) {
+        return this.setState({
+          ...this.state,
+          status: 'error',
+          checkedAt: new Date(this.nowFn()).toISOString(),
+          error: `检查更新失败：${formatErrorReason(error)}`,
+        });
+      } finally {
+        this.inFlightCheck = null;
+      }
+    })();
+
+    return this.inFlightCheck;
+  }
+
+  downloadUpdate(): Promise<AppUpdateState> {
+    if (this.inFlightDownload) {
+      return this.inFlightDownload;
+    }
+
+    const available = this.state.available;
+    if (!available) {
+      return Promise.resolve(this.getState());
+    }
+
+    if (
+      this.state.status === 'ready' &&
+      this.state.downloadedFilePath &&
+      fs.existsSync(this.state.downloadedFilePath)
+    ) {
+      return Promise.resolve(this.getState());
+    }
+
+    if (!available.downloadUrl) {
+      if (
+        available.releasePageUrl &&
+        isSafeExternalHttpUrl(available.releasePageUrl)
+      ) {
+        return Promise.resolve(
+          this.openExternalFn(available.releasePageUrl.trim())
+        ).then(() => this.getState());
+      }
+      return Promise.resolve(
+        this.setState({
+          ...this.state,
+          status: 'error',
+          error: '下载更新失败：未提供安装包下载地址',
+        })
+      );
+    }
+
+    if (!isSafeExternalHttpUrl(available.downloadUrl)) {
+      return Promise.resolve(
+        this.setState({
+          ...this.state,
+          status: 'error',
+          error: '下载更新失败：安装包下载地址不安全或格式无效',
+        })
+      );
+    }
+
+    this.inFlightDownload = this.performDownload(available).finally(() => {
+      this.inFlightDownload = null;
+    });
+
+    return this.inFlightDownload;
+  }
+
+  async installUpdate(): Promise<boolean> {
+    if (
+      this.state.status === 'ready' &&
+      this.state.downloadedFilePath &&
+      fs.existsSync(this.state.downloadedFilePath)
+    ) {
+      const openError = await this.openPathFn(this.state.downloadedFilePath);
+      if (typeof openError === 'string' && openError.trim().length > 0) {
+        this.showItemInFolderFn(this.state.downloadedFilePath);
+      }
+      return true;
+    }
+
+    const releasePageUrl = this.state.available?.releasePageUrl;
+    if (releasePageUrl && isSafeExternalHttpUrl(releasePageUrl)) {
+      await this.openExternalFn(releasePageUrl.trim());
+      return true;
+    }
+
+    const downloadUrl = this.state.available?.downloadUrl;
+    if (downloadUrl && isSafeExternalHttpUrl(downloadUrl)) {
+      await this.openExternalFn(downloadUrl.trim());
+      return true;
+    }
+
+    return false;
+  }
+
+  startScheduledChecks(): void {
+    this.stop();
+
+    this.initialTimer = setTimeout(() => {
+      this.initialTimer = null;
+      void this.checkForUpdates();
+    }, this.initialCheckDelayMs);
+    this.initialTimer.unref?.();
+
+    this.intervalTimer = setInterval(() => {
+      void this.checkForUpdates();
+    }, this.checkIntervalMs);
+    this.intervalTimer.unref?.();
+  }
+
+  stop(): void {
+    if (this.initialTimer !== null) {
+      clearTimeout(this.initialTimer);
+      this.initialTimer = null;
+    }
+    if (this.intervalTimer !== null) {
+      clearInterval(this.intervalTimer);
+      this.intervalTimer = null;
+    }
+  }
+
+  private async performDownload(
+    available: AppUpdateInfo
+  ): Promise<AppUpdateState> {
+    const downloadUrl = available.downloadUrl?.trim() ?? '';
+    const fileName = sanitizeInstallerFileName(
+      downloadUrl,
+      available.version,
+      this.platform,
+      this.arch
+    );
+    const finalPath = resolveContainedFilePath(this.downloadsDir, fileName);
+    const partPath = `${finalPath}.part`;
+
+    let totalBytes = available.size ?? 0;
+    let transferredBytes = 0;
+
+    this.setState({
+      ...this.state,
+      status: 'downloading',
+      progressPercent: 0,
+      transferredBytes: 0,
+      totalBytes,
+      downloadedFilePath: null,
+      error: null,
+    });
+
+    let writeStream: fs.WriteStream | null = null;
+    try {
+      await fs.promises.mkdir(this.downloadsDir, { recursive: true });
+      const response = await this.fetchFn(downloadUrl);
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+
+      const headerLength = parseContentLength(response);
+      if (headerLength > 0) {
+        totalBytes = headerLength;
+      }
+
+      const hash = createHash('sha256');
+      writeStream = fs.createWriteStream(partPath);
+      const streamErrorRef: { error: Error | null } = { error: null };
+      writeStream.on('error', (err) => {
+        streamErrorRef.error = err;
+      });
+
+      let lastProgressEmitAt = this.nowFn();
+      const emitProgress = (force = false): void => {
+        const now = this.nowFn();
+        if (!force && now - lastProgressEmitAt < this.progressThrottleMs) {
+          return;
+        }
+        lastProgressEmitAt = now;
+        const progressPercent =
+          totalBytes > 0
+            ? Math.min(100, Math.round((transferredBytes / totalBytes) * 100))
+            : 0;
+        this.setState({
+          ...this.state,
+          status: 'downloading',
+          progressPercent,
+          transferredBytes,
+          totalBytes,
+          downloadedFilePath: null,
+          error: null,
+        });
+      };
+
+      if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            break;
+          }
+          if (!value || value.byteLength === 0) {
+            continue;
+          }
+          hash.update(value);
+          await writeChunkToStream(writeStream, value, streamErrorRef);
+          transferredBytes += value.byteLength;
+          emitProgress();
+        }
+      } else {
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        if (bytes.byteLength > 0) {
+          hash.update(bytes);
+          await writeChunkToStream(writeStream, bytes, streamErrorRef);
+          transferredBytes += bytes.byteLength;
+          emitProgress(true);
+        }
+      }
+
+      await finishWriteStream(writeStream, streamErrorRef);
+      writeStream = null;
+
+      if (available.sha256 && available.sha256.trim().length > 0) {
+        const expected = available.sha256.trim().toLowerCase();
+        const actual = hash.digest('hex').toLowerCase();
+        if (actual !== expected) {
+          await safeUnlink(partPath);
+          return this.setState({
+            ...this.state,
+            status: 'error',
+            progressPercent: 0,
+            transferredBytes: 0,
+            totalBytes,
+            downloadedFilePath: null,
+            error: '安装包校验失败（SHA-256 不匹配）',
+          });
+        }
+      }
+
+      await fs.promises.rename(partPath, finalPath);
+
+      return this.setState({
+        ...this.state,
+        status: 'ready',
+        progressPercent: 100,
+        transferredBytes,
+        totalBytes: totalBytes > 0 ? totalBytes : transferredBytes,
+        downloadedFilePath: finalPath,
+        error: null,
+      });
+    } catch (error) {
+      if (writeStream) {
+        writeStream.destroy();
+      }
+      await safeUnlink(partPath);
+      return this.setState({
+        ...this.state,
+        status: 'error',
+        downloadedFilePath: null,
+        error: `下载更新失败：${formatErrorReason(error)}`,
+      });
+    }
+  }
+
+  private setState(next: AppUpdateState): AppUpdateState {
+    this.state = next;
+    const snapshot: AppUpdateState = { ...this.state };
+    this.onStateChange?.(snapshot);
+    return snapshot;
+  }
+}
+
+export function createAppUpdater(
+  options: CreateAppUpdaterOptions
+): AppUpdaterController {
+  const env = options.env ?? process.env;
+  const currentVersion =
+    options.currentVersion?.trim() ||
+    resolveCurrentAppVersion(options.fallbackVersion, env);
+  const endpointUrl =
+    options.endpointUrl?.trim() || resolveUpdateEndpointUrl(env);
+
+  return new AppUpdaterController({
+    currentVersion,
+    endpointUrl,
+    downloadsDir: options.downloadsDir,
+    platform: options.platform,
+    arch: options.arch,
+    fetchFn: options.fetchFn,
+    openPathFn: options.openPathFn,
+    showItemInFolderFn: options.showItemInFolderFn,
+    openExternalFn: options.openExternalFn,
+    onStateChange: options.onStateChange,
+    initialCheckDelayMs: options.initialCheckDelayMs,
+    checkIntervalMs: options.checkIntervalMs,
+    progressThrottleMs: options.progressThrottleMs,
+    nowFn: options.nowFn,
+  });
+}

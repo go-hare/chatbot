@@ -1,4 +1,5 @@
 import type {
+  AppUpdateState,
   ConfigureDaemonOptions,
   DesktopBridge,
   DesktopCapabilities,
@@ -6,6 +7,7 @@ import type {
   DesktopLocalFileResult,
   DesktopNotificationPayload,
   DesktopPlatform,
+  DesktopUpdaterBridge,
   DesktopWebViewAgentActionRequest,
   DesktopWebViewAgentActionResult,
   DesktopWebViewAgentState,
@@ -296,6 +298,27 @@ const daemonBridge: DesktopDaemonBridge = {
   },
 };
 
+const updaterBridge: DesktopUpdaterBridge = {
+  getState(): Promise<AppUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATER_GET_STATE);
+  },
+  checkForUpdates(): Promise<AppUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATER_CHECK);
+  },
+  downloadUpdate(): Promise<AppUpdateState> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATER_DOWNLOAD);
+  },
+  installUpdate(): Promise<boolean> {
+    return ipcRenderer.invoke(IPC_CHANNELS.UPDATER_INSTALL);
+  },
+  onStateChange(listener: (state: AppUpdateState) => void): () => void {
+    return subscribeChannel<AppUpdateState>(
+      IPC_CHANNELS.UPDATER_STATE_CHANGED,
+      listener
+    );
+  },
+};
+
 const desktopBridge: DesktopBridge = {
   getCapabilities(): DesktopCapabilities {
     return {
@@ -353,6 +376,7 @@ const desktopBridge: DesktopBridge = {
 
   webView: webViewBridge,
   daemon: daemonBridge,
+  updater: updaterBridge,
 };
 
 contextBridge.exposeInMainWorld('chatbotDesktop', desktopBridge);

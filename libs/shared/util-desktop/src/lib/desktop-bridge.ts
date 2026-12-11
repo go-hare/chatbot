@@ -419,6 +419,47 @@ export interface DesktopDaemonBridge {
   ): () => void;
 }
 
+export type AppUpdateStatus =
+  | 'idle'
+  | 'checking'
+  | 'up-to-date'
+  | 'available'
+  | 'downloading'
+  | 'ready'
+  | 'error';
+
+export interface AppUpdateInfo {
+  readonly version: string;
+  readonly publishedAt?: string;
+  readonly notes?: string;
+  readonly mandatory?: boolean;
+  readonly downloadUrl?: string;
+  readonly releasePageUrl?: string;
+  readonly sha256?: string;
+  readonly size?: number;
+}
+
+export interface AppUpdateState {
+  readonly currentVersion: string;
+  readonly status: AppUpdateStatus;
+  readonly available: AppUpdateInfo | null;
+  readonly progressPercent: number;
+  readonly transferredBytes: number;
+  readonly totalBytes: number;
+  readonly downloadedFilePath: string | null;
+  readonly checkedAt: string | null;
+  readonly error: string | null;
+  readonly supportsAutoInstall: boolean;
+}
+
+export interface DesktopUpdaterBridge {
+  getState(): Promise<AppUpdateState>;
+  checkForUpdates(): Promise<AppUpdateState>;
+  downloadUpdate(): Promise<AppUpdateState>;
+  installUpdate(): Promise<boolean>;
+  onStateChange(listener: (state: AppUpdateState) => void): () => void;
+}
+
 export interface DesktopBridge {
   getCapabilities(): DesktopCapabilities;
   showNotification(payload: DesktopNotificationPayload): Promise<void>;
@@ -433,11 +474,13 @@ export interface DesktopBridge {
   onNotificationClick?(listener: (groupId: string) => void): () => void;
   readonly webView?: DesktopWebViewBridge;
   readonly daemon?: DesktopDaemonBridge;
+  readonly updater?: DesktopUpdaterBridge;
 }
 
 declare global {
   interface Window {
     chatbotDesktop?: DesktopBridge;
+    __CHATBOT_VERSION__?: string;
   }
 }
 
@@ -539,6 +582,362 @@ export function toLocalFileUrl(filePath: string): string {
   return encodeLocalFilePathSegments(trimmed);
 }
 
+const NUMERIC_IDENTIFIER_RE = /^\d+$/;
+
+interface ParsedSemver {
+  readonly core: readonly [number, number, number];
+  readonly prerelease: readonly string[];
+}
+
+function parseSemverParts(raw: string): ParsedSemver {
+  const withoutPrefix = raw.trim().replace(/^[vV]/, '');
+  const withoutBuild = withoutPrefix.split('+', 1)[0] ?? '';
+  const dashIndex = withoutBuild.indexOf('-');
+  const corePart =
+    dashIndex >= 0 ? withoutBuild.slice(0, dashIndex) : withoutBuild;
+  const prereleasePart =
+    dashIndex >= 0 ? withoutBuild.slice(dashIndex + 1) : '';
+
+  const segments = corePart.split('.');
+  const toPartNumber = (segment: string | undefined): number => {
+    if (!segment) {
+      return 0;
+    }
+    const parsed = Number.parseInt(segment, 10);
+    return Number.isFinite(parsed) && parsed >= 0 ? parsed : 0;
+  };
+
+  const prerelease = prereleasePart
+    ? prereleasePart.split('.').filter((part) => part.length > 0)
+    : [];
+
+  return {
+    core: [
+      toPartNumber(segments[0]),
+      toPartNumber(segments[1]),
+      toPartNumber(segments[2]),
+    ],
+    prerelease,
+  };
+}
+
+export function compareSemver(a: string, b: string): number {
+  const left = parseSemverParts(a);
+  const right = parseSemverParts(b);
+
+  for (let i = 0; i < 3; i += 1) {
+    if (left.core[i] !== right.core[i]) {
+      return left.core[i] > right.core[i] ? 1 : -1;
+    }
+  }
+
+  const leftHasPre = left.prerelease.length > 0;
+  const rightHasPre = right.prerelease.length > 0;
+  if (!leftHasPre && !rightHasPre) {
+    return 0;
+  }
+  if (!leftHasPre) {
+    return 1;
+  }
+  if (!rightHasPre) {
+    return -1;
+  }
+
+  const maxLen = Math.max(left.prerelease.length, right.prerelease.length);
+  for (let i = 0; i < maxLen; i += 1) {
+    const leftId = left.prerelease[i];
+    const rightId = right.prerelease[i];
+    if (leftId === undefined) {
+      return -1;
+    }
+    if (rightId === undefined) {
+      return 1;
+    }
+    if (leftId === rightId) {
+      continue;
+    }
+    const leftNumeric = NUMERIC_IDENTIFIER_RE.test(leftId);
+    const rightNumeric = NUMERIC_IDENTIFIER_RE.test(rightId);
+    if (leftNumeric && rightNumeric) {
+      const leftNum = Number.parseInt(leftId, 10);
+      const rightNum = Number.parseInt(rightId, 10);
+      if (leftNum !== rightNum) {
+        return leftNum > rightNum ? 1 : -1;
+      }
+      continue;
+    }
+    if (leftNumeric) {
+      return -1;
+    }
+    if (rightNumeric) {
+      return 1;
+    }
+    return leftId < rightId ? -1 : 1;
+  }
+
+  return 0;
+}
+
+export interface ParsedAppVersionPayload {
+  readonly info: AppUpdateInfo;
+  readonly hasUpdate?: boolean;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
+}
+
+function readOptionalTrimmedString(
+  record: Record<string, unknown>,
+  key: string
+): string | undefined {
+  const value = record[key];
+  if (typeof value !== 'string') {
+    return undefined;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function parseAppVersionPayload(
+  raw: unknown
+): ParsedAppVersionPayload | null {
+  if (!isPlainObject(raw)) {
+    return null;
+  }
+  const record = isPlainObject(raw.data) ? raw.data : raw;
+  const version =
+    readOptionalTrimmedString(record, 'version') ??
+    readOptionalTrimmedString(record, 'latestVersion');
+  if (!version) {
+    return null;
+  }
+
+  const publishedAt = readOptionalTrimmedString(record, 'publishedAt');
+  const notes =
+    readOptionalTrimmedString(record, 'notes') ??
+    readOptionalTrimmedString(record, 'releaseNotes');
+  const mandatory =
+    typeof record.mandatory === 'boolean' ? record.mandatory : undefined;
+  const downloadUrl = readOptionalTrimmedString(record, 'downloadUrl');
+  const releasePageUrl = readOptionalTrimmedString(record, 'releasePageUrl');
+  const sha256 = readOptionalTrimmedString(record, 'sha256');
+  const size =
+    typeof record.size === 'number' &&
+    Number.isFinite(record.size) &&
+    record.size >= 0
+      ? record.size
+      : undefined;
+  const hasUpdate =
+    typeof record.hasUpdate === 'boolean' ? record.hasUpdate : undefined;
+
+  const info: AppUpdateInfo = {
+    version,
+    ...(publishedAt !== undefined ? { publishedAt } : {}),
+    ...(notes !== undefined ? { notes } : {}),
+    ...(mandatory !== undefined ? { mandatory } : {}),
+    ...(downloadUrl !== undefined ? { downloadUrl } : {}),
+    ...(releasePageUrl !== undefined ? { releasePageUrl } : {}),
+    ...(sha256 !== undefined ? { sha256 } : {}),
+    ...(size !== undefined ? { size } : {}),
+  };
+
+  return {
+    info,
+    ...(hasUpdate !== undefined ? { hasUpdate } : {}),
+  };
+}
+
+export function isUpdateVersionNewer(
+  payload: ParsedAppVersionPayload,
+  currentVersion: string
+): boolean {
+  if (payload.hasUpdate === false) {
+    return false;
+  }
+  const cmp = compareSemver(payload.info.version, currentVersion);
+  if (cmp > 0) {
+    return true;
+  }
+  return (
+    payload.hasUpdate === true &&
+    cmp === 0 &&
+    payload.info.version.trim() !== currentVersion.trim()
+  );
+}
+
+function resolveBrowserAppVersion(): string {
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.__CHATBOT_VERSION__ === 'string' &&
+    window.__CHATBOT_VERSION__.trim().length > 0
+  ) {
+    return window.__CHATBOT_VERSION__.trim();
+  }
+  return '0.0.1';
+}
+
+function createBrowserFallbackUpdater(
+  openExternal: (url: string) => Promise<boolean>
+): DesktopUpdaterBridge {
+  let state: AppUpdateState = {
+    currentVersion: resolveBrowserAppVersion(),
+    status: 'idle',
+    available: null,
+    progressPercent: 0,
+    transferredBytes: 0,
+    totalBytes: 0,
+    downloadedFilePath: null,
+    checkedAt: null,
+    error: null,
+    supportsAutoInstall: false,
+  };
+  let inFlightCheck: Promise<AppUpdateState> | null = null;
+  const listeners = new Set<(next: AppUpdateState) => void>();
+
+  const emit = (next: AppUpdateState): AppUpdateState => {
+    state = next;
+    const snapshot: AppUpdateState = { ...state };
+    for (const listener of listeners) {
+      try {
+        listener(snapshot);
+      } catch {
+        // Ignore subscriber errors so one listener cannot break others.
+      }
+    }
+    return snapshot;
+  };
+
+  const resolveSafeTargetUrl = (): string | null => {
+    const releasePageUrl = state.available?.releasePageUrl;
+    if (releasePageUrl && isSafeExternalHttpUrl(releasePageUrl)) {
+      return releasePageUrl.trim();
+    }
+    const downloadUrl = state.available?.downloadUrl;
+    if (downloadUrl && isSafeExternalHttpUrl(downloadUrl)) {
+      return downloadUrl.trim();
+    }
+    return null;
+  };
+
+  return {
+    async getState(): Promise<AppUpdateState> {
+      const currentVersion = resolveBrowserAppVersion();
+      if (state.currentVersion !== currentVersion) {
+        state = { ...state, currentVersion };
+      }
+      return { ...state };
+    },
+
+    checkForUpdates(): Promise<AppUpdateState> {
+      if (inFlightCheck) {
+        return inFlightCheck;
+      }
+      inFlightCheck = (async () => {
+        const currentVersion = resolveBrowserAppVersion();
+        emit({
+          ...state,
+          currentVersion,
+          status: 'checking',
+          error: null,
+        });
+
+        try {
+          if (typeof globalThis.fetch !== 'function') {
+            throw new Error('当前环境不支持网络请求');
+          }
+          const url = `/api/v1/app/version?platform=web&currentVersion=${encodeURIComponent(
+            currentVersion
+          )}`;
+          const response = await globalThis.fetch(url, {
+            headers: { Accept: 'application/json' },
+          });
+          if (!response.ok) {
+            throw new Error(`HTTP ${response.status}`);
+          }
+          const parsed = parseAppVersionPayload(await response.json());
+          if (!parsed) {
+            throw new Error('版本响应缺少有效版本号');
+          }
+          const checkedAt = new Date().toISOString();
+          if (isUpdateVersionNewer(parsed, currentVersion)) {
+            return emit({
+              ...state,
+              currentVersion,
+              status: 'available',
+              available: parsed.info,
+              progressPercent: 0,
+              transferredBytes: 0,
+              totalBytes: parsed.info.size ?? 0,
+              downloadedFilePath: null,
+              checkedAt,
+              error: null,
+            });
+          }
+          return emit({
+            ...state,
+            currentVersion,
+            status: 'up-to-date',
+            available: null,
+            progressPercent: 0,
+            transferredBytes: 0,
+            totalBytes: 0,
+            downloadedFilePath: null,
+            checkedAt,
+            error: null,
+          });
+        } catch (error) {
+          const reason =
+            error instanceof Error && error.message
+              ? error.message
+              : String(error || '未知错误');
+          return emit({
+            ...state,
+            currentVersion,
+            status: 'error',
+            checkedAt: new Date().toISOString(),
+            error: `检查更新失败：${reason}`,
+          });
+        } finally {
+          inFlightCheck = null;
+        }
+      })();
+      return inFlightCheck;
+    },
+
+    async downloadUpdate(): Promise<AppUpdateState> {
+      const targetUrl = resolveSafeTargetUrl();
+      if (targetUrl) {
+        await openExternal(targetUrl);
+      }
+      return { ...state, currentVersion: resolveBrowserAppVersion() };
+    },
+
+    async installUpdate(): Promise<boolean> {
+      const targetUrl = resolveSafeTargetUrl();
+      if (targetUrl) {
+        return openExternal(targetUrl);
+      }
+      if (
+        typeof window !== 'undefined' &&
+        window.location &&
+        typeof window.location.reload === 'function'
+      ) {
+        window.location.reload();
+        return true;
+      }
+      return false;
+    },
+
+    onStateChange(listener: (next: AppUpdateState) => void): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+}
+
 const WEB_CAPABILITIES: DesktopCapabilities = {
   isDesktop: false,
   platform: 'web',
@@ -550,6 +949,21 @@ const WEB_CAPABILITIES: DesktopCapabilities = {
   supportsTrafficLightInset: false,
   isFullscreen: false,
 };
+
+async function openBrowserExternalUrl(url: string): Promise<boolean> {
+  if (!isSafeExternalHttpUrl(url)) {
+    return false;
+  }
+  if (typeof window === 'undefined' || typeof window.open !== 'function') {
+    return false;
+  }
+  try {
+    window.open(url.trim(), '_blank', 'noopener,noreferrer');
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 const browserFallbackBridge: DesktopBridge = {
   getCapabilities(): DesktopCapabilities {
@@ -608,20 +1022,8 @@ const browserFallbackBridge: DesktopBridge = {
     };
   },
 
-  async openExternal(url: string): Promise<boolean> {
-    if (!isSafeExternalHttpUrl(url)) {
-      return false;
-    }
-    if (typeof window === 'undefined' || typeof window.open !== 'function') {
-      return false;
-    }
-    try {
-      window.open(url.trim(), '_blank', 'noopener,noreferrer');
-      return true;
-    } catch {
-      return false;
-    }
-  },
+  openExternal: openBrowserExternalUrl,
+  updater: createBrowserFallbackUpdater(openBrowserExternalUrl),
 };
 
 export function getDesktopBridge(): DesktopBridge {

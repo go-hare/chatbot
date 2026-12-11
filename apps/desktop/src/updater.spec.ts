@@ -1,0 +1,478 @@
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import type { AppUpdateState } from '@chatbot/shared-util-desktop';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  AppUpdaterController,
+  createAppUpdater,
+  resolveCurrentAppVersion,
+  resolveUpdateEndpointUrl,
+  sanitizeInstallerFileName,
+} from './updater';
+
+const tempDirs: string[] = [];
+
+function createTempDir(): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbot-updater-test-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+function createChunkedResponse(
+  chunks: Uint8Array[],
+  headers: Record<string, string> = {}
+): Response {
+  const stream = new ReadableStream<Uint8Array>({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(chunk);
+      }
+      controller.close();
+    },
+  });
+  return new Response(stream, {
+    status: 200,
+    headers,
+  });
+}
+
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop();
+    if (dir) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  }
+});
+
+describe('updater helpers', () => {
+  it('resolves current app version from env override before fallback', () => {
+    expect(
+      resolveCurrentAppVersion('45.0.0', { CHATBOT_APP_VERSION: '1.2.3' })
+    ).toBe('1.2.3');
+    expect(resolveCurrentAppVersion('0.4.0', {})).toBe('0.4.0');
+    expect(resolveCurrentAppVersion(undefined, {})).toBe('0.0.1');
+  });
+
+  it('resolves update endpoint URL from CHATBOT_UPDATE_URL or CHATBOT_API_ORIGIN', () => {
+    expect(
+      resolveUpdateEndpointUrl({
+        CHATBOT_UPDATE_URL: 'https://updates.example.com/custom',
+        CHATBOT_API_ORIGIN: 'https://ignored.example.com',
+      })
+    ).toBe('https://updates.example.com/custom');
+
+    expect(
+      resolveUpdateEndpointUrl({
+        CHATBOT_API_ORIGIN: 'https://api.example.com/',
+      })
+    ).toBe('https://api.example.com/api/v1/app/version');
+
+    expect(resolveUpdateEndpointUrl({})).toBe(
+      'http://127.0.0.1:7900/api/v1/app/version'
+    );
+  });
+
+  it('sanitizes installer filenames and prevents path traversal', () => {
+    expect(
+      sanitizeInstallerFileName(
+        'https://cdn.example.com/releases/ChatBot-1.2.0-arm64.dmg?sig=abc',
+        '1.2.0',
+        'darwin',
+        'arm64'
+      )
+    ).toBe('ChatBot-1.2.0-arm64.dmg');
+
+    expect(
+      sanitizeInstallerFileName(
+        'https://cdn.example.com/releases/%2e%2e%2f..%2fevil.dmg',
+        '1.2.0',
+        'darwin',
+        'arm64'
+      )
+    ).toBe('evil.dmg');
+
+    expect(
+      sanitizeInstallerFileName(
+        'https://cdn.example.com/',
+        '1.2.0',
+        'win32',
+        'x64'
+      )
+    ).toBe('ChatBot-1.2.0-win32-x64.exe');
+  });
+});
+
+describe('AppUpdaterController', () => {
+  it('checks for updates, parses { data } envelope, and deduplicates concurrent checks', async () => {
+    const downloadsDir = createTempDir();
+    const observed: AppUpdateState[] = [];
+
+    let resolveFetch!: (value: Response) => void;
+    const fetchMock = vi.fn<typeof fetch>(
+      () =>
+        new Promise<Response>((resolve) => {
+          resolveFetch = resolve;
+        })
+    );
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.1',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      platform: 'darwin',
+      arch: 'arm64',
+      fetchFn: fetchMock,
+      onStateChange: (state) => observed.push(state),
+    });
+
+    const first = updater.checkForUpdates();
+    const second = updater.checkForUpdates();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    resolveFetch(
+      new Response(
+        JSON.stringify({
+          data: {
+            version: '0.2.0',
+            notes: '性能提升',
+            mandatory: false,
+            downloadUrl: 'https://cdn.example.com/ChatBot-0.2.0-arm64.dmg',
+            releasePageUrl: 'https://example.com/releases/0.2.0',
+            size: 1024,
+          },
+        }),
+        { status: 200, headers: { 'content-type': 'application/json' } }
+      )
+    );
+
+    const [state1, state2] = await Promise.all([first, second]);
+    expect(state1).toEqual(state2);
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:7900/api/v1/app/version?platform=darwin&arch=arm64&currentVersion=0.0.1',
+      expect.objectContaining({ headers: { Accept: 'application/json' } })
+    );
+    expect(observed.map((s) => s.status)).toEqual(['checking', 'available']);
+    expect(state1.available?.version).toBe('0.2.0');
+    expect(state1.available?.notes).toBe('性能提升');
+    expect(state1.checkedAt).toBeTruthy();
+    expect(state1.supportsAutoInstall).toBe(true);
+  });
+
+  it('transitions to up-to-date when version is not newer or hasUpdate is false', async () => {
+    const downloadsDir = createTempDir();
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(
+          JSON.stringify({
+            version: '0.5.0',
+            hasUpdate: false,
+          }),
+          { status: 200 }
+        )
+    );
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.1.0',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+    });
+
+    const state = await updater.checkForUpdates();
+    expect(state.status).toBe('up-to-date');
+    expect(state.available).toBeNull();
+    expect(state.error).toBeNull();
+  });
+
+  it('streams download with throttled progress, verifies SHA-256, renames atomically, and preserves ready on re-check', async () => {
+    const downloadsDir = createTempDir();
+    const chunkA = new TextEncoder().encode('ChatBot-Installer-Part-A-');
+    const chunkB = new TextEncoder().encode('ChatBot-Installer-Part-B');
+    const fullBytes = Buffer.concat([chunkA, chunkB]);
+    const expectedSha256 = createHash('sha256')
+      .update(fullBytes)
+      .digest('hex')
+      .toUpperCase();
+
+    let fakeNow = 1_000_000;
+    const observed: AppUpdateState[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: '1.0.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-1.0.0.dmg',
+              sha256: expectedSha256,
+              size: fullBytes.byteLength,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(chunkA);
+          fakeNow += 200;
+          controller.enqueue(chunkB);
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'content-length': String(fullBytes.byteLength) },
+      });
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.1',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      onStateChange: (state) => observed.push(state),
+      progressThrottleMs: 100,
+      nowFn: () => {
+        fakeNow += 150;
+        return fakeNow;
+      },
+    });
+
+    await updater.checkForUpdates();
+
+    // Concurrent downloadUpdate calls should share the in-flight download.
+    const [dl1, dl2] = await Promise.all([
+      updater.downloadUpdate(),
+      updater.downloadUpdate(),
+    ]);
+    expect(dl1).toEqual(dl2);
+    expect(dl1.status).toBe('ready');
+    expect(dl1.progressPercent).toBe(100);
+    expect(dl1.transferredBytes).toBe(fullBytes.byteLength);
+    expect(dl1.totalBytes).toBe(fullBytes.byteLength);
+    expect(dl1.downloadedFilePath).toBe(
+      path.join(downloadsDir, 'ChatBot-1.0.0.dmg')
+    );
+
+    // Final file exists with exact bytes and .part file was renamed away.
+    const finalFile = dl1.downloadedFilePath ?? '';
+    expect(fs.existsSync(finalFile)).toBe(true);
+    expect(fs.existsSync(`${finalFile}.part`)).toBe(false);
+    expect(fs.readFileSync(finalFile).equals(fullBytes)).toBe(true);
+
+    // Intermediate downloading progress was broadcast.
+    expect(observed.some((s) => s.status === 'downloading')).toBe(true);
+
+    // Re-checking the same version preserves ready state and downloadedFilePath.
+    const rechecked = await updater.checkForUpdates();
+    expect(rechecked.status).toBe('ready');
+    expect(rechecked.downloadedFilePath).toBe(finalFile);
+    expect(rechecked.progressPercent).toBe(100);
+  });
+
+  it('removes .part file and transitions to error when SHA-256 does not match', async () => {
+    const downloadsDir = createTempDir();
+    const payload = new TextEncoder().encode('corrupted-binary-data');
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: '1.1.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-1.1.0.dmg',
+              sha256: '0000000000000000000000000000000000000000000000000000000000000000',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return createChunkedResponse([payload], {
+        'content-length': String(payload.byteLength),
+      });
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.1',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+    });
+
+    await updater.checkForUpdates();
+    const result = await updater.downloadUpdate();
+
+    expect(result.status).toBe('error');
+    expect(result.error).toBe('安装包校验失败（SHA-256 不匹配）');
+    expect(result.downloadedFilePath).toBeNull();
+    expect(fs.readdirSync(downloadsDir)).toEqual([]);
+  });
+
+  it('opens releasePageUrl when downloadUrl is missing and rejects unsafe downloadUrl', async () => {
+    const downloadsDir = createTempDir();
+    const openExternalFn = vi.fn();
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              version: '2.0.0',
+              releasePageUrl: 'https://example.com/releases/2.0.0',
+            },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              version: '2.1.0',
+              downloadUrl: 'file:///etc/passwd',
+            },
+          }),
+          { status: 200 }
+        )
+      );
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.1',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      openExternalFn,
+    });
+
+    await updater.checkForUpdates();
+    const noDownloadState = await updater.downloadUpdate();
+    expect(openExternalFn).toHaveBeenCalledWith(
+      'https://example.com/releases/2.0.0'
+    );
+    expect(noDownloadState.status).toBe('available');
+
+    await updater.checkForUpdates();
+    const unsafeState = await updater.downloadUpdate();
+    expect(unsafeState.status).toBe('error');
+    expect(unsafeState.error).toContain('下载地址');
+  });
+
+  it('installs downloaded file via openPathFn and falls back to showItemInFolderFn or openExternalFn', async () => {
+    const downloadsDir = createTempDir();
+    const payload = new TextEncoder().encode('installer-bytes');
+    const openPathFn = vi.fn(async () => '');
+    const showItemInFolderFn = vi.fn();
+    const openExternalFn = vi.fn();
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: '1.5.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-1.5.0.dmg',
+              releasePageUrl: 'https://example.com/releases/1.5.0',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return createChunkedResponse([payload], {
+        'content-length': String(payload.byteLength),
+      });
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.1',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      openPathFn,
+      showItemInFolderFn,
+      openExternalFn,
+    });
+
+    // Nothing available yet
+    expect(await updater.installUpdate()).toBe(false);
+
+    // Available but not downloaded -> opens releasePageUrl
+    await updater.checkForUpdates();
+    expect(await updater.installUpdate()).toBe(true);
+    expect(openExternalFn).toHaveBeenCalledWith(
+      'https://example.com/releases/1.5.0'
+    );
+
+    // Downloaded -> opens installer path
+    const readyState = await updater.downloadUpdate();
+    expect(await updater.installUpdate()).toBe(true);
+    expect(openPathFn).toHaveBeenCalledWith(readyState.downloadedFilePath);
+    expect(showItemInFolderFn).not.toHaveBeenCalled();
+
+    // openPathFn returns error string -> falls back to showItemInFolderFn
+    openPathFn.mockResolvedValueOnce('Failed to open dmg');
+    expect(await updater.installUpdate()).toBe(true);
+    expect(showItemInFolderFn).toHaveBeenCalledWith(
+      readyState.downloadedFilePath
+    );
+  });
+
+  it('handles network errors with clear Chinese error message', async () => {
+    const downloadsDir = createTempDir();
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      throw new Error('ECONNREFUSED');
+    });
+
+    const updater = createAppUpdater({
+      downloadsDir,
+      env: { CHATBOT_APP_VERSION: '0.0.1' },
+      fetchFn: fetchMock,
+    });
+
+    const state = await updater.checkForUpdates();
+    expect(state.status).toBe('error');
+    expect(state.error).toBe('检查更新失败：ECONNREFUSED');
+  });
+
+  it('schedules initial and periodic background checks and cancels cleanly on stop', async () => {
+    vi.useFakeTimers();
+    const downloadsDir = createTempDir();
+    const fetchMock = vi.fn<typeof fetch>(
+      async () =>
+        new Response(JSON.stringify({ data: { version: '0.0.1' } }), {
+          status: 200,
+        })
+    );
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.1',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      initialCheckDelayMs: 8_000,
+      checkIntervalMs: 60_000,
+    });
+
+    updater.startScheduledChecks();
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    await vi.advanceTimersByTimeAsync(52_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+
+    updater.stop();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+});

@@ -53,6 +53,12 @@ export const IPC_CHANNELS = {
   DAEMON_RESTART: 'desktop:daemon:restart',
   DAEMON_PROBE: 'desktop:daemon:probe',
   DAEMON_STATUS_CHANGED: 'desktop:daemon:status-changed',
+
+  UPDATER_GET_STATE: 'desktop:updater-get-state',
+  UPDATER_CHECK: 'desktop:updater-check',
+  UPDATER_DOWNLOAD: 'desktop:updater-download',
+  UPDATER_INSTALL: 'desktop:updater-install',
+  UPDATER_STATE_CHANGED: 'desktop:updater-state-changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];
