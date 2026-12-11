@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"strings"
 	"sync"
+
+	"chatbot/backend/gateway/dto"
 )
 
 const GlobalScope = "*"
@@ -99,6 +101,16 @@ func (h *EventHub) Publish(workspaceID, eventType string, payload any) {
 }
 
 func (h *EventHub) PublishMany(workspaceIDs []string, eventType string, payload any) {
+	h.publishToTopics(workspaceIDs, true, eventType, payload)
+}
+
+// PublishPrivate delivers an event ONLY to subscribers of the explicitly listed topics,
+// never delivering to GlobalScope wildcard subscribers.
+func (h *EventHub) PublishPrivate(topics []string, eventType string, payload any) {
+	h.publishToTopics(topics, false, eventType, payload)
+}
+
+func (h *EventHub) publishToTopics(topics []string, includeGlobal bool, eventType string, payload any) {
 	data, err := json.Marshal(payload)
 	if err != nil {
 		return
@@ -123,14 +135,83 @@ func (h *EventHub) PublishMany(workspaceIDs []string, eventType string, payload 
 			}
 		}
 	}
-	for _, raw := range workspaceIDs {
-		wsID := strings.TrimSpace(raw)
-		if wsID == "" {
+	for _, raw := range topics {
+		topic := strings.TrimSpace(raw)
+		if topic == "" {
 			continue
 		}
-		deliver(h.subs[wsID])
+		deliver(h.subs[topic])
 	}
-	deliver(h.subs[GlobalScope])
+	if includeGlobal {
+		deliver(h.subs[GlobalScope])
+	}
+}
+
+// IsPrivateGroup reports whether group events must be restricted strictly to human members.
+func IsPrivateGroup(g *dto.ChatGroup) bool {
+	if g == nil {
+		return false
+	}
+	return g.IsDirect || strings.EqualFold(strings.TrimSpace(g.Visibility), "private")
+}
+
+// GroupEventTopics returns the SSE target topics for a group and whether delivery must stay private.
+// For direct or private groups, only "user:<id>" topics of human members are returned (never workspaceID).
+func GroupEventTopics(g *dto.ChatGroup, fallbackWS string) ([]string, bool) {
+	topics := make([]string, 0, 4)
+	seen := make(map[string]bool)
+	add := func(topic string) {
+		topic = strings.TrimSpace(topic)
+		if topic == "" || seen[topic] {
+			return
+		}
+		seen[topic] = true
+		topics = append(topics, topic)
+	}
+	if IsPrivateGroup(g) {
+		for _, m := range g.Members {
+			if m.Kind == "human" && strings.TrimSpace(m.ID) != "" {
+				add("user:" + strings.TrimSpace(m.ID))
+			}
+		}
+		return topics, true
+	}
+	if g != nil && strings.TrimSpace(g.WorkspaceID) != "" {
+		add(g.WorkspaceID)
+	} else {
+		ws := strings.TrimSpace(fallbackWS)
+		if ws != "" && ws != GlobalScope && !strings.EqualFold(ws, "all") {
+			add(ws)
+		}
+	}
+	if g != nil {
+		for _, m := range g.Members {
+			if m.Kind == "human" && strings.TrimSpace(m.ID) != "" {
+				add("user:" + strings.TrimSpace(m.ID))
+			}
+		}
+	}
+	if len(topics) == 0 {
+		add("ws-default")
+	}
+	return topics, false
+}
+
+// PublishGroupEvent routes group-scoped SSE events using GroupEventTopics and enforces private delivery
+// for direct or private groups.
+func (h *EventHub) PublishGroupEvent(g *dto.ChatGroup, fallbackWS, eventType string, payload any) {
+	if h == nil {
+		return
+	}
+	topics, private := GroupEventTopics(g, fallbackWS)
+	if len(topics) == 0 {
+		return
+	}
+	if private {
+		h.PublishPrivate(topics, eventType, payload)
+		return
+	}
+	h.PublishMany(topics, eventType, payload)
 }
 
 func (h *EventHub) Close() {

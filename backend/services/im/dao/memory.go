@@ -741,16 +741,49 @@ func (s *MemoryStore) UpdateUserSettings(_ context.Context, userID string, patch
 // Groups
 // ============================================================================
 
+func isGroupMember(g model.ChatGroup, viewerID string) bool {
+	for _, m := range g.Members {
+		if m.ID == viewerID {
+			return true
+		}
+	}
+	return false
+}
+
+func isGroupVisibleToViewer(g model.ChatGroup, viewerID string) bool {
+	trimmedViewer := strings.TrimSpace(viewerID)
+	if trimmedViewer == "" {
+		return true
+	}
+	if g.IsDirect || strings.EqualFold(strings.TrimSpace(g.Visibility), "private") {
+		return isGroupMember(g, trimmedViewer)
+	}
+	return true
+}
+
 func (s *MemoryStore) ListGroups(_ context.Context, workspaceID, viewerID string) ([]model.ChatGroup, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
+	trimmedViewer := strings.TrimSpace(viewerID)
 	if isGlobalScope(workspaceID) {
-		wsIDs := s.userWorkspaceIDsLocked(viewerID)
+		wsIDs := s.userWorkspaceIDsLocked(trimmedViewer)
+		seen := make(map[string]bool)
 		out := make([]model.ChatGroup, 0)
 		for _, wsID := range wsIDs {
 			for _, id := range s.groupOrder[wsID] {
-				if g, ok := s.groups[id]; ok {
+				if g, ok := s.groups[id]; ok && !seen[id] && isGroupVisibleToViewer(g, trimmedViewer) {
+					seen[id] = true
 					out = append(out, s.hydrateGroupLocked(g, viewerID))
+				}
+			}
+		}
+		if trimmedViewer != "" {
+			for _, wsID := range s.workspaceOrder {
+				for _, id := range s.groupOrder[wsID] {
+					if g, ok := s.groups[id]; ok && !seen[id] && isGroupMember(g, trimmedViewer) {
+						seen[id] = true
+						out = append(out, s.hydrateGroupLocked(g, viewerID))
+					}
 				}
 			}
 		}
@@ -764,7 +797,7 @@ func (s *MemoryStore) ListGroups(_ context.Context, workspaceID, viewerID string
 	ids := s.groupOrder[ws.ID]
 	out := make([]model.ChatGroup, 0, len(ids))
 	for _, id := range ids {
-		if g, ok := s.groups[id]; ok {
+		if g, ok := s.groups[id]; ok && isGroupVisibleToViewer(g, trimmedViewer) {
 			out = append(out, s.hydrateGroupLocked(g, viewerID))
 		}
 	}
@@ -1015,7 +1048,21 @@ func (s *MemoryStore) MarkGroupRead(_ context.Context, workspaceID, groupID, vie
 	}
 
 	if readerID := strings.TrimSpace(viewerID); readerID != "" {
-		effectiveReadSeq := s.setGroupMemberReadLocked(g.ID, readerID, clampedReadSeq)
+		targetReadSeq := clampedReadSeq
+		hasCursor := false
+		if byUser, ok := s.readSeqByGroupUser[g.ID]; ok {
+			_, hasCursor = byUser[readerID]
+		}
+		if !hasCursor {
+			legacyMax := maxReadSeqFromMessages(s.messages[g.ID], readerID)
+			if legacyMax > g.LastSeq {
+				legacyMax = g.LastSeq
+			}
+			if legacyMax > targetReadSeq {
+				targetReadSeq = legacyMax
+			}
+		}
+		effectiveReadSeq := s.setGroupMemberReadLocked(g.ID, readerID, targetReadSeq)
 		if effectiveReadSeq > g.LastSeq {
 			effectiveReadSeq = g.LastSeq
 		}

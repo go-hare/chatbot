@@ -3,10 +3,11 @@ package im
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strconv"
-	"strings"
 
 	"chatbot/backend/gateway/dto"
+	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/pkg/errno"
 	applog "chatbot/backend/pkg/log"
@@ -15,32 +16,31 @@ import (
 )
 
 func groupEventTopics(g *dto.ChatGroup, fallbackWS string) []string {
-	topics := make([]string, 0, 4)
-	seen := make(map[string]bool)
-	add := func(topic string) {
-		topic = strings.TrimSpace(topic)
-		if topic == "" || seen[topic] {
-			return
-		}
-		seen[topic] = true
-		topics = append(topics, topic)
-	}
-	if g != nil && strings.TrimSpace(g.WorkspaceID) != "" {
-		add(g.WorkspaceID)
-	} else if !isGlobalScopeParam(fallbackWS) {
-		add(fallbackWS)
-	}
-	if g != nil {
-		for _, m := range g.Members {
-			if m.Kind == "human" && strings.TrimSpace(m.ID) != "" {
-				add("user:" + strings.TrimSpace(m.ID))
-			}
-		}
-	}
-	if len(topics) == 0 {
-		add("ws-default")
-	}
+	topics, _ := sse.GroupEventTopics(g, fallbackWS)
 	return topics
+}
+
+func sanitizeMessageForBroadcast(m dto.ChatMessage) dto.ChatMessage {
+	m.Sender.IsSelf = false
+	return m
+}
+
+func sanitizeGroupForBroadcast(g dto.ChatGroup) dto.ChatGroup {
+	if len(g.Members) > 0 {
+		members := slices.Clone(g.Members)
+		for i := range members {
+			members[i].IsSelf = false
+		}
+		g.Members = members
+	}
+	return g
+}
+
+func (h *Handler) publishGroupEvent(g *dto.ChatGroup, fallbackWS, eventType string, payload any) {
+	if h == nil || h.hub == nil {
+		return
+	}
+	h.hub.PublishGroupEvent(g, fallbackWS, eventType, payload)
 }
 
 // ============================================================================
@@ -109,7 +109,11 @@ func (h *Handler) CreateGroup(ctx context.Context, c *app.RequestContext) {
 	}
 	g := dto.FromGroup(resp)
 	h.applyLivePresenceToGroup(&g)
-	h.hub.Publish(wsID, "group.updated", map[string]any{"type": "group.updated", "group": g})
+	h.publishGroupEvent(&g, wsID, "group.updated", map[string]any{
+		"type":        "group.updated",
+		"workspaceId": g.WorkspaceID,
+		"group":       sanitizeGroupForBroadcast(g),
+	})
 	response.Success(c, g)
 }
 
@@ -150,7 +154,11 @@ func (h *Handler) UpdateGroup(ctx context.Context, c *app.RequestContext) {
 	}
 	g := dto.FromGroup(resp)
 	h.applyLivePresenceToGroup(&g)
-	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
+	h.publishGroupEvent(&g, g.WorkspaceID, "group.updated", map[string]any{
+		"type":        "group.updated",
+		"workspaceId": g.WorkspaceID,
+		"group":       sanitizeGroupForBroadcast(g),
+	})
 	response.Success(c, g)
 }
 
@@ -175,7 +183,11 @@ func (h *Handler) AddGroupMember(ctx context.Context, c *app.RequestContext) {
 	}
 	g := dto.FromGroup(resp)
 	h.applyLivePresenceToGroup(&g)
-	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
+	h.publishGroupEvent(&g, g.WorkspaceID, "group.updated", map[string]any{
+		"type":        "group.updated",
+		"workspaceId": g.WorkspaceID,
+		"group":       sanitizeGroupForBroadcast(g),
+	})
 	response.Success(c, g)
 }
 
@@ -191,7 +203,11 @@ func (h *Handler) RemoveGroupMember(ctx context.Context, c *app.RequestContext) 
 	}
 	g := dto.FromGroup(resp)
 	h.applyLivePresenceToGroup(&g)
-	h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
+	h.publishGroupEvent(&g, g.WorkspaceID, "group.updated", map[string]any{
+		"type":        "group.updated",
+		"workspaceId": g.WorkspaceID,
+		"group":       sanitizeGroupForBroadcast(g),
+	})
 	response.Success(c, g)
 }
 
@@ -227,8 +243,7 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 	}
 	g := dto.FromGroup(resp)
 	h.applyLivePresenceToGroup(&g)
-	topics := groupEventTopics(&g, g.WorkspaceID)
-	h.hub.PublishMany(topics, "group.read", map[string]any{
+	h.publishGroupEvent(&g, g.WorkspaceID, "group.read", map[string]any{
 		"type":        "group.read",
 		"workspaceId": g.WorkspaceID,
 		"groupId":     g.ID,
@@ -306,24 +321,24 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		groupDTO = &g
 		pubWS = g.WorkspaceID
 	}
-	topics := groupEventTopics(groupDTO, pubWS)
-	h.hub.PublishMany(topics, "message.created", map[string]any{
-		"type":        "message.created",
-		"workspaceId": pubWS,
-		"groupId":     groupID,
-		"message":     msgDTO,
-	})
-	if msgDTO.Seq > 1 {
-		h.hub.PublishMany(topics, "group.read", map[string]any{
-			"type":        "group.read",
+	if groupDTO != nil {
+		broadcastMsg := sanitizeMessageForBroadcast(msgDTO)
+		h.publishGroupEvent(groupDTO, pubWS, "message.created", map[string]any{
+			"type":        "message.created",
 			"workspaceId": pubWS,
 			"groupId":     groupID,
-			"readSeq":     msgDTO.Seq - 1,
-			"readerId":    actorID(c),
+			"message":     broadcastMsg,
 		})
-	}
-	// Trigger async daemon agent responder if eligible.
-	if groupDTO != nil {
+		if msgDTO.Seq > 1 {
+			h.publishGroupEvent(groupDTO, pubWS, "group.read", map[string]any{
+				"type":        "group.read",
+				"workspaceId": pubWS,
+				"groupId":     groupID,
+				"readSeq":     msgDTO.Seq - 1,
+				"readerId":    actorID(c),
+			})
+		}
+		// Trigger async daemon agent responder if eligible.
 		h.responder.TriggerForMessage(pubWS, actorID(c), applog.RequestID(ctx), *groupDTO, msgDTO)
 	}
 	response.Success(c, msgDTO)
@@ -360,18 +375,21 @@ func (h *Handler) RecallMessage(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pubWS := wsID
-	if isGlobalScopeParam(pubWS) {
-		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
-			pubWS = groupResp.WorkspaceId
-		}
+	var groupDTO *dto.ChatGroup
+	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+		g := dto.FromGroup(groupResp)
+		groupDTO = &g
+		pubWS = g.WorkspaceID
 	}
 	msgDTO := dto.FromMessage(resp)
-	h.hub.Publish(pubWS, "message.recalled", map[string]any{
-		"type":        "message.recalled",
-		"workspaceId": pubWS,
-		"groupId":     groupID,
-		"seq":         seq,
-	})
+	if groupDTO != nil {
+		h.publishGroupEvent(groupDTO, pubWS, "message.recalled", map[string]any{
+			"type":        "message.recalled",
+			"workspaceId": pubWS,
+			"groupId":     groupID,
+			"seq":         seq,
+		})
+	}
 	response.Success(c, msgDTO)
 }
 
@@ -403,18 +421,21 @@ func (h *Handler) ToggleReaction(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	pubWS := wsID
-	if isGlobalScopeParam(pubWS) {
-		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
-			pubWS = groupResp.WorkspaceId
-		}
+	var groupDTO *dto.ChatGroup
+	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+		g := dto.FromGroup(groupResp)
+		groupDTO = &g
+		pubWS = g.WorkspaceID
 	}
 	msgDTO := dto.FromMessage(resp)
-	h.hub.Publish(pubWS, "message.reaction", map[string]any{
-		"type":        "message.reaction",
-		"workspaceId": pubWS,
-		"groupId":     groupID,
-		"seq":         seq,
-		"reactions":   msgDTO.Reactions,
-	})
+	if groupDTO != nil {
+		h.publishGroupEvent(groupDTO, pubWS, "message.reaction", map[string]any{
+			"type":        "message.reaction",
+			"workspaceId": pubWS,
+			"groupId":     groupID,
+			"seq":         seq,
+			"reactions":   msgDTO.Reactions,
+		})
+	}
 	response.Success(c, msgDTO)
 }

@@ -359,3 +359,7 @@ CREATE INDEX IF NOT EXISTS idx_entity_friend_requests_target_status
 
 CREATE INDEX IF NOT EXISTS idx_entity_friend_requests_sender_status
     ON entity_friend_requests (sender_user_id, status, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entity_friend_requests_pending_pair
+    ON entity_friend_requests (from_id, to_id)
+    WHERE status = 'pending';

@@ -84,7 +84,7 @@ func TestDaemonSubagentParentCallIDStreamingAndPersistence(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	sseCh, unsubscribe := sseHub.Subscribe("ws-default")
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-default", "user:user-self"})
 	defer unsubscribe()
 
 	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude run subagent test","opKey":"subagent-e2e-1"}`, selfLogin.Token, "ws-default")

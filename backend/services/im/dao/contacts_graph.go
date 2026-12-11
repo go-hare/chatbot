@@ -20,6 +20,7 @@ import (
 const (
 	pgContactsGraphMigrationLockID int64 = 70421002
 	maxContactSearchResults              = 20
+	contactSearchBucketQuota             = 10
 	maxFriendRequestNoteRunes            = 200
 )
 
@@ -55,6 +56,10 @@ CREATE INDEX IF NOT EXISTS idx_entity_friend_requests_target_status
 
 CREATE INDEX IF NOT EXISTS idx_entity_friend_requests_sender_status
     ON entity_friend_requests (sender_user_id, status, created_at DESC);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_entity_friend_requests_pending_pair
+    ON entity_friend_requests (from_id, to_id)
+    WHERE status = 'pending';
 `
 
 type ContactsOverview struct {
@@ -226,9 +231,12 @@ func matchesHumanQuery(q string, u model.HumanSender, cred *model.UserCredential
 	if q == "" {
 		return true
 	}
+	if cred != nil && cred.Email != "" && strings.EqualFold(cred.Email, q) {
+		return true
+	}
 	fields := []string{u.Name, u.CardCode, u.ID}
 	if cred != nil {
-		fields = append(fields, cred.Email, cred.Username)
+		fields = append(fields, cred.Username)
 	}
 	for _, f := range fields {
 		if f != "" && strings.Contains(strings.ToLower(f), q) {
@@ -236,6 +244,25 @@ func matchesHumanQuery(q string, u model.HumanSender, cred *model.UserCredential
 		}
 	}
 	return false
+}
+
+func mergeContactSearchBuckets(humanHits, agentHits []ContactSearchHit, totalLimit, bucketQuota int) []ContactSearchHit {
+	humanTake := min(len(humanHits), bucketQuota)
+	agentTake := min(len(agentHits), bucketQuota)
+	remaining := totalLimit - humanTake - agentTake
+	if remaining > 0 && len(humanHits) > humanTake {
+		extra := min(remaining, len(humanHits)-humanTake)
+		humanTake += extra
+		remaining -= extra
+	}
+	if remaining > 0 && len(agentHits) > agentTake {
+		extra := min(remaining, len(agentHits)-agentTake)
+		agentTake += extra
+	}
+	hits := make([]ContactSearchHit, 0, humanTake+agentTake)
+	hits = append(hits, humanHits[:humanTake]...)
+	hits = append(hits, agentHits[:agentTake]...)
+	return hits
 }
 
 func matchesAgentQuery(q string, ag model.AgentSender) bool {
@@ -276,13 +303,16 @@ func EnsureContactsGraphTables(db *gorm.DB) error {
 	if db == nil {
 		return fmt.Errorf("数据库未初始化")
 	}
-	return db.Transaction(func(tx *gorm.DB) error {
-		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", pgContactsGraphMigrationLockID).Error; err != nil {
-			return fmt.Errorf("获取好友表迁移锁失败: %w", err)
-		}
-		if err := tx.Exec(contactsGraphDDL).Error; err != nil {
-			return fmt.Errorf("初始化好友关系表失败: %w", err)
-		}
+	return db.Transaction(ensureContactsGraphTablesTx)
+}
+
+func ensureContactsGraphTablesTx(tx *gorm.DB) error {
+	if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", pgContactsGraphMigrationLockID).Error; err != nil {
+		return fmt.Errorf("获取好友表迁移锁失败: %w", err)
+	}
+	if err := tx.Exec(contactsGraphDDL).Error; err != nil {
+		return fmt.Errorf("初始化好友关系表失败: %w", err)
+	}
 
 		now := time.Now().UTC()
 
@@ -437,7 +467,6 @@ func EnsureContactsGraphTables(db *gorm.DB) error {
 			}
 		}
 		return nil
-	})
 }
 
 func NewPostgresContactsGraphStore(db *gorm.DB) (ContactsGraphStore, error) {
@@ -724,7 +753,7 @@ func (s *pgContactsGraphStore) SearchContacts(ctx context.Context, actorID, forM
 		return nil, err
 	}
 	var credRows []userCredentialRow
-	if err := tx.Find(&credRows).Error; err != nil {
+	if err := tx.Select("user_id", "email", "username").Find(&credRows).Error; err != nil {
 		return nil, err
 	}
 	credsByUser := make(map[string]model.UserCredential, len(credRows))
@@ -764,7 +793,7 @@ func (s *pgContactsGraphStore) SearchContacts(ctx context.Context, actorID, forM
 		}
 	}
 
-	hits := make([]ContactSearchHit, 0, maxContactSearchResults)
+	humanHits := make([]ContactSearchHit, 0, maxContactSearchResults)
 	for _, u := range uRows {
 		if u.ID == ownerID {
 			continue
@@ -782,16 +811,17 @@ func (s *pgContactsGraphStore) SearchContacts(ctx context.Context, actorID, forM
 			continue
 		}
 		rel, pendingID := resolveRelation(u.ID, friendSet, outgoing, incoming)
-		hits = append(hits, ContactSearchHit{
+		humanHits = append(humanHits, ContactSearchHit{
 			Sender:           model.SenderFromHuman(hum, actorID),
 			Relation:         rel,
 			PendingRequestID: pendingID,
 		})
-		if len(hits) >= maxContactSearchResults {
-			return hits, nil
+		if len(humanHits) >= maxContactSearchResults {
+			break
 		}
 	}
 
+	agentHits := make([]ContactSearchHit, 0, maxContactSearchResults)
 	for _, a := range aRows {
 		if a.ID == ownerID {
 			continue
@@ -807,17 +837,17 @@ func (s *pgContactsGraphStore) SearchContacts(ctx context.Context, actorID, forM
 			continue
 		}
 		rel, pendingID := resolveRelation(ag.ID, friendSet, outgoing, incoming)
-		hits = append(hits, ContactSearchHit{
+		agentHits = append(agentHits, ContactSearchHit{
 			Sender:           model.SenderFromAgent(ag),
 			Relation:         rel,
 			PendingRequestID: pendingID,
 		})
-		if len(hits) >= maxContactSearchResults {
-			return hits, nil
+		if len(agentHits) >= maxContactSearchResults {
+			break
 		}
 	}
 
-	return hits, nil
+	return mergeContactSearchBuckets(humanHits, agentHits, maxContactSearchResults, contactSearchBucketQuota), nil
 }
 
 func (s *pgContactsGraphStore) SendFriendRequest(ctx context.Context, actorID string, input SendFriendRequestInput) (SendFriendRequestResult, error) {
@@ -971,6 +1001,18 @@ func (s *pgContactsGraphStore) RespondFriendRequestGraph(ctx context.Context, ac
 
 	var out RespondFriendRequestResult
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var initialReq entityFriendRequestRow
+		if err := tx.Where("id = ? AND status = ?", requestID, "pending").First(&initialReq).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "好友申请不存在")
+			}
+			return err
+		}
+		// Acquire canonical pair lock BEFORE row FOR UPDATE to match SendFriendRequest lock ordering.
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", canonicalPairLockKey(initialReq.FromID, initialReq.ToID)).Error; err != nil {
+			return err
+		}
+
 		var reqRow entityFriendRequestRow
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
 			Where("id = ? AND status = ?", requestID, "pending").
@@ -987,6 +1029,21 @@ func (s *pgContactsGraphStore) RespondFriendRequestGraph(ctx context.Context, ac
 		now := time.Now().UTC()
 		newStatus := "ignored"
 		if accept {
+			fromEnt, foundFrom, err := s.resolveEntityByID(tx, actorID, reqRow.FromID)
+			if err != nil {
+				return err
+			}
+			toEnt, foundTo, err := s.resolveEntityByID(tx, actorID, reqRow.ToID)
+			if err != nil {
+				return err
+			}
+			if !foundFrom || !foundTo {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "好友申请关联的用户或 Agent 不存在")
+			}
+			if fromEnt.Archived || toEnt.Archived {
+				return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "已归档的 Agent 无法建立好友关系")
+			}
+
 			newStatus = "accepted"
 			edges := []entityFriendshipRow{
 				{
@@ -1011,6 +1068,11 @@ func (s *pgContactsGraphStore) RespondFriendRequestGraph(ctx context.Context, ac
 				}).Create(&edge).Error; err != nil {
 					return err
 				}
+			}
+			if err := tx.Model(&entityFriendRequestRow{}).
+				Where("from_id = ? AND to_id = ? AND status = ?", reqRow.ToID, reqRow.FromID, "pending").
+				Updates(map[string]any{"status": "accepted", "updated_at": now}).Error; err != nil {
+				return err
 			}
 		}
 
@@ -1055,6 +1117,10 @@ func (s *pgContactsGraphStore) RemoveFriend(ctx context.Context, actorID, ownerI
 			return err
 		}
 
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", canonicalPairLockKey(ownerEnt.ID, friendID)).Error; err != nil {
+			return err
+		}
+
 		friendHumanUserID := ""
 		if friendEnt, found, err := s.resolveEntityByID(tx, actorID, friendID); err != nil {
 			return err
@@ -1062,15 +1128,16 @@ func (s *pgContactsGraphStore) RemoveFriend(ctx context.Context, actorID, ownerI
 			friendHumanUserID = friendEnt.OwnerUserID
 		}
 
-		if err := tx.Where(
+		delRes := tx.Where(
 			"(owner_id = ? AND friend_id = ?) OR (owner_id = ? AND friend_id = ?)",
 			ownerEnt.ID, friendID, friendID, ownerEnt.ID,
-		).Delete(&entityFriendshipRow{}).Error; err != nil {
-			return err
+		).Delete(&entityFriendshipRow{})
+		if delRes.Error != nil {
+			return delRes.Error
 		}
 
 		out = RemoveFriendResult{
-			Deleted:         true,
+			Deleted:         delRes.RowsAffected > 0,
 			OwnerID:         ownerEnt.ID,
 			FriendID:        friendID,
 			AffectedUserIDs: dedupeNonEmptyIDs(ownerEnt.OwnerUserID, friendHumanUserID),
@@ -1394,7 +1461,7 @@ func (s *MemoryStore) SearchContacts(_ context.Context, actorID, forMemberID, qu
 	}
 	sort.Strings(userIDs)
 
-	hits := make([]ContactSearchHit, 0, maxContactSearchResults)
+	humanHits := make([]ContactSearchHit, 0, maxContactSearchResults)
 	for _, uid := range userIDs {
 		if uid == ownerID {
 			continue
@@ -1412,16 +1479,17 @@ func (s *MemoryStore) SearchContacts(_ context.Context, actorID, forMemberID, qu
 			continue
 		}
 		rel, pendingID := resolveRelation(uid, friendSet, outgoing, incoming)
-		hits = append(hits, ContactSearchHit{
+		humanHits = append(humanHits, ContactSearchHit{
 			Sender:           model.SenderFromHuman(u, actorID),
 			Relation:         rel,
 			PendingRequestID: pendingID,
 		})
-		if len(hits) >= maxContactSearchResults {
-			return hits, nil
+		if len(humanHits) >= maxContactSearchResults {
+			break
 		}
 	}
 
+	agentHits := make([]ContactSearchHit, 0, maxContactSearchResults)
 	for _, id := range s.allAgentOrder {
 		ag, ok := s.agents[id]
 		if !ok || strings.TrimSpace(ag.ArchivedAt) != "" {
@@ -1440,17 +1508,17 @@ func (s *MemoryStore) SearchContacts(_ context.Context, actorID, forMemberID, qu
 			continue
 		}
 		rel, pendingID := resolveRelation(ag.ID, friendSet, outgoing, incoming)
-		hits = append(hits, ContactSearchHit{
+		agentHits = append(agentHits, ContactSearchHit{
 			Sender:           model.SenderFromAgent(ag),
 			Relation:         rel,
 			PendingRequestID: pendingID,
 		})
-		if len(hits) >= maxContactSearchResults {
-			return hits, nil
+		if len(agentHits) >= maxContactSearchResults {
+			break
 		}
 	}
 
-	return hits, nil
+	return mergeContactSearchBuckets(humanHits, agentHits, maxContactSearchResults, contactSearchBucketQuota), nil
 }
 
 func (s *MemoryStore) SendFriendRequest(_ context.Context, actorID string, input SendFriendRequestInput) (SendFriendRequestResult, error) {
@@ -1561,18 +1629,34 @@ func (s *MemoryStore) RespondFriendRequestGraph(_ context.Context, actorID, requ
 	}
 
 	now := s.now()
+	var fromEnt, toEnt resolvedEntity
 	if accept {
+		var foundFrom, foundTo bool
+		fromEnt, foundFrom = s.resolveMemoryEntityLocked(actorID, rec.FromID)
+		toEnt, foundTo = s.resolveMemoryEntityLocked(actorID, rec.ToID)
+		if !foundFrom || !foundTo {
+			return RespondFriendRequestResult{}, errno.New(http.StatusNotFound, "NOT_FOUND", "好友申请关联的用户或 Agent 不存在")
+		}
+		if fromEnt.Archived || toEnt.Archived {
+			return RespondFriendRequestResult{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "已归档的 Agent 无法建立好友关系")
+		}
 		rec.Status = "accepted"
 		s.addFriendshipEdgeLocked(rec.FromID, rec.FromKind, rec.ToID, rec.ToKind, now)
 		s.addFriendshipEdgeLocked(rec.ToID, rec.ToKind, rec.FromID, rec.FromKind, now)
+		for revID, rev := range s.graphFriendReqs {
+			if rev.Status == "pending" && rev.FromID == rec.ToID && rev.ToID == rec.FromID {
+				rev.Status = "accepted"
+				rev.UpdatedAt = now
+				s.graphFriendReqs[revID] = rev
+			}
+		}
 	} else {
 		rec.Status = "ignored"
+		fromEnt, _ = s.resolveMemoryEntityLocked(actorID, rec.FromID)
+		toEnt, _ = s.resolveMemoryEntityLocked(actorID, rec.ToID)
 	}
 	rec.UpdatedAt = now
 	s.graphFriendReqs[requestID] = rec
-
-	fromEnt, _ := s.resolveMemoryEntityLocked(actorID, rec.FromID)
-	toEnt, _ := s.resolveMemoryEntityLocked(actorID, rec.ToID)
 
 	return RespondFriendRequestResult{
 		Request: model.FriendRequest{
@@ -1607,15 +1691,22 @@ func (s *MemoryStore) RemoveFriend(_ context.Context, actorID, ownerID, friendID
 		friendHumanUserID = friendEnt.OwnerUserID
 	}
 
+	removed := false
 	if edges := s.friendships[ownerEnt.ID]; edges != nil {
-		delete(edges, friendID)
+		if _, exists := edges[friendID]; exists {
+			delete(edges, friendID)
+			removed = true
+		}
 	}
 	if edges := s.friendships[friendID]; edges != nil {
-		delete(edges, ownerEnt.ID)
+		if _, exists := edges[ownerEnt.ID]; exists {
+			delete(edges, ownerEnt.ID)
+			removed = true
+		}
 	}
 
 	return RemoveFriendResult{
-		Deleted:         true,
+		Deleted:         removed,
 		OwnerID:         ownerEnt.ID,
 		FriendID:        friendID,
 		AffectedUserIDs: dedupeNonEmptyIDs(ownerEnt.OwnerUserID, friendHumanUserID),

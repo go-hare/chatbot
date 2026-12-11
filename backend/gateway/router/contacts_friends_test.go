@@ -154,9 +154,13 @@ func TestContactsHumanAndAgentFriendsHTTPRouter(t *testing.T) {
 		aliceID := regData.Account.UserID
 		aliceAuth := ut.Header{Key: "Authorization", Value: "Bearer " + regData.Token}
 
-		// Subscribe on GlobalScope to assert contacts.updated SSE events.
-		sseCh, unsub := hub.Subscribe(sse.GlobalScope)
+		// Subscribe on user:<id> topics (NOT GlobalScope) and verify GlobalScope never receives private contacts.updated.
+		sseCh, unsub := hub.Subscribe("user:user-self")
 		defer unsub()
+		aliceSSE, unsubAlice := hub.Subscribe("user:" + aliceID)
+		defer unsubAlice()
+		globalSSE, unsubGlobal := hub.Subscribe(sse.GlobalScope)
+		defer unsubGlobal()
 
 		// 1. Discovery search (q="") excludes user-self and user-self's own agents, includes Alice & external peer agents.
 		wDisc, discEnv := doJSON(http.MethodGet, "/api/v1/contacts/search", "", selfAuth)
@@ -235,9 +239,24 @@ func TestContactsHumanAndAgentFriendsHTTPRouter(t *testing.T) {
 		if err := json.Unmarshal(sendEnv.Data, &sendData); err != nil || sendData.AutoAccepted || sendData.Request.ID == "" || sendData.Request.Note != "一起讨论多 Agent 架构" {
 			t.Fatalf("unexpected send payload: %s", sendEnv.Data)
 		}
+		if !sendData.Request.From.IsSelf || sendData.Request.To.IsSelf {
+			t.Fatalf("HTTP send response should preserve caller IsSelf=true on From: %+v", sendData.Request)
+		}
 		evCreated := nextContactsEvent(t, sseCh)
 		if evCreated.Reason != "friend_request_created" || !slices.Contains(evCreated.AffectedUserIDs, "user-self") || !slices.Contains(evCreated.AffectedUserIDs, aliceID) {
 			t.Fatalf("unexpected SSE created event: %+v", evCreated)
+		}
+		if evCreated.Request == nil || evCreated.Request.From.IsSelf || evCreated.Request.To.IsSelf {
+			t.Fatalf("SSE contacts.updated must strip actor-scoped IsSelf: %+v", evCreated.Request)
+		}
+		evCreatedAlice := nextContactsEvent(t, aliceSSE)
+		if evCreatedAlice.Request == nil || evCreatedAlice.Request.From.IsSelf || evCreatedAlice.Request.To.IsSelf {
+			t.Fatalf("recipient SSE contacts.updated must have IsSelf=false: %+v", evCreatedAlice.Request)
+		}
+		select {
+		case leaked := <-globalSSE:
+			t.Fatalf("GlobalScope unexpectedly received private contacts.updated: %+v", leaked)
+		case <-time.After(30 * time.Millisecond):
 		}
 
 		// 6. Duplicate pending request -> 409.
@@ -265,10 +284,17 @@ func TestContactsHumanAndAgentFriendsHTTPRouter(t *testing.T) {
 		if err := json.Unmarshal(accEnv.Data, &accData); err != nil || !accData.Handled || !accData.Accepted || accData.Request.ID != sendData.Request.ID {
 			t.Fatalf("unexpected accept payload: %s", accEnv.Data)
 		}
+		if accData.Request.From.IsSelf || !accData.Request.To.IsSelf {
+			t.Fatalf("HTTP accept response should preserve caller IsSelf=true on To: %+v", accData.Request)
+		}
 		evAcc := nextContactsEvent(t, sseCh)
 		if evAcc.Reason != "friend_request_accepted" || !slices.Contains(evAcc.AffectedUserIDs, "user-self") || !slices.Contains(evAcc.AffectedUserIDs, aliceID) {
 			t.Fatalf("unexpected SSE accepted event: %+v", evAcc)
 		}
+		if evAcc.Request == nil || evAcc.Request.From.IsSelf || evAcc.Request.To.IsSelf {
+			t.Fatalf("SSE friend_request_accepted must strip actor-scoped IsSelf: %+v", evAcc.Request)
+		}
+		_ = nextContactsEvent(t, aliceSSE)
 
 		// Verify both sides see each other in GET /api/v1/contacts.
 		wSelfContacts, selfContactsEnv := doJSON(http.MethodGet, "/api/v1/contacts", "", selfAuth)
@@ -313,6 +339,7 @@ func TestContactsHumanAndAgentFriendsHTTPRouter(t *testing.T) {
 		if evDel.Reason != "friend_removed" || evDel.OwnerID != "user-self" || evDel.FriendID != aliceID {
 			t.Fatalf("unexpected SSE removed event: %+v", evDel)
 		}
+		_ = nextContactsEvent(t, aliceSSE)
 
 		// Verify removed on BOTH sides.
 		_, selfAfterEnv := doJSON(http.MethodGet, "/api/v1/contacts", "", selfAuth)
@@ -328,10 +355,17 @@ func TestContactsHumanAndAgentFriendsHTTPRouter(t *testing.T) {
 			t.Fatalf("user-self should be removed from alice friends: %+v", aliceAfter.Friends)
 		}
 
-		// Idempotent second delete succeeds.
+		// Idempotent second delete succeeds HTTP 200 but must NOT emit unsolicited contacts.updated SSE to target!
 		wDel2, _ := doJSON(http.MethodDelete, "/api/v1/contacts/friends/"+aliceID, "", selfAuth)
 		if wDel2.Code != http.StatusOK {
 			t.Fatalf("idempotent delete failed: %d %s", wDel2.Code, wDel2.Body.String())
+		}
+		for name, ch := range map[string]<-chan sse.Event{"user-self": sseCh, "alice": aliceSSE} {
+			select {
+			case ev := <-ch:
+				t.Fatalf("idempotent RemoveFriend on non-friend unexpectedly sent unsolicited SSE to %s: %+v", name, ev)
+			case <-time.After(40 * time.Millisecond):
+			}
 		}
 	})
 
@@ -340,7 +374,7 @@ func TestContactsHumanAndAgentFriendsHTTPRouter(t *testing.T) {
 		selfAuth := loginHeader(doJSON, "lin@chatbot.local")
 		zhouAuth := loginHeader(doJSON, "zhou@chatbot.local")
 
-		sseCh, unsub := hub.Subscribe(sse.GlobalScope)
+		sseCh, unsub := hub.Subscribe("user:user-self")
 		defer unsub()
 
 		// 1. Ownership 403 guards: user-zhou cannot search/send/delete as user-self's agent-claude.
@@ -504,7 +538,7 @@ func TestContactsHumanAndAgentFriendsHTTPRouter(t *testing.T) {
 		selfAuth := loginHeader(doJSON, "lin@chatbot.local")
 		zhouAuth := loginHeader(doJSON, "zhou@chatbot.local")
 
-		sseCh, unsub := hub.Subscribe(sse.GlobalScope)
+		sseCh, unsub := hub.Subscribe("user:user-self")
 		defer unsub()
 
 		w1, env1 := doJSON(http.MethodPost, "/api/v1/contacts/friend-requests", `{"fromId":"agent-claude","toId":"agent-kimi","note":"first"}`, selfAuth)

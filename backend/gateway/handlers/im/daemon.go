@@ -460,12 +460,11 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 			ssePayloads = append(ssePayloads, payload)
 		}
 	}
-	wsID := active.Task.WorkspaceID
 	active.Mu.Unlock()
 
 	if h.hub != nil {
 		for _, payload := range ssePayloads {
-			h.hub.Publish(wsID, "message.part.delta", payload)
+			h.publishTaskEvent(active, "message.part.delta", payload)
 		}
 	}
 	response.Success(c, map[string]any{"accepted": len(body.Events)})
@@ -700,6 +699,24 @@ func (h *Handler) finalizeDaemonTaskFailure(ctx context.Context, active *daemonw
 	return finalMsg, err
 }
 
+func (h *Handler) publishTaskEvent(active *daemonws.ActiveTask, eventType string, payload any) {
+	if h == nil || h.hub == nil || active == nil {
+		return
+	}
+	if len(active.EventTopics) > 0 {
+		if active.IsPrivateEvent {
+			h.hub.PublishPrivate(active.EventTopics, eventType, payload)
+			return
+		}
+		h.hub.PublishMany(active.EventTopics, eventType, payload)
+		return
+	}
+	if active.IsPrivateEvent {
+		return
+	}
+	h.hub.Publish(active.Task.WorkspaceID, eventType, payload)
+}
+
 func (h *Handler) finalizeDaemonMessage(ctx context.Context, active *daemonws.ActiveTask, text, reasoning string, parts []*im.ContentPart, finalStatus string) (dto.ChatMessage, error) {
 	rpcCtx := ctx
 	if rpcCtx == nil {
@@ -726,33 +743,29 @@ func (h *Handler) finalizeDaemonMessage(ctx context.Context, active *daemonws.Ac
 			Status:      finalStatus,
 		})
 		if err != nil {
-			if h.hub != nil {
-				h.hub.Publish(active.Task.WorkspaceID, "agent.thinking", map[string]any{
-					"type":     "agent.thinking",
-					"groupId":  active.Task.GroupID,
-					"agentId":  active.Task.AgentID,
-					"thinking": false,
-				})
-			}
+			h.publishTaskEvent(active, "agent.thinking", map[string]any{
+				"type":     "agent.thinking",
+				"groupId":  active.Task.GroupID,
+				"agentId":  active.Task.AgentID,
+				"thinking": false,
+			})
 			return dto.ChatMessage{}, err
 		}
 		msgDTO = dto.FromMessage(finalMsg)
 	}
 
-	if h.hub != nil {
-		h.hub.Publish(active.Task.WorkspaceID, "message.completed", map[string]any{
-			"type":      "message.completed",
-			"groupId":   active.Task.GroupID,
-			"messageId": active.Task.MessageID,
-			"status":    finalStatus,
-			"message":   msgDTO,
-		})
-		h.hub.Publish(active.Task.WorkspaceID, "agent.thinking", map[string]any{
-			"type":     "agent.thinking",
-			"groupId":  active.Task.GroupID,
-			"agentId":  active.Task.AgentID,
-			"thinking": false,
-		})
-	}
+	h.publishTaskEvent(active, "message.completed", map[string]any{
+		"type":      "message.completed",
+		"groupId":   active.Task.GroupID,
+		"messageId": active.Task.MessageID,
+		"status":    finalStatus,
+		"message":   msgDTO,
+	})
+	h.publishTaskEvent(active, "agent.thinking", map[string]any{
+		"type":     "agent.thinking",
+		"groupId":  active.Task.GroupID,
+		"agentId":  active.Task.AgentID,
+		"thinking": false,
+	})
 	return msgDTO, nil
 }

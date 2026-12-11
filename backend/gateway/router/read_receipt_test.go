@@ -109,7 +109,7 @@ func TestReadReceiptsSSEAndPersistenceForHumanAndAgent(t *testing.T) {
 		time.Sleep(10 * time.Millisecond)
 	}
 
-	sseCh, unsubscribe := sseHub.Subscribe("ws-default")
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-default", "user:user-self"})
 	defer unsubscribe()
 
 	// 1. user-self sends message mentioning online @Claude -> expect group.read SSE with readerId=agent-claude
@@ -311,24 +311,87 @@ func TestDirectChatCrossUserSSEAndReadReceipts(t *testing.T) {
 	defer unsubSelf()
 	zhouSSE, unsubZhou := sseHub.Subscribe("user:user-zhou")
 	defer unsubZhou()
+	// Subscribe a non-member bystander to ws-personal, ws-default, and GlobalScope to assert private DM SSE NEVER leaks.
+	bystanderWS, unsubBystanderWS := sseHub.SubscribeMany([]string{"ws-personal", "ws-default", "user:user-outsider"})
+	defer unsubBystanderWS()
+	globalSSE, unsubGlobal := sseHub.Subscribe("*")
+	defer unsubGlobal()
 
-	// 1. Human A sends seq 1 -> Human B receives message.created on user:user-zhou topic.
+	// 1. Human A sends seq 1 -> HTTP response preserves sender.isSelf=true, while SSE message.created strips sender.isSelf=false
+	// and delivers ONLY to user:user-self & user:user-zhou (NOT workspace or GlobalScope!).
 	code, m1Env := doReq(http.MethodPost, "/api/v1/groups/"+dm.ID+"/messages", `{"text":"嗨周云","opKey":"gw-dm-1"}`, selfLogin.Token, "ws-personal")
 	if code != http.StatusOK {
 		t.Fatalf("send seq 1 failed: %d %+v", code, m1Env)
+	}
+	var httpMsg1 struct {
+		Sender struct {
+			ID     string `json:"id"`
+			IsSelf bool   `json:"isSelf"`
+		} `json:"sender"`
+	}
+	if err := json.Unmarshal(m1Env.Data, &httpMsg1); err != nil || httpMsg1.Sender.ID != "user-self" || !httpMsg1.Sender.IsSelf {
+		t.Fatalf("HTTP SendMessage response should keep sender.isSelf=true: %s", m1Env.Data)
 	}
 	select {
 	case ev := <-zhouSSE:
 		if ev.Type != "message.created" {
 			t.Fatalf("expected message.created for user-zhou, got %s (%s)", ev.Type, ev.Data)
 		}
-		var m map[string]any
+		var m struct {
+			GroupID string `json:"groupId"`
+			Message struct {
+				Sender struct {
+					ID     string `json:"id"`
+					IsSelf bool   `json:"isSelf"`
+				} `json:"sender"`
+			} `json:"message"`
+		}
 		_ = json.Unmarshal(ev.Data, &m)
-		if m["groupId"] != dm.ID {
-			t.Fatalf("unexpected groupId in message.created: %v", m)
+		if m.GroupID != dm.ID {
+			t.Fatalf("unexpected groupId in message.created: %+v", m)
+		}
+		if m.Message.Sender.IsSelf {
+			t.Fatalf("broadcast SSE message.created must have sender.isSelf=false, got true (%s)", ev.Data)
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for message.created on user:user-zhou")
+	}
+
+	// Verify non-member workspace subscriber & GlobalScope received ZERO events for private DM.
+	select {
+	case ev := <-bystanderWS:
+		t.Fatalf("private DM leaked SSE event to non-member workspace subscriber: %s (%s)", ev.Type, ev.Data)
+	case <-time.After(40 * time.Millisecond):
+	}
+	select {
+	case ev := <-globalSSE:
+		t.Fatalf("private DM leaked SSE event to GlobalScope subscriber: %s (%s)", ev.Type, ev.Data)
+	case <-time.After(40 * time.Millisecond):
+	}
+
+	// Verify cross-workspace DM remains visible to Human B on reload via GET /api/v1/groups?scope=all!
+	code, zhouListEnv := doReq(http.MethodGet, "/api/v1/groups?scope=all", "", zhouLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("zhou ListGroups failed: %d %+v", code, zhouListEnv)
+	}
+	var zhouGroups []struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(zhouListEnv.Data, &zhouGroups); err != nil {
+		t.Fatalf("unmarshal zhou groups failed: %v", err)
+	}
+	foundDMForZhou := false
+	for _, g := range zhouGroups {
+		if g.ID == dm.ID {
+			foundDMForZhou = true
+			if g.Name != "林深" {
+				t.Fatalf("cross-workspace DM display name for user-zhou = %q, want 林深", g.Name)
+			}
+		}
+	}
+	if !foundDMForZhou {
+		t.Fatalf("cross-workspace DM %s missing from user-zhou ListGroups(scope=all): %+v", dm.ID, zhouGroups)
 	}
 
 	// Drain user-self's own message.created so we cleanly observe Human B's reply events next.

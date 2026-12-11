@@ -49,21 +49,23 @@ type runtimeBinding struct {
 
 // ActiveTask tracks one live daemon task from enqueue through streaming completion.
 type ActiveTask struct {
-	Mu           sync.Mutex
-	Task         DaemonTask
-	OwnerUserID  string
-	ActorID      string
-	RequestID    string
-	AgentName    string
-	ReasoningBuf strings.Builder
-	TextBuf      strings.Builder
-	Parts        []*dto.ContentPart
-	ToolCalls    map[string]*dto.ContentPart
-	SessionID    string
-	Started      bool
-	Done         bool
-	OnTerminal   func(status, messageID, errMsg string)
-	termOnce     sync.Once
+	Mu             sync.Mutex
+	Task           DaemonTask
+	OwnerUserID    string
+	ActorID        string
+	RequestID      string
+	AgentName      string
+	EventTopics    []string
+	IsPrivateEvent bool
+	ReasoningBuf   strings.Builder
+	TextBuf        strings.Builder
+	Parts          []*dto.ContentPart
+	ToolCalls      map[string]*dto.ContentPart
+	SessionID      string
+	Started        bool
+	Done           bool
+	OnTerminal     func(status, messageID, errMsg string)
+	termOnce       sync.Once
 }
 
 // NotifyTerminal invokes OnTerminal at most once when the task reaches a terminal state.

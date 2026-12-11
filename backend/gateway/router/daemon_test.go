@@ -319,8 +319,8 @@ func TestDaemonControlPlaneEndToEndLiveStreamingAndCancel(t *testing.T) {
 		t.Fatalf("expected heartbeat_ack, got %s", hbAck.Type)
 	}
 
-	// 5. Subscribe to SSE for ws-default, then send message triggering @Claude (owner turn!)
-	sseCh, unsubscribe := sseHub.Subscribe("ws-default")
+	// 5. Subscribe to SSE for ws-default + user:user-self (matching StreamEvents), then send message triggering @Claude (owner turn!)
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-default", "user:user-self"})
 	defer unsubscribe()
 
 	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 请分析真实本地流式链路","opKey":"daemon-e2e-1"}`, selfLogin.Token, "ws-default")
@@ -831,7 +831,7 @@ func TestOfflineTruthfulBehaviorAndTaskAttachmentsForwarding(t *testing.T) {
 	}
 	_ = json.Unmarshal(envSelf.Data, &selfLogin)
 
-	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-default", "ws-personal"})
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-default", "ws-personal", "user:user-self"})
 	defer unsubscribe()
 
 	// 1. Unmentioned message in multi-member group (grp-arch) when NO daemon is connected -> NO fake agent message.
@@ -1108,7 +1108,7 @@ func TestCreateAgentMultiRuntimeBindingAndReconnect(t *testing.T) {
 	}
 
 	// 4. Create a second Claude agent with empty runtimeId (auto-resolves multi-mbp:claude) + groupId=grp-arch.
-	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-personal", "ws-default"})
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-personal", "ws-default", "user:user-self"})
 	defer unsubscribe()
 
 	createBody := `{

@@ -2,6 +2,7 @@ package dao_test
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"os"
 	"slices"
@@ -133,6 +134,81 @@ func TestMemoryStoreContactsGraph(t *testing.T) {
 	}
 	if _, ok := selfOv3.FriendsByMemberID["agent-deepseek"]; ok {
 		t.Fatalf("archived agent-deepseek should be excluded from friendsByMemberId")
+	}
+
+	// 6. SearchContacts email enumeration protection: partial email substring must NOT match, exact email DOES match.
+	regUser, err := store.RegisterUser(ctx, dao.RegisterUserInput{
+		Username:    "mira.ops",
+		Email:       "unique.mailbox@corp.example",
+		Password:    "password123",
+		DisplayName: "Mira",
+	})
+	if err != nil {
+		t.Fatalf("RegisterUser failed: %v", err)
+	}
+	for _, partial := range []string{"@corp.example", "unique.mailbox", "corp.ex"} {
+		partialHits, err := store.SearchContacts(ctx, "user-self", "", partial)
+		if err != nil {
+			t.Fatalf("SearchContacts(%q) failed: %v", partial, err)
+		}
+		for _, h := range partialHits {
+			if h.Sender.ID == regUser.UserID {
+				t.Fatalf("partial email query %q unexpectedly matched user %s", partial, regUser.UserID)
+			}
+		}
+	}
+	exactHits, err := store.SearchContacts(ctx, "user-self", "", "UNIQUE.MAILBOX@CORP.EXAMPLE")
+	if err != nil || len(exactHits) != 1 || exactHits[0].Sender.ID != regUser.UserID {
+		t.Fatalf("exact case-insensitive email search = %+v err=%v, want [%s]", exactHits, err, regUser.UserID)
+	}
+
+	// 7. SearchContacts bucket quota: >10 matching humans must NOT starve agents!
+	for i := 0; i < 15; i++ {
+		_, err := store.RegisterUser(ctx, dao.RegisterUserInput{
+			Username:    fmt.Sprintf("quota.user.%02d", i),
+			Email:       fmt.Sprintf("quota.%02d@quota.example", i),
+			Password:    "password123",
+			DisplayName: fmt.Sprintf("Quota Human %02d", i),
+		})
+		if err != nil {
+			t.Fatalf("RegisterUser quota %d failed: %v", i, err)
+		}
+	}
+	quotaHits, err := store.SearchContacts(ctx, "user-self", "", "")
+	if err != nil {
+		t.Fatalf("SearchContacts discovery with >10 humans failed: %v", err)
+	}
+	humanCount, agentCount := 0, 0
+	for _, h := range quotaHits {
+		if h.Sender.Kind == "human" {
+			humanCount++
+		} else if h.Sender.Kind == "agent" {
+			agentCount++
+		}
+	}
+	if len(quotaHits) > 20 || agentCount == 0 || humanCount == 0 {
+		t.Fatalf("SearchContacts quota failed: total=%d humans=%d agents=%d", len(quotaHits), humanCount, agentCount)
+	}
+
+	// 8. RemoveFriend returns Deleted=false when no friendship existed, and Deleted=true when removing an existing friend.
+	noOpRem, err := store.RemoveFriend(ctx, "user-self", "user-self", regUser.UserID)
+	if err != nil || noOpRem.Deleted {
+		t.Fatalf("RemoveFriend on non-friend = %+v err=%v, want Deleted=false", noOpRem, err)
+	}
+
+	// 9. RespondFriendRequestGraph(accept=true) rejects archived agent with 400.
+	reqToAgent, err := store.SendFriendRequest(ctx, "user-self", dao.SendFriendRequestInput{
+		FromID: "user-self",
+		ToID:   "agent-kimi",
+	})
+	if err != nil {
+		t.Fatalf("SendFriendRequest to agent-kimi failed: %v", err)
+	}
+	if _, err := store.UpdateAgentConfig(ctx, "all", "agent-kimi", dao.UpdateAgentConfigPatch{Archived: &archived}); err != nil {
+		t.Fatalf("archive agent-kimi failed: %v", err)
+	}
+	if _, err := store.RespondFriendRequestGraph(ctx, "user-zhou", reqToAgent.Request.ID, true); errno.Code(err) != http.StatusBadRequest {
+		t.Fatalf("accepting request for archived agent err = %v, want 400", err)
 	}
 }
 

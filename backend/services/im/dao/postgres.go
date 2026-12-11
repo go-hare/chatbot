@@ -72,7 +72,10 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 			return fmt.Errorf("检查 workspaces 表失败，请确认已应用 services/im/model/sql/im.sql: %w", err)
 		}
 		if count > 0 {
-			return s.ensureSeedCredentials(tx)
+			if err := s.ensureSeedCredentials(tx); err != nil {
+				return err
+			}
+			return ensureContactsGraphTablesTx(tx)
 		}
 
 		ds := buildSeedDataset()
@@ -91,7 +94,10 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 				CardCode:             u.CardCode,
 				SettingsJSON:         mustJSON(st, "{}"),
 			}
-			if err := tx.Create(&row).Error; err != nil {
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "id"}},
+				DoNothing: true,
+			}).Create(&row).Error; err != nil {
 				return err
 			}
 		}
@@ -141,7 +147,10 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 
 		for idx, ag := range ds.agents {
 			arow := agentRowFromModel(ag, ds.agentEnvs[ag.ID], int32(idx), fmt.Sprintf("2026-12-01T09:00:%02dZ", idx))
-			if err := tx.Create(&arow).Error; err != nil {
+			if err := tx.Clauses(clause.OnConflict{
+				Columns:   []clause.Column{{Name: "id"}},
+				DoNothing: true,
+			}).Create(&arow).Error; err != nil {
 				return err
 			}
 			for bIdx, wsID := range ag.MountedWorkspaceIDs {
@@ -219,7 +228,10 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 			}
 		}
 
-		return s.ensureSeedCredentials(tx)
+		if err := s.ensureSeedCredentials(tx); err != nil {
+			return err
+		}
+		return ensureContactsGraphTablesTx(tx)
 	})
 }
 
@@ -389,6 +401,34 @@ func (s *PostgresStore) upsertGroupMemberRead(tx *gorm.DB, groupID, userID strin
 	return effective, nil
 }
 
+func (s *PostgresStore) legacyMaxReadSeqs(tx *gorm.DB, groupIDs []string, viewerID string) (map[string]int64, error) {
+	out := make(map[string]int64, len(groupIDs))
+	trimmedViewer := strings.TrimSpace(viewerID)
+	if trimmedViewer == "" || len(groupIDs) == 0 {
+		return out, nil
+	}
+	type groupMaxSeq struct {
+		GroupID string `gorm:"column:group_id"`
+		MaxSeq  int64  `gorm:"column:max_seq"`
+	}
+	var maxRows []groupMaxSeq
+	viewerJSON := mustJSON([]string{trimmedViewer}, "[]")
+	if err := tx.Table("messages").
+		Select("group_id, MAX(seq) AS max_seq").
+		Where(
+			"group_id IN ? AND (read_by_ids_json @> CAST(? AS jsonb) OR sender_json->>'ID' = ? OR sender_json->>'id' = ?)",
+			groupIDs, viewerJSON, trimmedViewer, trimmedViewer,
+		).
+		Group("group_id").
+		Scan(&maxRows).Error; err != nil {
+		return nil, err
+	}
+	for _, mr := range maxRows {
+		out[mr.GroupID] = mr.MaxSeq
+	}
+	return out, nil
+}
+
 func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID string) ([]model.ChatGroup, error) {
 	if len(rows) == 0 {
 		return []model.ChatGroup{}, nil
@@ -461,21 +501,10 @@ func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID str
 			}
 		}
 		if len(missingGroupIDs) > 0 {
-			type groupMaxSeq struct {
-				GroupID string `gorm:"column:group_id"`
-				MaxSeq  int64  `gorm:"column:max_seq"`
-			}
-			var maxRows []groupMaxSeq
-			viewerJSON := mustJSON([]string{trimmedViewer}, "[]")
-			if err := tx.Table("messages").
-				Select("group_id, MAX(seq) AS max_seq").
-				Where("group_id IN ? AND (read_by_ids_json @> CAST(? AS jsonb) OR sender_json->>'id' = ?)", missingGroupIDs, viewerJSON, trimmedViewer).
-				Group("group_id").
-				Scan(&maxRows).Error; err != nil {
+			var err error
+			fallbackByGroup, err = s.legacyMaxReadSeqs(tx, missingGroupIDs, trimmedViewer)
+			if err != nil {
 				return nil, err
-			}
-			for _, mr := range maxRows {
-				fallbackByGroup[mr.GroupID] = mr.MaxSeq
 			}
 		}
 	}
@@ -1004,25 +1033,52 @@ func (s *PostgresStore) UpdateUserSettings(ctx context.Context, userID string, p
 
 func (s *PostgresStore) ListGroups(ctx context.Context, workspaceID, viewerID string) ([]model.ChatGroup, error) {
 	tx := s.db.WithContext(ctx)
+	trimmedViewer := strings.TrimSpace(viewerID)
 	var rows []groupRow
 	if isGlobalScope(workspaceID) {
-		wsIDs, err := s.userWorkspaceIDs(tx, viewerID)
+		wsIDs, err := s.userWorkspaceIDs(tx, trimmedViewer)
 		if err != nil {
 			return nil, err
 		}
-		if len(wsIDs) == 0 {
-			return []model.ChatGroup{}, nil
-		}
-		if err := tx.Where("workspace_id IN ?", wsIDs).Find(&rows).Error; err != nil {
-			return nil, err
+		if trimmedViewer == "" {
+			if len(wsIDs) == 0 {
+				return []model.ChatGroup{}, nil
+			}
+			if err := tx.Where("workspace_id IN ?", wsIDs).Find(&rows).Error; err != nil {
+				return nil, err
+			}
+		} else {
+			viewerJSON := mustJSON([]string{trimmedViewer}, "[]")
+			if len(wsIDs) == 0 {
+				if err := tx.Where("member_ids_json @> CAST(? AS jsonb)", viewerJSON).Find(&rows).Error; err != nil {
+					return nil, err
+				}
+			} else {
+				if err := tx.Where(
+					"(workspace_id IN ? AND is_direct = FALSE AND LOWER(visibility) <> 'private') OR member_ids_json @> CAST(? AS jsonb)",
+					wsIDs, viewerJSON,
+				).Find(&rows).Error; err != nil {
+					return nil, err
+				}
+			}
 		}
 	} else {
 		ws, err := s.ensureWorkspace(tx, workspaceID)
 		if err != nil {
 			return nil, err
 		}
-		if err := tx.Where("workspace_id = ?", ws.ID).Find(&rows).Error; err != nil {
-			return nil, err
+		if trimmedViewer == "" {
+			if err := tx.Where("workspace_id = ?", ws.ID).Find(&rows).Error; err != nil {
+				return nil, err
+			}
+		} else {
+			viewerJSON := mustJSON([]string{trimmedViewer}, "[]")
+			if err := tx.Where(
+				"workspace_id = ? AND ((is_direct = FALSE AND LOWER(visibility) <> 'private') OR member_ids_json @> CAST(? AS jsonb))",
+				ws.ID, viewerJSON,
+			).Find(&rows).Error; err != nil {
+				return nil, err
+			}
 		}
 	}
 	out, err := s.hydrateGroups(tx, rows, viewerID)
@@ -1230,26 +1286,13 @@ func (s *PostgresStore) appendReaderToMessages(tx *gorm.DB, groupID string, maxS
 	if readerID == "" || maxSeq <= 0 {
 		return nil
 	}
-	var rows []messageRow
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-		Where("group_id = ? AND seq <= ?", groupID, maxSeq).
-		Order("seq ASC").
-		Find(&rows).Error; err != nil {
-		return err
-	}
-	for _, mrow := range rows {
-		ids := unmarshalJSONSlice[string](mrow.ReadByIDsJSON)
-		nextIDs, changed := appendReadByID(ids, readerID)
-		if !changed {
-			continue
-		}
-		if err := tx.Model(&messageRow{}).
-			Where("id = ?", mrow.ID).
-			Update("read_by_ids_json", mustJSON(nextIDs, "[]")).Error; err != nil {
-			return err
-		}
-	}
-	return nil
+	readerJSON := mustJSON([]string{readerID}, "[]")
+	return tx.Exec(
+		`UPDATE messages
+		 SET read_by_ids_json = read_by_ids_json || CAST(? AS jsonb)
+		 WHERE group_id = ? AND seq <= ? AND NOT (read_by_ids_json @> CAST(? AS jsonb))`,
+		readerJSON, groupID, maxSeq, readerJSON,
+	).Error
 }
 
 func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID, viewerID string, readSeq int64) (model.ChatGroup, error) {
@@ -1267,7 +1310,27 @@ func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID,
 			clampedReadSeq = row.LastSeq
 		}
 		if readerID := strings.TrimSpace(viewerID); readerID != "" {
-			effectiveReadSeq, err := s.upsertGroupMemberRead(tx, row.ID, readerID, clampedReadSeq)
+			var existingCount int64
+			if err := tx.Model(&groupMemberReadRow{}).
+				Where("group_id = ? AND user_id = ?", row.ID, readerID).
+				Count(&existingCount).Error; err != nil {
+				return err
+			}
+			targetReadSeq := clampedReadSeq
+			if existingCount == 0 {
+				legacyMap, err := s.legacyMaxReadSeqs(tx, []string{row.ID}, readerID)
+				if err != nil {
+					return err
+				}
+				legacyMax := legacyMap[row.ID]
+				if legacyMax > row.LastSeq {
+					legacyMax = row.LastSeq
+				}
+				if legacyMax > targetReadSeq {
+					targetReadSeq = legacyMax
+				}
+			}
+			effectiveReadSeq, err := s.upsertGroupMemberRead(tx, row.ID, readerID, targetReadSeq)
 			if err != nil {
 				return err
 			}

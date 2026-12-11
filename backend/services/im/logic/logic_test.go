@@ -397,17 +397,22 @@ func TestGlobalInboxGroupsAndPersonalContacts(t *testing.T) {
 		t.Fatalf("global inbox missing one of the workspaces: %+v", seenWS)
 	}
 
-	// user-zhou does NOT belong to ws-personal, so global inbox only has ws-default + ws-lab groups (5)
+	// user-zhou does NOT belong to ws-personal, and must NOT see private/direct groups in ws-default
+	// where user-zhou is not a member (grp-multi-demo, grp-issue-direct), leaving 3 groups:
+	// grp-arch, grp-growth, grp-lab-sandbox.
 	zhouGroups, err := svc.ListGroups(ctx, "all", "user-zhou")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(zhouGroups) != 5 {
-		t.Fatalf("expected 5 groups for user-zhou, got %d", len(zhouGroups))
+	if len(zhouGroups) != 3 {
+		t.Fatalf("expected 3 visible groups for user-zhou, got %d", len(zhouGroups))
 	}
 	for _, g := range zhouGroups {
 		if g.WorkspaceID == "ws-personal" {
 			t.Fatalf("user-zhou should not see user-self's ws-personal group: %+v", g)
+		}
+		if g.ID == "grp-multi-demo" || g.ID == "grp-issue-direct" {
+			t.Fatalf("user-zhou should not see private/direct group without membership: %+v", g)
 		}
 	}
 

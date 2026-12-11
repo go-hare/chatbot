@@ -145,7 +145,7 @@ func TestEngineOfflineSkipDoesNotSpamChat(t *testing.T) {
 	resp := newFakeResponder()
 
 	eng := scheduler.NewEngine(store, cli, hub, pres, resp)
-	sseCh, unsub := hub.Subscribe("ws-default")
+	sseCh, unsub := hub.SubscribeMany([]string{"ws-default", "user:user-self"})
 	defer unsub()
 
 	dueAt := time.Now().UTC().Add(-time.Minute)
@@ -193,7 +193,7 @@ func TestEngineOverlapSkipAndAsyncSuccessAndFailure(t *testing.T) {
 	resp := newFakeResponder()
 
 	eng := scheduler.NewEngine(store, cli, hub, pres, resp)
-	sseCh, unsub := hub.Subscribe("ws-default")
+	sseCh, unsub := hub.SubscribeMany([]string{"ws-default", "user:user-self"})
 	defer unsub()
 
 	dueAt := time.Now().UTC().Add(-time.Minute)

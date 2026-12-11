@@ -171,8 +171,8 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 		t.Fatalf("global groups = %d, err=%v; want 7", len(globalGroups), err)
 	}
 	zhouGroups, err := store.ListGroups(ctx, "", "user-zhou")
-	if err != nil || len(zhouGroups) != 5 {
-		t.Fatalf("zhou global groups = %d, err=%v; want 5", len(zhouGroups), err)
+	if err != nil || len(zhouGroups) != 3 {
+		t.Fatalf("zhou global groups = %d, err=%v; want 3", len(zhouGroups), err)
 	}
 	grp, err := store.CreateGroup(ctx, dao.CreateGroupInput{
 		WorkspaceID: "ws-default",
@@ -410,13 +410,17 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 		t.Fatalf("ToggleAgentSkill failed: %+v %v", skills, err)
 	}
 
-	// 8. Contacts: accept friend request + accept group invitation (with external peer sender!)
-	if err := store.RespondFriendRequest(ctx, "ws-default", "user-self", "fr-seed-1", true); err != nil {
-		t.Fatalf("RespondFriendRequest failed: %v", err)
+	// 8. Contacts: accept migrated friend request via ContactsGraphStore + accept group invitation (with external peer sender!)
+	cgStore, err := dao.NewPostgresContactsGraphStore(db.GORM())
+	if err != nil {
+		t.Fatalf("NewPostgresContactsGraphStore failed: %v", err)
 	}
-	contacts, err := store.ListContacts(ctx, "ws-default", "user-self")
-	if err != nil || len(contacts.Friends) != 3 || len(contacts.FriendRequests) != 1 {
-		t.Fatalf("ListContacts after accept failed: %+v %v", contacts, err)
+	if _, err := cgStore.RespondFriendRequestGraph(ctx, "user-self", "fr-seed-1", true); err != nil {
+		t.Fatalf("RespondFriendRequestGraph failed: %v", err)
+	}
+	contactsOv, err := cgStore.GetContactsOverview(ctx, "user-self")
+	if err != nil || len(contactsOv.Friends) != 3 || len(contactsOv.FriendRequests) != 1 {
+		t.Fatalf("GetContactsOverview after accept failed: %+v %v", contactsOv, err)
 	}
 	invGrp, err := store.RespondGroupInvitation(ctx, "all", "user-self", "gi-seed-1", true)
 	if err != nil || invGrp == nil || len(invGrp.Members) != 4 {
@@ -1249,5 +1253,59 @@ func TestPostgresStoreDirectChatPerUserReadCursorsAndDisplayName(t *testing.T) {
 	}
 	if countString(msgs[1].ReadByIDs, "user-zhou") != 1 || countString(msgs[1].ReadByIDs, "user-self") != 1 {
 		t.Fatalf("seq 2 ReadByIDs = %v, want both user-zhou and user-self", msgs[1].ReadByIDs)
+	}
+
+	// 4. Cross-workspace DM created in ws-personal remains visible in ListGroups("all", "user-zhou")
+	// while private/direct groups without user-zhou stay hidden.
+	zhouAll, err := store.ListGroups(ctx, "all", "user-zhou")
+	if err != nil {
+		t.Fatalf("ListGroups(all, user-zhou) failed: %v", err)
+	}
+	foundDM := false
+	for _, g := range zhouAll {
+		if g.ID == dm.ID {
+			foundDM = true
+		}
+		if g.ID == "grp-multi-demo" || g.ID == "grp-issue-direct" || g.ID == "grp-dm-claude" {
+			t.Fatalf("user-zhou should not see private/direct group %s", g.ID)
+		}
+	}
+	if !foundDM {
+		t.Fatalf("cross-workspace DM %s missing from user-zhou ListGroups(all)", dm.ID)
+	}
+
+	// 5. Legacy MarkGroupRead with a lower seq must not regress user-zhou's legacy read progress (seq 4).
+	afterLower, err := store.MarkGroupRead(ctx, "ws-default", "grp-arch", "user-zhou", 2)
+	if err != nil {
+		t.Fatalf("MarkGroupRead(2) on grp-arch failed: %v", err)
+	}
+	if afterLower.ReadSeq != 4 || afterLower.UnreadCount != 1 {
+		t.Fatalf("Postgres legacy MarkGroupRead(2) regressed: got (readSeq=%d unread=%d), want (4, 1)", afterLower.ReadSeq, afterLower.UnreadCount)
+	}
+}
+
+func TestPostgresColdBootGatewayBeforeIMSeedRace(t *testing.T) {
+	db := openTestPostgres(t)
+	resetAndApplySchema(t, db)
+	t.Cleanup(func() {
+		resetAndApplySchema(t, db)
+		_, _ = dao.NewPostgresStore(db)
+	})
+
+	// Simulate Gateway booting BEFORE IM on a fresh empty database.
+	cg, err := dao.NewPostgresContactsGraphStore(db.GORM())
+	if err != nil {
+		t.Fatalf("Gateway NewPostgresContactsGraphStore before IM seed failed: %v", err)
+	}
+	// Now IM boots and runs seedIfEmpty: must NOT fail with agents_pkey conflict AND must migrate seeded user_contacts.
+	if _, err := dao.NewPostgresStore(db); err != nil {
+		t.Fatalf("IM NewPostgresStore after Gateway boot failed: %v", err)
+	}
+	ov, err := cg.GetContactsOverview(context.Background(), "user-self")
+	if err != nil {
+		t.Fatalf("GetContactsOverview after cold-boot race failed: %v", err)
+	}
+	if len(ov.Friends) != 2 || len(ov.FriendRequests) != 2 {
+		t.Fatalf("legacy contacts migration missed on cold boot: friends=%d reqs=%d", len(ov.Friends), len(ov.FriendRequests))
 	}
 }

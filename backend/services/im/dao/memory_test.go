@@ -565,4 +565,56 @@ func TestMemoryStoreDirectChatPerUserReadCursorsAndDisplayName(t *testing.T) {
 	if countString(msgs[1].ReadByIDs, "user-zhou") != 1 || countString(msgs[1].ReadByIDs, "user-self") != 1 {
 		t.Fatalf("seq 2 ReadByIDs = %v, want both user-zhou and user-self", msgs[1].ReadByIDs)
 	}
+
+	// 4. Cross-workspace DM created in ws-personal remains visible in ListGroups("all", "user-zhou")
+	// while private/direct groups without user-zhou (grp-multi-demo, grp-issue-direct) stay hidden.
+	zhouAll, err := store.ListGroups(ctx, "all", "user-zhou")
+	if err != nil {
+		t.Fatalf("ListGroups(all, user-zhou) failed: %v", err)
+	}
+	foundCrossWSDM := false
+	for _, g := range zhouAll {
+		if g.ID == dm.ID {
+			foundCrossWSDM = true
+		}
+		if g.ID == "grp-multi-demo" || g.ID == "grp-issue-direct" || g.ID == "grp-dm-claude" {
+			t.Fatalf("user-zhou should not see private/direct group %s without membership", g.ID)
+		}
+	}
+	if !foundCrossWSDM {
+		t.Fatalf("cross-workspace DM %s missing from user-zhou ListGroups(all)", dm.ID)
+	}
+	zhouDef, err := store.ListGroups(ctx, "ws-default", "user-zhou")
+	if err != nil {
+		t.Fatalf("ListGroups(ws-default, user-zhou) failed: %v", err)
+	}
+	for _, g := range zhouDef {
+		if g.ID == "grp-multi-demo" || g.ID == "grp-issue-direct" {
+			t.Fatalf("workspace-scoped ListGroups leaked private/direct group %s to non-member user-zhou", g.ID)
+		}
+	}
+}
+
+func TestMemoryStoreLegacyMarkGroupReadDoesNotRegress(t *testing.T) {
+	ctx := context.Background()
+	store := dao.NewMemoryStore()
+
+	// Seeded grp-arch has LastSeq=5 and user-zhou has legacy read progress up to seq 4
+	// (no entry in readSeqByGroupUser yet).
+	before, err := store.GetGroup(ctx, "ws-default", "grp-arch", "user-zhou")
+	if err != nil {
+		t.Fatalf("GetGroup(grp-arch, user-zhou) failed: %v", err)
+	}
+	if before.ReadSeq != 4 || before.UnreadCount != 1 {
+		t.Fatalf("initial legacy read state for user-zhou = (readSeq=%d unread=%d), want (4, 1)", before.ReadSeq, before.UnreadCount)
+	}
+
+	// Stale tab calling MarkGroupRead with a lower seq (2) must NOT regress ReadSeq below 4!
+	after, err := store.MarkGroupRead(ctx, "ws-default", "grp-arch", "user-zhou", 2)
+	if err != nil {
+		t.Fatalf("MarkGroupRead(2) failed: %v", err)
+	}
+	if after.ReadSeq != 4 || after.UnreadCount != 1 {
+		t.Fatalf("MarkGroupRead(2) regressed legacy read cursor: got (readSeq=%d unread=%d), want (4, 1)", after.ReadSeq, after.UnreadCount)
+	}
 }

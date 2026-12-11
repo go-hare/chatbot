@@ -1,9 +1,11 @@
 package sse_test
 
 import (
+	"slices"
 	"testing"
 	"time"
 
+	"chatbot/backend/gateway/dto"
 	"chatbot/backend/gateway/sse"
 )
 
@@ -147,5 +149,78 @@ func TestEventHubSubscribeManyEmptyReceivesZeroEvents(t *testing.T) {
 	hub.Close()
 	if _, open := <-chEmpty; open {
 		t.Fatal("SubscribeMany([]) channel should close after hub.Close()")
+	}
+}
+
+func TestEventHubPublishPrivateAndGroupEventTopics(t *testing.T) {
+	hub := sse.NewEventHub()
+	defer hub.Close()
+
+	chGlobal, unsubGlobal := hub.Subscribe(sse.GlobalScope)
+	defer unsubGlobal()
+	chWS, unsubWS := hub.Subscribe("ws-default")
+	defer unsubWS()
+	chA, unsubA := hub.Subscribe("user:user-a")
+	defer unsubA()
+	chB, unsubB := hub.Subscribe("user:user-b")
+	defer unsubB()
+
+	// PublishPrivate must deliver ONLY to listed topics and skip GlobalScope.
+	hub.PublishPrivate([]string{"user:user-a", "user:user-b"}, "contacts.updated", map[string]any{"type": "contacts.updated"})
+	for name, ch := range map[string]<-chan sse.Event{"user-a": chA, "user-b": chB} {
+		select {
+		case ev := <-ch:
+			if ev.Type != "contacts.updated" {
+				t.Fatalf("%s got unexpected event: %+v", name, ev)
+			}
+		case <-time.After(time.Second):
+			t.Fatalf("%s timed out waiting for private event", name)
+		}
+	}
+	for name, ch := range map[string]<-chan sse.Event{"global": chGlobal, "ws-default": chWS} {
+		select {
+		case ev := <-ch:
+			t.Fatalf("%s unexpectedly received private event: %+v", name, ev)
+		case <-time.After(30 * time.Millisecond):
+		}
+	}
+
+	// GroupEventTopics: direct or private group emits ONLY human user:<id> topics (never workspaceID).
+	dm := &dto.ChatGroup{
+		ID:          "grp-dm",
+		WorkspaceID: "ws-default",
+		IsDirect:    true,
+		Visibility:  "public",
+		Members: []dto.Sender{
+			{Kind: "human", ID: "user-a"},
+			{Kind: "human", ID: "user-b"},
+			{Kind: "agent", ID: "agent-claude"},
+		},
+	}
+	dmTopics, dmPriv := sse.GroupEventTopics(dm, "ws-default")
+	if !dmPriv || !slices.Equal(dmTopics, []string{"user:user-a", "user:user-b"}) {
+		t.Fatalf("DM GroupEventTopics = (%v, %v), want ([user:user-a user:user-b], true)", dmTopics, dmPriv)
+	}
+
+	privGrp := &dto.ChatGroup{
+		ID:          "grp-priv",
+		WorkspaceID: "ws-default",
+		Visibility:  "private",
+		Members:     []dto.Sender{{Kind: "human", ID: "user-a"}},
+	}
+	privTopics, isPriv := sse.GroupEventTopics(privGrp, "ws-default")
+	if !isPriv || !slices.Equal(privTopics, []string{"user:user-a"}) {
+		t.Fatalf("private GroupEventTopics = (%v, %v), want ([user:user-a], true)", privTopics, isPriv)
+	}
+
+	pubGrp := &dto.ChatGroup{
+		ID:          "grp-pub",
+		WorkspaceID: "ws-default",
+		Visibility:  "public",
+		Members:     []dto.Sender{{Kind: "human", ID: "user-a"}},
+	}
+	pubTopics, pubPriv := sse.GroupEventTopics(pubGrp, "ws-default")
+	if pubPriv || !slices.Equal(pubTopics, []string{"ws-default", "user:user-a"}) {
+		t.Fatalf("public GroupEventTopics = (%v, %v), want ([ws-default user:user-a], false)", pubTopics, pubPriv)
 	}
 }

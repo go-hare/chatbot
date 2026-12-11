@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"chatbot/backend/gateway/dto"
-	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/pkg/errno"
 	applog "chatbot/backend/pkg/log"
@@ -211,19 +210,22 @@ func (h *Handler) CreateIssue(ctx context.Context, c *app.RequestContext) {
 		OpeningMessage: dto.FromMessage(resp.OpeningMessage),
 	}
 	h.applyLivePresenceToGroup(&out.Group)
+	broadcastGroup := sanitizeGroupForBroadcast(out.Group)
 	h.hub.Publish(wsID, "issue.created", map[string]any{
 		"type":  "issue.created",
 		"issue": out.Issue,
-		"group": out.Group,
+		"group": broadcastGroup,
 	})
-	h.hub.Publish(wsID, "group.updated", map[string]any{
-		"type":  "group.updated",
-		"group": out.Group,
+	h.publishGroupEvent(&out.Group, wsID, "group.updated", map[string]any{
+		"type":        "group.updated",
+		"workspaceId": out.Group.WorkspaceID,
+		"group":       broadcastGroup,
 	})
-	h.hub.Publish(wsID, "message.created", map[string]any{
-		"type":    "message.created",
-		"groupId": out.Group.ID,
-		"message": out.OpeningMessage,
+	h.publishGroupEvent(&out.Group, wsID, "message.created", map[string]any{
+		"type":        "message.created",
+		"workspaceId": out.Group.WorkspaceID,
+		"groupId":     out.Group.ID,
+		"message":     sanitizeMessageForBroadcast(out.OpeningMessage),
 	})
 	h.responder.TriggerForIssue(wsID, actorID(c), applog.RequestID(ctx), out.Group, out.Issue, out.OpeningMessage)
 	response.Success(c, out)
@@ -264,11 +266,16 @@ func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
 	if resp.SystemMessage != nil {
 		m := dto.FromMessage(resp.SystemMessage)
 		out.SystemMessage = &m
-		h.hub.Publish(wsID, "message.created", map[string]any{
-			"type":    "message.created",
-			"groupId": m.GroupID,
-			"message": m,
-		})
+		broadcastMsg := sanitizeMessageForBroadcast(m)
+		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: "all", GroupId: m.GroupID}); gErr == nil {
+			g := dto.FromGroup(groupResp)
+			h.publishGroupEvent(&g, wsID, "message.created", map[string]any{
+				"type":        "message.created",
+				"workspaceId": g.WorkspaceID,
+				"groupId":     m.GroupID,
+				"message":     broadcastMsg,
+			})
+		}
 	}
 	h.hub.Publish(wsID, "issue.updated", map[string]any{
 		"type":  "issue.updated",
@@ -621,10 +628,10 @@ func (h *Handler) CreateAgent(ctx context.Context, c *app.RequestContext) {
 		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: "all", GroupId: groupID}); gErr == nil {
 			g := dto.FromGroup(groupResp)
 			h.applyLivePresenceToGroup(&g)
-			h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{
+			h.publishGroupEvent(&g, g.WorkspaceID, "group.updated", map[string]any{
 				"type":        "group.updated",
 				"workspaceId": g.WorkspaceID,
-				"group":       g,
+				"group":       sanitizeGroupForBroadcast(g),
 			})
 		}
 	}
@@ -810,18 +817,26 @@ func (h *Handler) convertGroupInvitations(list []*im.GroupInvitation) []dto.Grou
 	return invs
 }
 
+func sanitizeFriendRequestForBroadcast(r dto.FriendRequest) dto.FriendRequest {
+	r.From.IsSelf = false
+	r.To.IsSelf = false
+	return r
+}
+
 func (h *Handler) publishContactsUpdated(affectedUserIDs []string, payload map[string]any) {
 	if h == nil || h.hub == nil {
 		return
 	}
-	topics := make([]string, 0, len(affectedUserIDs)+1)
-	topics = append(topics, sse.GlobalScope)
+	topics := make([]string, 0, len(affectedUserIDs))
 	for _, uid := range affectedUserIDs {
 		if u := strings.TrimSpace(uid); u != "" {
 			topics = append(topics, "user:"+u)
 		}
 	}
-	h.hub.PublishMany(topics, "contacts.updated", payload)
+	if len(topics) == 0 {
+		return
+	}
+	h.hub.PublishPrivate(topics, "contacts.updated", payload)
 }
 
 func (h *Handler) ListContacts(ctx context.Context, c *app.RequestContext) {
@@ -942,7 +957,7 @@ func (h *Handler) SendFriendRequest(ctx context.Context, c *app.RequestContext) 
 		"type":            "contacts.updated",
 		"reason":          reason,
 		"affectedUserIds": res.AffectedUserIDs,
-		"request":         dtoReq,
+		"request":         sanitizeFriendRequestForBroadcast(dtoReq),
 	})
 	response.Success(c, map[string]any{
 		"request":      dtoReq,
@@ -975,7 +990,7 @@ func (h *Handler) RespondFriendRequest(ctx context.Context, c *app.RequestContex
 			"type":            "contacts.updated",
 			"reason":          reason,
 			"affectedUserIds": res.AffectedUserIDs,
-			"request":         dtoReq,
+			"request":         sanitizeFriendRequestForBroadcast(dtoReq),
 		})
 		response.Success(c, map[string]any{
 			"handled":  true,
@@ -1005,13 +1020,15 @@ func (h *Handler) RemoveFriend(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	h.publishContactsUpdated(res.AffectedUserIDs, map[string]any{
-		"type":            "contacts.updated",
-		"reason":          "friend_removed",
-		"affectedUserIds": res.AffectedUserIDs,
-		"ownerId":         res.OwnerID,
-		"friendId":        res.FriendID,
-	})
+	if res.Deleted {
+		h.publishContactsUpdated(res.AffectedUserIDs, map[string]any{
+			"type":            "contacts.updated",
+			"reason":          "friend_removed",
+			"affectedUserIds": res.AffectedUserIDs,
+			"ownerId":         res.OwnerID,
+			"friendId":        res.FriendID,
+		})
+	}
 	response.Success(c, map[string]any{"deleted": true})
 }
 
@@ -1036,7 +1053,11 @@ func (h *Handler) RespondGroupInvitation(ctx context.Context, c *app.RequestCont
 		g := dto.FromGroup(resp.Group)
 		h.applyLivePresenceToGroup(&g)
 		group = &g
-		h.hub.Publish(g.WorkspaceID, "group.updated", map[string]any{"type": "group.updated", "workspaceId": g.WorkspaceID, "group": g})
+		h.publishGroupEvent(&g, g.WorkspaceID, "group.updated", map[string]any{
+			"type":        "group.updated",
+			"workspaceId": g.WorkspaceID,
+			"group":       sanitizeGroupForBroadcast(g),
+		})
 	}
 	response.Success(c, map[string]any{"group": group})
 }

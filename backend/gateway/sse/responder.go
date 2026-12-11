@@ -372,7 +372,7 @@ func (r *AgentResponder) sendOfflineNotice(
 			slog.Warn("创建离线提示消息占位失败", "group_id", group.ID, "agent_id", agent.ID, "error", err)
 			return
 		}
-		r.hub.Publish(workspaceID, "message.created", map[string]any{
+		r.hub.PublishGroupEvent(&group, workspaceID, "message.created", map[string]any{
 			"type":        "message.created",
 			"workspaceId": workspaceID,
 			"groupId":     group.ID,
@@ -394,7 +394,7 @@ func (r *AgentResponder) sendOfflineNotice(
 			slog.Warn("写入离线提示消息失败", "group_id", group.ID, "message_id", shell.Id, "error", err)
 			return
 		}
-		r.hub.Publish(workspaceID, "message.completed", map[string]any{
+		r.hub.PublishGroupEvent(&group, workspaceID, "message.completed", map[string]any{
 			"type":        "message.completed",
 			"workspaceId": workspaceID,
 			"groupId":     group.ID,
@@ -493,7 +493,7 @@ func (r *AgentResponder) createStreamingShell(
 	agent dto.Sender,
 	replyToSeq *int64,
 ) (*im.ChatMessage, error) {
-	r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+	r.hub.PublishGroupEvent(&group, workspaceID, "agent.thinking", map[string]any{
 		"type":     "agent.thinking",
 		"groupId":  group.ID,
 		"agentId":  agent.ID,
@@ -510,7 +510,7 @@ func (r *AgentResponder) createStreamingShell(
 	createCancel()
 	if err != nil {
 		slog.Warn("创建 Daemon 流式消息占位失败", "group_id", group.ID, "agent_id", agent.ID, "error", err)
-		r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+		r.hub.PublishGroupEvent(&group, workspaceID, "agent.thinking", map[string]any{
 			"type":     "agent.thinking",
 			"groupId":  group.ID,
 			"agentId":  agent.ID,
@@ -519,14 +519,14 @@ func (r *AgentResponder) createStreamingShell(
 		return nil, err
 	}
 	shellDTO := dto.FromMessage(shell)
-	r.hub.Publish(workspaceID, "message.created", map[string]any{
+	r.hub.PublishGroupEvent(&group, workspaceID, "message.created", map[string]any{
 		"type":        "message.created",
 		"workspaceId": workspaceID,
 		"groupId":     group.ID,
 		"message":     shellDTO,
 	})
 	if shell.Seq > 1 {
-		r.hub.Publish(workspaceID, "group.read", map[string]any{
+		r.hub.PublishGroupEvent(&group, workspaceID, "group.read", map[string]any{
 			"type":        "group.read",
 			"workspaceId": workspaceID,
 			"groupId":     group.ID,
@@ -637,7 +637,7 @@ func (r *AgentResponder) startDaemonStream(
 
 		// Re-check busy state right before enqueueing for non-preemptive turns.
 		if !cancelExisting && dh.HasActiveGroupTask(group.ID) {
-			r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+			r.hub.PublishGroupEvent(&group, workspaceID, "agent.thinking", map[string]any{
 				"type":     "agent.thinking",
 				"groupId":  group.ID,
 				"agentId":  agent.ID,
@@ -663,7 +663,7 @@ func (r *AgentResponder) startDaemonStream(
 			})
 			finCancel()
 			if fErr == nil {
-				r.hub.Publish(workspaceID, "message.completed", map[string]any{
+				r.hub.PublishGroupEvent(&group, workspaceID, "message.completed", map[string]any{
 					"type":        "message.completed",
 					"workspaceId": workspaceID,
 					"groupId":     group.ID,
@@ -672,7 +672,7 @@ func (r *AgentResponder) startDaemonStream(
 					"message":     dto.FromMessage(finalMsg),
 				})
 			}
-			r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+			r.hub.PublishGroupEvent(&group, workspaceID, "agent.thinking", map[string]any{
 				"type":     "agent.thinking",
 				"groupId":  group.ID,
 				"agentId":  agent.ID,
@@ -686,6 +686,7 @@ func (r *AgentResponder) startDaemonStream(
 			runtimeID = currentRuntimeID
 		}
 
+		eventTopics, isPrivateEvent := GroupEventTopics(&group, workspaceID)
 		taskID := "task-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 		active := &daemonws.ActiveTask{
 			Task: daemonws.DaemonTask{
@@ -706,12 +707,14 @@ func (r *AgentResponder) startDaemonStream(
 				History:     history,
 				AgentConfig: agentCfg,
 			},
-			OwnerUserID: ownerUserID,
-			ActorID:     actorID,
-			RequestID:   requestID,
-			AgentName:   agent.Name,
-			ToolCalls:   make(map[string]*dto.ContentPart),
-			OnTerminal:  onTerminal,
+			OwnerUserID:    ownerUserID,
+			ActorID:        actorID,
+			RequestID:      requestID,
+			AgentName:      agent.Name,
+			EventTopics:    eventTopics,
+			IsPrivateEvent: isPrivateEvent,
+			ToolCalls:      make(map[string]*dto.ContentPart),
+			OnTerminal:     onTerminal,
 		}
 		dh.EnqueueTask(active)
 	}()

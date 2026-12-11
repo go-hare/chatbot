@@ -503,11 +503,13 @@ func (e *Engine) TriggerJob(ctx context.Context, job ScheduledJob, triggerType s
 	}
 	triggerMsg := dto.FromMessage(msgResp)
 	if e.sseHub != nil {
-		e.sseHub.Publish(groupDTO.WorkspaceID, "message.created", map[string]any{
+		broadcastMsg := triggerMsg
+		broadcastMsg.Sender.IsSelf = false
+		e.sseHub.PublishGroupEvent(&groupDTO, groupDTO.WorkspaceID, "message.created", map[string]any{
 			"type":        "message.created",
 			"workspaceId": groupDTO.WorkspaceID,
 			"groupId":     job.GroupID,
-			"message":     triggerMsg,
+			"message":     broadcastMsg,
 		})
 	}
 
