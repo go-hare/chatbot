@@ -12,13 +12,14 @@ import { AvatarThemeProvider } from './avatar-theme-context';
 import { GroupMosaicAvatar } from './group-mosaic-avatar';
 
 describe('AgentPlatformIcon & avatar registry', () => {
-  it('renders distinct SVGs and pastel surfaces for claude, cursor, openclaw, codex, antigravity, and unknown fallback', () => {
+  it('renders distinct official SVGs and pastel surfaces for all 11 platform keys and aliases', () => {
     const cases = [
       { input: 'claude', expectedKey: 'claude', expectedHex: '#fdebe3' },
       { input: 'claude_code', expectedKey: 'claude', expectedHex: '#fdebe3' },
       { input: 'Anthropic', expectedKey: 'claude', expectedHex: '#fdebe3' },
       { input: 'cursor', expectedKey: 'cursor', expectedHex: '#eef0ff' },
       { input: 'openclaw', expectedKey: 'openclaw', expectedHex: '#e5f5ff' },
+      { input: 'open-claw', expectedKey: 'openclaw', expectedHex: '#e5f5ff' },
       { input: 'codex', expectedKey: 'codex', expectedHex: '#e7f7ef' },
       { input: 'OpenAI', expectedKey: 'codex', expectedHex: '#e7f7ef' },
       {
@@ -28,6 +29,19 @@ describe('AgentPlatformIcon & avatar registry', () => {
       },
       { input: 'agy', expectedKey: 'antigravity', expectedHex: '#edf2ff' },
       { input: 'Google', expectedKey: 'antigravity', expectedHex: '#edf2ff' },
+      { input: 'opencode', expectedKey: 'opencode', expectedHex: '#f1f1f2' },
+      { input: 'open_code', expectedKey: 'opencode', expectedHex: '#f1f1f2' },
+      { input: 'open-code', expectedKey: 'opencode', expectedHex: '#f1f1f2' },
+      { input: 'deepseek', expectedKey: 'deepseek', expectedHex: '#edf2ff' },
+      { input: 'deep_seek', expectedKey: 'deepseek', expectedHex: '#edf2ff' },
+      { input: 'deep-seek', expectedKey: 'deepseek', expectedHex: '#edf2ff' },
+      { input: 'kimi', expectedKey: 'kimi', expectedHex: '#eef2ff' },
+      { input: 'Moonshot', expectedKey: 'kimi', expectedHex: '#eef2ff' },
+      { input: 'qwen', expectedKey: 'qwen', expectedHex: '#f2edff' },
+      { input: 'tongyi', expectedKey: 'qwen', expectedHex: '#f2edff' },
+      { input: 'glm', expectedKey: 'glm', expectedHex: '#eef2ff' },
+      { input: 'Zhipu', expectedKey: 'glm', expectedHex: '#eef2ff' },
+      { input: 'chatglm', expectedKey: 'glm', expectedHex: '#eef2ff' },
       { input: 'gemini', expectedKey: 'default', expectedHex: '#f3effd' },
       { input: 'unknown-vendor', expectedKey: 'default', expectedHex: '#f3effd' },
     ] as const;
@@ -48,6 +62,7 @@ describe('AgentPlatformIcon & avatar registry', () => {
       const svg = container.querySelector('svg');
       expect(svg).not.toBeNull();
       expect(svg?.getAttribute('data-platform')).toBe(testCase.expectedKey);
+      expect(svg?.getAttribute('aria-hidden')).toBe('true');
       expect(svg?.getAttribute('viewBox')).toBe('0 0 32 32');
 
       if (!renderedMarkupByKey.has(testCase.expectedKey)) {
@@ -55,6 +70,7 @@ describe('AgentPlatformIcon & avatar registry', () => {
       }
     }
 
+    expect(Object.keys(PLATFORM_ICON_REGISTRY)).toHaveLength(11);
     expect(renderedMarkupByKey.size).toBe(
       Object.keys(PLATFORM_ICON_REGISTRY).length
     );
@@ -63,15 +79,69 @@ describe('AgentPlatformIcon & avatar registry', () => {
     );
   });
 
-  it('renders Claude terracotta pixel mascot geometry with arms, eyes, and four legs', () => {
-    const { container } = render(<AgentPlatformIcon platform="claude" />);
-    const rects = Array.from(container.querySelectorAll('svg rect'));
-    const fills = rects.map((rect) => rect.getAttribute('fill'));
+  it('renders official brand geometry and colors for Claude, Antigravity, OpenCode, and DeepSeek', () => {
+    const { container: claudeContainer } = render(
+      <AgentPlatformIcon platform="claude" />
+    );
+    const claudePath = claudeContainer.querySelector('svg path');
+    expect(claudePath?.getAttribute('fill')).toBe('#D97757');
+    expect(claudePath?.getAttribute('d')).toContain('M4.709 15.955');
 
-    expect(rects.length).toBeGreaterThanOrEqual(9);
-    expect(fills).toContain('#d97757');
-    expect(fills).toContain('#231b18');
-    expect(fills).toContain('#c86444');
+    const { container: antigravityContainer } = render(
+      <AgentPlatformIcon platform="antigravity" />
+    );
+    const antigravityPaths = Array.from(
+      antigravityContainer.querySelectorAll('svg path')
+    );
+    expect(antigravityPaths.length).toBeGreaterThanOrEqual(4);
+    expect(antigravityPaths[0]?.getAttribute('d')).toContain('M21.751 22.607');
+    expect(antigravityPaths[0]?.getAttribute('fill')).toBe('#3186FF');
+    const antigravityStopColors = Array.from(
+      antigravityContainer.querySelectorAll('svg stop')
+    ).map((stop) => stop.getAttribute('stop-color'));
+    expect(antigravityStopColors).toContain('#00B95C');
+    expect(antigravityStopColors).toContain('#FBBC04');
+    expect(antigravityStopColors).toContain('#FC413D');
+
+    const { container: opencodeContainer } = render(
+      <AgentPlatformIcon platform="opencode" />
+    );
+    const opencodePaths = Array.from(
+      opencodeContainer.querySelectorAll('svg path')
+    );
+    expect(opencodePaths.map((path) => path.getAttribute('fill'))).toEqual([
+      '#a8a6a3',
+      '#211e1e',
+    ]);
+    expect(opencodePaths[1]?.getAttribute('d')).toBe(
+      'M16 6H8v12h8V6zm4 16H4V2h16v20z'
+    );
+    expect(opencodePaths[1]?.getAttribute('fill-rule')).toBe('evenodd');
+
+    const { container: deepseekContainer } = render(
+      <AgentPlatformIcon platform="deepseek" />
+    );
+    const deepseekPath = deepseekContainer.querySelector('svg path');
+    expect(deepseekPath?.getAttribute('fill')).toBe('#4D6BFE');
+    expect(deepseekPath?.getAttribute('d')).toContain('M23.748 4.482');
+  });
+
+  it('scopes SVG gradient IDs uniquely across multiple instances of the same platform', () => {
+    const { container } = render(
+      <div>
+        <AgentPlatformIcon platform="antigravity" />
+        <AgentPlatformIcon platform="antigravity" />
+        <AgentPlatformIcon platform="openclaw" />
+        <AgentPlatformIcon platform="openclaw" />
+      </div>
+    );
+
+    const gradientIds = Array.from(
+      container.querySelectorAll('defs [id]')
+    ).map((el) => el.getAttribute('id'));
+
+    expect(gradientIds.length).toBe(12);
+    expect(new Set(gradientIds).size).toBe(gradientIds.length);
   });
 
   it('renders platform icons in AgentAvatar and GroupMosaicAvatar and single initial for xs human avatars', () => {
