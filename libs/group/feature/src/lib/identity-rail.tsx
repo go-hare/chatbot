@@ -18,6 +18,7 @@ import {
 import {
   Building2,
   Kanban,
+  LogOut,
   MessageSquare,
   Plus,
   Settings,
@@ -42,6 +43,7 @@ export interface IdentityRailProps {
   readonly onOpenFindPeople: () => void;
   readonly onOpenProfile?: () => void;
   readonly onOpenSettings?: () => void;
+  readonly onLogout?: () => void | Promise<void>;
   readonly onStartDirectChat?: (agent: AgentSender) => void;
   readonly onOpenAgentSettings?: (agent: AgentSender) => void;
 }
@@ -133,6 +135,7 @@ export function IdentityRail({
   onOpenFindPeople,
   onOpenProfile,
   onOpenSettings,
+  onLogout,
   onStartDirectChat,
   onOpenAgentSettings,
 }: IdentityRailProps) {
@@ -644,6 +647,23 @@ export function IdentityRail({
                 </span>
                 <kbd className="font-sans text-[11.5px] text-ink-subtle">⌘,</kbd>
               </button>
+              {onLogout ? (
+                <>
+                  <div role="separator" className="my-1 border-t border-line" />
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setAccountMenuOpen(false);
+                      void onLogout();
+                    }}
+                    className="flex w-full cursor-pointer items-center gap-2.5 rounded-[11px] px-3 py-2 text-left text-ui-md font-medium text-danger transition-colors hover:bg-danger-bg focus-visible:bg-danger-bg focus-visible:outline-none"
+                  >
+                    <LogOut className="h-4 w-4 shrink-0" />
+                    <span>退出登录</span>
+                  </button>
+                </>
+              ) : null}
             </div>,
             document.body
           )

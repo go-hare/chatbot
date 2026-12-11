@@ -622,6 +622,7 @@ export function App() {
           onOpenFindPeople={ui.openFindPeople}
           onOpenProfile={ui.openProfile}
           onOpenSettings={() => ui.openSettings()}
+          onLogout={handleLogout}
           onStartDirectChat={handleStartAgentDirectChat}
           onOpenAgentSettings={handleOpenAgentSettings}
         />

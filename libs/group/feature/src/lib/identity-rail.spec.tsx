@@ -63,6 +63,10 @@ describe('IdentityRail', () => {
     expect(
       within(menu).getByRole('menuitem', { name: /偏好设置/ })
     ).toBeTruthy();
+    expect(
+      within(menu).queryByRole('menuitem', { name: '退出登录' })
+    ).toBeNull();
+    expect(within(menu).queryByRole('separator')).toBeNull();
 
     // Dismiss on Escape
     fireEvent.keyDown(window, { key: 'Escape' });
@@ -86,6 +90,46 @@ describe('IdentityRail', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: /偏好设置/ }));
     expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders 退出登录 below 偏好设置 when onLogout is provided, closes menu and invokes onLogout on click', () => {
+    const onLogout = vi.fn();
+
+    render(
+      <IdentityRail
+        currentUser={selfUser}
+        agents={[claudeAgent]}
+        selectedIdentityId="self"
+        onSelectIdentity={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+        onOpenFindPeople={vi.fn()}
+        onLogout={onLogout}
+      />
+    );
+
+    const accountBtn = screen.getByRole('button', { name: '账号与设置' });
+    fireEvent.click(accountBtn);
+
+    const menu = screen.getByRole('menu', { name: '账号与设置' });
+    const settingsItem = within(menu).getByRole('menuitem', {
+      name: /偏好设置/,
+    });
+    const separator = within(menu).getByRole('separator');
+    const logoutItem = within(menu).getByRole('menuitem', { name: '退出登录' });
+
+    expect(
+      settingsItem.compareDocumentPosition(separator) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+    expect(
+      separator.compareDocumentPosition(logoutItem) &
+        Node.DOCUMENT_POSITION_FOLLOWING
+    ).toBeTruthy();
+
+    fireEvent.click(logoutItem);
+    expect(screen.queryByRole('menu', { name: '账号与设置' })).toBeNull();
+    expect(accountBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(onLogout).toHaveBeenCalledTimes(1);
   });
 
   it('renders 看板 entry above 扩列 with active indicator and open issues count', () => {
