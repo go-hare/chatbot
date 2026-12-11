@@ -164,6 +164,17 @@ CREATE INDEX IF NOT EXISTS idx_groups_workspace_id
 CREATE INDEX IF NOT EXISTS idx_groups_workspace_updated
     ON groups (workspace_id, updated_at DESC);
 
+CREATE TABLE IF NOT EXISTS group_member_reads (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    read_seq BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_member_reads_user_id
+    ON group_member_reads (user_id);
+
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     group_id TEXT NOT NULL,

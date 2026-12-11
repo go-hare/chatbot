@@ -446,6 +446,9 @@ func (s *PostgresStore) CreateIssue(ctx context.Context, in CreateIssueInput) (m
 		if err := tx.Create(&mrow).Error; err != nil {
 			return err
 		}
+		if _, err := s.upsertGroupMemberRead(tx, groupID, actor.ID, 1); err != nil {
+			return err
+		}
 		if err := tx.Create(&irow).Error; err != nil {
 			return err
 		}

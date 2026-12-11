@@ -19,6 +19,19 @@ import (
 
 const pgSeedAdvisoryLockID int64 = 70421001
 
+const groupMemberReadsDDL = `
+CREATE TABLE IF NOT EXISTS group_member_reads (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    read_seq BIGINT NOT NULL DEFAULT 0,
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_member_reads_user_id
+    ON group_member_reads (user_id);
+`
+
 type PostgresStore struct {
 	db      *gorm.DB
 	nowFunc func() time.Time
@@ -50,6 +63,9 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", pgSeedAdvisoryLockID).Error; err != nil {
 			return fmt.Errorf("获取初始化锁失败: %w", err)
+		}
+		if err := tx.Exec(groupMemberReadsDDL).Error; err != nil {
+			return fmt.Errorf("初始化 group_member_reads 表失败: %w", err)
 		}
 		var count int64
 		if err := tx.Model(&workspaceRow{}).Count(&count).Error; err != nil {
@@ -146,6 +162,11 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 			grow := groupRowFromModel(g)
 			if err := tx.Create(&grow).Error; err != nil {
 				return err
+			}
+			if g.OwnerID != "" && g.ReadSeq > 0 {
+				if _, err := s.upsertGroupMemberRead(tx, g.ID, g.OwnerID, g.ReadSeq); err != nil {
+					return err
+				}
 			}
 		}
 
@@ -343,6 +364,31 @@ func (s *PostgresStore) resolveGroup(tx *gorm.DB, workspaceID, groupID string, f
 	return row, nil
 }
 
+func (s *PostgresStore) upsertGroupMemberRead(tx *gorm.DB, groupID, userID string, readSeq int64) (int64, error) {
+	userID = strings.TrimSpace(userID)
+	if groupID == "" || userID == "" {
+		return readSeq, nil
+	}
+	if readSeq < 0 {
+		readSeq = 0
+	}
+	var effective int64
+	err := tx.Raw(
+		`INSERT INTO group_member_reads (group_id, user_id, read_seq, updated_at)
+		 VALUES (?, ?, ?, ?)
+		 ON CONFLICT (group_id, user_id)
+		 DO UPDATE SET
+		     read_seq = GREATEST(group_member_reads.read_seq, EXCLUDED.read_seq),
+		     updated_at = EXCLUDED.updated_at
+		 RETURNING read_seq`,
+		groupID, userID, readSeq, s.now(),
+	).Scan(&effective).Error
+	if err != nil {
+		return 0, err
+	}
+	return effective, nil
+}
+
 func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID string) ([]model.ChatGroup, error) {
 	if len(rows) == 0 {
 		return []model.ChatGroup{}, nil
@@ -350,7 +396,11 @@ func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID str
 	idSet := make(map[string]struct{})
 	memberIDLists := make([][]string, len(rows))
 	snapshotMaps := make([]map[string]model.Sender, len(rows))
+	nonEmptyGroupIDs := make([]string, 0, len(rows))
 	for i, r := range rows {
+		if r.LastSeq > 0 {
+			nonEmptyGroupIDs = append(nonEmptyGroupIDs, r.ID)
+		}
 		ids := unmarshalJSONSlice[string](r.MemberIDsJSON)
 		snaps := unmarshalJSONSlice[model.Sender](r.MemberSnapshotsJSON)
 		snapMap := make(map[string]model.Sender, len(snaps))
@@ -393,6 +443,43 @@ func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID str
 		}
 	}
 
+	trimmedViewer := strings.TrimSpace(viewerID)
+	cursorByGroup := make(map[string]int64)
+	fallbackByGroup := make(map[string]int64)
+	if trimmedViewer != "" && len(nonEmptyGroupIDs) > 0 {
+		var readRows []groupMemberReadRow
+		if err := tx.Where("user_id = ? AND group_id IN ?", trimmedViewer, nonEmptyGroupIDs).Find(&readRows).Error; err != nil {
+			return nil, err
+		}
+		for _, rr := range readRows {
+			cursorByGroup[rr.GroupID] = rr.ReadSeq
+		}
+		missingGroupIDs := make([]string, 0, len(nonEmptyGroupIDs))
+		for _, gid := range nonEmptyGroupIDs {
+			if _, ok := cursorByGroup[gid]; !ok {
+				missingGroupIDs = append(missingGroupIDs, gid)
+			}
+		}
+		if len(missingGroupIDs) > 0 {
+			type groupMaxSeq struct {
+				GroupID string `gorm:"column:group_id"`
+				MaxSeq  int64  `gorm:"column:max_seq"`
+			}
+			var maxRows []groupMaxSeq
+			viewerJSON := mustJSON([]string{trimmedViewer}, "[]")
+			if err := tx.Table("messages").
+				Select("group_id, MAX(seq) AS max_seq").
+				Where("group_id IN ? AND (read_by_ids_json @> CAST(? AS jsonb) OR sender_json->>'id' = ?)", missingGroupIDs, viewerJSON, trimmedViewer).
+				Group("group_id").
+				Scan(&maxRows).Error; err != nil {
+				return nil, err
+			}
+			for _, mr := range maxRows {
+				fallbackByGroup[mr.GroupID] = mr.MaxSeq
+			}
+		}
+	}
+
 	out := make([]model.ChatGroup, len(rows))
 	for i, r := range rows {
 		ids := memberIDLists[i]
@@ -410,7 +497,34 @@ func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID str
 				members = append(members, sn)
 			}
 		}
-		out[i] = r.toModel(members)
+		g := r.toModel(members)
+		var viewerReadSeq int64
+		switch {
+		case r.LastSeq <= 0:
+			viewerReadSeq = 0
+		case trimmedViewer == "":
+			viewerReadSeq = r.ReadSeq
+		default:
+			if cur, ok := cursorByGroup[r.ID]; ok {
+				viewerReadSeq = cur
+			} else {
+				viewerReadSeq = fallbackByGroup[r.ID]
+			}
+		}
+		if viewerReadSeq < 0 {
+			viewerReadSeq = 0
+		}
+		if viewerReadSeq > r.LastSeq {
+			viewerReadSeq = r.LastSeq
+		}
+		unread := r.LastSeq - viewerReadSeq
+		if unread < 0 {
+			unread = 0
+		}
+		g.ReadSeq = viewerReadSeq
+		g.UnreadCount = int32(unread)
+		applyDirectGroupDisplayName(&g, trimmedViewer)
+		out[i] = g
 	}
 	return out, nil
 }
@@ -997,8 +1111,8 @@ func (s *PostgresStore) CreateGroup(ctx context.Context, in CreateGroupInput) (m
 		if err := tx.Create(&row).Error; err != nil {
 			return err
 		}
-		out = cloneGroup(g, actor.ID)
-		return nil
+		out, err = s.hydrateGroup(tx, row, actor.ID)
+		return err
 	})
 	return out, err
 }
@@ -1101,6 +1215,9 @@ func (s *PostgresStore) DissolveGroup(ctx context.Context, workspaceID, groupID 
 		if err := tx.Where("group_id = ?", row.ID).Delete(&messageRow{}).Error; err != nil {
 			return err
 		}
+		if err := tx.Where("group_id = ?", row.ID).Delete(&groupMemberReadRow{}).Error; err != nil {
+			return err
+		}
 		if err := tx.Where("group_id = ?", row.ID).Delete(&knowledgeFileRow{}).Error; err != nil {
 			return err
 		}
@@ -1142,29 +1259,39 @@ func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID,
 		if err != nil {
 			return err
 		}
-		if readSeq > row.ReadSeq {
-			row.ReadSeq = readSeq
+		clampedReadSeq := readSeq
+		if clampedReadSeq < 0 {
+			clampedReadSeq = 0
 		}
-		if row.ReadSeq > row.LastSeq {
-			row.ReadSeq = row.LastSeq
+		if clampedReadSeq > row.LastSeq {
+			clampedReadSeq = row.LastSeq
 		}
-		unread := row.LastSeq - row.ReadSeq
-		if unread < 0 {
-			unread = 0
-		}
-		row.UnreadCount = int32(unread)
-		if err := tx.Save(&row).Error; err != nil {
-			return err
-		}
-		upToSeq := readSeq
-		if upToSeq > row.LastSeq {
-			upToSeq = row.LastSeq
-		}
-		if row.ReadSeq > upToSeq {
-			upToSeq = row.ReadSeq
-		}
-		if err := s.appendReaderToMessages(tx, row.ID, upToSeq, viewerID); err != nil {
-			return err
+		if readerID := strings.TrimSpace(viewerID); readerID != "" {
+			effectiveReadSeq, err := s.upsertGroupMemberRead(tx, row.ID, readerID, clampedReadSeq)
+			if err != nil {
+				return err
+			}
+			if effectiveReadSeq > row.LastSeq {
+				effectiveReadSeq = row.LastSeq
+			}
+			if err := s.appendReaderToMessages(tx, row.ID, effectiveReadSeq, readerID); err != nil {
+				return err
+			}
+		} else {
+			if clampedReadSeq > row.ReadSeq {
+				row.ReadSeq = clampedReadSeq
+			}
+			if row.ReadSeq > row.LastSeq {
+				row.ReadSeq = row.LastSeq
+			}
+			unread := row.LastSeq - row.ReadSeq
+			if unread < 0 {
+				unread = 0
+			}
+			row.UnreadCount = int32(unread)
+			if err := tx.Save(&row).Error; err != nil {
+				return err
+			}
 		}
 		out, err = s.hydrateGroup(tx, row, viewerID)
 		return err
@@ -1235,13 +1362,19 @@ func (s *PostgresStore) SendMessage(ctx context.Context, in SendMessageInput) (m
 			CreatedAt:   now,
 			Status:      "sent",
 		}
+		if actor.ID != "" && nextSeq > 1 {
+			if err := s.appendReaderToMessages(tx, grp.ID, nextSeq-1, actor.ID); err != nil {
+				return err
+			}
+		}
 		mrow := messageRowFromModel(grp.WorkspaceID, msg)
 		if err := tx.Create(&mrow).Error; err != nil {
 			return err
 		}
+		if _, err := s.upsertGroupMemberRead(tx, grp.ID, actor.ID, nextSeq); err != nil {
+			return err
+		}
 		grp.LastSeq = nextSeq
-		grp.ReadSeq = nextSeq
-		grp.UnreadCount = 0
 		grp.LastMessagePreview = previewOf(sender.Name, in.Text)
 		grp.UpdatedAt = now
 		if err := tx.Save(&grp).Error; err != nil {

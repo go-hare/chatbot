@@ -15,6 +15,10 @@ import (
 	"github.com/cloudwego/kitex/client/callopt"
 )
 
+func (c *localIMClient) CreateGroup(ctx context.Context, req *im.CreateGroupRequest, _ ...callopt.Option) (*im.ChatGroup, error) {
+	return c.srv.CreateGroup(ctx, req)
+}
+
 func (c *localIMClient) MarkGroupRead(ctx context.Context, req *im.MarkGroupReadRequest, _ ...callopt.Option) (*im.ChatGroup, error) {
 	return c.srv.MarkGroupRead(ctx, req)
 }
@@ -226,5 +230,165 @@ func TestReadReceiptsSSEAndPersistenceForHumanAndAgent(t *testing.T) {
 	}
 	if slices.Contains(bySeq[offSent.Seq], "agent-codex") {
 		t.Fatalf("offline mention seq %d readByIds = %v, must NOT contain offline agent-codex", offSent.Seq, bySeq[offSent.Seq])
+	}
+}
+
+func TestDirectChatCrossUserSSEAndReadReceipts(t *testing.T) {
+	addr, sseHub, _ := startGatewayForDaemonTest(t)
+	base := "http://" + addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	type apiEnv struct {
+		Code   int             `json:"code"`
+		Reason string          `json:"reason"`
+		Msg    string          `json:"msg"`
+		Data   json.RawMessage `json:"data"`
+	}
+	doReq := func(method, path, body, token, wsID string) (int, apiEnv) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequest(method, base+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if wsID != "" {
+			req.Header.Set("X-Workspace-ID", wsID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out apiEnv
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("%s %s non-json response (%d): %s", method, path, resp.StatusCode, raw)
+		}
+		return resp.StatusCode, out
+	}
+
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login self failed: %d %+v", code, envSelf)
+	}
+	var selfLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envSelf.Data, &selfLogin)
+
+	code, envZhou := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"zhouyun","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login zhou failed: %d %+v", code, envZhou)
+	}
+	var zhouLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envZhou.Data, &zhouLogin)
+
+	// Human A (user-self) creates a DM with Human B (user-zhou) in ws-personal (where user-zhou is NOT a workspace member).
+	code, dmEnv := doReq(http.MethodPost, "/api/v1/groups", `{"name":"周云","memberIds":["user-zhou"],"isDirect":true}`, selfLogin.Token, "ws-personal")
+	if code != http.StatusOK {
+		t.Fatalf("create DM failed: %d %+v", code, dmEnv)
+	}
+	var dm struct {
+		ID   string `json:"id"`
+		Name string `json:"name"`
+	}
+	_ = json.Unmarshal(dmEnv.Data, &dm)
+	if dm.ID == "" || dm.Name != "周云" {
+		t.Fatalf("unexpected DM created for A: %+v", dm)
+	}
+
+	// Subscribe each user to their own user topic (matching StreamEvents) WITHOUT subscribing user-zhou to ws-personal.
+	selfSSE, unsubSelf := sseHub.Subscribe("user:user-self")
+	defer unsubSelf()
+	zhouSSE, unsubZhou := sseHub.Subscribe("user:user-zhou")
+	defer unsubZhou()
+
+	// 1. Human A sends seq 1 -> Human B receives message.created on user:user-zhou topic.
+	code, m1Env := doReq(http.MethodPost, "/api/v1/groups/"+dm.ID+"/messages", `{"text":"嗨周云","opKey":"gw-dm-1"}`, selfLogin.Token, "ws-personal")
+	if code != http.StatusOK {
+		t.Fatalf("send seq 1 failed: %d %+v", code, m1Env)
+	}
+	select {
+	case ev := <-zhouSSE:
+		if ev.Type != "message.created" {
+			t.Fatalf("expected message.created for user-zhou, got %s (%s)", ev.Type, ev.Data)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(ev.Data, &m)
+		if m["groupId"] != dm.ID {
+			t.Fatalf("unexpected groupId in message.created: %v", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for message.created on user:user-zhou")
+	}
+
+	// Drain user-self's own message.created so we cleanly observe Human B's reply events next.
+	select {
+	case <-selfSSE:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out draining user-self message.created")
+	}
+
+	// 2. Human B replies seq 2 -> Human A receives BOTH message.created AND group.read (readerId=user-zhou, readSeq=1).
+	code, m2Env := doReq(http.MethodPost, "/api/v1/groups/"+dm.ID+"/messages", `{"text":"在的林深","opKey":"gw-dm-2"}`, zhouLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send seq 2 failed: %d %+v", code, m2Env)
+	}
+	var gotReplyMsg, gotReplyRead bool
+	deadline := time.After(2 * time.Second)
+	for !(gotReplyMsg && gotReplyRead) {
+		select {
+		case ev := <-selfSSE:
+			var m map[string]any
+			_ = json.Unmarshal(ev.Data, &m)
+			if ev.Type == "message.created" && m["groupId"] == dm.ID {
+				gotReplyMsg = true
+			}
+			if ev.Type == "group.read" && m["groupId"] == dm.ID && m["readerId"] == "user-zhou" {
+				if int64(m["readSeq"].(float64)) != 1 {
+					t.Fatalf("reply group.read readSeq = %v, want 1", m["readSeq"])
+				}
+				gotReplyRead = true
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for reply events on user:user-self (msg=%v read=%v)", gotReplyMsg, gotReplyRead)
+		}
+	}
+
+	// Drain user-zhou's own reply events before checking Human A's MarkGroupRead broadcast.
+	for i := 0; i < 2; i++ {
+		select {
+		case <-zhouSSE:
+		case <-time.After(2 * time.Second):
+			t.Fatalf("timed out draining user-zhou reply event %d", i)
+		}
+	}
+
+	// 3. Human A calls MarkGroupRead(seq 2) -> Human B receives group.read (readerId=user-self, readSeq=2) even for ws-personal DM.
+	code, readEnv := doReq(http.MethodPost, "/api/v1/groups/"+dm.ID+"/read", `{"readSeq":2}`, selfLogin.Token, "ws-personal")
+	if code != http.StatusOK {
+		t.Fatalf("MarkGroupRead failed: %d %+v", code, readEnv)
+	}
+	select {
+	case ev := <-zhouSSE:
+		if ev.Type != "group.read" {
+			t.Fatalf("expected group.read on user:user-zhou, got %s (%s)", ev.Type, ev.Data)
+		}
+		var m map[string]any
+		_ = json.Unmarshal(ev.Data, &m)
+		if m["groupId"] != dm.ID || m["readerId"] != "user-self" || int64(m["readSeq"].(float64)) != 2 {
+			t.Fatalf("unexpected group.read payload for user-zhou: %+v", m)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for group.read on user:user-zhou")
 	}
 }

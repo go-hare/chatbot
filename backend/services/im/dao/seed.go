@@ -1049,6 +1049,9 @@ func (s *MemoryStore) seedLocked() {
 	for _, g := range ds.groups {
 		s.groups[g.ID] = g
 		s.groupOrder[g.WorkspaceID] = append(s.groupOrder[g.WorkspaceID], g.ID)
+		if g.OwnerID != "" && g.ReadSeq > 0 {
+			s.setGroupMemberReadLocked(g.ID, g.OwnerID, g.ReadSeq)
+		}
 	}
 	for _, issue := range ds.issues {
 		s.issues[issue.ID] = issue

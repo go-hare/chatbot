@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/kitex_gen/im"
@@ -12,6 +13,35 @@ import (
 	"chatbot/backend/pkg/response"
 	"github.com/cloudwego/hertz/pkg/app"
 )
+
+func groupEventTopics(g *dto.ChatGroup, fallbackWS string) []string {
+	topics := make([]string, 0, 4)
+	seen := make(map[string]bool)
+	add := func(topic string) {
+		topic = strings.TrimSpace(topic)
+		if topic == "" || seen[topic] {
+			return
+		}
+		seen[topic] = true
+		topics = append(topics, topic)
+	}
+	if g != nil && strings.TrimSpace(g.WorkspaceID) != "" {
+		add(g.WorkspaceID)
+	} else if !isGlobalScopeParam(fallbackWS) {
+		add(fallbackWS)
+	}
+	if g != nil {
+		for _, m := range g.Members {
+			if m.Kind == "human" && strings.TrimSpace(m.ID) != "" {
+				add("user:" + strings.TrimSpace(m.ID))
+			}
+		}
+	}
+	if len(topics) == 0 {
+		add("ws-default")
+	}
+	return topics
+}
 
 // ============================================================================
 // Groups & Collaboration
@@ -197,7 +227,8 @@ func (h *Handler) MarkGroupRead(ctx context.Context, c *app.RequestContext) {
 	}
 	g := dto.FromGroup(resp)
 	h.applyLivePresenceToGroup(&g)
-	h.hub.Publish(g.WorkspaceID, "group.read", map[string]any{
+	topics := groupEventTopics(&g, g.WorkspaceID)
+	h.hub.PublishMany(topics, "group.read", map[string]any{
 		"type":        "group.read",
 		"workspaceId": g.WorkspaceID,
 		"groupId":     g.ID,
@@ -275,12 +306,22 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		groupDTO = &g
 		pubWS = g.WorkspaceID
 	}
-	h.hub.Publish(pubWS, "message.created", map[string]any{
+	topics := groupEventTopics(groupDTO, pubWS)
+	h.hub.PublishMany(topics, "message.created", map[string]any{
 		"type":        "message.created",
 		"workspaceId": pubWS,
 		"groupId":     groupID,
 		"message":     msgDTO,
 	})
+	if msgDTO.Seq > 1 {
+		h.hub.PublishMany(topics, "group.read", map[string]any{
+			"type":        "group.read",
+			"workspaceId": pubWS,
+			"groupId":     groupID,
+			"readSeq":     msgDTO.Seq - 1,
+			"readerId":    actorID(c),
+		})
+	}
 	// Trigger async daemon agent responder if eligible.
 	if groupDTO != nil {
 		h.responder.TriggerForMessage(pubWS, actorID(c), applog.RequestID(ctx), *groupDTO, msgDTO)

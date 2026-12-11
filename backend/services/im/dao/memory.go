@@ -43,9 +43,10 @@ type MemoryStore struct {
 	agentEnvs     map[string]map[string]string
 	pairCodes     map[string]model.PairingCode
 
-	groups     map[string]model.ChatGroup
-	groupOrder map[string][]string // workspaceID -> groupIDs
-	messages   map[string][]model.ChatMessage
+	groups             map[string]model.ChatGroup
+	groupOrder         map[string][]string // workspaceID -> groupIDs
+	messages           map[string][]model.ChatMessage
+	readSeqByGroupUser map[string]map[string]int64
 
 	issueStatuses map[string][]model.IssueStatusEntry // workspaceID -> statuses
 	issues        map[string]model.TeamIssue
@@ -76,9 +77,10 @@ func NewMemoryStore() *MemoryStore {
 		agentOrder:       make(map[string][]string),
 		agentEnvs:        make(map[string]map[string]string),
 		pairCodes:        make(map[string]model.PairingCode),
-		groups:           make(map[string]model.ChatGroup),
-		groupOrder:       make(map[string][]string),
-		messages:         make(map[string][]model.ChatMessage),
+		groups:             make(map[string]model.ChatGroup),
+		groupOrder:         make(map[string][]string),
+		messages:           make(map[string][]model.ChatMessage),
+		readSeqByGroupUser: make(map[string]map[string]int64),
 		issueStatuses:    make(map[string][]model.IssueStatusEntry),
 		issues:           make(map[string]model.TeamIssue),
 		issueOrder:       make(map[string][]string),
@@ -122,6 +124,105 @@ func cloneGroup(g model.ChatGroup, viewerID string) model.ChatGroup {
 		g.Collab = &cp
 	}
 	return g
+}
+
+func applyDirectGroupDisplayName(g *model.ChatGroup, viewerID string) {
+	viewerID = strings.TrimSpace(viewerID)
+	if g == nil || !g.IsDirect || g.IssueID != "" || len(g.Members) != 2 || viewerID == "" {
+		return
+	}
+	var peer *model.Sender
+	viewerIsMember := false
+	for i := range g.Members {
+		if g.Members[i].ID == viewerID {
+			viewerIsMember = true
+		} else {
+			peer = &g.Members[i]
+		}
+	}
+	if viewerIsMember && peer != nil && strings.TrimSpace(peer.Name) != "" {
+		g.Name = peer.Name
+	}
+}
+
+func maxReadSeqFromMessages(msgs []model.ChatMessage, viewerID string) int64 {
+	var maxSeq int64
+	for _, m := range msgs {
+		if m.Seq > maxSeq && (slices.Contains(m.ReadByIDs, viewerID) || m.Sender.ID == viewerID) {
+			maxSeq = m.Seq
+		}
+	}
+	return maxSeq
+}
+
+func (s *MemoryStore) setGroupMemberReadLocked(groupID, userID string, readSeq int64) int64 {
+	userID = strings.TrimSpace(userID)
+	if groupID == "" || userID == "" {
+		return readSeq
+	}
+	if readSeq < 0 {
+		readSeq = 0
+	}
+	if s.readSeqByGroupUser == nil {
+		s.readSeqByGroupUser = make(map[string]map[string]int64)
+	}
+	byUser := s.readSeqByGroupUser[groupID]
+	if byUser == nil {
+		byUser = make(map[string]int64)
+		s.readSeqByGroupUser[groupID] = byUser
+	}
+	if existing, ok := byUser[userID]; ok && existing > readSeq {
+		return existing
+	}
+	byUser[userID] = readSeq
+	return readSeq
+}
+
+func (s *MemoryStore) hydrateGroupLocked(g model.ChatGroup, viewerID string) model.ChatGroup {
+	out := cloneGroup(g, viewerID)
+	for i := range out.Members {
+		m := out.Members[i]
+		if m.Kind == "human" {
+			if u, ok := s.users[m.ID]; ok {
+				out.Members[i] = model.SenderFromHuman(u, viewerID)
+			}
+		} else if a, ok := s.agents[m.ID]; ok {
+			out.Members[i] = model.SenderFromAgent(a)
+		}
+	}
+
+	trimmedViewer := strings.TrimSpace(viewerID)
+	var viewerReadSeq int64
+	switch {
+	case out.LastSeq <= 0:
+		viewerReadSeq = 0
+	case trimmedViewer == "":
+		viewerReadSeq = out.ReadSeq
+	default:
+		if byUser, ok := s.readSeqByGroupUser[out.ID]; ok {
+			if cur, has := byUser[trimmedViewer]; has {
+				viewerReadSeq = cur
+			} else {
+				viewerReadSeq = maxReadSeqFromMessages(s.messages[out.ID], trimmedViewer)
+			}
+		} else {
+			viewerReadSeq = maxReadSeqFromMessages(s.messages[out.ID], trimmedViewer)
+		}
+	}
+	if viewerReadSeq < 0 {
+		viewerReadSeq = 0
+	}
+	if viewerReadSeq > out.LastSeq {
+		viewerReadSeq = out.LastSeq
+	}
+	unread := out.LastSeq - viewerReadSeq
+	if unread < 0 {
+		unread = 0
+	}
+	out.ReadSeq = viewerReadSeq
+	out.UnreadCount = int32(unread)
+	applyDirectGroupDisplayName(&out, trimmedViewer)
+	return out
 }
 
 func cloneMessage(m model.ChatMessage, viewerID string) model.ChatMessage {
@@ -649,7 +750,7 @@ func (s *MemoryStore) ListGroups(_ context.Context, workspaceID, viewerID string
 		for _, wsID := range wsIDs {
 			for _, id := range s.groupOrder[wsID] {
 				if g, ok := s.groups[id]; ok {
-					out = append(out, cloneGroup(g, viewerID))
+					out = append(out, s.hydrateGroupLocked(g, viewerID))
 				}
 			}
 		}
@@ -664,7 +765,7 @@ func (s *MemoryStore) ListGroups(_ context.Context, workspaceID, viewerID string
 	out := make([]model.ChatGroup, 0, len(ids))
 	for _, id := range ids {
 		if g, ok := s.groups[id]; ok {
-			out = append(out, cloneGroup(g, viewerID))
+			out = append(out, s.hydrateGroupLocked(g, viewerID))
 		}
 	}
 	sortGroupsByUpdatedAtDesc(out)
@@ -678,7 +779,7 @@ func (s *MemoryStore) GetGroup(_ context.Context, workspaceID, groupID, viewerID
 	if err != nil {
 		return model.ChatGroup{}, err
 	}
-	return cloneGroup(g, viewerID), nil
+	return s.hydrateGroupLocked(g, viewerID), nil
 }
 
 func directChatPairKey(a, b string) string {
@@ -750,7 +851,7 @@ func (s *MemoryStore) CreateGroup(_ context.Context, in CreateGroupInput) (model
 	if in.IsDirect && len(members) == 2 {
 		peerID := members[1].ID
 		if existing, ok := s.findDirectGroupLocked(actor.ID, peerID); ok {
-			return cloneGroup(existing, actor.ID), nil
+			return s.hydrateGroupLocked(existing, actor.ID), nil
 		}
 	}
 	now := nowISO()
@@ -776,7 +877,7 @@ func (s *MemoryStore) CreateGroup(_ context.Context, in CreateGroupInput) (model
 	s.groups[id] = g
 	s.groupOrder[ws.ID] = append([]string{id}, s.groupOrder[ws.ID]...)
 	s.messages[id] = nil
-	return cloneGroup(g, actor.ID), nil
+	return s.hydrateGroupLocked(g, actor.ID), nil
 }
 
 func (s *MemoryStore) UpdateGroup(_ context.Context, workspaceID, groupID, viewerID string, patch UpdateGroupPatch) (model.ChatGroup, error) {
@@ -816,7 +917,7 @@ func (s *MemoryStore) UpdateGroup(_ context.Context, workspaceID, groupID, viewe
 	}
 	g.UpdatedAt = nowISO()
 	s.groups[groupID] = g
-	return cloneGroup(g, viewerID), nil
+	return s.hydrateGroupLocked(g, viewerID), nil
 }
 
 func (s *MemoryStore) AddGroupMember(_ context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error) {
@@ -832,13 +933,13 @@ func (s *MemoryStore) AddGroupMember(_ context.Context, workspaceID, groupID, me
 	}
 	for _, m := range g.Members {
 		if m.ID == memberID {
-			return cloneGroup(g, viewerID), nil
+			return s.hydrateGroupLocked(g, viewerID), nil
 		}
 	}
 	g.Members = append(g.Members, sender)
 	g.UpdatedAt = nowISO()
 	s.groups[groupID] = g
-	return cloneGroup(g, viewerID), nil
+	return s.hydrateGroupLocked(g, viewerID), nil
 }
 
 func (s *MemoryStore) RemoveGroupMember(_ context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error) {
@@ -857,7 +958,7 @@ func (s *MemoryStore) RemoveGroupMember(_ context.Context, workspaceID, groupID,
 	g.Members = next
 	g.UpdatedAt = nowISO()
 	s.groups[groupID] = g
-	return cloneGroup(g, viewerID), nil
+	return s.hydrateGroupLocked(g, viewerID), nil
 }
 
 func (s *MemoryStore) DissolveGroup(_ context.Context, workspaceID, groupID string) error {
@@ -869,6 +970,7 @@ func (s *MemoryStore) DissolveGroup(_ context.Context, workspaceID, groupID stri
 	}
 	delete(s.groups, groupID)
 	delete(s.messages, groupID)
+	delete(s.readSeqByGroupUser, groupID)
 	delete(s.knowledgeFiles, groupID)
 	order := s.groupOrder[g.WorkspaceID]
 	next := make([]string, 0, len(order))
@@ -904,36 +1006,43 @@ func (s *MemoryStore) MarkGroupRead(_ context.Context, workspaceID, groupID, vie
 	if err != nil {
 		return model.ChatGroup{}, err
 	}
-	if readSeq > g.ReadSeq {
-		g.ReadSeq = readSeq
+	clampedReadSeq := readSeq
+	if clampedReadSeq < 0 {
+		clampedReadSeq = 0
 	}
-	if g.ReadSeq > g.LastSeq {
-		g.ReadSeq = g.LastSeq
+	if clampedReadSeq > g.LastSeq {
+		clampedReadSeq = g.LastSeq
 	}
-	unread := g.LastSeq - g.ReadSeq
-	if unread < 0 {
-		unread = 0
-	}
-	g.UnreadCount = int32(unread)
-	s.groups[groupID] = g
 
-	upToSeq := readSeq
-	if upToSeq > g.LastSeq {
-		upToSeq = g.LastSeq
-	}
-	if g.ReadSeq > upToSeq {
-		upToSeq = g.ReadSeq
-	}
-	if readerID := strings.TrimSpace(viewerID); readerID != "" && upToSeq > 0 {
-		list := s.messages[g.ID]
-		for i := range list {
-			if list[i].Seq <= upToSeq {
-				list[i].ReadByIDs, _ = appendReadByID(list[i].ReadByIDs, readerID)
-			}
+	if readerID := strings.TrimSpace(viewerID); readerID != "" {
+		effectiveReadSeq := s.setGroupMemberReadLocked(g.ID, readerID, clampedReadSeq)
+		if effectiveReadSeq > g.LastSeq {
+			effectiveReadSeq = g.LastSeq
 		}
-		s.messages[g.ID] = list
+		if effectiveReadSeq > 0 {
+			list := s.messages[g.ID]
+			for i := range list {
+				if list[i].Seq <= effectiveReadSeq {
+					list[i].ReadByIDs, _ = appendReadByID(list[i].ReadByIDs, readerID)
+				}
+			}
+			s.messages[g.ID] = list
+		}
+	} else {
+		if clampedReadSeq > g.ReadSeq {
+			g.ReadSeq = clampedReadSeq
+		}
+		if g.ReadSeq > g.LastSeq {
+			g.ReadSeq = g.LastSeq
+		}
+		unread := g.LastSeq - g.ReadSeq
+		if unread < 0 {
+			unread = 0
+		}
+		g.UnreadCount = int32(unread)
+		s.groups[groupID] = g
 	}
-	return cloneGroup(g, viewerID), nil
+	return s.hydrateGroupLocked(g, viewerID), nil
 }
 
 // ============================================================================
@@ -1003,13 +1112,21 @@ func (s *MemoryStore) SendMessage(_ context.Context, in SendMessageInput) (model
 		CreatedAt:   now,
 		Status:      "sent",
 	}
-	s.messages[in.GroupID] = append(s.messages[in.GroupID], msg)
+	if actor.ID != "" && nextSeq > 1 {
+		list := s.messages[g.ID]
+		for i := range list {
+			if list[i].Seq < nextSeq {
+				list[i].ReadByIDs, _ = appendReadByID(list[i].ReadByIDs, actor.ID)
+			}
+		}
+		s.messages[g.ID] = list
+	}
+	s.messages[g.ID] = append(s.messages[g.ID], msg)
+	s.setGroupMemberReadLocked(g.ID, actor.ID, nextSeq)
 	g.LastSeq = nextSeq
-	g.ReadSeq = nextSeq
-	g.UnreadCount = 0
 	g.LastMessagePreview = previewOf(sender.Name, in.Text)
 	g.UpdatedAt = now
-	s.groups[in.GroupID] = g
+	s.groups[g.ID] = g
 	return cloneMessage(msg, in.ActorID), nil
 }
 
@@ -1506,10 +1623,11 @@ func (s *MemoryStore) CreateIssue(_ context.Context, in CreateIssueInput) (model
 	s.groups[groupID] = group
 	s.groupOrder[ws.ID] = append([]string{groupID}, s.groupOrder[ws.ID]...)
 	s.messages[groupID] = []model.ChatMessage{openingMsg}
+	s.setGroupMemberReadLocked(groupID, actor.ID, 1)
 
 	return model.CreateIssueResult{
 		Issue:          cloneIssue(issue),
-		Group:          cloneGroup(group, actor.ID),
+		Group:          s.hydrateGroupLocked(group, actor.ID),
 		OpeningMessage: cloneMessage(openingMsg, actor.ID),
 	}, nil
 }
@@ -2411,7 +2529,7 @@ func (s *MemoryStore) RespondGroupInvitation(_ context.Context, workspaceID, act
 	}
 	s.groups[id] = g
 	s.groupOrder[ws.ID] = append([]string{id}, s.groupOrder[ws.ID]...)
-	cp := cloneGroup(g, actorID)
+	cp := s.hydrateGroupLocked(g, actorID)
 	return &cp, nil
 }
 

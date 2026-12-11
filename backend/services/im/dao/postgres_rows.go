@@ -3,6 +3,7 @@ package dao
 import (
 	"encoding/json"
 	"slices"
+	"time"
 
 	"chatbot/backend/services/im/model"
 )
@@ -331,6 +332,15 @@ type groupRow struct {
 }
 
 func (groupRow) TableName() string { return "groups" }
+
+type groupMemberReadRow struct {
+	GroupID   string    `gorm:"column:group_id;primaryKey"`
+	UserID    string    `gorm:"column:user_id;primaryKey"`
+	ReadSeq   int64     `gorm:"column:read_seq"`
+	UpdatedAt time.Time `gorm:"column:updated_at"`
+}
+
+func (groupMemberReadRow) TableName() string { return "group_member_reads" }
 
 func groupRowFromModel(g model.ChatGroup) groupRow {
 	memberIDs := make([]string, 0, len(g.Members))

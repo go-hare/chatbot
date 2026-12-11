@@ -59,7 +59,8 @@ func TestMemoryStoreReadReceipts(t *testing.T) {
 	}
 
 	// Online agent creates streaming reply: marks prior messages (seq < 3) read by agent-claude,
-	// initializes streaming message ReadByIDs with [agent-claude], and leaves ReadSeq/UnreadCount untouched.
+	// initializes streaming message ReadByIDs with [agent-claude], and leaves user-self's ReadSeq untouched
+	// (so user-self now has 1 unread message: LastSeq=3, ReadSeq=2).
 	beforeGrp, err := store.GetGroup(ctx, "ws-default", grp.ID, "user-self")
 	if err != nil {
 		t.Fatalf("GetGroup before streaming failed: %v", err)
@@ -76,9 +77,9 @@ func TestMemoryStoreReadReceipts(t *testing.T) {
 	if err != nil {
 		t.Fatalf("GetGroup after streaming failed: %v", err)
 	}
-	if afterStreamGrp.ReadSeq != beforeGrp.ReadSeq || afterStreamGrp.UnreadCount != beforeGrp.UnreadCount {
-		t.Fatalf("CreateStreamingMessage mutated group read state: before=(%d,%d) after=(%d,%d)",
-			beforeGrp.ReadSeq, beforeGrp.UnreadCount, afterStreamGrp.ReadSeq, afterStreamGrp.UnreadCount)
+	if afterStreamGrp.ReadSeq != beforeGrp.ReadSeq || afterStreamGrp.UnreadCount != 1 {
+		t.Fatalf("CreateStreamingMessage unexpected group read state: before=(%d,%d) after=(%d,%d), want readSeq=%d unread=1",
+			beforeGrp.ReadSeq, beforeGrp.UnreadCount, afterStreamGrp.ReadSeq, afterStreamGrp.UnreadCount, beforeGrp.ReadSeq)
 	}
 
 	msgs, err := store.ListMessages(ctx, "ws-default", grp.ID, "user-self")
@@ -466,5 +467,102 @@ func TestMemoryStoreRemoveWorkspaceMember(t *testing.T) {
 	}
 	if unmountedAdminLeave == nil || len(unmountedAdminLeave) != 0 {
 		t.Fatalf("unmountedAdminLeave = %#v, want non-nil empty slice", unmountedAdminLeave)
+	}
+}
+
+func TestMemoryStoreDirectChatPerUserReadCursorsAndDisplayName(t *testing.T) {
+	ctx := context.Background()
+	store := dao.NewMemoryStore()
+
+	// Human A (user-self, "林深") creates a DM with Human B (user-zhou, "周云").
+	dm, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-personal",
+		ActorID:     "user-self",
+		Name:        "周云",
+		MemberIDs:   []string{"user-zhou"},
+		IsDirect:    true,
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup(DM) failed: %v", err)
+	}
+
+	// 1. Human A sends seq 1 -> A sees unreadCount==0 & name=="周云"; B sees unreadCount==1 & name=="林深".
+	msg1, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "all",
+		GroupID:     dm.ID,
+		ActorID:     "user-self",
+		Text:        "你好周云",
+		OpKey:       "dm-h2h-1",
+	})
+	if err != nil || msg1.Seq != 1 {
+		t.Fatalf("SendMessage(seq 1) failed: %+v %v", msg1, err)
+	}
+
+	dmForA, err := store.GetGroup(ctx, "all", dm.ID, "user-self")
+	if err != nil {
+		t.Fatalf("GetGroup for A failed: %v", err)
+	}
+	if dmForA.UnreadCount != 0 || dmForA.ReadSeq != 1 || dmForA.Name != "周云" {
+		t.Fatalf("A view after seq 1 = (name=%q readSeq=%d unread=%d), want (\"周云\", 1, 0)", dmForA.Name, dmForA.ReadSeq, dmForA.UnreadCount)
+	}
+
+	dmForB, err := store.GetGroup(ctx, "all", dm.ID, "user-zhou")
+	if err != nil {
+		t.Fatalf("GetGroup for B failed: %v", err)
+	}
+	if dmForB.UnreadCount != 1 || dmForB.ReadSeq != 0 || dmForB.Name != "林深" {
+		t.Fatalf("B view after seq 1 = (name=%q readSeq=%d unread=%d), want (\"林深\", 0, 1)", dmForB.Name, dmForB.ReadSeq, dmForB.UnreadCount)
+	}
+
+	// 2. Human B replies seq 2 -> seq 1 readByIds contains BOTH A & B; B sees unreadCount==0, A sees unreadCount==1.
+	msg2, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "all",
+		GroupID:     dm.ID,
+		ActorID:     "user-zhou",
+		Text:        "收到林深",
+		OpKey:       "dm-h2h-2",
+	})
+	if err != nil || msg2.Seq != 2 {
+		t.Fatalf("SendMessage(seq 2) failed: %+v %v", msg2, err)
+	}
+
+	msgs, err := store.ListMessages(ctx, "all", dm.ID, "user-self")
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("ListMessages after seq 2 failed: len=%d err=%v", len(msgs), err)
+	}
+	if countString(msgs[0].ReadByIDs, "user-self") != 1 || countString(msgs[0].ReadByIDs, "user-zhou") != 1 {
+		t.Fatalf("seq 1 ReadByIDs = %v, want both user-self and user-zhou", msgs[0].ReadByIDs)
+	}
+
+	dmForB, err = store.GetGroup(ctx, "all", dm.ID, "user-zhou")
+	if err != nil {
+		t.Fatalf("GetGroup for B after seq 2 failed: %v", err)
+	}
+	if dmForB.UnreadCount != 0 || dmForB.ReadSeq != 2 {
+		t.Fatalf("B view after seq 2 = (readSeq=%d unread=%d), want (2, 0)", dmForB.ReadSeq, dmForB.UnreadCount)
+	}
+
+	dmForA, err = store.GetGroup(ctx, "all", dm.ID, "user-self")
+	if err != nil {
+		t.Fatalf("GetGroup for A after seq 2 failed: %v", err)
+	}
+	if dmForA.UnreadCount != 1 || dmForA.ReadSeq != 1 {
+		t.Fatalf("A view after seq 2 = (readSeq=%d unread=%d), want (1, 1)", dmForA.ReadSeq, dmForA.UnreadCount)
+	}
+
+	// 3. Human A calls MarkGroupRead(seq 2) -> seq 2 readByIds contains BOTH B & A; A sees unreadCount==0.
+	dmForARead, err := store.MarkGroupRead(ctx, "all", dm.ID, "user-self", 2)
+	if err != nil {
+		t.Fatalf("MarkGroupRead for A failed: %v", err)
+	}
+	if dmForARead.UnreadCount != 0 || dmForARead.ReadSeq != 2 {
+		t.Fatalf("A view after MarkGroupRead(2) = (readSeq=%d unread=%d), want (2, 0)", dmForARead.ReadSeq, dmForARead.UnreadCount)
+	}
+	msgs, err = store.ListMessages(ctx, "all", dm.ID, "user-self")
+	if err != nil || len(msgs) != 2 {
+		t.Fatalf("ListMessages after MarkGroupRead failed: len=%d err=%v", len(msgs), err)
+	}
+	if countString(msgs[1].ReadByIDs, "user-zhou") != 1 || countString(msgs[1].ReadByIDs, "user-self") != 1 {
+		t.Fatalf("seq 2 ReadByIDs = %v, want both user-zhou and user-self", msgs[1].ReadByIDs)
 	}
 }
