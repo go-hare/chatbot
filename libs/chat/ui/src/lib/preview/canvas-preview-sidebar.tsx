@@ -15,6 +15,7 @@ import {
 } from '@chatbot/shared-util-desktop';
 import {
   formatByteSize,
+  type AgentSender,
   type PreviewItem,
   type PreviewTab,
 } from '@chatbot/shared-util-domain';
@@ -560,6 +561,7 @@ export interface CanvasPreviewSidebarProps {
   readonly tabs?: readonly PreviewTab[];
   readonly activeTabId?: string | null;
   readonly width?: number;
+  readonly availableAgents?: readonly AgentSender[];
   readonly onWidthChange?: (width: number) => void;
   readonly onWidthReset?: () => void;
   readonly onSelectTab?: (tabId: string) => void;
@@ -595,6 +597,7 @@ export function CanvasPreviewSidebar({
   tabs: tabsProp,
   activeTabId: activeTabIdProp,
   width: widthProp,
+  availableAgents,
   onWidthChange,
   onWidthReset,
   onSelectTab,
@@ -2062,6 +2065,7 @@ export function CanvasPreviewSidebar({
                 initialUrl={tab.item.url}
                 title={tab.item.title}
                 isVisible={effectiveIsOpen && isTabActive}
+                availableAgents={availableAgents}
                 onMetaChange={(patch) => onUpdateTabMeta?.(tab.id, patch)}
                 onCaptureToChat={onCaptureToChat}
                 className="h-full rounded-none border-0"

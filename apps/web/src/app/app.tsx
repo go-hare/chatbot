@@ -787,6 +787,7 @@ export function App() {
           tabs={ui.activeSidePanel.tabs}
           activeTabId={ui.activeSidePanel.activeTabId}
           width={ui.activeSidePanel.width}
+          availableAgents={view.availableAgents}
           onWidthChange={ui.setSidePanelWidth}
           onWidthReset={ui.resetSidePanelWidth}
           onSelectTab={ui.selectTab}

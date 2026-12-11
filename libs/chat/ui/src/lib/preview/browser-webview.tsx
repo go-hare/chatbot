@@ -16,6 +16,7 @@ import {
   type DesktopWebViewState,
   type DesktopWebViewUploadNotice,
 } from '@chatbot/shared-util-desktop';
+import type { AgentSender } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
 import {
   NativeAgentControlOverlay,
@@ -279,6 +280,7 @@ export interface BrowserWebViewProps {
   readonly initialUrl?: string;
   readonly title?: string;
   readonly isVisible?: boolean;
+  readonly availableAgents?: readonly AgentSender[];
   readonly onMetaChange?: (patch: BrowserWebViewMetaPatch) => void;
   readonly onCaptureToChat?: (tabKey: string) => void | Promise<void>;
   readonly className?: string;
@@ -289,6 +291,7 @@ export function BrowserWebView({
   initialUrl = '',
   title,
   isVisible = true,
+  availableAgents,
   onMetaChange,
   onCaptureToChat,
   className,
@@ -1594,6 +1597,7 @@ export function BrowserWebView({
             {agentState?.active ? (
               <NativeAgentControlOverlay
                 agentState={agentState}
+                availableAgents={availableAgents}
                 onTakeOver={() => {
                   setAgentState(null);
                   void nativeWebView?.takeOverFromAgent?.(resolvedTabKey);

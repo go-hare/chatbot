@@ -8,6 +8,7 @@ import {
 } from '@testing-library/react';
 import type {
   DesktopBridge,
+  DesktopWebViewAgentState,
   DesktopWebViewBridge,
   DesktopWebViewDeviceChooserEvent,
   DesktopWebViewDialogRequest,
@@ -15,6 +16,7 @@ import type {
   DesktopWebViewShortcutAction,
   DesktopWebViewState,
 } from '@chatbot/shared-util-desktop';
+import type { AgentSender } from '@chatbot/shared-util-domain';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   BrowserWebView,
@@ -1305,5 +1307,83 @@ describe('BrowserWebView', () => {
         visible: true,
       });
     });
+  });
+
+  it('renders the controlling agent AgentAvatar in the takeover capsule and falls back to Bot when no agent identity is provided', async () => {
+    const tabKey = 'scope-agent-avatar:tab-1';
+    const harness = installNativeDesktopBridge();
+    const agentListeners = new Set<(state: DesktopWebViewAgentState) => void>();
+
+    Object.assign(harness.webView, {
+      onAgentStateChange: vi.fn((cb: (state: DesktopWebViewAgentState) => void) => {
+        agentListeners.add(cb);
+        return () => agentListeners.delete(cb);
+      }),
+    });
+
+    const claudeAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-claude',
+      name: 'Claude 架构师',
+      platform: 'claude_code',
+      badge: 'Claude',
+      wakeState: 'thinking',
+    };
+
+    render(
+      <BrowserWebView
+        tabKey={tabKey}
+        initialUrl="https://agent.example.test"
+        title="Agent 控制预览"
+        isVisible={true}
+        availableAgents={[claudeAgent]}
+      />
+    );
+
+    await waitFor(() => {
+      expect(harness.webView.show).toHaveBeenCalledTimes(1);
+    });
+
+    act(() => {
+      for (const listener of agentListeners) {
+        listener({
+          tabKey,
+          active: true,
+          agentId: 'agent-claude',
+          agentName: 'Claude 架构师',
+          actionLabel: '填写表单',
+        });
+      }
+    });
+
+    const overlay = document.querySelector(
+      '[data-slot="webview-agent-control"]'
+    ) as HTMLElement;
+    expect(overlay).toBeTruthy();
+    expect(
+      overlay.querySelector('img[data-crosspet-character="claude"]')
+    ).toBeTruthy();
+    expect(overlay.querySelector('svg.lucide-bot')).toBeNull();
+    expect(screen.getByText('Claude 架构师 · 填写表单')).toBeTruthy();
+
+    act(() => {
+      for (const listener of agentListeners) {
+        listener({
+          tabKey,
+          active: true,
+          actionLabel: '执行自动化操作',
+        });
+      }
+    });
+
+    const fallbackOverlay = document.querySelector(
+      '[data-slot="webview-agent-control"]'
+    ) as HTMLElement;
+    expect(fallbackOverlay).toBeTruthy();
+    expect(
+      fallbackOverlay.querySelector('img[data-crosspet-character]')
+    ).toBeNull();
+    expect(fallbackOverlay.querySelector('svg.lucide-bot')).toBeTruthy();
+    expect(screen.getByText('执行自动化操作')).toBeTruthy();
   });
 });

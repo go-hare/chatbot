@@ -1,4 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { AgentAvatar } from '@chatbot/shared-ui';
+import type { AgentSender } from '@chatbot/shared-util-domain';
 import type {
   DesktopWebViewAgentState,
   DesktopWebViewDeviceChooserEvent,
@@ -487,7 +489,45 @@ export function NativeDownloadBar({
 
 export interface NativeAgentControlOverlayProps {
   readonly agentState: DesktopWebViewAgentState;
+  readonly availableAgents?: readonly AgentSender[];
   readonly onTakeOver: () => void;
+}
+
+export function resolveControlAgentSender(
+  agentState: DesktopWebViewAgentState,
+  availableAgents?: readonly AgentSender[]
+): AgentSender | null {
+  const agentId = agentState.agentId?.trim() ?? '';
+  const agentName = agentState.agentName?.trim() ?? '';
+  if (!agentId && !agentName) {
+    return null;
+  }
+
+  if (availableAgents?.length) {
+    if (agentId) {
+      const matchedById = availableAgents.find((agent) => agent.id === agentId);
+      if (matchedById) {
+        return matchedById;
+      }
+    }
+    if (agentName) {
+      const matchedByName = availableAgents.find(
+        (agent) => agent.name === agentName
+      );
+      if (matchedByName) {
+        return matchedByName;
+      }
+    }
+  }
+
+  return {
+    kind: 'agent',
+    id: agentId || 'agent-control',
+    name: agentName || 'Agent',
+    platform: '',
+    badge: agentName || agentId || 'Agent',
+    wakeState: 'thinking',
+  };
 }
 
 function formatAgentControlLabel(agentState: DesktopWebViewAgentState): string {
@@ -507,6 +547,7 @@ function formatAgentControlLabel(agentState: DesktopWebViewAgentState): string {
 
 export function NativeAgentControlOverlay({
   agentState,
+  availableAgents,
   onTakeOver,
 }: NativeAgentControlOverlayProps) {
   if (!agentState.active) {
@@ -517,6 +558,7 @@ export function NativeAgentControlOverlay({
     typeof agentState.cursorX === 'number' &&
     typeof agentState.cursorY === 'number';
   const statusLabel = formatAgentControlLabel(agentState);
+  const controlAgent = resolveControlAgentSender(agentState, availableAgents);
 
   return (
     <div
@@ -526,10 +568,18 @@ export function NativeAgentControlOverlay({
       {/* Top interactive status capsule + User Takeover action */}
       <div className="pointer-events-none flex justify-center p-2.5">
         <div className="pointer-events-auto inline-flex max-w-full items-center gap-2 rounded-full border border-brand-violet/30 bg-surface/95 px-3 py-1.5 text-2xs shadow-popover backdrop-blur-md">
-          <Bot
-            className="h-3.5 w-3.5 shrink-0 animate-pulse text-brand-violet"
-            aria-hidden="true"
-          />
+          {controlAgent ? (
+            <AgentAvatar
+              sender={controlAgent}
+              size="xs"
+              showStatusDot={false}
+            />
+          ) : (
+            <Bot
+              className="h-3.5 w-3.5 shrink-0 animate-pulse text-brand-violet"
+              aria-hidden="true"
+            />
+          )}
           <span className="truncate font-medium text-ink">
             {statusLabel}
           </span>
