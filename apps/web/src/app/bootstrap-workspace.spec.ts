@@ -19,7 +19,9 @@ import {
   logoutCurrentUser,
   resetWorkspaceStores,
   switchWorkspace,
+  syncActiveGroupReadIfVisible,
 } from './bootstrap-workspace';
+import { setChatTimelineVisible } from './notification-dispatcher';
 
 describe('bootstrapWorkspace cross-domain event bus integration', () => {
   afterEach(() => {
@@ -371,6 +373,159 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
       .getState()
       .groups.find((group) => group.id === activeGroupId);
     expect(groupAfterBg?.unreadCount).toBeGreaterThan(0);
+
+    hasFocusSpy.mockRestore();
+    markGroupReadSpy.mockRestore();
+  });
+
+  it('normalizes spoofed peer isSelf, skips unrelated contacts.updated, gates auto-read on chat visibility & refocus, syncs initial markGroupRead before badge, and disposes before logout awaits', async () => {
+    const transport = new MockChatTransport();
+    const listeners = new Set<(event: RealtimeEvent) => void>();
+    const originalSubscribe = transport.subscribe.bind(transport);
+    vi.spyOn(transport, 'subscribe').mockImplementation((listener) => {
+      listeners.add(listener);
+      const unsub = originalSubscribe(listener);
+      return () => {
+        listeners.delete(listener);
+        unsub();
+      };
+    });
+    const emitIncoming = (event: RealtimeEvent) => {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    };
+
+    // Give first group unread messages to verify initial markGroupRead sync before badge calculation
+    const originalListGroups = transport.listGroups.bind(transport);
+    vi.spyOn(transport, 'listGroups').mockImplementationOnce(async (scope) => {
+      const list = await originalListGroups(scope);
+      return list.map((g, idx) =>
+        idx === 0
+          ? {
+              ...g,
+              lastSeq: Math.max(g.lastSeq, 5),
+              readSeq: 2,
+              unreadCount: Math.max(g.lastSeq, 5) - 2,
+            }
+          : g
+      );
+    });
+
+    await bootstrapWorkspace(transport);
+
+    const activeGroupId = useGroupStore.getState().activeGroupId;
+    const hydratedFirst = useGroupStore
+      .getState()
+      .groups.find((g) => g.id === activeGroupId);
+    expect(activeGroupId).toBeTruthy();
+    expect(hydratedFirst).toBeDefined();
+    if (!activeGroupId || !hydratedFirst) {
+      return;
+    }
+    expect(hydratedFirst.unreadCount).toBe(0);
+    expect(hydratedFirst.readSeq).toBe(hydratedFirst.lastSeq);
+
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    const markGroupReadSpy = vi
+      .spyOn(transport, 'markGroupRead')
+      .mockResolvedValue(undefined);
+
+    // 1. contacts.updated for unrelated affectedUserIds skips refreshContacts
+    const refreshSpy = vi.spyOn(useContactsStore.getState(), 'refreshContacts');
+    emitIncoming({
+      type: 'contacts.updated',
+      reason: 'friend_request_created',
+      affectedUserIds: ['other-user-999'],
+    });
+    expect(refreshSpy).not.toHaveBeenCalled();
+    refreshSpy.mockRestore();
+
+    // 2. Hidden chat timeline (e.g. viewing Knowledge/Issues) does NOT auto-mark active group read,
+    //    AND incoming peer with spoofed isSelf: true is normalized to isSelf: false
+    setChatTimelineVisible(false);
+    const hiddenSeq = hydratedFirst.lastSeq + 1;
+    emitIncoming({
+      type: 'message.created',
+      message: {
+        id: 'msg-spoofed-hidden',
+        groupId: activeGroupId,
+        seq: hiddenSeq,
+        opKey: 'op-spoofed-hidden',
+        sender: { ...TEAMMATE_YUN, isSelf: true },
+        text: '切去知识库时发来的消息',
+        attachments: [],
+        readByIds: [TEAMMATE_YUN.id],
+        createdAt: '2026-12-11T08:00:00.000Z',
+        status: 'sent',
+      },
+    });
+    const storedSpoofed = useMessageStore
+      .getState()
+      .messagesByGroup[activeGroupId]?.find(
+        (m) => m.id === 'msg-spoofed-hidden'
+      );
+    expect(storedSpoofed?.sender.id).toBe(TEAMMATE_YUN.id);
+    expect(
+      storedSpoofed?.sender.kind === 'human'
+        ? storedSpoofed.sender.isSelf
+        : undefined
+    ).toBe(false);
+    expect(markGroupReadSpy).not.toHaveBeenCalled();
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === activeGroupId)?.unreadCount
+    ).toBeGreaterThan(0);
+
+    // 3. Returning to visible chat timeline auto-marks the active group read
+    setChatTimelineVisible(true);
+    syncActiveGroupReadIfVisible();
+    expect(markGroupReadSpy).toHaveBeenCalledTimes(1);
+    expect(markGroupReadSpy).toHaveBeenCalledWith(activeGroupId, hiddenSeq);
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === activeGroupId)?.unreadCount
+    ).toBe(0);
+
+    // 4. Message received while window is backgrounded gets auto-marked read on window focus
+    hasFocusSpy.mockReturnValue(false);
+    const bgSeq = hiddenSeq + 1;
+    emitIncoming({
+      type: 'message.created',
+      message: {
+        id: 'msg-bg-refocus',
+        groupId: activeGroupId,
+        seq: bgSeq,
+        opKey: 'op-bg-refocus',
+        sender: TEAMMATE_YUN,
+        text: '切回窗口时应自动已读',
+        attachments: [],
+        readByIds: [TEAMMATE_YUN.id],
+        createdAt: '2026-12-11T08:01:00.000Z',
+        status: 'sent',
+      },
+    });
+    expect(markGroupReadSpy).toHaveBeenCalledTimes(1);
+
+    hasFocusSpy.mockReturnValue(true);
+    window.dispatchEvent(new Event('focus'));
+    expect(markGroupReadSpy).toHaveBeenCalledTimes(2);
+    expect(markGroupReadSpy).toHaveBeenLastCalledWith(activeGroupId, bgSeq);
+
+    // 5. logoutCurrentUser disposes SSE subscription BEFORE awaiting transport.logout()
+    let resolveLogout!: () => void;
+    vi.spyOn(transport, 'logout').mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveLogout = resolve;
+        })
+    );
+    const logoutPromise = logoutCurrentUser();
+    expect(listeners.size).toBe(0);
+    resolveLogout();
+    await logoutPromise;
 
     hasFocusSpy.mockRestore();
     markGroupReadSpy.mockRestore();

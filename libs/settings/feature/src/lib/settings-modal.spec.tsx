@@ -518,16 +518,18 @@ describe('SettingsModal', () => {
 
       await waitFor(() => {
         expect(requestPermission).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('status').textContent).toBe(
+        const alertEl = screen.getByRole('alert');
+        expect(alertEl.textContent).toBe(
           '浏览器已拦截通知权限，请在站点设置中允许通知'
         );
+        expect(alertEl.className).toContain('text-danger');
       });
     } finally {
       vi.unstubAllGlobals();
     }
   });
 
-  it('shows actionable macOS System Settings guidance when desktop notification is rejected with UNErrorDomain', async () => {
+  it('shows actionable macOS System Settings guidance with alert styling when desktop notification is rejected with UNErrorDomain', async () => {
     const showNotification = vi
       .fn()
       .mockRejectedValue(new Error('UNErrorDomain错误1'));
@@ -566,10 +568,111 @@ describe('SettingsModal', () => {
 
       await waitFor(() => {
         expect(showNotification).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('status').textContent).toBe(
+        const alertEl = screen.getByRole('alert');
+        expect(alertEl.textContent).toBe(
           '系统未允许 ChatBot 发送通知，请在「系统设置 → 通知 → ChatBot」中开启允许通知'
         );
+        expect(alertEl.className).toContain('text-danger');
       });
+    } finally {
+      window.chatbotDesktop = originalBridge;
+    }
+  });
+
+  it('uses browser-appropriate notification copy and ignores stale in-flight test notification results after close/reopen', async () => {
+    const notificationCtor = vi.fn();
+    Object.defineProperty(notificationCtor, 'permission', {
+      configurable: true,
+      value: 'granted',
+    });
+    vi.stubGlobal('Notification', notificationCtor);
+
+    try {
+      render(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={{ ...DEFAULT_USER_SETTINGS, soundEnabled: true }}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /发送测试通知/ }));
+
+      await waitFor(() => {
+        expect(notificationCtor).toHaveBeenCalledWith('ChatBot', {
+          body: '系统提醒测试：浏览器通知已就绪，收到新消息时会在这里提醒你。',
+          silent: false,
+        });
+        expect(screen.getByRole('status').textContent).toBe('已发送测试通知');
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+
+    // Close and reopen while desktop showNotification is still pending -> stale rejection must NOT render
+    let rejectPending!: (reason?: unknown) => void;
+    const originalBridge = window.chatbotDesktop;
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn(
+        () =>
+          new Promise<void>((_resolve, reject) => {
+            rejectPending = reject;
+          })
+      ),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: false }),
+      openExternal: vi.fn().mockResolvedValue(true),
+    };
+
+    try {
+      const { rerender } = render(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={DEFAULT_USER_SETTINGS}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /发送测试通知/ }));
+
+      rerender(
+        <SettingsModal
+          isOpen={false}
+          onOpenChange={vi.fn()}
+          settings={DEFAULT_USER_SETTINGS}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+      rerender(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={DEFAULT_USER_SETTINGS}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      rejectPending(new Error('UNErrorDomain错误1'));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(screen.queryByRole('alert')).toBeNull();
     } finally {
       window.chatbotDesktop = originalBridge;
     }

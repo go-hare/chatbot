@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from 'react';
+import { useEffect, useRef, useState, type CSSProperties } from 'react';
 import {
   normalizeThemePreference,
   useSettingsStore,
@@ -134,6 +134,11 @@ const AVATAR_THEME_OPTIONS: ReadonlyArray<{
 const ROW_BASE_CLASS =
   'ui-card-muted flex min-h-[48px] w-full cursor-pointer items-center justify-between gap-3 px-3.5 py-3 text-left transition-colors hover:bg-surface-hover';
 
+interface TestNotificationFeedback {
+  readonly tone: 'info' | 'error';
+  readonly message: string;
+}
+
 export function SettingsModal({
   isOpen,
   onOpenChange,
@@ -162,15 +167,18 @@ export function SettingsModal({
   const [isLoggingOut, setIsLoggingOut] = useState(false);
   const [isSendingTestNotification, setIsSendingTestNotification] =
     useState(false);
-  const [testNotificationStatus, setTestNotificationStatus] = useState<
-    string | null
-  >(null);
+  const [testNotificationStatus, setTestNotificationStatus] =
+    useState<TestNotificationFeedback | null>(null);
+  const testNotifSeqRef = useRef(0);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
   const capabilities = getDesktopBridge().getCapabilities();
   const onlineRuntimeCount = daemonRuntimes.filter(
     (runtime) => runtime.online
   ).length;
 
   useEffect(() => {
+    testNotifSeqRef.current += 1;
     setPage(isOpen ? initialPage : 'main');
     setIsLoggingOut(false);
     setIsSendingTestNotification(false);
@@ -184,28 +192,43 @@ export function SettingsModal({
     if (isSendingTestNotification) {
       return;
     }
+    const seq = ++testNotifSeqRef.current;
+    const isActiveRequest = () =>
+      isOpenRef.current && testNotifSeqRef.current === seq;
     setIsSendingTestNotification(true);
     setTestNotificationStatus(null);
+    const bridge = getDesktopBridge();
+    const currentCapabilities = bridge.getCapabilities();
     try {
-      const bridge = getDesktopBridge();
-      const currentCapabilities = bridge.getCapabilities();
       if (!currentCapabilities.isDesktop) {
         if (typeof globalThis.Notification === 'undefined') {
-          setTestNotificationStatus('当前浏览器不支持系统通知');
+          if (isActiveRequest()) {
+            setTestNotificationStatus({
+              tone: 'error',
+              message: '当前浏览器不支持系统通知',
+            });
+          }
           return;
         }
         let permission = globalThis.Notification.permission;
         if (permission === 'default') {
           permission = await globalThis.Notification.requestPermission();
         }
+        if (!isActiveRequest()) {
+          return;
+        }
         if (permission === 'denied') {
-          setTestNotificationStatus(
-            '浏览器已拦截通知权限，请在站点设置中允许通知'
-          );
+          setTestNotificationStatus({
+            tone: 'error',
+            message: '浏览器已拦截通知权限，请在站点设置中允许通知',
+          });
           return;
         }
         if (permission !== 'granted') {
-          setTestNotificationStatus('未授予通知权限，已取消发送');
+          setTestNotificationStatus({
+            tone: 'error',
+            message: '未授予通知权限，已取消发送',
+          });
           return;
         }
       }
@@ -213,28 +236,47 @@ export function SettingsModal({
       await bridge.showNotification({
         title: 'ChatBot',
         subtitle: '系统提醒测试',
-        body: '桌面端系统通知已就绪，收到新消息时会在这里提醒你。',
+        body: currentCapabilities.isDesktop
+          ? '桌面端系统通知已就绪，收到新消息时会在这里提醒你。'
+          : '浏览器通知已就绪，收到新消息时会在这里提醒你。',
         silent: !settings.soundEnabled,
       });
 
-      setTestNotificationStatus(
-        currentCapabilities.isDesktop
+      if (!isActiveRequest()) {
+        return;
+      }
+      setTestNotificationStatus({
+        tone: 'info',
+        message: currentCapabilities.isDesktop
           ? '已发送测试通知；若未弹出，请在系统设置 → 通知中允许 ChatBot'
-          : '已发送测试通知'
-      );
+          : '已发送测试通知',
+      });
     } catch (error: unknown) {
+      if (!isActiveRequest()) {
+        return;
+      }
       if (
         error instanceof Error &&
         /UNErrorDomain|NotAllowed|permission|denied/i.test(error.message)
       ) {
-        setTestNotificationStatus(
-          '系统未允许 ChatBot 发送通知，请在「系统设置 → 通知 → ChatBot」中开启允许通知'
-        );
+        setTestNotificationStatus({
+          tone: 'error',
+          message: currentCapabilities.isDesktop
+            ? '系统未允许 ChatBot 发送通知，请在「系统设置 → 通知 → ChatBot」中开启允许通知'
+            : '浏览器未允许 ChatBot 发送通知，请在站点设置中开启通知权限',
+        });
       } else {
-        setTestNotificationStatus('测试通知发送失败，请检查系统通知权限');
+        setTestNotificationStatus({
+          tone: 'error',
+          message: currentCapabilities.isDesktop
+            ? '测试通知发送失败，请检查系统通知权限'
+            : '测试通知发送失败，请检查浏览器通知权限',
+        });
       }
     } finally {
-      setIsSendingTestNotification(false);
+      if (isActiveRequest()) {
+        setIsSendingTestNotification(false);
+      }
     }
   };
 
@@ -443,10 +485,18 @@ export function SettingsModal({
                       </button>
                       {testNotificationStatus ? (
                         <p
-                          role="status"
-                          className="px-1 text-ui-xs leading-relaxed text-ink-muted"
+                          role={
+                            testNotificationStatus.tone === 'error'
+                              ? 'alert'
+                              : 'status'
+                          }
+                          className={
+                            testNotificationStatus.tone === 'error'
+                              ? 'px-1 text-ui-xs leading-relaxed text-danger'
+                              : 'px-1 text-ui-xs leading-relaxed text-ink-muted'
+                          }
                         >
-                          {testNotificationStatus}
+                          {testNotificationStatus.message}
                         </p>
                       ) : null}
                     </div>

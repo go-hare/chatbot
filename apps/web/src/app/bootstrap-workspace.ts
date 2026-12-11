@@ -44,6 +44,7 @@ import {
 import {
   attachWindowFocusListener,
   handleRealtimeNotificationEvent,
+  isChatTimelineVisible,
   isNotificationWindowBackgrounded,
   resetNotificationState,
 } from './notification-dispatcher';
@@ -53,6 +54,132 @@ const HEALTH_PROBE_TIMEOUT_MS = 1200;
 let unsubscribeTransport: (() => void) | null = null;
 let bootstrapInFlight: Promise<void> | null = null;
 const lastAutoReadSeqByGroup = new Map<string, number>();
+
+function isEventSelfSender(
+  sender: Sender,
+  currentUserId: string | undefined
+): boolean {
+  return currentUserId
+    ? sender.kind === 'human' && sender.id === currentUserId
+    : isSelfSender(sender);
+}
+
+function normalizeSenderForCurrentUser(
+  sender: Sender,
+  currentUserId: string | undefined
+): Sender {
+  if (!currentUserId || sender.kind !== 'human') {
+    return sender;
+  }
+  const shouldBeSelf = sender.id === currentUserId;
+  if (Boolean(sender.isSelf) === shouldBeSelf) {
+    return sender;
+  }
+  return { ...sender, isSelf: shouldBeSelf };
+}
+
+function normalizeIncomingRealtimeEvent(
+  event: RealtimeEvent,
+  currentUserId: string | undefined
+): RealtimeEvent {
+  if (!currentUserId) {
+    return event;
+  }
+  if (event.type === 'message.created') {
+    const nextSender = normalizeSenderForCurrentUser(
+      event.message.sender,
+      currentUserId
+    );
+    if (nextSender === event.message.sender) {
+      return event;
+    }
+    return {
+      ...event,
+      message: {
+        ...event.message,
+        sender: nextSender,
+      },
+    };
+  }
+  if (event.type === 'message.completed' && event.message) {
+    const nextSender = normalizeSenderForCurrentUser(
+      event.message.sender,
+      currentUserId
+    );
+    if (nextSender === event.message.sender) {
+      return event;
+    }
+    return {
+      ...event,
+      message: {
+        ...event.message,
+        sender: nextSender,
+      },
+    };
+  }
+  if (event.type === 'contacts.updated' && event.request) {
+    const nextFrom = normalizeSenderForCurrentUser(
+      event.request.from,
+      currentUserId
+    );
+    const nextTo = normalizeSenderForCurrentUser(
+      event.request.to,
+      currentUserId
+    );
+    if (nextFrom === event.request.from && nextTo === event.request.to) {
+      return event;
+    }
+    return {
+      ...event,
+      request: {
+        ...event.request,
+        from: nextFrom,
+        to: nextTo,
+      },
+    };
+  }
+  return event;
+}
+
+export function syncActiveGroupReadIfVisible(): void {
+  if (isNotificationWindowBackgrounded() || !isChatTimelineVisible()) {
+    return;
+  }
+  const groupState = useGroupStore.getState();
+  const activeGroupId = groupState.activeGroupId;
+  if (!activeGroupId) {
+    return;
+  }
+  const activeGroup = groupState.groups.find(
+    (group) => group.id === activeGroupId
+  );
+  if (
+    !activeGroup ||
+    activeGroup.lastSeq <= 0 ||
+    (activeGroup.unreadCount <= 0 && activeGroup.readSeq >= activeGroup.lastSeq)
+  ) {
+    return;
+  }
+  const targetSeq = activeGroup.lastSeq;
+  const alreadyAutoReadSeq = Math.max(
+    lastAutoReadSeqByGroup.get(activeGroupId) ?? 0,
+    activeGroup.readSeq
+  );
+  if (targetSeq <= alreadyAutoReadSeq && activeGroup.unreadCount <= 0) {
+    return;
+  }
+  lastAutoReadSeqByGroup.set(activeGroupId, targetSeq);
+  const currentUserId = useSettingsStore.getState().currentUser?.id;
+  useMessageStore.getState().applyRealtimeEvent({
+    type: 'group.read',
+    groupId: activeGroupId,
+    readSeq: targetSeq,
+    ...(currentUserId ? { readerId: currentUserId } : {}),
+  });
+  void getChatTransport()
+    .markGroupRead(activeGroupId, targetSeq)
+    .catch(() => undefined);
+}
 
 function resetDomainStoresToUnauthenticated(): void {
   disposeWorkspace();
@@ -78,8 +205,12 @@ function subscribeTransportEvents(transport: ChatTransport): void {
   unsubscribeTransport?.();
   lastAutoReadSeqByGroup.clear();
   setActiveGroupAutoReadEnabled(false);
-  attachWindowFocusListener();
-  unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
+  attachWindowFocusListener(syncActiveGroupReadIfVisible);
+  unsubscribeTransport = transport.subscribe((rawEvent: RealtimeEvent) => {
+    const settingsState = useSettingsStore.getState();
+    const currentUserId = settingsState.currentUser?.id;
+    const event = normalizeIncomingRealtimeEvent(rawEvent, currentUserId);
+
     useMessageStore.getState().applyRealtimeEvent(event);
     useIssueStore.getState().applyRealtimeEvent(event);
 
@@ -95,22 +226,27 @@ function subscribeTransportEvents(transport: ChatTransport): void {
     ) {
       useScheduleStore.getState().applyScheduleEvent(event);
     } else if (event.type === 'contacts.updated') {
-      void useContactsStore
-        .getState()
-        .refreshContacts(useSettingsStore.getState().currentUser?.id);
+      const shouldRefresh =
+        !event.affectedUserIds ||
+        !currentUserId ||
+        event.affectedUserIds.includes(currentUserId);
+      if (shouldRefresh) {
+        void useContactsStore
+          .getState()
+          .refreshContacts(currentUserId)
+          .catch(() => undefined);
+      }
     }
 
-    const settingsState = useSettingsStore.getState();
-    const currentUserId = settingsState.currentUser?.id;
     const preAutoReadGroupState = useGroupStore.getState();
     if (
       event.type === 'message.created' &&
       event.message.kind !== 'system' &&
       event.message.seq > 0 &&
-      !isSelfSender(event.message.sender) &&
-      (!currentUserId || event.message.sender.id !== currentUserId) &&
+      !isEventSelfSender(event.message.sender, currentUserId) &&
       event.message.groupId === preAutoReadGroupState.activeGroupId &&
-      !isNotificationWindowBackgrounded()
+      !isNotificationWindowBackgrounded() &&
+      isChatTimelineVisible()
     ) {
       const { groupId, seq } = event.message;
       const activeGroup = preAutoReadGroupState.groups.find(
@@ -133,13 +269,14 @@ function subscribeTransportEvents(transport: ChatTransport): void {
     }
 
     const groupState = useGroupStore.getState();
-    const ownAgentIds = useAgentStore
-      .getState()
-      .availableAgents.filter(
-        (agent) =>
-          !currentUserId || !agent.ownerId || agent.ownerId === currentUserId
-      )
-      .map((agent) => agent.id);
+    const ownAgentIds = currentUserId
+      ? useAgentStore
+          .getState()
+          .availableAgents.filter(
+            (agent) => !agent.ownerId || agent.ownerId === currentUserId
+          )
+          .map((agent) => agent.id)
+      : [];
     const bridge = getDesktopBridge();
     void bridge.setBadgeCount(
       computeTotalUnread(
@@ -162,6 +299,7 @@ function subscribeTransportEvents(transport: ChatTransport): void {
           .getState()
           .messagesByGroup[groupId]?.find((msg) => msg.id === messageId),
       showNotification: (payload) => bridge.showNotification(payload),
+      isChatTimelineVisible,
     });
   });
 }
@@ -254,6 +392,7 @@ async function hydrateWorkspaceFromTransport(
     outgoingFriendRequests: contacts.outgoingFriendRequests ?? [],
     groupInvitations: contacts.groupInvitations,
     friendsByMemberId,
+    currentUserId: currentUser.id,
   });
   useKnowledgeStore.getState().hydrateKnowledge(knowledgeByGroup);
   useGroupStore.getState().hydrateGroups(groups, firstGroupId);
@@ -268,7 +407,24 @@ async function hydrateWorkspaceFromTransport(
   subscribeTransportEvents(transport);
 
   if (firstGroup && firstGroup.unreadCount > 0) {
-    await transport.markGroupRead(firstGroup.id, firstGroup.lastSeq);
+    try {
+      await transport.markGroupRead(firstGroup.id, firstGroup.lastSeq);
+      useGroupStore.setState((state) => ({
+        groups: state.groups.map((group) => {
+          if (group.id !== firstGroup.id) {
+            return group;
+          }
+          const nextReadSeq = Math.max(group.readSeq, firstGroup.lastSeq);
+          return {
+            ...group,
+            readSeq: nextReadSeq,
+            unreadCount: Math.max(0, group.lastSeq - nextReadSeq),
+          };
+        }),
+      }));
+    } catch {
+      // Continue hydration even if initial markGroupRead fails transiently.
+    }
   }
 
   const finalGroupState = useGroupStore.getState();
@@ -317,6 +473,7 @@ export async function completeAuthentication(
 }
 
 export async function logoutCurrentUser(): Promise<void> {
+  disposeWorkspace();
   try {
     await getChatTransport().logout();
   } catch {

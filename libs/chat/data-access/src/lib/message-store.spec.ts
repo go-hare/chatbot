@@ -966,4 +966,142 @@ describe('useMessageStore', () => {
       .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-peer-unread-2');
     expect(afterSseSelfReply?.readByIds).toContain(SELF_USER.id);
   });
+
+  it('never trusts incoming SSE sender.isSelf for peer humans and sets markRead explicitly on group.activity', async () => {
+    await hydrateArchGroup();
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    const existing = useMessageStore.getState().messagesByGroup['grp-arch'] ?? [];
+    const baseSeq = existing.reduce((max, item) => Math.max(max, item.seq), 0);
+
+    // Peer human arrives with spoofed isSelf: true -> rewritten to isSelf: false, NOT replaced with SELF_USER
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-peer-spoofed-self',
+        groupId: 'grp-arch',
+        seq: baseSeq + 1,
+        opKey: 'op-peer-spoofed-self',
+        sender: {
+          kind: 'human',
+          id: 'human-peer-2',
+          name: '周云',
+          isSelf: true,
+        },
+        text: '来自另一端的消息',
+        attachments: [],
+        readByIds: ['human-peer-2'],
+        createdAt: '2026-12-11T06:20:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    const storedPeer = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find(
+        (m) => m.id === 'msg-peer-spoofed-self'
+      );
+    expect(storedPeer?.sender.id).toBe('human-peer-2');
+    expect(storedPeer?.sender.name).toBe('周云');
+    expect(
+      storedPeer?.sender.kind === 'human' ? storedPeer.sender.isSelf : undefined
+    ).toBe(false);
+
+    const lastActivity = () =>
+      emitted.filter((e) => e.type === 'group.activity').at(-1);
+
+    const peerActivity = lastActivity();
+    expect(peerActivity).toMatchObject({
+      type: 'group.activity',
+      incrementUnread: true,
+      markRead: false,
+    });
+
+    // System message emits incrementUnread: false and markRead: false
+    emitted.length = 0;
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-sys-1',
+        groupId: 'grp-arch',
+        seq: baseSeq + 2,
+        opKey: 'op-sys-1',
+        kind: 'system',
+        sender: SELF_USER,
+        text: '系统提示',
+        attachments: [],
+        createdAt: '2026-12-11T06:21:00.000Z',
+        status: 'sent',
+      },
+    });
+    expect(lastActivity()).toMatchObject({
+      type: 'group.activity',
+      incrementUnread: false,
+      markRead: false,
+    });
+
+    // Streaming delta & completed emit markRead: false
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-stream-markread',
+        groupId: 'grp-arch',
+        seq: baseSeq + 3,
+        opKey: 'op-stream-markread',
+        sender: AGENT_CLAUDE,
+        text: '',
+        attachments: [],
+        createdAt: '2026-12-11T06:22:00.000Z',
+        status: 'streaming',
+      },
+    });
+    emitted.length = 0;
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.delta',
+      groupId: 'grp-arch',
+      messageId: 'msg-stream-markread',
+      textDelta: '正在输出',
+    });
+    expect(lastActivity()).toMatchObject({
+      type: 'group.activity',
+      incrementUnread: false,
+      markRead: false,
+    });
+
+    emitted.length = 0;
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.completed',
+      groupId: 'grp-arch',
+      messageId: 'msg-stream-markread',
+      status: 'sent',
+    });
+    expect(lastActivity()).toMatchObject({
+      type: 'group.activity',
+      incrementUnread: false,
+      markRead: false,
+    });
+
+    // Self human message (even if incoming payload had isSelf: false) emits markRead: true
+    emitted.length = 0;
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-self-markread',
+        groupId: 'grp-arch',
+        seq: baseSeq + 4,
+        opKey: 'op-self-markread',
+        sender: { ...SELF_USER, isSelf: false },
+        text: '我回复了',
+        attachments: [],
+        createdAt: '2026-12-11T06:23:00.000Z',
+        status: 'sent',
+      },
+    });
+    expect(lastActivity()).toMatchObject({
+      type: 'group.activity',
+      incrementUnread: false,
+      markRead: true,
+    });
+  });
 });

@@ -324,4 +324,77 @@ describe('MemberProfileModal', () => {
       expect(screen.getByRole('button', { name: '加好友' })).toBeTruthy();
     });
   });
+
+  it('transitions directly to friend when onSendFriendRequest returns autoAccepted: true and ignores stale async completions after switching member', async () => {
+    const onSendFriendRequest = vi.fn().mockResolvedValueOnce({
+      request: {
+        id: 'fr-auto-1',
+        from: SELF_HUMAN,
+        to: PEER_HUMAN,
+        createdAt: '2026-12-11T00:00:00.000Z',
+      },
+      autoAccepted: true,
+    });
+
+    const { rerender } = render(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={PEER_HUMAN}
+        relationStatus="none"
+        onSendFriendRequest={onSendFriendRequest}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '加好友' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '删除好友' })).toBeTruthy();
+    });
+    expect(screen.queryByRole('button', { name: '已发送好友申请' })).toBeNull();
+
+    // Switching member mid-flight ignores stale failure from previous member
+    let rejectStale!: (reason?: unknown) => void;
+    const pendingSend = vi.fn(
+      () =>
+        new Promise<void>((_resolve, reject) => {
+          rejectStale = reject;
+        })
+    );
+    const secondPeer: HumanSender = {
+      ...PEER_HUMAN,
+      id: 'human-suhang',
+      name: '苏杭',
+    };
+    const thirdPeer: HumanSender = {
+      ...PEER_HUMAN,
+      id: 'human-chen',
+      name: '陈念',
+    };
+
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={secondPeer}
+        relationStatus="none"
+        onSendFriendRequest={pendingSend}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '加好友' }));
+
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={thirdPeer}
+        relationStatus="none"
+        onSendFriendRequest={pendingSend}
+      />
+    );
+
+    rejectStale(new Error('旧成员请求失败'));
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(screen.queryByRole('alert')).toBeNull();
+    expect(screen.getByRole('button', { name: '加好友' })).toBeEnabled();
+  });
 });

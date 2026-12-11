@@ -109,6 +109,10 @@ export function AddFriendModal({
   const [feedback, setFeedback] = useState<FeedbackBanner | null>(null);
 
   const searchSeqRef = useRef(0);
+  const mutationSessionRef = useRef(0);
+  const wasOpenRef = useRef(false);
+  const resolveInitialMemberIdRef = useRef(resolveInitialMemberId);
+  resolveInitialMemberIdRef.current = resolveInitialMemberId;
   const debounceTimerRef = useRef<number | null>(null);
 
   const activeIdentity = useMemo(
@@ -131,6 +135,7 @@ export function AddFriendModal({
           return;
         }
         setResults(found);
+        setFeedback((prev) => (prev?.tone === 'error' ? null : prev));
       } catch (error) {
         if (searchSeqRef.current !== seq) {
           return;
@@ -154,20 +159,29 @@ export function AddFriendModal({
 
   useEffect(() => {
     if (!isOpen) {
+      wasOpenRef.current = false;
+      mutationSessionRef.current += 1;
+      searchSeqRef.current += 1;
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current);
         debounceTimerRef.current = null;
       }
+      setPendingCandidateId(null);
       return;
     }
-    const nextMemberId = resolveInitialMemberId();
+    if (wasOpenRef.current) {
+      return;
+    }
+    wasOpenRef.current = true;
+    mutationSessionRef.current += 1;
+    const nextMemberId = resolveInitialMemberIdRef.current();
     setActiveForMemberId(nextMemberId);
     setQuery('');
     setExpandedCandidateId(null);
     setNoteDraft('');
     setPendingCandidateId(null);
     setFeedback(null);
-  }, [isOpen, resolveInitialMemberId]);
+  }, [isOpen]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -210,13 +224,18 @@ export function AddFriendModal({
     if (memberId === activeIdentity?.member.id) {
       return;
     }
+    mutationSessionRef.current += 1;
     setActiveForMemberId(memberId);
     setExpandedCandidateId(null);
     setNoteDraft('');
+    setPendingCandidateId(null);
     setFeedback(null);
   };
 
   const handleOpenNoteComposer = (candidateId: string) => {
+    if (pendingCandidateId !== null) {
+      return;
+    }
     setFeedback(null);
     setExpandedCandidateId((prev) => (prev === candidateId ? null : candidateId));
     setNoteDraft('');
@@ -226,6 +245,7 @@ export function AddFriendModal({
     if (pendingCandidateId) {
       return;
     }
+    const session = mutationSessionRef.current;
     setPendingCandidateId(candidate.sender.id);
     setFeedback(null);
     try {
@@ -239,6 +259,9 @@ export function AddFriendModal({
         toId: candidate.sender.id,
         ...(trimmedNote ? { note: trimmedNote } : {}),
       });
+      if (mutationSessionRef.current !== session) {
+        return;
+      }
       setResults((prev) =>
         prev.map((item) =>
           item.sender.id === candidate.sender.id
@@ -261,6 +284,9 @@ export function AddFriendModal({
           : `已向 ${candidate.sender.name} 发送好友申请`,
       });
     } catch (error) {
+      if (mutationSessionRef.current !== session) {
+        return;
+      }
       setFeedback({
         tone: 'error',
         message:
@@ -269,7 +295,9 @@ export function AddFriendModal({
             : '发送好友申请失败，请稍后重试',
       });
     } finally {
-      setPendingCandidateId(null);
+      if (mutationSessionRef.current === session) {
+        setPendingCandidateId(null);
+      }
     }
   };
 
@@ -277,6 +305,7 @@ export function AddFriendModal({
     if (pendingCandidateId || !candidate.pendingRequestId) {
       return;
     }
+    const session = mutationSessionRef.current;
     setPendingCandidateId(candidate.sender.id);
     setFeedback(null);
     try {
@@ -284,6 +313,9 @@ export function AddFriendModal({
         onRespondFriendRequest ??
         useContactsStore.getState().respondFriendRequest;
       await respondFn(candidate.pendingRequestId, 'accept');
+      if (mutationSessionRef.current !== session) {
+        return;
+      }
       setResults((prev) =>
         prev.map((item) =>
           item.sender.id === candidate.sender.id
@@ -300,6 +332,9 @@ export function AddFriendModal({
         message: `已通过 ${candidate.sender.name} 的好友申请`,
       });
     } catch (error) {
+      if (mutationSessionRef.current !== session) {
+        return;
+      }
       setFeedback({
         tone: 'error',
         message:
@@ -308,7 +343,9 @@ export function AddFriendModal({
             : '处理好友申请失败，请稍后重试',
       });
     } finally {
-      setPendingCandidateId(null);
+      if (mutationSessionRef.current === session) {
+        setPendingCandidateId(null);
+      }
     }
   };
 
@@ -453,6 +490,7 @@ export function AddFriendModal({
                   const canReceiveRequest = sender.acceptFriendRequests !== false;
                   const isExpanded = expandedCandidateId === sender.id;
                   const isSubmitting = pendingCandidateId === sender.id;
+                  const hasPendingAction = pendingCandidateId !== null;
 
                   return (
                     <div
@@ -520,7 +558,7 @@ export function AddFriendModal({
                           ) : relation === 'incoming_pending' ? (
                             <button
                               type="button"
-                              disabled={isSubmitting}
+                              disabled={hasPendingAction}
                               onClick={() => void handleAcceptIncoming(candidate)}
                               className="ui-btn-primary inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-3 text-ui-xs font-semibold disabled:opacity-60"
                             >
@@ -542,7 +580,7 @@ export function AddFriendModal({
                           ) : (
                             <button
                               type="button"
-                              disabled={isSubmitting}
+                              disabled={hasPendingAction}
                               onClick={() => handleOpenNoteComposer(sender.id)}
                               className="ui-btn-secondary inline-flex h-8 cursor-pointer items-center gap-1 rounded-full px-3 text-ui-xs font-semibold disabled:opacity-60"
                             >
@@ -572,7 +610,7 @@ export function AddFriendModal({
                           />
                           <button
                             type="submit"
-                            disabled={isSubmitting}
+                            disabled={hasPendingAction}
                             className="ui-btn-primary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1 rounded-full px-3.5 text-ui-xs font-semibold disabled:opacity-60"
                           >
                             {isSubmitting ? (
@@ -582,7 +620,7 @@ export function AddFriendModal({
                           </button>
                           <button
                             type="button"
-                            disabled={isSubmitting}
+                            disabled={hasPendingAction}
                             onClick={() => {
                               setExpandedCandidateId(null);
                               setNoteDraft('');

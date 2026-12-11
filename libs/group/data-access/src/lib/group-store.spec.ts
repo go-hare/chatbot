@@ -733,4 +733,93 @@ describe('useGroupStore', () => {
     await useGroupStore.getState().selectGroup('grp-empty');
     expect(markSpy).not.toHaveBeenCalled();
   });
+
+  it('preserves unreadCount on group.activity delta/completed/system events with markRead: false and only marks read when markRead: true', async () => {
+    await hydrateFromTransport();
+    const activeId = useGroupStore.getState().activeGroupId;
+    const inactiveGroup = useGroupStore
+      .getState()
+      .groups.find((g) => g.id !== activeId);
+    expect(inactiveGroup).toBeDefined();
+    if (!inactiveGroup) {
+      return;
+    }
+
+    const baseSeq = inactiveGroup.lastSeq;
+
+    // Peer starts streaming reply -> unreadCount increments
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: inactiveGroup.id,
+      preview: 'Claude: ...',
+      updatedAt: '2026-12-11T07:00:00.000Z',
+      seq: baseSeq + 1,
+      incrementUnread: true,
+      markRead: false,
+    });
+    const unreadAfterCreate = useGroupStore
+      .getState()
+      .groups.find((g) => g.id === inactiveGroup.id)?.unreadCount;
+    expect(unreadAfterCreate).toBeGreaterThan(0);
+
+    // Streaming delta & completed emit incrementUnread: false, markRead: false -> MUST NOT wipe unreadCount
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: inactiveGroup.id,
+      preview: 'Claude: 完整回复',
+      updatedAt: '2026-12-11T07:00:05.000Z',
+      seq: baseSeq + 1,
+      incrementUnread: false,
+      markRead: false,
+    });
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === inactiveGroup.id)?.unreadCount
+    ).toBe(unreadAfterCreate);
+
+    // Self message emits markRead: true -> clears unreadCount
+    domainEventBus.emit({
+      type: 'group.activity',
+      groupId: inactiveGroup.id,
+      preview: '林深: 收到',
+      updatedAt: '2026-12-11T07:01:00.000Z',
+      seq: baseSeq + 2,
+      incrementUnread: false,
+      markRead: true,
+    });
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === inactiveGroup.id)?.unreadCount
+    ).toBe(0);
+  });
+
+  it('catches markGroupRead network errors inside selectGroup without unhandled rejection', async () => {
+    const transport = await hydrateFromTransport();
+    vi.spyOn(transport, 'markGroupRead').mockRejectedValueOnce(
+      new Error('network down')
+    );
+
+    useGroupStore.getState().upsertGroup({
+      id: 'grp-net-fail',
+      name: '断网群',
+      topic: '',
+      unreadCount: 2,
+      lastSeq: 10,
+      readSeq: 8,
+      members: [SELF_USER, TEAMMATE_YUN],
+      updatedAt: '2026-12-11T07:02:00.000Z',
+    });
+
+    await expect(
+      useGroupStore.getState().selectGroup('grp-net-fail')
+    ).resolves.toBeUndefined();
+    expect(useGroupStore.getState().activeGroupId).toBe('grp-net-fail');
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === 'grp-net-fail')?.readSeq
+    ).toBe(8);
+  });
 });

@@ -8,16 +8,48 @@ import {
   type ChatGroup,
   type ChatMessage,
   type RealtimeEvent,
+  type Sender,
 } from '@chatbot/shared-util-domain';
 
 const MAX_NOTIFIED_MESSAGE_IDS = 256;
 const MAX_NOTIFICATION_BODY_LENGTH = 140;
 
+let chatTimelineVisible = true;
+
+export function setChatTimelineVisible(visible: boolean): void {
+  chatTimelineVisible = visible;
+}
+
+export function isChatTimelineVisible(): boolean {
+  return chatTimelineVisible;
+}
+
+function isContextSelfSender(
+  sender: Sender,
+  currentUserId: string | null | undefined
+): boolean {
+  if (currentUserId) {
+    return sender.kind === 'human' && sender.id === currentUserId;
+  }
+  return isSelfSender(sender);
+}
+
+function safeShowNotification(
+  showNotification: NotificationDispatchContext['showNotification'],
+  payload: DesktopNotificationPayload
+): void {
+  try {
+    void Promise.resolve(showNotification(payload)).catch(() => undefined);
+  } catch {
+    // Ignore synchronous notification errors
+  }
+}
+
 export interface NotificationDispatchContext {
   readonly notificationsEnabled: boolean;
   readonly soundEnabled: boolean;
   readonly activeGroupId: string | null;
-  readonly currentUserId?: string;
+  readonly currentUserId?: string | null;
   readonly ownAgentIds?: readonly string[];
   readonly findGroup: (groupId: string) => ChatGroup | undefined;
   readonly findMessage: (
@@ -28,10 +60,11 @@ export interface NotificationDispatchContext {
     payload: DesktopNotificationPayload
   ) => Promise<void> | void;
   readonly isWindowBackgrounded?: () => boolean;
+  readonly isChatTimelineVisible?: () => boolean;
 }
 
 export interface NotificationDispatcher {
-  attachWindowFocusListener(): void;
+  attachWindowFocusListener(onWindowFocusRegained?: () => void): void;
   detachWindowFocusListener(): void;
   reset(): void;
   isWindowBackgrounded(): boolean;
@@ -55,6 +88,10 @@ export function formatNotificationBody(message: ChatMessage): string {
   return '发来一条新消息';
 }
 
+function isDocumentHidden(): boolean {
+  return typeof document !== 'undefined' && Boolean(document.hidden);
+}
+
 function isDocumentBackgrounded(): boolean {
   if (typeof document === 'undefined') {
     return false;
@@ -70,6 +107,7 @@ export function createNotificationDispatcher(
 ): NotificationDispatcher {
   let desktopWindowFocused: boolean | null = null;
   let unsubscribeWindowState: (() => void) | null = null;
+  let unsubscribeBrowserListeners: (() => void) | null = null;
   const notifiedMessageIds = new Set<string>();
 
   const rememberNotified = (messageId: string): boolean => {
@@ -87,31 +125,76 @@ export function createNotificationDispatcher(
   };
 
   const isWindowBackgrounded = (): boolean => {
-    const documentHidden =
-      typeof document !== 'undefined' && Boolean(document.hidden);
+    const documentHidden = isDocumentHidden();
     if (desktopWindowFocused !== null) {
       return !desktopWindowFocused || documentHidden;
     }
     return isDocumentBackgrounded();
   };
 
-  const attachWindowFocusListener = (): void => {
+  const detachWindowFocusListener = (): void => {
     unsubscribeWindowState?.();
     unsubscribeWindowState = null;
+    unsubscribeBrowserListeners?.();
+    unsubscribeBrowserListeners = null;
     desktopWindowFocused = null;
+  };
+
+  const attachWindowFocusListener = (
+    onWindowFocusRegained?: () => void
+  ): void => {
+    detachWindowFocusListener();
 
     const bridge = getBridge();
     if (typeof bridge.onWindowStateChange === 'function') {
       unsubscribeWindowState = bridge.onWindowStateChange((state) => {
+        const prevFocused = desktopWindowFocused;
         desktopWindowFocused = state.isFocused;
+        if (prevFocused === false && state.isFocused && !isDocumentHidden()) {
+          onWindowFocusRegained?.();
+        }
       });
     }
-  };
 
-  const detachWindowFocusListener = (): void => {
-    unsubscribeWindowState?.();
-    unsubscribeWindowState = null;
-    desktopWindowFocused = null;
+    const cleanups: Array<() => void> = [];
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      const handleWindowFocus = () => {
+        if (desktopWindowFocused === null && !isDocumentHidden()) {
+          onWindowFocusRegained?.();
+        }
+      };
+      window.addEventListener('focus', handleWindowFocus);
+      cleanups.push(() =>
+        window.removeEventListener('focus', handleWindowFocus)
+      );
+    }
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.addEventListener === 'function'
+    ) {
+      const handleVisibilityChange = () => {
+        if (
+          !document.hidden &&
+          (desktopWindowFocused === null || desktopWindowFocused)
+        ) {
+          onWindowFocusRegained?.();
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      cleanups.push(() =>
+        document.removeEventListener('visibilitychange', handleVisibilityChange)
+      );
+    }
+    if (cleanups.length > 0) {
+      unsubscribeBrowserListeners = () => {
+        for (const cleanup of cleanups) {
+          cleanup();
+        }
+      };
+    }
   };
 
   const reset = (): void => {
@@ -124,7 +207,7 @@ export function createNotificationDispatcher(
     ctx: NotificationDispatchContext
   ): void => {
     if (
-      isSelfSender(message.sender) ||
+      isContextSelfSender(message.sender, ctx.currentUserId) ||
       message.kind === 'system' ||
       message.status === 'recalled'
     ) {
@@ -139,7 +222,14 @@ export function createNotificationDispatcher(
     const backgrounded = ctx.isWindowBackgrounded
       ? ctx.isWindowBackgrounded()
       : isWindowBackgrounded();
-    if (message.groupId === ctx.activeGroupId && !backgrounded) {
+    const timelineVisible = ctx.isChatTimelineVisible
+      ? ctx.isChatTimelineVisible()
+      : isChatTimelineVisible();
+    if (
+      message.groupId === ctx.activeGroupId &&
+      !backgrounded &&
+      timelineVisible
+    ) {
       return;
     }
 
@@ -152,7 +242,7 @@ export function createNotificationDispatcher(
         ? targetGroup.name
         : undefined;
 
-    void ctx.showNotification({
+    safeShowNotification(ctx.showNotification, {
       title: message.sender.name,
       ...(subtitle ? { subtitle } : {}),
       body: formatNotificationBody(message),
@@ -171,7 +261,10 @@ export function createNotificationDispatcher(
 
     if (event.type === 'message.created') {
       const { message } = event;
-      if (isSelfSender(message.sender) || message.kind === 'system') {
+      if (
+        isContextSelfSender(message.sender, ctx.currentUserId) ||
+        message.kind === 'system'
+      ) {
         return;
       }
       if (message.status === 'streaming') {
@@ -191,7 +284,11 @@ export function createNotificationDispatcher(
     if (event.type === 'message.completed') {
       const message =
         ctx.findMessage(event.groupId, event.messageId) ?? event.message;
-      if (!message || isSelfSender(message.sender) || message.kind === 'system') {
+      if (
+        !message ||
+        isContextSelfSender(message.sender, ctx.currentUserId) ||
+        message.kind === 'system'
+      ) {
         return;
       }
       const isCancelled =
@@ -213,20 +310,20 @@ export function createNotificationDispatcher(
       event.request
     ) {
       const { request } = event;
-      if (
-        isSelfSender(request.from) ||
-        (ctx.currentUserId !== undefined &&
-          request.from.id === ctx.currentUserId)
-      ) {
+      if (isContextSelfSender(request.from, ctx.currentUserId)) {
         return;
       }
-      const ownedTargetIds = new Set<string>([
-        ...(ctx.currentUserId ? [ctx.currentUserId] : []),
-        ...(ctx.ownAgentIds ?? []),
-      ]);
-      const isTargetedToSelfOrOwnAgent =
-        isSelfSender(request.to) ||
-        (ownedTargetIds.size > 0 && ownedTargetIds.has(request.to.id));
+      const ownedTargetIds = new Set<string>(
+        ctx.currentUserId
+          ? [ctx.currentUserId, ...(ctx.ownAgentIds ?? [])]
+          : []
+      );
+      if (ownedTargetIds.has(request.from.id)) {
+        return;
+      }
+      const isTargetedToSelfOrOwnAgent = ctx.currentUserId
+        ? ownedTargetIds.has(request.to.id)
+        : isSelfSender(request.to);
       if (!isTargetedToSelfOrOwnAgent) {
         return;
       }
@@ -239,7 +336,7 @@ export function createNotificationDispatcher(
           ? normalizedNote
           : `${normalizedNote.slice(0, MAX_NOTIFICATION_BODY_LENGTH - 1).trimEnd()}…`
         : '请求添加你为好友';
-      void ctx.showNotification({
+      safeShowNotification(ctx.showNotification, {
         title: request.from.name,
         subtitle: '新的好友申请',
         body,
@@ -259,8 +356,10 @@ export function createNotificationDispatcher(
 
 const defaultDispatcher = createNotificationDispatcher();
 
-export function attachWindowFocusListener(): void {
-  defaultDispatcher.attachWindowFocusListener();
+export function attachWindowFocusListener(
+  onWindowFocusRegained?: () => void
+): void {
+  defaultDispatcher.attachWindowFocusListener(onWindowFocusRegained);
 }
 
 export function detachWindowFocusListener(): void {
@@ -268,6 +367,7 @@ export function detachWindowFocusListener(): void {
 }
 
 export function resetNotificationState(): void {
+  chatTimelineVisible = true;
   defaultDispatcher.reset();
 }
 

@@ -6,6 +6,7 @@ import {
   resolveAgentWakeMode,
   type AgentSender,
   type ContactRelationStatus,
+  type SendFriendRequestResult,
   type Sender,
   type SkillEntry,
 } from '@chatbot/shared-util-domain';
@@ -106,7 +107,9 @@ export interface MemberProfileModalProps {
   readonly isOwnAgent?: boolean;
   readonly relationStatus?: ContactRelationStatus;
   readonly incomingRequestId?: string;
-  readonly onSendFriendRequest?: (member: Sender) => Promise<void> | void;
+  readonly onSendFriendRequest?: (
+    member: Sender
+  ) => Promise<SendFriendRequestResult | void> | SendFriendRequestResult | void;
   readonly onAcceptFriendRequest?: (requestId: string) => Promise<void> | void;
   readonly onRemoveFriend?: (member: Sender) => Promise<void> | void;
   readonly onMessageSender?: (sender: Sender) => void;
@@ -141,8 +144,14 @@ export function MemberProfileModal({
     null
   );
   const copyTimerRef = useRef<number | null>(null);
+  const sessionSeqRef = useRef(0);
+  const relationStatusRef = useRef<ContactRelationStatus | undefined>(
+    relationStatus
+  );
+  relationStatusRef.current = relationStatus;
 
   useEffect(() => {
+    sessionSeqRef.current += 1;
     setLocalRelationOverride(null);
     setConfirmingRemove(false);
     setActionPending(false);
@@ -245,18 +254,31 @@ export function MemberProfileModal({
       setLocalRelationOverride('outgoing_pending');
       return;
     }
+    const session = sessionSeqRef.current;
     setActionPending(true);
     try {
-      await onSendFriendRequest(member);
-      setLocalRelationOverride('outgoing_pending');
+      const result = await onSendFriendRequest(member);
+      if (sessionSeqRef.current !== session) {
+        return;
+      }
+      if (result && typeof result === 'object' && result.autoAccepted) {
+        setLocalRelationOverride('friend');
+      } else if (relationStatusRef.current !== 'friend') {
+        setLocalRelationOverride('outgoing_pending');
+      }
     } catch (error) {
+      if (sessionSeqRef.current !== session) {
+        return;
+      }
       setActionError(
         error instanceof Error && error.message
           ? error.message
           : '发送好友申请失败，请稍后重试'
       );
     } finally {
-      setActionPending(false);
+      if (sessionSeqRef.current === session) {
+        setActionPending(false);
+      }
     }
   };
 
@@ -264,19 +286,28 @@ export function MemberProfileModal({
     if (!incomingRequestId || actionPending) {
       return;
     }
+    const session = sessionSeqRef.current;
     setActionError(null);
     setActionPending(true);
     try {
       await onAcceptFriendRequest?.(incomingRequestId);
+      if (sessionSeqRef.current !== session) {
+        return;
+      }
       setLocalRelationOverride('friend');
     } catch (error) {
+      if (sessionSeqRef.current !== session) {
+        return;
+      }
       setActionError(
         error instanceof Error && error.message
           ? error.message
           : '通过好友申请失败，请稍后重试'
       );
     } finally {
-      setActionPending(false);
+      if (sessionSeqRef.current === session) {
+        setActionPending(false);
+      }
     }
   };
 
@@ -284,20 +315,29 @@ export function MemberProfileModal({
     if (!member || actionPending) {
       return;
     }
+    const session = sessionSeqRef.current;
     setActionError(null);
     setActionPending(true);
     try {
       await onRemoveFriend?.(member);
+      if (sessionSeqRef.current !== session) {
+        return;
+      }
       setLocalRelationOverride('none');
       setConfirmingRemove(false);
     } catch (error) {
+      if (sessionSeqRef.current !== session) {
+        return;
+      }
       setActionError(
         error instanceof Error && error.message
           ? error.message
           : '删除好友失败，请稍后重试'
       );
     } finally {
-      setActionPending(false);
+      if (sessionSeqRef.current === session) {
+        setActionPending(false);
+      }
     }
   };
 

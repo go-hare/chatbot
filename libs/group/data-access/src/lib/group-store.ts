@@ -136,10 +136,7 @@ function deduplicateGroupsById(
 }
 
 function isMatchingSelfSender(sender: Sender, selfUser: HumanSender): boolean {
-  return (
-    sender.kind === 'human' &&
-    (sender.id === selfUser.id || Boolean(sender.isSelf))
-  );
+  return sender.kind === 'human' && sender.id === selfUser.id;
 }
 
 function isCollabEqual(
@@ -428,20 +425,24 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
       lastSeq > 0 &&
       (unreadCount > 0 || prevReadSeq < lastSeq)
     ) {
-      await getChatTransport().markGroupRead(groupId, lastSeq);
-      set((state) => ({
-        groups: state.groups.map((group) => {
-          if (group.id !== groupId) {
-            return group;
-          }
-          const nextReadSeq = Math.max(group.readSeq, lastSeq);
-          return {
-            ...group,
-            readSeq: nextReadSeq,
-            unreadCount: Math.max(0, group.lastSeq - nextReadSeq),
-          };
-        }),
-      }));
+      try {
+        await getChatTransport().markGroupRead(groupId, lastSeq);
+        set((state) => ({
+          groups: state.groups.map((group) => {
+            if (group.id !== groupId) {
+              return group;
+            }
+            const nextReadSeq = Math.max(group.readSeq, lastSeq);
+            return {
+              ...group,
+              readSeq: nextReadSeq,
+              unreadCount: Math.max(0, group.lastSeq - nextReadSeq),
+            };
+          }),
+        }));
+      } catch {
+        // Avoid unhandled rejection when read-sync fails transiently
+      }
       syncDockBadge(get());
     } else if (hiddenChanged || manualUnreadChanged) {
       syncDockBadge(get());
@@ -1025,7 +1026,7 @@ export function ensureGroupStoreSubscriptions(): void {
               }
               const shouldMarkRead =
                 (activeGroupAutoReadEnabled && isActiveGroup) ||
-                !event.incrementUnread;
+                Boolean(event.markRead);
               const nextReadSeq = shouldMarkRead
                 ? Math.max(group.readSeq, nextLastSeq)
                 : group.readSeq;

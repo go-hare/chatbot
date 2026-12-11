@@ -93,15 +93,24 @@ function cleanupPendingAttachmentMeta(id: string): void {
 }
 
 function isMatchingSelfSender(sender: Sender, selfUser: HumanSender): boolean {
-  return (
-    sender.kind === 'human' &&
-    (sender.id === selfUser.id || Boolean(sender.isSelf))
-  );
+  return sender.kind === 'human' && sender.id === selfUser.id;
+}
+
+function isResolvedSelfSender(sender: Sender): boolean {
+  if (knownSelfUser) {
+    return isMatchingSelfSender(sender, knownSelfUser);
+  }
+  return isSelfSender(sender);
 }
 
 function normalizeSender(sender: Sender): Sender {
-  if (knownSelfUser && isMatchingSelfSender(sender, knownSelfUser)) {
-    return knownSelfUser;
+  if (knownSelfUser) {
+    if (isMatchingSelfSender(sender, knownSelfUser)) {
+      return knownSelfUser;
+    }
+    if (sender.kind === 'human' && sender.isSelf) {
+      return { ...sender, isSelf: false };
+    }
   }
   if (sender.kind === 'agent') {
     const latest = knownAgentsById.get(sender.id);
@@ -489,7 +498,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       get().applyRealtimeEvent({ type: 'message.created', message: sent });
     } else if (sent.seq > 1 && sent.kind !== 'system') {
       const normalizedSender = normalizeSender(sent.sender);
-      if (isSelfSender(normalizedSender)) {
+      if (isResolvedSelfSender(normalizedSender)) {
         set((state) => {
           const currentMessages = state.messagesByGroup[groupId];
           if (!currentMessages) {
@@ -797,6 +806,17 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
           },
         };
       }
+    } else if (event.type === 'message.completed' && event.message) {
+      const nextSender = normalizeSender(event.message.sender);
+      if (nextSender !== event.message.sender) {
+        normalizedEvent = {
+          ...event,
+          message: {
+            ...event.message,
+            sender: nextSender,
+          },
+        };
+      }
     }
 
     if (
@@ -864,7 +884,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
           normalizedEvent.type === 'message.created' &&
           normalizedEvent.message.kind !== 'system' &&
           normalizedEvent.message.seq > 1 &&
-          isSelfSender(normalizedEvent.message.sender)
+          isResolvedSelfSender(normalizedEvent.message.sender)
         ) {
           updatedMessages = applyReadReceiptToMessages(
             updatedMessages,
@@ -882,13 +902,16 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
 
       if (normalizedEvent.type === 'message.created') {
         const msg = normalizedEvent.message;
+        const isSelfAuthor = isResolvedSelfSender(msg.sender);
+        const isSystem = msg.kind === 'system';
         domainEventBus.emit({
           type: 'group.activity',
           groupId: msg.groupId,
           preview: formatMessagePreview(msg),
           updatedAt: msg.createdAt,
           seq: msg.seq,
-          incrementUnread: !isSelfSender(msg.sender) && msg.kind !== 'system',
+          incrementUnread: !isSelfAuthor && !isSystem,
+          markRead: isSelfAuthor && !isSystem,
         });
       } else if (
         normalizedEvent.type === 'message.delta' ||
@@ -906,6 +929,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
             updatedAt: targetMsg.createdAt,
             seq: targetMsg.seq,
             incrementUnread: false,
+            markRead: false,
           });
         }
       }

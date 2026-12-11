@@ -38,6 +38,7 @@ export type DomainEvent =
       readonly updatedAt: string;
       readonly seq?: number;
       readonly incrementUnread?: boolean;
+      readonly markRead?: boolean;
     }
   | {
       readonly type: 'group.selected';

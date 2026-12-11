@@ -29,6 +29,7 @@ export interface HydrateContactsInput {
   readonly outgoingFriendRequests?: readonly FriendRequest[];
   readonly groupInvitations: readonly GroupInvitation[];
   readonly friendsByMemberId: Readonly<Record<string, readonly Sender[]>>;
+  readonly currentUserId?: string | null;
 }
 
 export interface ContactsStoreState {
@@ -65,6 +66,25 @@ const INITIAL_STATE = {
 };
 
 let contactsSyncRevision = 0;
+let knownCurrentUserId: string | null = null;
+
+function inferCurrentUserId(input: HydrateContactsInput): string | null {
+  if (input.currentUserId !== undefined) {
+    return input.currentUserId ?? null;
+  }
+  for (const request of [
+    ...input.friendRequests,
+    ...(input.outgoingFriendRequests ?? []),
+  ]) {
+    if (request.to.kind === 'human' && request.to.isSelf) {
+      return request.to.id;
+    }
+    if (request.from.kind === 'human' && request.from.isSelf) {
+      return request.from.id;
+    }
+  }
+  return null;
+}
 
 function addFriendUnique(
   list: readonly Sender[] | undefined,
@@ -105,6 +125,7 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
 
   hydrateContacts(input: HydrateContactsInput) {
     contactsSyncRevision += 1;
+    knownCurrentUserId = inferCurrentUserId(input);
     set({
       friendRequests: input.friendRequests,
       outgoingFriendRequests: input.outgoingFriendRequests ?? [],
@@ -114,9 +135,14 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
   },
 
   async refreshContacts(currentUserId?: string) {
-    const startRevision = contactsSyncRevision;
+    if (currentUserId) {
+      knownCurrentUserId = currentUserId;
+    }
+    const effectiveUserId = currentUserId ?? knownCurrentUserId ?? undefined;
+    contactsSyncRevision += 1;
+    const myRev = contactsSyncRevision;
     const bundle = await getChatTransport().listContacts();
-    if (contactsSyncRevision !== startRevision) {
+    if (contactsSyncRevision !== myRev) {
       return;
     }
     set((state) => ({
@@ -126,7 +152,7 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
       friendsByMemberId: resolveFriendsMapFromBundle(
         bundle,
         state.friendsByMemberId,
-        currentUserId
+        effectiveUserId
       ),
     }));
   },
@@ -197,6 +223,7 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
   },
 
   async removeFriend(friendId: string, ownerId?: string) {
+    const effectiveOwnerId = ownerId ?? knownCurrentUserId ?? undefined;
     await getChatTransport().removeFriend(friendId, ownerId);
 
     contactsSyncRevision += 1;
@@ -204,37 +231,40 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
       const nextFriends: Record<string, readonly Sender[]> = {
         ...state.friendsByMemberId,
       };
-      if (ownerId) {
-        if (nextFriends[ownerId]) {
-          nextFriends[ownerId] = nextFriends[ownerId].filter(
+      if (effectiveOwnerId) {
+        if (nextFriends[effectiveOwnerId]) {
+          nextFriends[effectiveOwnerId] = nextFriends[effectiveOwnerId].filter(
             (friend) => friend.id !== friendId
           );
         }
         if (nextFriends[friendId]) {
           nextFriends[friendId] = nextFriends[friendId].filter(
-            (friend) => friend.id !== ownerId
+            (friend) => friend.id !== effectiveOwnerId
           );
-        }
-      } else {
-        for (const [key, list] of Object.entries(nextFriends)) {
-          nextFriends[key] = list.filter((friend) => friend.id !== friendId);
         }
       }
       return { friendsByMemberId: nextFriends };
     });
 
     try {
-      await get().refreshContacts();
+      await get().refreshContacts(effectiveOwnerId);
     } catch {
       // Preserve updated local state when refresh fails.
     }
   },
 
   async respondFriendRequest(requestId: string, action: 'accept' | 'ignore') {
-    const existing = get().friendRequests.find((item) => item.id === requestId);
+    const stateBefore = get();
+    const existing = stateBefore.friendRequests.find(
+      (item) => item.id === requestId
+    );
+    const prevFriendRequests = stateBefore.friendRequests;
+    const prevFriendsByMemberId = stateBefore.friendsByMemberId;
+    let optimisticRev: number | null = null;
 
     if (existing) {
       contactsSyncRevision += 1;
+      optimisticRev = contactsSyncRevision;
       set((state) => {
         const request = state.friendRequests.find(
           (item) => item.id === requestId
@@ -283,8 +313,21 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
       if (!existing) {
         await get().refreshContacts();
       }
-    } catch {
-      // Preserve optimistic local update when transport rejects
+    } catch (error) {
+      if (existing) {
+        if (optimisticRev !== null && contactsSyncRevision === optimisticRev) {
+          contactsSyncRevision += 1;
+          set({
+            friendRequests: prevFriendRequests,
+            friendsByMemberId: prevFriendsByMemberId,
+          });
+        } else {
+          void get()
+            .refreshContacts()
+            .catch(() => undefined);
+        }
+      }
+      throw error;
     }
   },
 
@@ -327,6 +370,7 @@ export const useContactsStore = create<ContactsStoreState>()((set, get) => ({
 
   resetContactsStore() {
     contactsSyncRevision += 1;
+    knownCurrentUserId = null;
     set({ ...INITIAL_STATE });
   },
 }));

@@ -200,4 +200,128 @@ describe('AddFriendModal', () => {
       expect(screen.getByRole('alert')).toHaveTextContent('对方暂不接收好友申请');
     });
   });
+
+  it('preserves query, selected identity, noteDraft, and feedback across background prop updates while open, clears stale error on search success, and disables all actions while pending', async () => {
+    let searchCount = 0;
+    const onSearchContacts = vi.fn<
+      (query: string, forMemberId?: string) => Promise<readonly ContactSearchResult[]>
+    >(async () => {
+      searchCount += 1;
+      if (searchCount === 1) {
+        throw new Error('临时搜索失败');
+      }
+      return [
+        { sender: CANDIDATE_SUHANG, relation: 'none' },
+        {
+          sender: CANDIDATE_GLM,
+          relation: 'incoming_pending',
+          pendingRequestId: 'fr-glm-2',
+        },
+      ];
+    });
+
+    let resolveSend!: (value: {
+      request: {
+        id: string;
+        from: HumanSender | AgentSender;
+        to: HumanSender;
+        createdAt: string;
+      };
+      autoAccepted: boolean;
+    }) => void;
+    const onSendFriendRequest = vi.fn(
+      () =>
+        new Promise<{
+          request: {
+            id: string;
+            from: HumanSender | AgentSender;
+            to: HumanSender;
+            createdAt: string;
+          };
+          autoAccepted: boolean;
+        }>((resolve) => {
+          resolveSend = resolve;
+        })
+    );
+
+    const { rerender } = render(
+      <AddFriendModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        currentUser={SELF_USER}
+        ownAgents={[OWN_CLAUDE]}
+        onSearchContacts={onSearchContacts}
+        onSendFriendRequest={onSendFriendRequest}
+      />
+    );
+
+    // Initial search error shows alert
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('临时搜索失败');
+    });
+
+    // Subsequent successful search clears stale error banner
+    fireEvent.change(screen.getByLabelText('搜索用户或 Agent'), {
+      target: { value: '苏杭' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole('alert')).toBeNull();
+      expect(screen.getByTestId('add-friend-candidate-human-suhang')).toBeTruthy();
+    });
+
+    // Switch identity to own agent and open note composer
+    fireEvent.click(screen.getByRole('radio', { name: 'Claude 架构师' }));
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '为 Claude 架构师 添加好友' })).toBeTruthy();
+    });
+
+    const suhangRow = screen.getByTestId('add-friend-candidate-human-suhang');
+    fireEvent.click(within(suhangRow).getByRole('button', { name: '加好友' }));
+    fireEvent.change(within(suhangRow).getByLabelText('验证消息'), {
+      target: { value: '草稿不能丢' },
+    });
+
+    // Background ownAgents prop update (new array reference) while isOpen stays true MUST NOT wipe modal state
+    rerender(
+      <AddFriendModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        currentUser={SELF_USER}
+        ownAgents={[{ ...OWN_CLAUDE, wakeState: 'thinking' }]}
+        onSearchContacts={onSearchContacts}
+        onSendFriendRequest={onSendFriendRequest}
+      />
+    );
+    expect(screen.getByLabelText('搜索用户或 Agent')).toHaveValue('苏杭');
+    expect(
+      screen.getByRole('heading', { name: '为 Claude 架构师 添加好友' })
+    ).toBeTruthy();
+    expect(within(suhangRow).getByLabelText('验证消息')).toHaveValue('草稿不能丢');
+
+    // Submitting disables ALL candidate action buttons (including other candidates' 通过申请)
+    fireEvent.click(within(suhangRow).getByRole('button', { name: '发送申请' }));
+    const glmRow = screen.getByTestId('add-friend-candidate-agent-suhang-glm');
+    expect(
+      within(glmRow).getByRole('button', { name: '通过申请' })
+    ).toBeDisabled();
+
+    // Switching identity mid-flight prevents stale completion from mutating the newly selected identity
+    fireEvent.click(screen.getByRole('radio', { name: '你' }));
+    resolveSend({
+      request: {
+        id: 'fr-stale-1',
+        from: OWN_CLAUDE,
+        to: CANDIDATE_SUHANG,
+        createdAt: '2026-12-11T00:00:00.000Z',
+      },
+      autoAccepted: false,
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: '添加好友' })).toBeTruthy();
+    });
+    expect(screen.queryByText('已向 苏杭 发送好友申请')).toBeNull();
+  });
 });

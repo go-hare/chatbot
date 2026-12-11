@@ -47,7 +47,9 @@ import {
   logoutCurrentUser,
   refreshGlobalInbox,
   switchWorkspace,
+  syncActiveGroupReadIfVisible,
 } from './bootstrap-workspace';
+import { setChatTimelineVisible } from './notification-dispatcher';
 import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state';
 import { WorkspaceModals } from './workspace-modals';
 
@@ -109,7 +111,49 @@ export function App() {
     openNewBrowserTab,
     registerAgentBrowserTab,
     requestQuote,
+    destroyScopePanel,
+    clearAllSidePanels,
+    closeModal,
+    closeAddMembersAnchor,
+    resetToSelfChat,
   } = ui;
+
+  const sidePanelByScopeRef = useRef(ui.sidePanelByScope);
+  sidePanelByScopeRef.current = ui.sidePanelByScope;
+  const isChatTimelineVisibleNow =
+    authStatus === 'authenticated' &&
+    ui.activeView === 'chats' &&
+    ui.activePaneTab === 'messages';
+
+  useEffect(() => {
+    setChatTimelineVisible(isChatTimelineVisibleNow);
+    if (isChatTimelineVisibleNow) {
+      syncActiveGroupReadIfVisible();
+    }
+    return () => {
+      setChatTimelineVisible(true);
+    };
+  }, [isChatTimelineVisibleNow]);
+
+  useEffect(() => {
+    if (authStatus !== 'unauthenticated') {
+      return;
+    }
+    for (const scopeId of Object.keys(sidePanelByScopeRef.current)) {
+      destroyScopePanel(scopeId);
+    }
+    clearAllSidePanels();
+    closeModal();
+    closeAddMembersAnchor();
+    resetToSelfChat();
+  }, [
+    authStatus,
+    destroyScopePanel,
+    clearAllSidePanels,
+    closeModal,
+    closeAddMembersAnchor,
+    resetToSelfChat,
+  ]);
 
   const showToastNotice = useCallback(
     (message: string, tone: 'info' | 'error' = 'info') => {

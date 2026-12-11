@@ -101,24 +101,36 @@ export function WorkspaceModals({
   const resolvedViewingMember = useMemo<Sender | null>(() => {
     if (activeModal.kind !== 'member-profile') return null;
     const { member } = activeModal;
-    if (member.kind === 'human' && currentUser && (member.id === currentUser.id || member.isSelf)) {
+    if (member.kind === 'human' && currentUser && member.id === currentUser.id) {
       return currentUser;
     }
     if (member.kind === 'agent') {
       return findAgent(member.id) ?? member;
     }
+    let resolved: Sender = member;
     for (const group of groups) {
       const match = group.members.find((m) => m.id === member.id);
-      if (match) return match;
+      if (match) {
+        resolved = match;
+        break;
+      }
     }
-    return member;
+    if (
+      resolved.kind === 'human' &&
+      currentUser &&
+      resolved.id !== currentUser.id &&
+      resolved.isSelf
+    ) {
+      return { ...resolved, isSelf: false };
+    }
+    return resolved;
   }, [activeModal, currentUser, findAgent, groups]);
 
   const viewingMemberIsOwnAgent = Boolean(
-    resolvedViewingMember?.kind === 'agent' &&
+    currentUser &&
+      resolvedViewingMember?.kind === 'agent' &&
       availableAgents.some((a) => a.id === resolvedViewingMember.id) &&
       (!resolvedViewingMember.ownerId ||
-        !currentUser ||
         resolvedViewingMember.ownerId === currentUser.id)
   );
 
@@ -164,7 +176,7 @@ export function WorkspaceModals({
   const handleSendFriendRequestFromProfile = useCallback(
     async (member: Sender) => {
       const actorId = activeIdentity?.id;
-      await useContactsStore.getState().sendFriendRequest({
+      return useContactsStore.getState().sendFriendRequest({
         ...(actorId ? { fromId: actorId } : {}),
         toId: member.id,
       });

@@ -14,6 +14,8 @@ import type {
 import {
   createNotificationDispatcher,
   formatNotificationBody,
+  resetNotificationState,
+  setChatTimelineVisible,
   type NotificationDispatchContext,
 } from './notification-dispatcher';
 
@@ -123,6 +125,7 @@ function createStubBridge(
 
 describe('notification-dispatcher', () => {
   afterEach(() => {
+    resetNotificationState();
     vi.restoreAllMocks();
   });
 
@@ -604,5 +607,123 @@ describe('notification-dispatcher', () => {
       ctx
     );
     expect(showNotification).toHaveBeenCalledTimes(2);
+
+    // Own-agent-to-self friend request -> suppressed
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'contacts.updated',
+        reason: 'friend_request_created',
+        request: {
+          id: 'fr-notify-own-agent',
+          from: AGENT_CLAUDE,
+          to: SELF_USER,
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      ctx
+    );
+    expect(showNotification).toHaveBeenCalledTimes(2);
+
+    // Without currentUserId, agents in ownAgentIds are NOT treated as owned
+    const { ctx: noUserCtx, showNotification: noUserNotify } = createContext({
+      currentUserId: null,
+      ownAgentIds: [AGENT_CLAUDE.id],
+    });
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'contacts.updated',
+        reason: 'friend_request_created',
+        request: {
+          id: 'fr-notify-no-user',
+          from: OTHER_HUMAN,
+          to: AGENT_CLAUDE,
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      noUserCtx
+    );
+    expect(noUserNotify).not.toHaveBeenCalled();
+  });
+
+  it('resolves self strictly against currentUserId, gates on chat timeline visibility, safely catches rejected showNotification, and invokes onWindowFocusRegained', async () => {
+    const windowStateListeners: Array<(state: DesktopWindowState) => void> = [];
+    const bridge = createStubBridge((listener) => {
+      windowStateListeners.push(listener);
+      return () => undefined;
+    });
+    const dispatcher = createNotificationDispatcher(() => bridge);
+    const onFocusRegained = vi.fn();
+    dispatcher.attachWindowFocusListener(onFocusRegained);
+
+    // Electron focus flip false -> true triggers onWindowFocusRegained
+    windowStateListeners[0]?.({
+      isFullscreen: false,
+      isFocused: false,
+      platform: 'electron-mac',
+    });
+    expect(onFocusRegained).not.toHaveBeenCalled();
+    windowStateListeners[0]?.({
+      isFullscreen: false,
+      isFocused: true,
+      platform: 'electron-mac',
+    });
+    expect(onFocusRegained).toHaveBeenCalledTimes(1);
+
+    // Peer human with spoofed isSelf: true STILL notifies when currentUserId differs
+    const rejectingShow = vi
+      .fn<(payload: DesktopNotificationPayload) => Promise<void>>()
+      .mockRejectedValue(new Error('UNErrorDomain'));
+    const { ctx } = createContext({
+      currentUserId: SELF_USER.id,
+      isWindowBackgrounded: () => false,
+      showNotification: rejectingShow,
+    });
+
+    // When chat timeline is NOT visible (e.g. Knowledge/Issues view), active group STILL notifies while window is focused
+    setChatTimelineVisible(false);
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'message.created',
+        message: makeMessage({
+          id: 'msg-spoofed-peer-hidden-chat',
+          groupId: ACTIVE_GROUP.id,
+          sender: { ...OTHER_HUMAN, isSelf: true },
+          text: '切到知识库时发来的消息',
+        }),
+      },
+      ctx
+    );
+    expect(rejectingShow).toHaveBeenCalledTimes(1);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // Self user with isSelf: false is STILL suppressed when sender.id === currentUserId
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'message.created',
+        message: makeMessage({
+          id: 'msg-self-false-flag',
+          groupId: OTHER_GROUP.id,
+          sender: { ...SELF_USER, isSelf: false },
+          text: '我在其他设备发的消息',
+        }),
+      },
+      ctx
+    );
+    expect(rejectingShow).toHaveBeenCalledTimes(1);
+
+    dispatcher.reset();
+
+    // Browser mode (no onWindowStateChange) triggers onWindowFocusRegained on window focus & visibilitychange
+    const browserDispatcher = createNotificationDispatcher(() => ({
+      ...createStubBridge(),
+      onWindowStateChange: undefined,
+    }));
+    const browserFocusSpy = vi.fn();
+    browserDispatcher.attachWindowFocusListener(browserFocusSpy);
+    window.dispatchEvent(new Event('focus'));
+    expect(browserFocusSpy).toHaveBeenCalledTimes(1);
+    document.dispatchEvent(new Event('visibilitychange'));
+    expect(browserFocusSpy).toHaveBeenCalledTimes(2);
+    browserDispatcher.reset();
   });
 });

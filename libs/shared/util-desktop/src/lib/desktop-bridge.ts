@@ -568,7 +568,9 @@ const browserFallbackBridge: DesktopBridge = {
       globalThis.Notification.permission === 'granted'
     ) {
       new globalThis.Notification(payload.title, {
-        body: payload.body,
+        body: payload.subtitle
+          ? `${payload.subtitle}：${payload.body}`
+          : payload.body,
         silent: payload.silent,
       });
     }

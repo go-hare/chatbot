@@ -226,6 +226,37 @@ describe('getDesktopBridge', () => {
     expect(throwingOpen).toHaveBeenCalledTimes(1);
   });
 
+  it('prepends subtitle when browserFallbackBridge.showNotification is called with subtitle', async () => {
+    const notificationCtor = vi.fn();
+    Object.defineProperty(notificationCtor, 'permission', {
+      configurable: true,
+      value: 'granted',
+    });
+    vi.stubGlobal('Notification', notificationCtor);
+
+    const bridge = getDesktopBridge();
+    await bridge.showNotification({
+      title: '周云',
+      subtitle: '核心架构群',
+      body: '构建已经通过',
+      silent: true,
+    });
+    expect(notificationCtor).toHaveBeenLastCalledWith('周云', {
+      body: '核心架构群：构建已经通过',
+      silent: true,
+    });
+
+    await bridge.showNotification({
+      title: 'Claude',
+      body: '私聊回复',
+      silent: false,
+    });
+    expect(notificationCtor).toHaveBeenLastCalledWith('Claude', {
+      body: '私聊回复',
+      silent: false,
+    });
+  });
+
   it('returns window.chatbotDesktop when injected by Electron preload', async () => {
     const mockCapabilities: DesktopCapabilities = {
       isDesktop: true,

@@ -166,4 +166,97 @@ describe('useContactsStore', () => {
       })
     ).rejects.toThrow('对方暂不接收好友申请');
   });
+
+  it('ignores out-of-order refreshContacts responses, rolls back respondFriendRequest on failure, and scopes removeFriend without ownerId to knownCurrentUserId', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+
+    const initialRequests = createInitialFriendRequests();
+    const initialFriends = createInitialFriendsByMemberId();
+    useContactsStore.getState().hydrateContacts({
+      friendRequests: initialRequests,
+      groupInvitations: [],
+      friendsByMemberId: initialFriends,
+      currentUserId: 'human-self',
+    });
+
+    // 1. Out-of-order concurrent refreshContacts: slower earlier call must NOT overwrite fresher later call
+    const baseBundle = await transport.listContacts();
+    let resolveFirst!: (val: typeof baseBundle) => void;
+    let resolveSecond!: (val: typeof baseBundle) => void;
+    const firstPromise = new Promise<typeof baseBundle>((resolve) => {
+      resolveFirst = resolve;
+    });
+    const secondPromise = new Promise<typeof baseBundle>((resolve) => {
+      resolveSecond = resolve;
+    });
+    const listSpy = vi
+      .spyOn(transport, 'listContacts')
+      .mockImplementationOnce(() => firstPromise)
+      .mockImplementationOnce(() => secondPromise);
+
+    const firstRefresh = useContactsStore.getState().refreshContacts();
+    const secondRefresh = useContactsStore.getState().refreshContacts();
+
+    resolveSecond({
+      ...baseBundle,
+      friendRequests: [],
+    });
+    await secondRefresh;
+    expect(useContactsStore.getState().friendRequests).toHaveLength(0);
+
+    resolveFirst({
+      ...baseBundle,
+      friendRequests: initialRequests,
+    });
+    await firstRefresh;
+    expect(useContactsStore.getState().friendRequests).toHaveLength(0);
+    listSpy.mockRestore();
+
+    // 2. respondFriendRequest restores snapshot and rethrows on transport failure
+    useContactsStore.getState().hydrateContacts({
+      friendRequests: initialRequests,
+      groupInvitations: [],
+      friendsByMemberId: initialFriends,
+      currentUserId: 'human-self',
+    });
+    vi.spyOn(transport, 'respondFriendRequest').mockRejectedValueOnce(
+      new Error('处理失败')
+    );
+    await expect(
+      useContactsStore
+        .getState()
+        .respondFriendRequest(initialRequests[0].id, 'accept')
+    ).rejects.toThrow('处理失败');
+    expect(useContactsStore.getState().friendRequests).toEqual(initialRequests);
+    expect(useContactsStore.getState().friendsByMemberId).toEqual(
+      initialFriends
+    );
+
+    // 3. removeFriend(friendId) without ownerId defaults to knownCurrentUserId and preserves own agents' friend lists
+    const sharedFriend = initialFriends['human-self'].find((f) =>
+      initialFriends['agent-claude'].some((af) => af.id === f.id)
+    );
+    expect(sharedFriend).toBeDefined();
+    if (!sharedFriend) {
+      return;
+    }
+    vi.spyOn(transport, 'removeFriend').mockResolvedValueOnce(undefined);
+    vi.spyOn(transport, 'listContacts').mockRejectedValueOnce(
+      new Error('offline refresh')
+    );
+    await useContactsStore.getState().removeFriend(sharedFriend.id);
+    expect(
+      useContactsStore
+        .getState()
+        .friendsByMemberId['human-self']?.some((f) => f.id === sharedFriend.id)
+    ).toBe(false);
+    expect(
+      useContactsStore
+        .getState()
+        .friendsByMemberId['agent-claude']?.some(
+          (f) => f.id === sharedFriend.id
+        )
+    ).toBe(true);
+  });
 });
