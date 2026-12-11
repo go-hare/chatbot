@@ -1,6 +1,7 @@
 package im
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -37,6 +38,19 @@ var (
 		"image/webp": {},
 		"image/gif":  {},
 		"image/avif": {},
+	}
+
+	inlineSafeAudioVideoMIMEs = map[string]struct{}{
+		"audio/mpeg": {},
+		"audio/wav":  {},
+		"audio/ogg":  {},
+		"audio/mp4":  {},
+		"audio/webm": {},
+		"audio/aac":  {},
+		"audio/flac": {},
+		"video/mp4":  {},
+		"video/webm": {},
+		"video/ogg":  {},
 	}
 
 	uploadExtMIMETypes = map[string]string{
@@ -266,8 +280,10 @@ func (h *Handler) GetUpload(_ context.Context, c *app.RequestContext) {
 		mimeType = detectUploadMIME(head, filename)
 	}
 
+	forceDownload := strings.EqualFold(strings.TrimSpace(string(c.QueryArgs().Peek("download"))), "1") ||
+		strings.EqualFold(strings.TrimSpace(string(c.QueryArgs().Peek("download"))), "true")
 	dispositionType := "attachment"
-	if isSafeInlineImageMIME(mimeType) {
+	if !forceDownload && isSafeInlineMediaMIME(mimeType, data) {
 		dispositionType = "inline"
 	}
 
@@ -426,6 +442,26 @@ func mediaBaseType(mimeType string) string {
 
 func isSafeInlineImageMIME(mimeType string) bool {
 	_, ok := inlineSafeImageMIMEs[mediaBaseType(mimeType)]
+	return ok
+}
+
+func isPDFMagic(data []byte) bool {
+	head := data
+	if len(head) > 64 {
+		head = head[:64]
+	}
+	return bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("%PDF-"))
+}
+
+func isSafeInlineMediaMIME(mimeType string, data []byte) bool {
+	if isSafeInlineImageMIME(mimeType) {
+		return true
+	}
+	base := mediaBaseType(mimeType)
+	if base == "application/pdf" {
+		return isPDFMagic(data)
+	}
+	_, ok := inlineSafeAudioVideoMIMEs[base]
 	return ok
 }
 

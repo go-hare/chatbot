@@ -258,6 +258,88 @@ func TestUploadsEndToEndSecurityAndLimits(t *testing.T) {
 		t.Fatalf("Content-Disposition for spoofed HTML = %q, want attachment", spoofResp.Header.Get("Content-Disposition"))
 	}
 
+	// 5b. Valid PDF renders inline by default and forces attachment with ?download=1; HTML spoofed as PDF forces attachment.
+	pdfBody := []byte("%PDF-1.4\n%test\n")
+	code, env = uploadMultipart("file", "guide.pdf", pdfBody, loginData.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("pdf upload failed: %d %+v", code, env)
+	}
+	var pdfUpload uploadData
+	if err := json.Unmarshal(env.Data, &pdfUpload); err != nil {
+		t.Fatalf("unmarshal pdf upload failed: %v", err)
+	}
+	if pdfUpload.MimeType != "application/pdf" {
+		t.Fatalf("pdf mimeType = %q, want application/pdf", pdfUpload.MimeType)
+	}
+
+	pdfReq, _ := http.NewRequest(http.MethodGet, base+pdfUpload.URL, nil)
+	pdfReq.AddCookie(sessionCookie)
+	pdfResp, err := httpClient.Do(pdfReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotPDF, _ := io.ReadAll(pdfResp.Body)
+	pdfResp.Body.Close()
+	if pdfResp.StatusCode != http.StatusOK || !bytes.Equal(gotPDF, pdfBody) {
+		t.Fatalf("pdf inline GET mismatch: status=%d body=%q", pdfResp.StatusCode, gotPDF)
+	}
+	if !strings.HasPrefix(pdfResp.Header.Get("Content-Type"), "application/pdf") {
+		t.Fatalf("Content-Type for PDF = %q, want application/pdf", pdfResp.Header.Get("Content-Type"))
+	}
+	if !strings.HasPrefix(pdfResp.Header.Get("Content-Disposition"), "inline") {
+		t.Fatalf("Content-Disposition for PDF = %q, want inline", pdfResp.Header.Get("Content-Disposition"))
+	}
+
+	pdfDownloadReq, _ := http.NewRequest(http.MethodGet, base+pdfUpload.URL+"?download=1", nil)
+	pdfDownloadReq.AddCookie(sessionCookie)
+	pdfDownloadResp, err := httpClient.Do(pdfDownloadReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pdfDownloadResp.Body.Close()
+	if pdfDownloadResp.StatusCode != http.StatusOK {
+		t.Fatalf("pdf download GET status = %d, want 200", pdfDownloadResp.StatusCode)
+	}
+	if !strings.HasPrefix(pdfDownloadResp.Header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("Content-Disposition for PDF with ?download=1 = %q, want attachment", pdfDownloadResp.Header.Get("Content-Disposition"))
+	}
+
+	htmlSpoofPDF := []byte(`<!doctype html><script>alert(1)</script>`)
+	code, env = uploadMultipart("file", "spoof.pdf", htmlSpoofPDF, loginData.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("html spoof pdf upload failed: %d %+v", code, env)
+	}
+	var spoofPDFUpload uploadData
+	_ = json.Unmarshal(env.Data, &spoofPDFUpload)
+	spoofPDFReq, _ := http.NewRequest(http.MethodGet, base+spoofPDFUpload.URL, nil)
+	spoofPDFReq.AddCookie(sessionCookie)
+	spoofPDFResp, err := httpClient.Do(spoofPDFReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	spoofPDFResp.Body.Close()
+	if !strings.HasPrefix(spoofPDFResp.Header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("Content-Disposition for HTML spoofed as PDF = %q, want attachment", spoofPDFResp.Header.Get("Content-Disposition"))
+	}
+
+	textSpoofPDF := []byte("not a real pdf payload")
+	code, env = uploadMultipart("file", "fake.pdf", textSpoofPDF, loginData.Token, nil)
+	if code != http.StatusOK {
+		t.Fatalf("text spoof pdf upload failed: %d %+v", code, env)
+	}
+	var textSpoofPDFUpload uploadData
+	_ = json.Unmarshal(env.Data, &textSpoofPDFUpload)
+	textSpoofPDFReq, _ := http.NewRequest(http.MethodGet, base+textSpoofPDFUpload.URL, nil)
+	textSpoofPDFReq.AddCookie(sessionCookie)
+	textSpoofPDFResp, err := httpClient.Do(textSpoofPDFReq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	textSpoofPDFResp.Body.Close()
+	if !strings.HasPrefix(textSpoofPDFResp.Header.Get("Content-Disposition"), "attachment") {
+		t.Fatalf("Content-Disposition for non-PDF magic bytes named .pdf = %q, want attachment", textSpoofPDFResp.Header.Get("Content-Disposition"))
+	}
+
 	// 6. Filename sanitization (traversal + control chars + >120 rune cap).
 	longName := "../../" + strings.Repeat("a", 150) + ".txt"
 	code, env = uploadMultipart("file", longName, []byte("sanitized"), loginData.Token, nil)
