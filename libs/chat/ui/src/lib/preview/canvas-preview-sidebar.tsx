@@ -58,6 +58,7 @@ import { BrowserWebView } from './browser-webview';
 import { FileTree } from './file-tree';
 import { buildLocalFilePreviewItem } from './local-file-preview';
 import { MermaidDiagram } from './mermaid-diagram';
+import { PdfPreviewViewer } from './pdf-preview-viewer';
 import {
   DEFAULT_SIDE_PANEL_WIDTH,
   MAX_SIDE_PANEL_WIDTH,
@@ -94,47 +95,6 @@ const SAFE_RASTER_IMAGE_MIMES: ReadonlySet<string> = new Set([
   'image/x-icon',
   'image/vnd.microsoft.icon',
 ]);
-
-function dataUrlToBlobUrl(
-  dataUrl: string,
-  fallbackMime = 'application/pdf'
-): string | null {
-  if (
-    typeof URL === 'undefined' ||
-    typeof URL.createObjectURL !== 'function' ||
-    typeof atob !== 'function'
-  ) {
-    return null;
-  }
-  const match = /^data:([^;,]*)(;base64)?,(.*)$/i.exec(dataUrl);
-  if (!match) {
-    return null;
-  }
-  const mimeType = match[1]?.trim() || fallbackMime;
-  const isBase64 = Boolean(match[2]);
-  const payload = match[3] ?? '';
-  try {
-    let bytes: Uint8Array<ArrayBuffer>;
-    if (isBase64) {
-      const binary = atob(payload);
-      const buffer = new ArrayBuffer(binary.length);
-      bytes = new Uint8Array(buffer);
-      for (let i = 0; i < binary.length; i += 1) {
-        bytes[i] = binary.charCodeAt(i);
-      }
-    } else {
-      const decoded = decodeURIComponent(payload);
-      const encoded = new TextEncoder().encode(decoded);
-      const buffer = new ArrayBuffer(encoded.byteLength);
-      bytes = new Uint8Array(buffer);
-      bytes.set(encoded);
-    }
-    const blob = new Blob([bytes], { type: mimeType });
-    return URL.createObjectURL(blob);
-  } catch {
-    return null;
-  }
-}
 
 const EXTENSION_LANGUAGE_MAP: Readonly<Record<string, string>> = {
   md: 'markdown',
@@ -675,10 +635,6 @@ export function CanvasPreviewSidebar({
   }>({ itemId: '', zoom: 1 });
   const [copied, setCopied] = useState(false);
   const [fetchOutcome, setFetchOutcome] = useState<FetchOutcome | null>(null);
-  const [pdfBlobState, setPdfBlobState] = useState<{
-    readonly dataUrl: string;
-    readonly blobUrl: string | null;
-  } | null>(null);
   const [retryToken, setRetryToken] = useState(0);
   const [tabContextMenu, setTabContextMenu] =
     useState<TabContextMenuState | null>(null);
@@ -858,31 +814,6 @@ export function CanvasPreviewSidebar({
 
   const activeFetch =
     fetchKey && fetchOutcome?.key === fetchKey ? fetchOutcome : null;
-
-  const localPdfDataUrl =
-    fileRoute?.kind === 'pdf' &&
-    localFilePath !== null &&
-    activeFetch?.status === 'ready' &&
-    activeFetch.dataUrl
-      ? activeFetch.dataUrl
-      : null;
-
-  useEffect(() => {
-    if (!localPdfDataUrl) {
-      return;
-    }
-    const blobUrl = dataUrlToBlobUrl(localPdfDataUrl, 'application/pdf');
-    setPdfBlobState({ dataUrl: localPdfDataUrl, blobUrl });
-    return () => {
-      if (
-        blobUrl &&
-        typeof URL !== 'undefined' &&
-        typeof URL.revokeObjectURL === 'function'
-      ) {
-        URL.revokeObjectURL(blobUrl);
-      }
-    };
-  }, [localPdfDataUrl]);
 
   const handleResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -1589,19 +1520,11 @@ export function CanvasPreviewSidebar({
         if (media.kind === 'fallback') {
           return media.node;
         }
-        let pdfSrc = media.src;
-        if (localPdfDataUrl !== null) {
-          if (pdfBlobState?.dataUrl !== localPdfDataUrl) {
-            return renderFileLoading();
-          }
-          pdfSrc = pdfBlobState.blobUrl ?? localPdfDataUrl;
-        }
         return (
-          <iframe
-            data-slot="preview-pdf-iframe"
-            src={pdfSrc}
+          <PdfPreviewViewer
+            src={media.src}
             title={activeItem.title}
-            className="h-full w-full border-0 bg-surface"
+            className="h-full"
           />
         );
       }

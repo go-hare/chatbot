@@ -31,6 +31,27 @@ vi.mock('mermaid', () => ({
   },
 }));
 
+vi.mock('pdfjs-dist', () => ({
+  GlobalWorkerOptions: { workerSrc: '' },
+  getDocument: vi.fn(() => ({
+    promise: Promise.resolve({
+      numPages: 1,
+      getPage: vi.fn().mockResolvedValue({
+        getViewport: vi.fn(({ scale }: { scale: number }) => ({
+          width: 600 * scale,
+          height: 800 * scale,
+        })),
+        render: vi.fn(() => ({
+          promise: Promise.resolve(),
+          cancel: vi.fn(),
+        })),
+      }),
+      destroy: vi.fn().mockResolvedValue(undefined),
+    }),
+    destroy: vi.fn().mockResolvedValue(undefined),
+  })),
+}));
+
 describe('CanvasPreviewSidebar', () => {
   afterEach(() => {
     cleanup();
@@ -111,7 +132,7 @@ describe('CanvasPreviewSidebar', () => {
     expect(screen.getByText('index.ts')).toBeTruthy();
   });
 
-  it('renders raster image, fetched text file with include credentials, and pdf iframe', async () => {
+  it('renders raster image, fetched text file with include credentials, and inline pdf viewer without iframe', async () => {
     const onClose = vi.fn();
 
     const imageItem: PreviewItem = {
@@ -133,12 +154,20 @@ describe('CanvasPreviewSidebar', () => {
     expect(img.getAttribute('src')).toBe('https://cdn.example.test/preview.png');
     expect(screen.getByText('800 × 600')).toBeTruthy();
 
-    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(
-      new Response('const greeting = "hello";', {
-        status: 200,
-        headers: { 'Content-Type': 'text/plain' },
-      })
-    );
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(
+        new Response('const greeting = "hello";', {
+          status: 200,
+          headers: { 'Content-Type': 'text/plain' },
+        })
+      )
+      .mockResolvedValueOnce(
+        new Response(new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        })
+      );
 
     const textFileItem: PreviewItem = {
       kind: 'file',
@@ -170,9 +199,14 @@ describe('CanvasPreviewSidebar', () => {
     };
 
     rerender(<CanvasPreviewSidebar item={pdfItem} onClose={onClose} />);
-    const pdfIframe = document.querySelector('iframe[title="spec.pdf"]');
-    expect(pdfIframe).toBeTruthy();
-    expect(pdfIframe?.getAttribute('src')).toBe('/api/files/spec.pdf');
+    await waitFor(() => {
+      const pdfViewer = document.querySelector(
+        '[data-slot="preview-pdf-viewer"]'
+      );
+      expect(pdfViewer).toBeTruthy();
+      expect(pdfViewer?.getAttribute('data-pdf-src')).toBe('/api/files/spec.pdf');
+    });
+    expect(document.querySelector('iframe')).toBeNull();
   });
 
   it('calls onClose on Escape key and close button click', () => {
@@ -832,14 +866,8 @@ describe('CanvasPreviewSidebar', () => {
     ]);
   });
 
-  it('previews image/x-icon as a raster image and converts local PDF dataUrl to a revocable Blob URL', async () => {
+  it('previews image/x-icon as a raster image and renders local PDF dataUrl inline with PdfPreviewViewer without iframe', async () => {
     const onClose = vi.fn();
-    const createObjectURL = vi
-      .spyOn(URL, 'createObjectURL')
-      .mockReturnValue('blob:local-pdf-preview-1');
-    const revokeObjectURL = vi
-      .spyOn(URL, 'revokeObjectURL')
-      .mockImplementation(() => undefined);
 
     const readLocalFile = vi.fn().mockResolvedValue({
       ok: true,
@@ -877,7 +905,7 @@ describe('CanvasPreviewSidebar', () => {
       mimeType: 'image/x-icon',
     };
 
-    const { rerender, unmount } = render(
+    const { rerender } = render(
       <CanvasPreviewSidebar item={icoItem} onClose={onClose} />
     );
 
@@ -892,16 +920,15 @@ describe('CanvasPreviewSidebar', () => {
     rerender(<CanvasPreviewSidebar item={localPdfItem} onClose={onClose} />);
 
     await waitFor(() => {
-      const pdfIframe = document.querySelector(
-        '[data-slot="preview-pdf-iframe"]'
-      ) as HTMLIFrameElement | null;
-      expect(pdfIframe).toBeTruthy();
-      expect(pdfIframe?.getAttribute('src')).toBe('blob:local-pdf-preview-1');
+      const pdfViewer = document.querySelector(
+        '[data-slot="preview-pdf-viewer"]'
+      );
+      expect(pdfViewer).toBeTruthy();
+      expect(pdfViewer?.getAttribute('data-pdf-src')).toBe(
+        'data:application/pdf;base64,JVBERi0xLjQ='
+      );
     });
-    expect(createObjectURL).toHaveBeenCalledTimes(1);
-
-    unmount();
-    expect(revokeObjectURL).toHaveBeenCalledWith('blob:local-pdf-preview-1');
+    expect(document.querySelector('iframe')).toBeNull();
   });
 
   it('renders kind: subagent tab icon, SubagentPreviewPanel details, and live updates via resolveLivePreviewItem', () => {
