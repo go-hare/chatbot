@@ -7,7 +7,7 @@
   .ui-modal-dialog {
     border-radius: var(--radius-modal);
     border: 1px solid var(--ui-line);
-    background: linear-gradient(180deg, #fff6f1 0%, #fff5f8 34%, #f9f5fe 64%, #f3f5ff 100%);
+    background: var(--ui-gradient-modal);
     box-shadow: var(--shadow-modal);
   }
 
@@ -30,7 +30,7 @@
 
   .ui-btn-primary {
     background-color: var(--ui-surface-inverse);
-    color: #ffffff;
+    color: var(--ui-surface);
     transition: background-color 150ms ease;
   }
 
@@ -75,28 +75,24 @@
   }
 
   .ui-rail-gradient {
-    background: linear-gradient(180deg, #fff0e7 0%, #feeef2 34%, #f4edfc 64%, #eaedff 100%);
+    background: var(--ui-gradient-rail);
   }
 
   .ui-list-gradient {
-    background: linear-gradient(180deg, #fff5ef 0%, #fff4f7 34%, #f8f3fd 64%, #f1f3ff 100%);
+    background: var(--ui-gradient-list);
   }
 
   .ui-page-gradient {
-    background: linear-gradient(180deg, #fff5ef 0%, #fff4f7 34%, #f8f3fd 64%, #f1f3ff 100%);
+    background: var(--ui-gradient-page);
   }
 
   .ui-header-gradient {
-    background: linear-gradient(
-      180deg,
-      rgba(255, 245, 239, 0.92) 0%,
-      rgba(255, 245, 241, 0.88) 100%
-    );
+    background: var(--ui-gradient-header);
     backdrop-filter: blur(12px);
   }
 
   .ui-banner-gradient {
-    background: linear-gradient(135deg, #fff1e8 0%, #f6e9fa 50%, #e7f0ff 100%);
+    background: var(--ui-gradient-banner);
   }
 }
 

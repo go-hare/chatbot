@@ -24,7 +24,10 @@ import {
 import { useIssueStore } from '@chatbot/issue-data-access';
 import { IssueBoardView } from '@chatbot/issue-feature';
 import { KnowledgeBaseView } from '@chatbot/knowledge-feature';
-import { useSettingsStore } from '@chatbot/settings-data-access';
+import {
+  applyThemeToDocument,
+  useSettingsStore,
+} from '@chatbot/settings-data-access';
 import { AuthView } from '@chatbot/settings-feature';
 import { AvatarThemeProvider, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
@@ -68,6 +71,9 @@ export function parseScopeIdFromTabKey(tabKey: string): string | undefined {
 export function App() {
   const authStatus = useSettingsStore((s) => s.authStatus);
   const initialized = useSettingsStore((s) => s.initialized);
+  const theme = useSettingsStore((s) => s.settings.theme);
+
+  useEffect(() => applyThemeToDocument(theme), [theme]);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
   const hiddenGroupIds = useGroupStore((s) => s.hiddenGroupIds);
   const manualUnreadGroupIds = useGroupStore((s) => s.manualUnreadGroupIds);

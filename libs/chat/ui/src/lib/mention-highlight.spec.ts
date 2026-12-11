@@ -158,14 +158,23 @@ describe('mention-highlight', () => {
       'minimax',
     ] as const;
 
-    it('returns distinct platform palettes for agents and green palette for humans', () => {
+    it('returns distinct platform inks over translucent neutral surface for message pills', () => {
       const messageClasses = platforms.map((platform) =>
         getMentionPillClasses('agent', platform, 'message')
       );
       expect(new Set(messageClasses).size).toBe(platforms.length);
 
+      for (const [index, classes] of messageClasses.entries()) {
+        const platform = platforms[index];
+        expect(classes).toContain('bg-surface/65');
+        expect(classes).toContain('ring-line-subtle');
+        expect(classes).toContain(`text-[var(--ui-mention-${platform}-ink)]`);
+        expect(classes).not.toContain(`bg-[var(--ui-mention-${platform}-bg)]`);
+      }
+
       const humanMessage = getMentionPillClasses('human', undefined, 'message');
-      expect(humanMessage).toContain('bg-status-online-bg');
+      expect(humanMessage).toContain('bg-surface/65');
+      expect(humanMessage).toContain('ring-line-subtle');
       expect(humanMessage).toContain('text-brand-human');
 
       const fallbackMessage = getMentionPillClasses(
@@ -178,7 +187,9 @@ describe('mention-highlight', () => {
         'opencode',
         'message'
       );
-      expect(fallbackMessage).toContain('bg-brand-violet-soft');
+      expect(fallbackMessage).toContain('bg-surface/65');
+      expect(fallbackMessage).toContain('ring-line-subtle');
+      expect(fallbackMessage).toContain('text-brand-violet');
       expect(fallbackMessage).toBe(opencodeMessage);
     });
 

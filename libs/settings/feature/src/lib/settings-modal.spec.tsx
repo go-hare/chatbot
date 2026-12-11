@@ -381,4 +381,36 @@ describe('SettingsModal', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回偏好设置' }));
     expect(screen.getByRole('heading', { name: '偏好设置' })).toBeTruthy();
   });
+
+  it('drills into appearance theme subpage and updates all 4 theme modes', () => {
+    const onUpdateSettings = vi.fn();
+    render(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={{ ...DEFAULT_USER_SETTINGS, theme: 'pure-white' }}
+        onUpdateSettings={onUpdateSettings}
+        currentUser={CURRENT_USER}
+      />
+    );
+
+    const appearanceRow = screen.getByRole('button', { name: /外观主题/ });
+    expect(appearanceRow.textContent).toContain('纯白');
+
+    fireEvent.click(appearanceRow);
+    expect(screen.getByRole('heading', { name: '外观主题' })).toBeTruthy();
+    expect(screen.getByRole('radiogroup', { name: '选择外观主题' })).toBeTruthy();
+    expect(
+      screen.getByRole('radio', { name: /纯白/ }).getAttribute('aria-checked')
+    ).toBe('true');
+
+    fireEvent.click(screen.getByRole('radio', { name: /默认/ }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ theme: 'light' });
+
+    fireEvent.click(screen.getByRole('radio', { name: /跟随系统/ }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ theme: 'system' });
+
+    fireEvent.click(screen.getByRole('radio', { name: /^暗黑/ }));
+    expect(onUpdateSettings).toHaveBeenCalledWith({ theme: 'dark' });
+  });
 });

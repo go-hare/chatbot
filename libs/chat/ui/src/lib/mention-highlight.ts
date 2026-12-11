@@ -33,19 +33,20 @@ interface MentionPillPalette {
   readonly chip: string;
 }
 
+const MESSAGE_PILL_BASE_CLASSES =
+  'inline-flex items-baseline rounded-[6px] bg-surface/65 px-1.5 py-[0.5px] mx-[1px] font-medium ring-1 ring-inset ring-line-subtle';
+
 const CHIP_BASE_CLASSES =
   'inline-flex items-center gap-1.5 rounded-full border py-0.5 pr-1.5 pl-1 text-ui-xs font-medium transition-colors';
 
 const HUMAN_PILL_PALETTE: MentionPillPalette = {
-  message:
-    'inline-flex items-baseline rounded-[6px] bg-status-online-bg px-1.5 py-[0.5px] mx-[1px] font-medium text-brand-human ring-1 ring-inset ring-status-online/25',
+  message: `${MESSAGE_PILL_BASE_CLASSES} text-brand-human`,
   composer: 'rounded-[4px] bg-status-online-bg text-brand-human',
   chip: `${CHIP_BASE_CLASSES} border-status-online/25 bg-status-online-bg text-brand-human`,
 };
 
 const DEFAULT_AGENT_PILL_PALETTE: MentionPillPalette = {
-  message:
-    'inline-flex items-baseline rounded-[6px] bg-brand-violet-soft px-1.5 py-[0.5px] mx-[1px] font-medium text-brand-violet ring-1 ring-inset ring-brand-violet/22',
+  message: `${MESSAGE_PILL_BASE_CLASSES} text-brand-violet`,
   composer: 'rounded-[4px] bg-brand-violet-soft/85 text-brand-violet',
   chip: `${CHIP_BASE_CLASSES} border-brand-violet/22 bg-brand-violet-soft text-brand-violet`,
 };
@@ -53,58 +54,58 @@ const DEFAULT_AGENT_PILL_PALETTE: MentionPillPalette = {
 const AGENT_PLATFORM_PILL_PALETTES: Readonly<Record<string, MentionPillPalette>> =
   {
     claude: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#fae6d8] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#b44b24] ring-1 ring-inset ring-[#d97757]/25',
-      composer: 'rounded-[4px] bg-[#fae6d8]/80 text-[#b44b24]',
-      chip: `${CHIP_BASE_CLASSES} border-[#d97757]/25 bg-[#fdf0e7] text-[#a3411d]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-claude-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-claude-bg)] text-[var(--ui-mention-claude-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-claude-border)] bg-[var(--ui-mention-claude-bg)] text-[var(--ui-mention-claude-ink)]`,
     },
     antigravity: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#eee6ff] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#6d28d9] ring-1 ring-inset ring-[#7c3aed]/25',
-      composer: 'rounded-[4px] bg-[#eee6ff]/80 text-[#6d28d9]',
-      chip: `${CHIP_BASE_CLASSES} border-[#7c3aed]/22 bg-[#f3edff] text-[#6d28d9]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-antigravity-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-antigravity-bg)] text-[var(--ui-mention-antigravity-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-antigravity-border)] bg-[var(--ui-mention-antigravity-bg)] text-[var(--ui-mention-antigravity-ink)]`,
     },
     codex: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#e6ecff] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#3730a3] ring-1 ring-inset ring-[#6366f1]/25',
-      composer: 'rounded-[4px] bg-[#e6ecff]/80 text-[#3730a3]',
-      chip: `${CHIP_BASE_CLASSES} border-[#6366f1]/22 bg-[#edf1ff] text-[#3730a3]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-codex-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-codex-bg)] text-[var(--ui-mention-codex-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-codex-border)] bg-[var(--ui-mention-codex-bg)] text-[var(--ui-mention-codex-ink)]`,
     },
     deepseek: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#dff2fe] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#0369a1] ring-1 ring-inset ring-[#0284c7]/25',
-      composer: 'rounded-[4px] bg-[#dff2fe]/85 text-[#0369a1]',
-      chip: `${CHIP_BASE_CLASSES} border-[#0284c7]/24 bg-[#e8f6fe] text-[#0369a1]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-deepseek-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-deepseek-bg)] text-[var(--ui-mention-deepseek-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-deepseek-border)] bg-[var(--ui-mention-deepseek-bg)] text-[var(--ui-mention-deepseek-ink)]`,
     },
     kimi: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#ede9fe] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#5b21b6] ring-1 ring-inset ring-[#6d28d9]/22',
-      composer: 'rounded-[4px] bg-[#ede9fe]/85 text-[#5b21b6]',
-      chip: `${CHIP_BASE_CLASSES} border-[#6d28d9]/22 bg-[#f2effe] text-[#5b21b6]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-kimi-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-kimi-bg)] text-[var(--ui-mention-kimi-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-kimi-border)] bg-[var(--ui-mention-kimi-bg)] text-[var(--ui-mention-kimi-ink)]`,
     },
     qwen: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#ffedd5] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#c2410c] ring-1 ring-inset ring-[#ea580c]/25',
-      composer: 'rounded-[4px] bg-[#ffedd5]/85 text-[#c2410c]',
-      chip: `${CHIP_BASE_CLASSES} border-[#ea580c]/24 bg-[#fff3e3] text-[#c2410c]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-qwen-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-qwen-bg)] text-[var(--ui-mention-qwen-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-qwen-border)] bg-[var(--ui-mention-qwen-bg)] text-[var(--ui-mention-qwen-ink)]`,
     },
     grok: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#fce7f3] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#be185d] ring-1 ring-inset ring-[#be185d]/22',
-      composer: 'rounded-[4px] bg-[#fce7f3]/85 text-[#be185d]',
-      chip: `${CHIP_BASE_CLASSES} border-[#be185d]/22 bg-[#fdf0f7] text-[#be185d]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-grok-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-grok-bg)] text-[var(--ui-mention-grok-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-grok-border)] bg-[var(--ui-mention-grok-bg)] text-[var(--ui-mention-grok-ink)]`,
     },
     doubao: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#ccfbf1] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#0f766e] ring-1 ring-inset ring-[#0d9488]/25',
-      composer: 'rounded-[4px] bg-[#ccfbf1]/85 text-[#0f766e]',
-      chip: `${CHIP_BASE_CLASSES} border-[#0d9488]/24 bg-[#dcfcf5] text-[#0f766e]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-doubao-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-doubao-bg)] text-[var(--ui-mention-doubao-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-doubao-border)] bg-[var(--ui-mention-doubao-bg)] text-[var(--ui-mention-doubao-ink)]`,
     },
     minimax: {
-      message:
-        'inline-flex items-baseline rounded-[6px] bg-[#ffe4e6] px-1.5 py-[0.5px] mx-[1px] font-medium text-[#be123c] ring-1 ring-inset ring-[#e11d48]/22',
-      composer: 'rounded-[4px] bg-[#ffe4e6]/85 text-[#be123c]',
-      chip: `${CHIP_BASE_CLASSES} border-[#e11d48]/22 bg-[#ffedf0] text-[#be123c]`,
+      message: `${MESSAGE_PILL_BASE_CLASSES} text-[var(--ui-mention-minimax-ink)]`,
+      composer:
+        'rounded-[4px] bg-[var(--ui-mention-minimax-bg)] text-[var(--ui-mention-minimax-ink)]',
+      chip: `${CHIP_BASE_CLASSES} border-[var(--ui-mention-minimax-border)] bg-[var(--ui-mention-minimax-bg)] text-[var(--ui-mention-minimax-ink)]`,
     },
   };
 

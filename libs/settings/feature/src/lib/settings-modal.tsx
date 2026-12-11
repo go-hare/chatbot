@@ -1,5 +1,8 @@
-import { useEffect, useState } from 'react';
-import { useSettingsStore } from '@chatbot/settings-data-access';
+import { useEffect, useState, type CSSProperties } from 'react';
+import {
+  normalizeThemePreference,
+  useSettingsStore,
+} from '@chatbot/settings-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   DEFAULT_USER_SETTINGS,
@@ -7,6 +10,7 @@ import {
   type AvatarTheme,
   type HumanSender,
   type LocalePreference,
+  type ThemePreference,
   type UserSettings,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, Modal, ToggleSwitch } from '@chatbot/shared-ui';
@@ -20,6 +24,7 @@ import {
   Lock,
   LogOut,
   Palette,
+  SunMoon,
 } from 'lucide-react';
 import { SettingsPasswordPage } from './settings-password-page';
 import { SettingsRuntimesPage } from './settings-runtimes-page';
@@ -28,6 +33,7 @@ import { SettingsTokensPage } from './settings-tokens-page';
 export type SettingsPage =
   | 'main'
   | 'languages'
+  | 'appearance'
   | 'avatarTheme'
   | 'runtimes'
   | 'tokens'
@@ -47,6 +53,7 @@ export interface SettingsModalProps {
 const PAGE_TITLES: Record<SettingsPage, string> = {
   main: '偏好设置',
   languages: '语言',
+  appearance: '外观主题',
   avatarTheme: '形象风格',
   runtimes: '运行时',
   tokens: '访问令牌（Daemon PAT）',
@@ -60,6 +67,50 @@ const LOCALE_OPTIONS: ReadonlyArray<{
   { value: 'zh-CN', label: '简体中文' },
   { value: 'en', label: 'English' },
   { value: 'ja', label: '日本語' },
+];
+
+const APPEARANCE_THEME_OPTIONS: ReadonlyArray<{
+  readonly value: ThemePreference;
+  readonly label: string;
+  readonly subtitle: string;
+  readonly previewStyle: CSSProperties;
+}> = [
+  {
+    value: 'light',
+    label: '默认',
+    subtitle: '柔雾桃粉至浅蓝竖向渐变',
+    previewStyle: {
+      background:
+        'linear-gradient(180deg, #fff0e7 0%, #feeef2 34%, #f4edfc 64%, #eaedff 100%)',
+    },
+  },
+  {
+    value: 'pure-white',
+    label: '纯白',
+    subtitle: '纯净极简白底与淡灰侧栏',
+    previewStyle: {
+      background:
+        'linear-gradient(90deg, #f3f3f6 0%, #f3f3f6 34%, #ffffff 34%, #ffffff 100%)',
+    },
+  },
+  {
+    value: 'system',
+    label: '跟随系统',
+    subtitle: '自动跟随系统浅色或暗黑外观',
+    previewStyle: {
+      background:
+        'linear-gradient(135deg, #fff0e7 0%, #f4edfc 49%, #1c1822 51%, #141826 100%)',
+    },
+  },
+  {
+    value: 'dark',
+    label: '暗黑',
+    subtitle: '深邃低眩光暗色外观',
+    previewStyle: {
+      background:
+        'linear-gradient(180deg, #1e1c27 0%, #171720 55%, #12141c 100%)',
+    },
+  },
 ];
 
 const AVATAR_THEME_OPTIONS: ReadonlyArray<{
@@ -140,6 +191,10 @@ export function SettingsModal({
   const currentLocaleLabel =
     LOCALE_OPTIONS.find((option) => option.value === currentLocale)?.label ??
     '简体中文';
+  const currentTheme = normalizeThemePreference(settings.theme);
+  const currentThemeLabel =
+    APPEARANCE_THEME_OPTIONS.find((option) => option.value === currentTheme)
+      ?.label ?? '默认';
   const currentAvatarThemeLabel =
     AVATAR_THEME_OPTIONS.find((option) => option.value === settings.avatarTheme)
       ?.label ?? 'CrossPet 立绘';
@@ -212,6 +267,23 @@ export function SettingsModal({
                     </span>
                     <span className="flex shrink-0 items-center gap-1.5 text-ui text-ink-muted">
                       <span>{currentLocaleLabel}</span>
+                      <ChevronRight className="h-4 w-4 text-ink-subtle" />
+                    </span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setPage('appearance')}
+                    className={ROW_BASE_CLASS}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <SunMoon className="h-4 w-4 shrink-0 text-ink-muted" />
+                      <span className="text-ui-base font-medium text-ink">
+                        外观主题
+                      </span>
+                    </span>
+                    <span className="flex shrink-0 items-center gap-1.5 text-ui text-ink-muted">
+                      <span>{currentThemeLabel}</span>
                       <ChevronRight className="h-4 w-4 text-ink-subtle" />
                     </span>
                   </button>
@@ -411,6 +483,50 @@ export function SettingsModal({
                     >
                       <span className="text-ui-base font-medium text-ink">
                         {option.label}
+                      </span>
+                      {selected ? (
+                        <Check
+                          aria-hidden="true"
+                          className="h-4 w-4 shrink-0 text-status-online"
+                        />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {page === 'appearance' ? (
+              <div
+                role="radiogroup"
+                aria-label="选择外观主题"
+                className="space-y-2"
+              >
+                {APPEARANCE_THEME_OPTIONS.map((option) => {
+                  const selected = currentTheme === option.value;
+                  return (
+                    <button
+                      key={option.value}
+                      type="button"
+                      role="radio"
+                      aria-checked={selected}
+                      onClick={() => onUpdateSettings({ theme: option.value })}
+                      className={ROW_BASE_CLASS}
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-3">
+                        <span
+                          aria-hidden="true"
+                          className="h-8 w-8 shrink-0 rounded-[10px] border border-line-strong"
+                          style={option.previewStyle}
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block text-ui-base font-medium text-ink">
+                            {option.label}
+                          </span>
+                          <span className="mt-0.5 block text-ui-xs leading-snug text-ink-muted">
+                            {option.subtitle}
+                          </span>
+                        </span>
                       </span>
                       {selected ? (
                         <Check

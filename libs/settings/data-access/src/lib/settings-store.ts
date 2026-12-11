@@ -22,6 +22,10 @@ import {
   type WorkspaceInvite,
   type WorkspaceMember,
 } from '@chatbot/shared-util-domain';
+import {
+  normalizeThemePreference,
+  readStoredThemePreference,
+} from './theme-sync';
 
 export interface HydrateSettingsInput {
   readonly currentUser: HumanSender | null;
@@ -92,6 +96,20 @@ export interface SettingsStoreState {
   readonly resetSettingsStore: () => void;
 }
 
+function createInitialSettings(): UserSettings {
+  const storedTheme = readStoredThemePreference();
+  return storedTheme
+    ? { ...DEFAULT_USER_SETTINGS, theme: storedTheme }
+    : DEFAULT_USER_SETTINGS;
+}
+
+function normalizeUserSettings(settings: UserSettings): UserSettings {
+  return {
+    ...settings,
+    theme: normalizeThemePreference(settings.theme),
+  };
+}
+
 const INITIAL_STATE = {
   initialized: false,
   isLoading: false,
@@ -109,6 +127,7 @@ const INITIAL_STATE = {
 
 export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
   ...INITIAL_STATE,
+  settings: createInitialSettings(),
 
   setAuthStatus(status: AuthStatus) {
     set({ authStatus: status });
@@ -181,7 +200,9 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
   hydrateSettings(input: HydrateSettingsInput) {
     set((state) => ({
       currentUser: input.currentUser,
-      settings: input.settings ?? state.settings,
+      settings: input.settings
+        ? normalizeUserSettings(input.settings)
+        : state.settings,
       initialized: input.initialized ?? true,
       isLoading: input.isLoading ?? false,
     }));
@@ -304,21 +325,27 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
   },
 
   async updateSettings(partial: Partial<UserSettings>) {
+    const normalizedPartial: Partial<UserSettings> =
+      partial.theme !== undefined
+        ? { ...partial, theme: normalizeThemePreference(partial.theme) }
+        : partial;
+
     set((state) => ({
-      settings: {
+      settings: normalizeUserSettings({
         ...state.settings,
-        ...partial,
-      },
+        ...normalizedPartial,
+      }),
     }));
 
     try {
-      const persisted = await getChatTransport().updateUserSettings(partial);
+      const persisted =
+        await getChatTransport().updateUserSettings(normalizedPartial);
       if (persisted) {
         set((state) => ({
-          settings: {
+          settings: normalizeUserSettings({
             ...state.settings,
             ...persisted,
-          },
+          }),
         }));
       }
     } catch {

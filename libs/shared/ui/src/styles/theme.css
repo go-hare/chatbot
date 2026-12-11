@@ -61,9 +61,164 @@
   --ui-danger: #c9372c;
   --ui-danger-bg: #fff2f1;
 
+  /* Theme Surface Gradients (Default: Pastel Silk) */
+  --ui-gradient-rail: linear-gradient(180deg, #fff0e7 0%, #feeef2 34%, #f4edfc 64%, #eaedff 100%);
+  --ui-gradient-list: linear-gradient(180deg, #fff5ef 0%, #fff4f7 34%, #f8f3fd 64%, #f1f3ff 100%);
+  --ui-gradient-page: linear-gradient(180deg, #fff5ef 0%, #fff4f7 34%, #f8f3fd 64%, #f1f3ff 100%);
+  --ui-gradient-header: linear-gradient(180deg, rgba(255, 245, 239, 0.92) 0%, rgba(255, 245, 241, 0.88) 100%);
+  --ui-gradient-modal: linear-gradient(180deg, #fff6f1 0%, #fff5f8 34%, #f9f5fe 64%, #f3f5ff 100%);
+  --ui-gradient-banner: linear-gradient(135deg, #fff1e8 0%, #f6e9fa 50%, #e7f0ff 100%);
+
+  /* Mention Pills (Light) */
+  --ui-mention-claude-bg: #fae6d8;
+  --ui-mention-claude-ink: #b44b24;
+  --ui-mention-claude-border: rgba(217, 119, 87, 0.25);
+  --ui-mention-antigravity-bg: #eee6ff;
+  --ui-mention-antigravity-ink: #6d28d9;
+  --ui-mention-antigravity-border: rgba(124, 58, 237, 0.24);
+  --ui-mention-codex-bg: #e6ecff;
+  --ui-mention-codex-ink: #3730a3;
+  --ui-mention-codex-border: rgba(99, 102, 241, 0.24);
+  --ui-mention-deepseek-bg: #dff2fe;
+  --ui-mention-deepseek-ink: #0369a1;
+  --ui-mention-deepseek-border: rgba(2, 132, 199, 0.24);
+  --ui-mention-kimi-bg: #ede9fe;
+  --ui-mention-kimi-ink: #5b21b6;
+  --ui-mention-kimi-border: rgba(109, 40, 217, 0.22);
+  --ui-mention-qwen-bg: #ffedd5;
+  --ui-mention-qwen-ink: #c2410c;
+  --ui-mention-qwen-border: rgba(234, 88, 12, 0.24);
+  --ui-mention-grok-bg: #fce7f3;
+  --ui-mention-grok-ink: #be185d;
+  --ui-mention-grok-border: rgba(190, 24, 93, 0.22);
+  --ui-mention-doubao-bg: #ccfbf1;
+  --ui-mention-doubao-ink: #0f766e;
+  --ui-mention-doubao-border: rgba(13, 148, 136, 0.24);
+  --ui-mention-minimax-bg: #ffe4e6;
+  --ui-mention-minimax-ink: #be123c;
+  --ui-mention-minimax-border: rgba(225, 29, 72, 0.22);
+
   /* Motion & Scheme */
   --pachat-ease: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: light;
+}
+
+:root[data-theme='pure-white'] {
+  --ui-gradient-rail: #f7f7f9;
+  --ui-gradient-list: #ffffff;
+  --ui-gradient-page: #ffffff;
+  --ui-gradient-header: rgba(255, 255, 255, 0.92);
+  --ui-gradient-modal: #ffffff;
+  --ui-gradient-banner: #f5f5f7;
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  /* Surfaces */
+  --ui-surface: #141418;
+  --ui-surface-muted: #1d1d24;
+  --ui-surface-subtle: #23232c;
+  --ui-surface-hover: #2c2c37;
+  --ui-surface-active: #343442;
+  --ui-surface-inverse: #f4f4f6;
+  --ui-surface-inverse-hover: #e2e2e8;
+  --ui-surface-backdrop: #05050a;
+  --ui-surface-tint: #191920;
+
+  /* Ink (Text) */
+  --ui-ink: #f3f3f6;
+  --ui-ink-strong: #e4e4ea;
+  --ui-ink-secondary: #b4b4c0;
+  --ui-ink-muted: #8e8e9c;
+  --ui-ink-subtle: #6e6e7c;
+  --ui-ink-faint: rgba(255, 255, 255, 0.36);
+
+  /* Borders / Lines */
+  --ui-line: rgba(255, 255, 255, 0.09);
+  --ui-line-subtle: rgba(255, 255, 255, 0.055);
+  --ui-line-strong: rgba(255, 255, 255, 0.18);
+  --ui-line-ink: #f3f3f6;
+
+  /* Shadows */
+  --shadow-modal: 0 40px 100px rgba(0, 0, 0, 0.55);
+  --shadow-popover: 0 18px 46px rgba(0, 0, 0, 0.45);
+  --shadow-card: 0 2px 10px rgba(0, 0, 0, 0.28);
+
+  /* Semantic & Accent */
+  --ui-bubble-self: #153129;
+  --ui-bubble-peer: #1d1d24;
+  --ui-bubble-claude: #271e19;
+  --ui-bubble-claude-border: rgba(235, 145, 110, 0.24);
+  --ui-bubble-antigravity: #201a2c;
+  --ui-bubble-antigravity-border: rgba(167, 139, 250, 0.24);
+  --ui-bubble-codex: #191e2e;
+  --ui-bubble-codex-border: rgba(129, 140, 248, 0.24);
+  --ui-bubble-deepseek: #16232e;
+  --ui-bubble-deepseek-border: rgba(56, 189, 248, 0.24);
+  --ui-bubble-kimi: #1f1b2c;
+  --ui-bubble-kimi-border: rgba(167, 139, 250, 0.22);
+  --ui-bubble-cursor: #1b1d2e;
+  --ui-bubble-cursor-border: rgba(129, 140, 248, 0.24);
+  --ui-bubble-openclaw: #17232d;
+  --ui-bubble-openclaw-border: rgba(56, 189, 248, 0.24);
+  --ui-bubble-qwen: #281f17;
+  --ui-bubble-qwen-border: rgba(251, 146, 60, 0.24);
+  --ui-bubble-grok: #281922;
+  --ui-bubble-grok-border: rgba(244, 114, 182, 0.22);
+  --ui-bubble-doubao: #162624;
+  --ui-bubble-doubao-border: rgba(45, 212, 191, 0.24);
+  --ui-bubble-minimax: #2a181c;
+  --ui-bubble-minimax-border: rgba(251, 113, 133, 0.24);
+  --ui-brand-human: #5eead4;
+  --ui-brand-violet: #a78bfa;
+  --ui-brand-violet-soft: rgba(139, 92, 246, 0.2);
+  --ui-status-online: #34d399;
+  --ui-status-online-bg: rgba(16, 185, 129, 0.16);
+  --ui-status-online-ink: #6ee7b7;
+  --ui-status-warn: #fbbf24;
+  --ui-status-warn-bg: rgba(245, 158, 11, 0.16);
+  --ui-status-warn-ink: #fcd34d;
+  --ui-danger: #f87171;
+  --ui-danger-bg: rgba(239, 68, 68, 0.16);
+
+  /* Theme Surface Gradients (Dark) */
+  --ui-gradient-rail: linear-gradient(180deg, #1c1822 0%, #191724 45%, #141826 100%);
+  --ui-gradient-list: linear-gradient(180deg, #17161e 0%, #14141a 55%, #12141c 100%);
+  --ui-gradient-page: linear-gradient(180deg, #17161e 0%, #14141a 55%, #12141c 100%);
+  --ui-gradient-header: linear-gradient(180deg, rgba(24, 22, 31, 0.92) 0%, rgba(20, 20, 26, 0.88) 100%);
+  --ui-gradient-modal: linear-gradient(180deg, #1e1c27 0%, #171720 55%, #151621 100%);
+  --ui-gradient-banner: linear-gradient(135deg, rgba(217, 119, 87, 0.18) 0%, rgba(139, 92, 246, 0.18) 52%, rgba(56, 189, 248, 0.16) 100%);
+
+  /* Mention Pills (Dark) */
+  --ui-mention-claude-bg: rgba(217, 119, 87, 0.2);
+  --ui-mention-claude-ink: #fdba74;
+  --ui-mention-claude-border: rgba(251, 146, 60, 0.32);
+  --ui-mention-antigravity-bg: rgba(139, 92, 246, 0.2);
+  --ui-mention-antigravity-ink: #c4b5fd;
+  --ui-mention-antigravity-border: rgba(167, 139, 250, 0.32);
+  --ui-mention-codex-bg: rgba(99, 102, 241, 0.2);
+  --ui-mention-codex-ink: #a5b4fc;
+  --ui-mention-codex-border: rgba(129, 140, 248, 0.32);
+  --ui-mention-deepseek-bg: rgba(14, 165, 233, 0.2);
+  --ui-mention-deepseek-ink: #7dd3fc;
+  --ui-mention-deepseek-border: rgba(56, 189, 248, 0.32);
+  --ui-mention-kimi-bg: rgba(124, 58, 237, 0.2);
+  --ui-mention-kimi-ink: #ddd6fe;
+  --ui-mention-kimi-border: rgba(167, 139, 250, 0.3);
+  --ui-mention-qwen-bg: rgba(234, 88, 12, 0.2);
+  --ui-mention-qwen-ink: #fdba74;
+  --ui-mention-qwen-border: rgba(251, 146, 60, 0.32);
+  --ui-mention-grok-bg: rgba(219, 39, 119, 0.2);
+  --ui-mention-grok-ink: #f9a8d4;
+  --ui-mention-grok-border: rgba(244, 114, 182, 0.3);
+  --ui-mention-doubao-bg: rgba(20, 184, 166, 0.2);
+  --ui-mention-doubao-ink: #5eead4;
+  --ui-mention-doubao-border: rgba(45, 212, 191, 0.32);
+  --ui-mention-minimax-bg: rgba(225, 29, 72, 0.2);
+  --ui-mention-minimax-ink: #fda4af;
+  --ui-mention-minimax-border: rgba(251, 113, 133, 0.32);
+
+  color-scheme: dark;
 }
 
 @theme {

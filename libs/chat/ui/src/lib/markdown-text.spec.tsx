@@ -69,18 +69,23 @@ describe('highlightMentionsInString', () => {
     ]);
     expect(spans[0]?.getAttribute('data-mention-kind')).toBe('agent');
     expect(spans[0]?.getAttribute('data-mention-platform')).toBe('claude');
-    expect(spans[0]?.className).toContain('bg-[#fae6d8]');
-    expect(spans[0]?.className).toContain('text-[#b44b24]');
+    expect(spans[0]?.className).toContain('bg-surface/65');
+    expect(spans[0]?.className).toContain('ring-line-subtle');
+    expect(spans[0]?.className).toContain('text-[var(--ui-mention-claude-ink)]');
 
     expect(spans[1]?.getAttribute('data-mention-kind')).toBe('human');
     expect(spans[1]?.getAttribute('data-mention-platform')).toBeNull();
-    expect(spans[1]?.className).toContain('bg-status-online-bg');
+    expect(spans[1]?.className).toContain('bg-surface/65');
+    expect(spans[1]?.className).toContain('ring-line-subtle');
     expect(spans[1]?.className).toContain('text-brand-human');
 
     expect(spans[2]?.getAttribute('data-mention-kind')).toBe('agent');
     expect(spans[2]?.getAttribute('data-mention-platform')).toBe('antigravity');
-    expect(spans[2]?.className).toContain('bg-[#eee6ff]');
-    expect(spans[2]?.className).toContain('text-[#6d28d9]');
+    expect(spans[2]?.className).toContain('bg-surface/65');
+    expect(spans[2]?.className).toContain('ring-line-subtle');
+    expect(spans[2]?.className).toContain(
+      'text-[var(--ui-mention-antigravity-ink)]'
+    );
   });
 
   it('produces consistent mention highlights across repeated calls with the same directory', () => {

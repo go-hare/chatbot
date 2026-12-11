@@ -665,7 +665,7 @@ export interface CreateAgentInput {
 }
 
 export type DensityPreference = 'comfortable' | 'compact';
-export type ThemePreference = 'light' | 'system';
+export type ThemePreference = 'light' | 'pure-white' | 'system' | 'dark';
 export type AvatarTheme = 'crosspet' | 'minimal';
 export type LocalePreference = 'zh-CN' | 'en' | 'ja';
 
