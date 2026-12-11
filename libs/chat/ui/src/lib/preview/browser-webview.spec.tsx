@@ -912,7 +912,7 @@ describe('BrowserWebView', () => {
           tabKey,
           kind: 'prompt',
           message: 'Project name?',
-          defaultValue: 'pachat',
+          defaultValue: 'chatbot',
           origin: 'https://app.example.test',
         });
       }

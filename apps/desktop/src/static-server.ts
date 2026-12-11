@@ -371,7 +371,7 @@ export async function startLocalProxyServer(
   const staticRoot = path.resolve(options.staticDir);
   const backendOriginRaw =
     options.backendOrigin ??
-    process.env.PACHAT_BACKEND_URL ??
+    process.env.CHATBOT_BACKEND_URL ??
     DEFAULT_BACKEND_ORIGIN;
   const upstream = new URL(backendOriginRaw);
 

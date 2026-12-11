@@ -60,7 +60,7 @@ describe('download path helpers', () => {
   });
 
   it('resolves collision-free unique file paths', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pachat-dl-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbot-dl-'));
     tempDirs.push(dir);
     fs.writeFileSync(path.join(dir, 'notes.txt'), 'a');
 
@@ -73,7 +73,7 @@ describe('download path helpers', () => {
 
 describe('WebViewDownloadRouter', () => {
   it('pauses executable downloads for approval and streams safe downloads immediately', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pachat-dl-router-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbot-dl-router-'));
     tempDirs.push(dir);
     const states: DesktopWebViewDownloadItemState[] = [];
 
@@ -145,7 +145,7 @@ describe('WebViewDownloadRouter', () => {
   });
 
   it('restricts showDownloadedItem to completed downloads and clears registry on dispose', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pachat-dl-show-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbot-dl-show-'));
     tempDirs.push(dir);
     const arbitraryFile = path.join(dir, 'secret.txt');
     fs.writeFileSync(arbitraryFile, 'private');
@@ -198,7 +198,7 @@ describe('WebViewDownloadRouter', () => {
   });
 
   it('re-verifies download entry after async save-as prompt and cancels cleanly when mkdir fails', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pachat-dl-race-'));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'chatbot-dl-race-'));
     tempDirs.push(dir);
 
     let resolvePrompt!: (p: string | null) => void;

@@ -3,7 +3,7 @@ import {
   type ThemePreference,
 } from '@chatbot/shared-util-domain';
 
-export const THEME_STORAGE_KEY = 'pachat:theme-preference';
+export const THEME_STORAGE_KEY = 'chatbot:theme-preference';
 
 export type ResolvedTheme = 'light' | 'pure-white' | 'dark';
 

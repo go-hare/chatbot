@@ -332,7 +332,7 @@ describe('MockChatTransport', () => {
     ).rejects.toThrow('组织所有者不能被移出组织');
 
     // Create and mount an agent as 周云 (admin), then switch back to 林深 (owner) to remove 周云
-    await transport.login('zhou@pachat.local', 'password123');
+    await transport.login('zhou@chatbot.local', 'password123');
     const yunAgent = await transport.createAgent({
       name: '周云的助手',
       platform: 'claude',
@@ -340,7 +340,7 @@ describe('MockChatTransport', () => {
     await transport.mountAgentToWorkspace('ws-default', yunAgent.id);
     await transport.mountAgentToWorkspace('ws-design', yunAgent.id);
 
-    await transport.login('lin@pachat.local', 'password123');
+    await transport.login('lin@chatbot.local', 'password123');
     const removeResult = await transport.removeWorkspaceMember(
       'ws-default',
       'human-yun'
@@ -360,7 +360,7 @@ describe('MockChatTransport', () => {
     expect(updatedYunAgent?.mountedWorkspaceIds).toEqual(['ws-design']);
 
     // Non-owner 周云 can leave ws-design themselves and ws-design is removed from their workspaces
-    await transport.login('zhou@pachat.local', 'password123');
+    await transport.login('zhou@chatbot.local', 'password123');
     const leaveResult = await transport.removeWorkspaceMember(
       'ws-design',
       'human-yun'

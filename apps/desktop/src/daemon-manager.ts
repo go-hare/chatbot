@@ -28,7 +28,7 @@ const ANSI_OSC_REGEX = new RegExp(
 );
 const PAT_TOKEN_REGEX = /\bpat_[A-Za-z0-9_-]+/g;
 const CLI_TOKEN_ARG_REGEX = /(--token(?:=|\s+))(\S+)/g;
-const SIDEBAR_TOKEN_ENV_REGEX = /(PACHAT_SIDEBAR_BROWSER_TOKEN=)(\S+)/g;
+const SIDEBAR_TOKEN_ENV_REGEX = /(CHATBOT_SIDEBAR_BROWSER_TOKEN=)(\S+)/g;
 const AUTH_BEARER_REGEX = /(Authorization:\s*Bearer\s+)(\S+)/gi;
 
 export interface DaemonConfigSummary {
@@ -91,15 +91,29 @@ export function resolveDaemonConfigPath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir: string = os.homedir()
 ): string {
-  const directOverride = env.PACHAT_DAEMON_CONFIG?.trim();
+  const directOverride = env.CHATBOT_DAEMON_CONFIG?.trim();
   if (directOverride) {
     return path.resolve(directOverride);
   }
-  const homeOverride = env.PACHAT_DAEMON_HOME?.trim();
+  const homeOverride = env.CHATBOT_DAEMON_HOME?.trim();
   if (homeOverride) {
     return path.join(path.resolve(homeOverride), 'config.json');
   }
-  return path.join(homeDir, '.pachat-daemon', 'config.json');
+  const canonicalPath = path.join(homeDir, '.chatbot-daemon', 'config.json');
+  const legacyPath = path.join(homeDir, '.pachat-daemon', 'config.json');
+  if (!fs.existsSync(canonicalPath) && fs.existsSync(legacyPath)) {
+    try {
+      fs.mkdirSync(path.dirname(canonicalPath), { recursive: true, mode: 0o700 });
+      fs.copyFileSync(legacyPath, canonicalPath);
+      if (process.platform !== 'win32') {
+        fs.chmodSync(canonicalPath, 0o600);
+      }
+      return canonicalPath;
+    } catch {
+      return legacyPath;
+    }
+  }
+  return canonicalPath;
 }
 
 export function readDaemonConfigSummary(
@@ -157,11 +171,11 @@ export function resolveDaemonBinaryPath(
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const binName =
-    platform === 'win32' ? 'pachat-daemon.exe' : 'pachat-daemon';
+    platform === 'win32' ? 'chatbot-daemon.exe' : 'chatbot-daemon';
 
   const candidates: string[] = [];
 
-  const envBin = env.PACHAT_DAEMON_BIN?.trim();
+  const envBin = env.CHATBOT_DAEMON_BIN?.trim();
   if (envBin) {
     candidates.push(path.resolve(envBin));
   }
@@ -215,10 +229,10 @@ function buildDaemonEnv(
   };
 
   if (
-    baseEnv.PACHAT_DAEMON_CONFIG?.trim() &&
-    !baseEnv.PACHAT_DAEMON_HOME?.trim()
+    baseEnv.CHATBOT_DAEMON_CONFIG?.trim() &&
+    !baseEnv.CHATBOT_DAEMON_HOME?.trim()
   ) {
-    nextEnv.PACHAT_DAEMON_HOME = path.dirname(configPath);
+    nextEnv.CHATBOT_DAEMON_HOME = path.dirname(configPath);
   }
 
   return nextEnv;
@@ -264,7 +278,7 @@ async function detectUnixExternalDaemonPid(
   try {
     const { stdout } = await execFileAsync(
       'pgrep',
-      ['-f', 'pachat-daemon start'],
+      ['-f', 'chatbot-daemon start'],
       { timeout: PGREP_TIMEOUT_MS }
     );
     const pids = stdout
@@ -462,7 +476,7 @@ export class DaemonManager {
     });
     if (!binaryPath) {
       this.state = 'error';
-      this.lastError = '未找到 pachat-daemon 可执行文件';
+      this.lastError = '未找到 chatbot-daemon 可执行文件';
       this.emitStatus();
       return this.getSnapshot();
     }
@@ -523,7 +537,7 @@ export class DaemonManager {
     });
     if (!binaryPath) {
       this.state = 'error';
-      this.lastError = '未找到 pachat-daemon 可执行文件';
+      this.lastError = '未找到 chatbot-daemon 可执行文件';
       this.emitStatus();
       return this.getSnapshot();
     }
@@ -543,7 +557,7 @@ export class DaemonManager {
       this.state = 'external';
       this.lastError = null;
       this.appendLog(
-        `detected running external pachat-daemon (pid=${existingExternalPid})`
+        `detected running external chatbot-daemon (pid=${existingExternalPid})`
       );
       this.emitStatus();
       return this.getSnapshot();
@@ -610,7 +624,7 @@ export class DaemonManager {
             const tail = this.recentLogs[this.recentLogs.length - 1];
             this.lastError =
               tail ||
-              `pachat-daemon exited unexpectedly (code=${String(code)}, signal=${String(signal)})`;
+              `chatbot-daemon exited unexpectedly (code=${String(code)}, signal=${String(signal)})`;
           }
           this.emitStatus();
         }

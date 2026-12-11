@@ -322,7 +322,7 @@ export class MockChatTransport implements ChatTransport {
     this.authAccount = {
       userId: SELF_USER.id,
       username: 'linshen',
-      email: 'lin@pachat.local',
+      email: 'lin@chatbot.local',
       user: { ...SELF_USER },
     };
     this.userSettings = { ...DEFAULT_USER_SETTINGS };
@@ -419,7 +419,7 @@ export class MockChatTransport implements ChatTransport {
     if (password !== this.password && password !== 'password123') {
       throw new Error('账号或密码不正确');
     }
-    if (trimmed === 'zhou@pachat.local' || trimmed === 'zhouyun') {
+    if (trimmed === 'zhou@chatbot.local' || trimmed === 'zhouyun') {
       const zhouContact = SEED_HUMAN_CONTACTS.find((c) => c.name === '周云');
       this.currentUser = zhouContact
         ? { ...zhouContact, isSelf: true }
@@ -432,15 +432,15 @@ export class MockChatTransport implements ChatTransport {
       this.authAccount = {
         userId: this.currentUser.id,
         username: 'zhouyun',
-        email: 'zhou@pachat.local',
+        email: 'zhou@chatbot.local',
         user: { ...this.currentUser },
       };
-    } else if (trimmed === 'lin@pachat.local' || trimmed === 'linshen') {
+    } else if (trimmed === 'lin@chatbot.local' || trimmed === 'linshen') {
       this.currentUser = { ...SELF_USER };
       this.authAccount = {
         userId: SELF_USER.id,
         username: 'linshen',
-        email: 'lin@pachat.local',
+        email: 'lin@chatbot.local',
         user: { ...SELF_USER },
       };
     }

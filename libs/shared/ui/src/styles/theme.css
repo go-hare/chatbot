@@ -99,7 +99,7 @@
   --ui-mention-minimax-border: rgba(225, 29, 72, 0.22);
 
   /* Motion & Scheme */
-  --pachat-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --chatbot-ease: cubic-bezier(0.22, 1, 0.36, 1);
   color-scheme: light;
 }
 

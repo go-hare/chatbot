@@ -59,7 +59,7 @@ function createJsonResponse(
 const DEMO_ACCOUNT = {
   userId: 'user-self',
   username: 'linshen',
-  email: 'lin@pachat.local',
+  email: 'lin@chatbot.local',
   user: { kind: 'human', id: 'user-self', name: '林深', isSelf: true },
 };
 
@@ -150,7 +150,7 @@ describe('HttpChatTransport', () => {
     });
 
     const session = await transport.getAuthSession();
-    expect(session?.account.email).toBe('lin@pachat.local');
+    expect(session?.account.email).toBe('lin@chatbot.local');
 
     const [groups, env, created] = await Promise.all([
       transport.listGroups(),
@@ -209,7 +209,7 @@ describe('HttpChatTransport', () => {
             account: {
               ...DEMO_ACCOUNT,
               username: 'alice',
-              email: 'alice@pachat.local',
+              email: 'alice@chatbot.local',
             },
             workspaces: [],
           },
@@ -254,7 +254,7 @@ describe('HttpChatTransport', () => {
       fetchImpl: fetchMock,
     });
 
-    const loggedIn = await transport.login('lin@pachat.local', 'password123');
+    const loggedIn = await transport.login('lin@chatbot.local', 'password123');
     expect(loggedIn.token).toBe('jwt-login-token');
 
     await transport.changePassword('password123', 'newpass456');
@@ -273,7 +273,7 @@ describe('HttpChatTransport', () => {
 
     const registered = await transport.register({
       username: 'alice',
-      email: 'alice@pachat.local',
+      email: 'alice@chatbot.local',
       password: 'password123',
       displayName: 'Alice',
     });
@@ -330,7 +330,7 @@ describe('HttpChatTransport', () => {
     expect(onUnauthorized).not.toHaveBeenCalled();
 
     // Login + open SSE, then hit a 401 on a protected endpoint
-    await transport.login('lin@pachat.local', 'password123');
+    await transport.login('lin@chatbot.local', 'password123');
     const unsubscribe = transport.subscribe(() => undefined);
     expect(createdSources).toHaveLength(1);
     expect(createdSources[0]?.closed).toBe(false);
@@ -460,7 +460,7 @@ describe('HttpChatTransport', () => {
     );
 
     // Logging in reconnects SSE with optional token query parameter
-    await transport.login('lin@pachat.local', 'password123');
+    await transport.login('lin@chatbot.local', 'password123');
     expect(createdSources).toHaveLength(2);
     expect(createdSources[0]?.closed).toBe(true);
     expect(createdSources[1]?.url).toBe(
@@ -714,7 +714,7 @@ describe('HttpChatTransport', () => {
       fetchImpl: fetchMock,
     });
 
-    await transport.login('lin@pachat.local', 'password123');
+    await transport.login('lin@chatbot.local', 'password123');
     const file = new File(['png-content!'], 'photo.png', { type: 'image/png' });
     const uploaded = await transport.uploadFile(file);
 

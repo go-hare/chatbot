@@ -16,8 +16,8 @@ import {
   type Sender,
 } from '@chatbot/shared-util-domain';
 
-export const HIDDEN_GROUPS_STORAGE_KEY = 'pachat:hidden-groups:v1';
-export const MANUAL_UNREAD_GROUPS_STORAGE_KEY = 'pachat:manual-unread-groups:v1';
+export const HIDDEN_GROUPS_STORAGE_KEY = 'chatbot:hidden-groups:v1';
+export const MANUAL_UNREAD_GROUPS_STORAGE_KEY = 'chatbot:manual-unread-groups:v1';
 
 const inFlightDirectChats = new Map<string, Promise<void>>();
 

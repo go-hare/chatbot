@@ -87,8 +87,8 @@ export function buildRuntimeConnectCommands(
   serverOrigin = resolveServerOrigin()
 ): string {
   return [
-    `pachat-daemon login --server ${serverOrigin} --token ${plainToken}`,
-    'pachat-daemon start',
+    `chatbot-daemon login --server ${serverOrigin} --token ${plainToken}`,
+    'chatbot-daemon start',
   ].join('\n');
 }
 
@@ -429,7 +429,7 @@ export function SettingsRuntimesPage({
                     >
                       {managedStatus.binaryFound
                         ? '已就绪'
-                        : '未找到 pachat-daemon'}
+                        : '未找到 chatbot-daemon'}
                     </span>
                   </div>
 
@@ -691,7 +691,7 @@ export function SettingsRuntimesPage({
               暂未检测到在线运行环境
             </p>
             <p className="mt-1 max-w-[300px] text-ui-xs leading-relaxed text-ink-muted">
-              在开发机或服务器上启动 pachat-daemon 后，本机安装的 CLI
+              在开发机或服务器上启动 chatbot-daemon 后，本机安装的 CLI
               运行时会自动注册并展示在这里。
             </p>
           </div>
@@ -787,7 +787,7 @@ export function SettingsRuntimesPage({
               <Terminal className="h-3.5 w-3.5" aria-hidden="true" />
             </span>
             <p className="text-ui-xs leading-relaxed text-ink-secondary">
-              在开发机或服务器终端运行 pachat-daemon，即可托管该设备上的 Claude
+              在开发机或服务器终端运行 chatbot-daemon，即可托管该设备上的 Claude
               / Codex / Antigravity / OpenCode 等本地 CLI。
             </p>
           </div>

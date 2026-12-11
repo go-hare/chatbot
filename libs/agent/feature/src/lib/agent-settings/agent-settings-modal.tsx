@@ -261,7 +261,7 @@ export function AgentSettingsModal({
                           重新接入
                         </span>
                         <span className="mt-0.5 block text-ui leading-snug text-ink-muted">
-                          它的 Chatbot token 丢了？让它以原来的身份重新接入。
+                          它的 ChatBot token 丢了？让它以原来的身份重新接入。
                         </span>
                       </span>
                       <ChevronRight className="h-4 w-4 shrink-0 text-ink-subtle" />

@@ -56,10 +56,10 @@ describe('webview-prompt-preload', () => {
     expect(() => bridged.alert('Done')).not.toThrow();
 
     // Must not leak an enumerable/global string marker on window
-    expect('__pachatDialogBridgeInstalled' in fakeWin).toBe(false);
-    expect(Object.keys(fakeWin)).not.toContain('__pachatDialogBridgeInstalled');
+    expect('__chatbotDialogBridgeInstalled' in fakeWin).toBe(false);
+    expect(Object.keys(fakeWin)).not.toContain('__chatbotDialogBridgeInstalled');
     expect(Object.getOwnPropertyNames(fakeWin)).not.toContain(
-      '__pachatDialogBridgeInstalled'
+      '__chatbotDialogBridgeInstalled'
     );
   });
 
@@ -81,7 +81,7 @@ describe('webview-prompt-preload', () => {
     expect(installed).toBe(true);
     expect(addEventListener).toHaveBeenCalledTimes(1);
     const eventType = addEventListener.mock.calls[0][0] as string;
-    expect(eventType).toMatch(/^__pachat_dlg_req_[0-9a-f]{32}$/);
+    expect(eventType).toMatch(/^__chatbot_dlg_req_[0-9a-f]{32}$/);
   });
 
   it('skips protected Identity Provider origins when installing bridge', () => {

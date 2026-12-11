@@ -4,7 +4,7 @@ import {
   AVATAR_TONES,
   DEFAULT_AGENT_BUBBLE_SURFACE,
   DEFAULT_PLATFORM_BADGE_TONE,
-  PACHAT_TOKENS,
+  CHATBOT_TOKENS,
   PLATFORM_BADGE_TONES,
   SELF_AVATAR_TONE,
   WAKE_STATE_META,
@@ -17,9 +17,9 @@ import {
 
 describe('ui tokens', () => {
   it('defines surface tokens, wake states, and vivid gradient palettes', () => {
-    expect(PACHAT_TOKENS.surfaceMuted).toBe('#f4f7ff');
-    expect(PACHAT_TOKENS.inkPrimary).toBe('#000000db');
-    expect(PACHAT_TOKENS.borderSubtle).toBe('#00000012');
+    expect(CHATBOT_TOKENS.surfaceMuted).toBe('#f4f7ff');
+    expect(CHATBOT_TOKENS.inkPrimary).toBe('#000000db');
+    expect(CHATBOT_TOKENS.borderSubtle).toBe('#00000012');
     expect(Object.keys(WAKE_STATE_META).sort()).toEqual([
       'fallback',
       'offline',

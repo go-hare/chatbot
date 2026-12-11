@@ -697,7 +697,7 @@ export function WorkspaceDetailView({
                           <input
                             type="text"
                             aria-label="新组织名称"
-                            placeholder="输入组织名称，如 Pachat 产品团队"
+                            placeholder="输入组织名称，如 ChatBot"
                             value={newWsName}
                             onChange={(event) => setNewWsName(event.target.value)}
                             className="ui-input h-8 w-full px-2.5 text-ui-xs"
@@ -1104,7 +1104,7 @@ export function WorkspaceDetailView({
                 <input
                   type="text"
                   aria-label="新组织名称"
-                  placeholder="输入组织名称，如 Pachat 产品团队"
+                  placeholder="输入组织名称，如 ChatBot"
                   value={newWsName}
                   onChange={(event) => setNewWsName(event.target.value)}
                   className="ui-input h-9 w-full px-3 text-ui-xs"

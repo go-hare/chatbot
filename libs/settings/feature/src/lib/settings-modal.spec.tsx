@@ -22,7 +22,7 @@ const CURRENT_USER: HumanSender = {
 const AUTH_ACCOUNT: AuthAccount = {
   userId: 'user-self',
   username: 'linshen',
-  email: 'lin@pachat.local',
+  email: 'lin@chatbot.local',
   user: CURRENT_USER,
 };
 
@@ -51,7 +51,7 @@ describe('SettingsModal', () => {
     expect(screen.getByText(/宿主环境：/)).toBeTruthy();
     expect(
       screen.getByText(
-        'Chatbot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）'
+        'ChatBot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）'
       )
     ).toBeTruthy();
 
@@ -163,7 +163,7 @@ describe('SettingsModal', () => {
       />
     );
 
-    expect(screen.getByText('lin@pachat.local · @linshen')).toBeTruthy();
+    expect(screen.getByText('lin@chatbot.local · @linshen')).toBeTruthy();
 
     // Drill into Daemon PAT subpage
     fireEvent.click(
@@ -334,19 +334,19 @@ describe('SettingsModal', () => {
       expect(createPatSpy).toHaveBeenCalledWith('Runtime Daemon');
       const commandBlock = screen.getByTestId('runtime-cli-commands');
       expect(commandBlock.textContent).toContain(
-        'pachat-daemon login --server'
+        'chatbot-daemon login --server'
       );
       expect(commandBlock.textContent).toContain(
         '--token pat_live_rt1_secret_token'
       );
-      expect(commandBlock.textContent).toContain('\npachat-daemon start');
+      expect(commandBlock.textContent).toContain('\nchatbot-daemon start');
     });
 
     fireEvent.click(screen.getByRole('button', { name: '复制命令' }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
         expect.stringContaining(
-          '--token pat_live_rt1_secret_token\npachat-daemon start'
+          '--token pat_live_rt1_secret_token\nchatbot-daemon start'
         )
       );
       expect(screen.getByText('已复制命令')).toBeTruthy();

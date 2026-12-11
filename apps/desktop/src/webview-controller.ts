@@ -23,7 +23,7 @@ import type { GuestDialogController } from './guest-dialog-controller';
 import type { GuestFileChooserController } from './guest-file-chooser-controller';
 import type { WcvZOrderController } from './wcv-zorder-controller';
 
-export const WEBVIEW_PARTITION = 'persist:pachat-browser-preview';
+export const WEBVIEW_PARTITION = 'persist:chatbot-browser-preview';
 export const MAX_ACTIVE_VIEWS = 8;
 export const DEFAULT_AGENT_TAB_BOUNDS: DesktopWebViewBounds = {
   x: 0,

@@ -45,7 +45,7 @@ const SEEDED_ARCH_FILES: readonly KnowledgeFile[] = [
   {
     id: 'kb-arch-1',
     groupId: 'grp-arch',
-    name: 'pachat-tokens-v1.json',
+    name: 'chatbot-tokens-v1.json',
     bytes: 4301,
     mimeType: 'application/json',
     uploadedBy: SELF_USER,
@@ -151,7 +151,7 @@ describe('KnowledgeBaseView', () => {
       screen.getByRole('progressbar', { name: '知识库已用空间' })
     ).toBeTruthy();
 
-    expect(screen.getByText('pachat-tokens-v1.json')).toBeTruthy();
+    expect(screen.getByText('chatbot-tokens-v1.json')).toBeTruthy();
     expect(screen.getByText('cloudwego-gateway-spec.md')).toBeTruthy();
     expect(screen.getByText('multi-agent-protocol-v2.pdf')).toBeTruthy();
     expect(screen.getByText('JSON')).toBeTruthy();
@@ -261,12 +261,12 @@ describe('KnowledgeBaseView', () => {
     });
 
     fireEvent.click(
-      screen.getByRole('button', { name: '预览 pachat-tokens-v1.json' })
+      screen.getByRole('button', { name: '预览 chatbot-tokens-v1.json' })
     );
     expect(onPreviewFile).toHaveBeenCalledWith({
       kind: 'file',
       id: 'kb-arch-1',
-      title: 'pachat-tokens-v1.json',
+      title: 'chatbot-tokens-v1.json',
       url: SEEDED_ARCH_FILES[0]?.url,
       mimeType: 'application/json',
       size: 4301,
@@ -292,7 +292,7 @@ describe('KnowledgeBaseView', () => {
     expect(root?.querySelector('.min-h-0.flex-1.overflow-y-auto')).not.toBeNull();
 
     fireEvent.click(
-      screen.getByRole('button', { name: '更多操作 pachat-tokens-v1.json' })
+      screen.getByRole('button', { name: '更多操作 chatbot-tokens-v1.json' })
     );
     fireEvent.click(await screen.findByText('删除'));
     fireEvent.click(await screen.findByRole('button', { name: '删除' }));

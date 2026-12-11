@@ -149,7 +149,7 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
 
     expect(useSettingsStore.getState().authStatus).toBe('authenticated');
     expect(useSettingsStore.getState().authAccount?.email).toBe(
-      'lin@pachat.local'
+      'lin@chatbot.local'
     );
     expect(useGroupStore.getState().groups.length).toBeGreaterThan(0);
 
@@ -164,12 +164,12 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
     expect(useIssueStore.getState().issues).toEqual([]);
     expect(await transport.getAuthSession()).toBeNull();
 
-    const payload = await transport.login('zhou@pachat.local', 'password123');
+    const payload = await transport.login('zhou@chatbot.local', 'password123');
     await completeAuthentication(payload);
 
     expect(useSettingsStore.getState().authStatus).toBe('authenticated');
     expect(useSettingsStore.getState().authAccount?.email).toBe(
-      'zhou@pachat.local'
+      'zhou@chatbot.local'
     );
     expect(useSettingsStore.getState().currentUser?.name).toBe('周云');
     expect(useGroupStore.getState().groups.length).toBeGreaterThan(0);
@@ -180,7 +180,7 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
     await bootstrapWorkspace(transport);
     await logoutCurrentUser();
 
-    const payload = await transport.login('zhou@pachat.local', 'password123');
+    const payload = await transport.login('zhou@chatbot.local', 'password123');
     let statusDuringHydration: string | null = null;
     const listWorkspacesSpy = vi
       .spyOn(transport, 'listWorkspaces')

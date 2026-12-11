@@ -83,9 +83,9 @@ describe('useSettingsStore', () => {
 
     const created = await useSettingsStore
       .getState()
-      .createWorkspace('Pachat 产品团队', '产品协作空间', 'PROD');
+      .createWorkspace('ChatBot', '产品协作空间', 'PROD');
 
-    expect(created.name).toBe('Pachat 产品团队');
+    expect(created.name).toBe('ChatBot');
     expect(created.issuePrefix).toBe('PROD');
     expect(useSettingsStore.getState().activeWorkspaceId).toBe(created.id);
     expect(
@@ -156,12 +156,12 @@ describe('useSettingsStore', () => {
 
     const payload = await useSettingsStore
       .getState()
-      .loginWithPassword('lin@pachat.local', 'password123');
+      .loginWithPassword('lin@chatbot.local', 'password123');
     useSettingsStore.getState().setAuthStatus('authenticated');
 
     expect(useSettingsStore.getState().authStatus).toBe('authenticated');
     expect(useSettingsStore.getState().authAccount?.email).toBe(
-      'lin@pachat.local'
+      'lin@chatbot.local'
     );
     expect(payload.account.username).toBe('linshen');
 
@@ -273,7 +273,7 @@ describe('useSettingsStore', () => {
     ).toBe(true);
 
     // Self leave as non-owner 周云 removes the workspace from workspaces list
-    const session = await transport.login('zhou@pachat.local', 'password123');
+    const session = await transport.login('zhou@chatbot.local', 'password123');
     useSettingsStore
       .getState()
       .hydrateSettings({ currentUser: session.account.user });

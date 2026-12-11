@@ -67,7 +67,7 @@ describe('FileAttachmentCard and AttachmentCards', () => {
     vi.restoreAllMocks();
   });
 
-  it('renders Pachat colored extension badges and triggers file downloads in message mode', () => {
+  it('renders ChatBot colored extension badges and triggers file downloads in message mode', () => {
     const clickSpy = vi
       .spyOn(HTMLAnchorElement.prototype, 'click')
       .mockImplementation(() => undefined);

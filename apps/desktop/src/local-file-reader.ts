@@ -18,6 +18,7 @@ const BLOCKED_PATH_SEGMENTS = new Set([
   '.netrc',
   '.kube',
   '.docker',
+  '.chatbot-daemon',
   '.pachat-daemon',
 ]);
 

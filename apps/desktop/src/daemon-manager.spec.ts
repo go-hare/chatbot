@@ -1,7 +1,9 @@
 import {
   chmodSync,
+  existsSync,
   mkdtempSync,
   mkdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from 'node:fs';
@@ -13,6 +15,7 @@ import {
   parseProbeOutput,
   readDaemonConfigSummary,
   resolveDaemonBinaryPath,
+  resolveDaemonConfigPath,
   stripAnsiAndRedactSecrets,
 } from './daemon-manager';
 
@@ -41,14 +44,14 @@ describe('daemon-manager helpers', () => {
   }
 
   it('resolves daemon binary according to strict precedence order', () => {
-    const root = makeTempDir('pachat-bin-');
-    const envBin = path.join(root, 'env', 'pachat-daemon');
+    const root = makeTempDir('chatbot-bin-');
+    const envBin = path.join(root, 'env', 'chatbot-daemon');
     const resourcesDir = path.join(root, 'resources');
-    const resourcesBin = path.join(resourcesDir, 'bin', 'pachat-daemon');
+    const resourcesBin = path.join(resourcesDir, 'bin', 'chatbot-daemon');
     const workspaceDir = path.join(root, 'workspace');
-    const workspaceBin = path.join(workspaceDir, 'daemon', 'bin', 'pachat-daemon');
+    const workspaceBin = path.join(workspaceDir, 'daemon', 'bin', 'chatbot-daemon');
     const pathDir = path.join(root, 'pathbin');
-    const pathBin = path.join(pathDir, 'pachat-daemon');
+    const pathBin = path.join(pathDir, 'chatbot-daemon');
 
     makeExecutable(pathBin);
     expect(
@@ -80,15 +83,44 @@ describe('daemon-manager helpers', () => {
     makeExecutable(envBin);
     expect(
       resolveDaemonBinaryPath({
-        env: { PACHAT_DAEMON_BIN: envBin, PATH: pathDir },
+        env: { CHATBOT_DAEMON_BIN: envBin, PATH: pathDir },
         resourcesPath: resourcesDir,
         workspaceRoot: workspaceDir,
       })
     ).toBe(envBin);
   });
 
+  it('resolves daemon config path with env overrides and migrates legacy config when needed', () => {
+    const home = makeTempDir('chatbot-home-');
+    const explicitCfg = path.join(home, 'custom', 'my.json');
+    expect(
+      resolveDaemonConfigPath({ CHATBOT_DAEMON_CONFIG: explicitCfg }, home)
+    ).toBe(explicitCfg);
+
+    const explicitHome = path.join(home, 'alt-home');
+    expect(
+      resolveDaemonConfigPath({ CHATBOT_DAEMON_HOME: explicitHome }, home)
+    ).toBe(path.join(explicitHome, 'config.json'));
+
+    const canonicalPath = path.join(home, '.chatbot-daemon', 'config.json');
+    expect(resolveDaemonConfigPath({}, home)).toBe(canonicalPath);
+    expect(existsSync(canonicalPath)).toBe(false);
+
+    const legacyDir = path.join(home, '.pachat-daemon');
+    mkdirSync(legacyDir, { recursive: true });
+    const legacyPayload = JSON.stringify({
+      serverUrl: 'http://127.0.0.1:7900',
+      token: 'pat_legacy_token',
+    });
+    writeFileSync(path.join(legacyDir, 'config.json'), legacyPayload, 'utf8');
+
+    expect(resolveDaemonConfigPath({}, home)).toBe(canonicalPath);
+    expect(existsSync(canonicalPath)).toBe(true);
+    expect(readFileSync(canonicalPath, 'utf8')).toBe(legacyPayload);
+  });
+
   it('reads config summary safely without leaking raw PAT token', () => {
-    const dir = makeTempDir('pachat-cfg-');
+    const dir = makeTempDir('chatbot-cfg-');
     const cfgPath = path.join(dir, 'config.json');
 
     expect(readDaemonConfigSummary(cfgPath)).toEqual({
@@ -119,10 +151,10 @@ describe('daemon-manager helpers', () => {
 
   it('strips ANSI sequences and redacts pat_ tokens, --token flags, bridge tokens, and Bearer headers', () => {
     const raw =
-      '\u001b[32mINFO\u001b[0m connected with pat_abc123_XYZ --token secret_val_99 PACHAT_SIDEBAR_BROWSER_TOKEN=bridge_hex_998877 Authorization: Bearer header_secret_42';
+      '\u001b[32mINFO\u001b[0m connected with pat_abc123_XYZ --token secret_val_99 CHATBOT_SIDEBAR_BROWSER_TOKEN=bridge_hex_998877 Authorization: Bearer header_secret_42';
     const cleaned = stripAnsiAndRedactSecrets(raw);
     expect(cleaned).toBe(
-      'INFO connected with pat_[REDACTED] --token [REDACTED] PACHAT_SIDEBAR_BROWSER_TOKEN=[REDACTED] Authorization: Bearer [REDACTED]'
+      'INFO connected with pat_[REDACTED] --token [REDACTED] CHATBOT_SIDEBAR_BROWSER_TOKEN=[REDACTED] Authorization: Bearer [REDACTED]'
     );
     expect(cleaned).not.toContain('pat_abc123_XYZ');
     expect(cleaned).not.toContain('secret_val_99');
@@ -133,7 +165,7 @@ describe('daemon-manager helpers', () => {
     ).toBe('authorization: bearer [REDACTED]');
   });
 
-  it('parses pachat-daemon probe tabular output', () => {
+  it('parses chatbot-daemon probe tabular output', () => {
     const sample = [
       'PLATFORM  VERSION  SKILLS            PATH',
       'codex     0.42.0   3 (p:2 u:1 pl:0)  /opt/homebrew/bin/codex',
@@ -169,7 +201,7 @@ describe('DaemonManager lifecycle', () => {
   });
 
   function createFakeDaemonScript(dir: string): string {
-    const scriptPath = path.join(dir, 'fake-pachat-daemon');
+    const scriptPath = path.join(dir, 'fake-chatbot-daemon');
     const script = `#!/usr/bin/env node
 const fs = require('node:fs');
 const path = require('node:path');
@@ -190,7 +222,7 @@ if (cmd === 'login') {
   const tokenIdx = args.indexOf('--token');
   const serverUrl = serverIdx >= 0 ? args[serverIdx + 1] : '';
   const token = tokenIdx >= 0 ? args[tokenIdx + 1] : '';
-  const home = process.env.PACHAT_DAEMON_HOME;
+  const home = process.env.CHATBOT_DAEMON_HOME;
   fs.mkdirSync(home, { recursive: true });
   fs.writeFileSync(
     path.join(home, 'config.json'),
@@ -205,7 +237,7 @@ if (cmd === 'start') {
   const timer = setInterval(() => {}, 1000);
   process.on('SIGTERM', () => {
     clearInterval(timer);
-    console.error('pachat-daemon stopped cleanly');
+    console.error('chatbot-daemon stopped cleanly');
     process.exit(0);
   });
 }
@@ -216,7 +248,7 @@ if (cmd === 'start') {
   }
 
   it('transitions from not_configured to running via configureAndStart, redacts logs, and stops cleanly', async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'pachat-dm-'));
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-dm-'));
     tempDirs.push(dir);
     const binPath = createFakeDaemonScript(dir);
     const daemonHome = path.join(dir, 'home');
@@ -224,8 +256,8 @@ if (cmd === 'start') {
     const manager = new DaemonManager({
       env: {
         ...process.env,
-        PACHAT_DAEMON_BIN: binPath,
-        PACHAT_DAEMON_HOME: daemonHome,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
       },
       homeDir: dir,
       defaultWorkdir: dir,
@@ -267,7 +299,7 @@ if (cmd === 'start') {
   });
 
   it('reports external state instead of spawning duplicate daemon when external process exists', async () => {
-    const dir = mkdtempSync(path.join(os.tmpdir(), 'pachat-ext-'));
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-ext-'));
     tempDirs.push(dir);
     const binPath = createFakeDaemonScript(dir);
     const daemonHome = path.join(dir, 'home');
@@ -284,8 +316,8 @@ if (cmd === 'start') {
     const manager = new DaemonManager({
       env: {
         ...process.env,
-        PACHAT_DAEMON_BIN: binPath,
-        PACHAT_DAEMON_HOME: daemonHome,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
       },
       homeDir: dir,
       defaultWorkdir: dir,

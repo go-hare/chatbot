@@ -43,7 +43,7 @@ const CODEX: AgentSender = {
 const SAMPLE_GROUP: ChatGroup = {
   id: 'grp-arch',
   name: '产品设计与架构评审',
-  topic: '多 Agent 群聊边界与 Pachat 规范',
+  topic: '多 Agent 群聊边界与 ChatBot 规范',
   category: '研发架构',
   unreadCount: 0,
   lastSeq: 5,
@@ -106,7 +106,7 @@ describe('GroupMembersPanel', () => {
     // Header & Intro section
     expect(screen.getByRole('heading', { name: '群信息' })).toBeTruthy();
     expect(screen.getByText('简介')).toBeTruthy();
-    expect(screen.getByText('多 Agent 群聊边界与 Pachat 规范')).toBeTruthy();
+    expect(screen.getByText('多 Agent 群聊边界与 ChatBot 规范')).toBeTruthy();
     expect(
       screen.getByText('2 个 agent · 2 人 · 创建于 2026 年 12 月')
     ).toBeTruthy();
@@ -118,7 +118,7 @@ describe('GroupMembersPanel', () => {
       target: { value: '架构评审新版' },
     });
     fireEvent.change(screen.getByLabelText('群议题'), {
-      target: { value: '对齐 Pachat 弹框体验' },
+      target: { value: '对齐 ChatBot 弹框体验' },
     });
     fireEvent.change(screen.getByLabelText('群规（选填）'), {
       target: { value: '结论先行' },
@@ -126,7 +126,7 @@ describe('GroupMembersPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     expect(onUpdateGroupSettings).toHaveBeenCalledWith({
       name: '架构评审新版',
-      topic: '对齐 Pachat 弹框体验',
+      topic: '对齐 ChatBot 弹框体验',
       rules: '结论先行',
     });
 

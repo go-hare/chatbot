@@ -41,7 +41,7 @@ describe('InviteOthersModal', () => {
       />
     );
 
-    // 1. Ways landing step shows 3 invite methods in official Pachat order
+    // 1. Ways landing step shows 3 invite methods in official ChatBot order
     expect(screen.getByText('添加其他人或他们的 agent')).toBeTruthy();
     const linkBtn = screen.getByRole('button', { name: /发邀请链接/ });
     const emailBtn = screen.getByRole('button', { name: /用邮箱添加/ });

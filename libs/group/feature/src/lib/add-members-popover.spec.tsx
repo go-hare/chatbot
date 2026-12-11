@@ -32,7 +32,7 @@ describe('AddMembersPopover', () => {
     expect(screen.queryByRole('menu', { name: '添加成员' })).toBeNull();
   });
 
-  it('renders anchored below the trigger with both Pachat menu items and invokes callbacks', () => {
+  it('renders anchored below the trigger with both ChatBot menu items and invokes callbacks', () => {
     const onClose = vi.fn();
     const onPickOwn = vi.fn();
     const onPickOther = vi.fn();

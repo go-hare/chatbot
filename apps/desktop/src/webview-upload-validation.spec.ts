@@ -60,7 +60,7 @@ describe('webview-upload-validation', () => {
   });
 
   it('rejects missing files, direct symlinks, ancestor directory symlinks, file count overflow, and oversized files', () => {
-    const dir = createCanonicalTempDir('pachat-upload-');
+    const dir = createCanonicalTempDir('chatbot-upload-');
     const subDir = path.join(dir, 'real-sub');
     fs.mkdirSync(subDir);
     const regular = path.join(subDir, 'doc.txt');
@@ -100,7 +100,7 @@ describe('webview-upload-validation', () => {
 
 describe('GuestFileChooserController', () => {
   it('cancels suppressed choosers, preserves files on user cancel, guards concurrent opens, and attaches validated files', async () => {
-    const dir = createCanonicalTempDir('pachat-fc-');
+    const dir = createCanonicalTempDir('chatbot-fc-');
     const validFile = path.join(dir, 'avatar.png');
     fs.writeFileSync(validFile, 'png');
     const linkFile = path.join(dir, 'bad.png');

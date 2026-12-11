@@ -295,9 +295,9 @@ describe('getDesktopBridge', () => {
 
     const mockDaemonStatus: ManagedDaemonStatus = {
       state: 'running',
-      binaryPath: '/usr/local/bin/pachat-daemon',
+      binaryPath: '/usr/local/bin/chatbot-daemon',
       binaryFound: true,
-      configPath: '/Users/test/.pachat/daemon.json',
+      configPath: '/Users/test/.chatbot-daemon/config.json',
       configured: true,
       serverUrl: 'https://chat.example.com',
       pid: 12345,

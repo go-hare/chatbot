@@ -52,19 +52,19 @@ describe('startLocalProxyServer', () => {
   });
 
   function createFixtureStaticDir(): string {
-    const parentDir = mkdtempSync(path.join(os.tmpdir(), 'pachat-static-'));
+    const parentDir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-static-'));
     tempDirs.push(parentDir);
 
     const staticDir = path.join(parentDir, 'dist');
     mkdirSync(path.join(staticDir, 'assets'), { recursive: true });
     writeFileSync(
       path.join(staticDir, 'index.html'),
-      '<!doctype html><html><body>Pachat SPA</body></html>',
+      '<!doctype html><html><body>ChatBot SPA</body></html>',
       'utf8'
     );
     writeFileSync(
       path.join(staticDir, 'assets', 'app.js'),
-      'console.log("pachat-ready");',
+      'console.log("chatbot-ready");',
       'utf8'
     );
     writeFileSync(path.join(parentDir, 'secret.txt'), 'TOP_SECRET', 'utf8');
@@ -128,12 +128,12 @@ describe('startLocalProxyServer', () => {
     expect(assetRes.headers.get('content-type')).toContain(
       'application/javascript'
     );
-    expect(await assetRes.text()).toBe('console.log("pachat-ready");');
+    expect(await assetRes.text()).toBe('console.log("chatbot-ready");');
 
     const spaRes = await fetch(`${proxy.url}/chat/group-42`);
     expect(spaRes.status).toBe(200);
     expect(spaRes.headers.get('content-type')).toContain('text/html');
-    expect(await spaRes.text()).toContain('Pachat SPA');
+    expect(await spaRes.text()).toContain('ChatBot SPA');
 
     const missingAssetRes = await fetch(`${proxy.url}/assets/missing.js`);
     expect(missingAssetRes.status).toBe(404);
@@ -163,7 +163,7 @@ describe('startLocalProxyServer', () => {
           'content-type': 'application/json',
           'x-upstream-echo': String(req.headers['x-client-token'] ?? ''),
           'x-cookie-echo': String(req.headers.cookie ?? ''),
-          'set-cookie': 'pachat_session=abc123; Path=/; HttpOnly',
+          'set-cookie': 'chatbot_session=abc123; Path=/; HttpOnly',
         });
         res.end(JSON.stringify({ ok: true, url: req.url }));
         return;
@@ -184,7 +184,7 @@ describe('startLocalProxyServer', () => {
     expect(res.status).toBe(201);
     expect(res.headers.get('x-upstream-echo')).toBe('desktop-shell');
     expect(res.headers.get('x-cookie-echo')).toBe('pref=compact');
-    expect(res.headers.get('set-cookie')).toContain('pachat_session=abc123');
+    expect(res.headers.get('set-cookie')).toContain('chatbot_session=abc123');
     expect(await res.json()).toEqual({
       ok: true,
       url: '/api/health?source=desktop',

@@ -11,7 +11,7 @@ import {
   type ToolCallMessagePartProps,
 } from '@assistant-ui/react';
 import type { MessageContentPart } from '@chatbot/shared-util-domain';
-import { AgentAvatar, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { AgentAvatar, CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bot,
@@ -431,7 +431,7 @@ function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+            transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
             className="overflow-hidden"
           >
             <div className="mt-1.5 space-y-2 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-xs">
@@ -539,7 +539,7 @@ function TimelineTextRow({ kind, text }: TimelineTextRowProps) {
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+            transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
             className="overflow-hidden"
           >
             <div className="mt-1.5 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-xs leading-relaxed whitespace-pre-wrap text-ink-secondary">
@@ -833,7 +833,7 @@ export function SubagentCard({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+            transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
             className="overflow-hidden"
           >
             <div className="border-t border-line-subtle bg-surface/35 px-3 py-2.5">
@@ -986,7 +986,7 @@ export function SubagentParallelGroup({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+            transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
             className="overflow-hidden"
           >
             <div className="space-y-1.5 border-t border-line-subtle p-2">

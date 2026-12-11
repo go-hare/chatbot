@@ -1,7 +1,7 @@
 import type { AgentWakeState, Sender } from '@chatbot/shared-util-domain';
 import { pickAgentAvatarSurface } from './agent-platform-icon';
 
-export const PACHAT_TOKENS = {
+export const CHATBOT_TOKENS = {
   surfaceCanvas: '#ffffff',
   surfaceMuted: '#f4f7ff',
   surfaceRail: 'linear-gradient(#fff0e7 0%, #feeef2 34%, #f4edfc 64%, #eaedff 100%)',

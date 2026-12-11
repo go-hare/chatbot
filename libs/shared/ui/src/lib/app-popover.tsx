@@ -2,7 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { AnimatePresence, motion } from 'framer-motion';
 import { Popover } from '@heroui/react';
 import { cn } from './cn';
-import { PACHAT_TOKENS } from './tokens';
+import { CHATBOT_TOKENS } from './tokens';
 
 export interface AppPopoverProps {
   readonly trigger: ReactNode;
@@ -93,7 +93,7 @@ export function ContextMenu({
           initial={{ opacity: 0, scale: 0.96, y: -4 }}
           animate={{ opacity: 1, scale: 1, y: 0 }}
           exit={{ opacity: 0, scale: 0.96, y: -4 }}
-          transition={{ duration: 0.16, ease: PACHAT_TOKENS.easing }}
+          transition={{ duration: 0.16, ease: CHATBOT_TOKENS.easing }}
           style={{ left: x, top: y }}
           className="fixed z-50 min-w-[168px] rounded-card border border-line bg-surface/94 p-1.5 shadow-popover backdrop-blur-xl"
         >

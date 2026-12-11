@@ -18,7 +18,7 @@ export const AUTO_BROWSER_SIDE_PANEL_WIDTH = 560;
 export const MIN_SIDE_PANEL_WIDTH = 340;
 export const MAX_SIDE_PANEL_WIDTH = 720;
 
-export const PREVIEW_TAB_DRAG_MIME = 'application/x-pachat-preview-tab';
+export const PREVIEW_TAB_DRAG_MIME = 'application/x-chatbot-preview-tab';
 
 export interface PreviewTabDragPayload {
   readonly tabId: string;

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react';
 import type { PreviewItem } from '@chatbot/shared-util-domain';
-import { AgentAvatar, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { AgentAvatar, CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   Bot,
@@ -179,7 +179,7 @@ export function SubagentPreviewPanel({
                 initial={{ height: 0, opacity: 0 }}
                 animate={{ height: 'auto', opacity: 1 }}
                 exit={{ height: 0, opacity: 0 }}
-                transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+                transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
                 className="overflow-hidden"
               >
                 <div className="border-t border-line-subtle bg-surface-tint px-3 py-2.5 text-ui-xs leading-relaxed whitespace-pre-wrap text-ink-secondary">

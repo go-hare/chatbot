@@ -137,8 +137,8 @@ describe('OptionListCard and helpers', () => {
   });
 
   it('matches option-list tool names, parses single/multi schemas, formats replies, and infers receipts', () => {
-    expect(isOptionListToolName('pachat_ask_options')).toBe(true);
-    expect(isOptionListToolName('mcp__pachat__pachat_ask_options')).toBe(true);
+    expect(isOptionListToolName('chatbot_ask_options')).toBe(true);
+    expect(isOptionListToolName('mcp__chatbot__chatbot_ask_options')).toBe(true);
     expect(isOptionListToolName('option_list')).toBe(true);
     expect(isOptionListToolName('tools:ask_options')).toBe(true);
     expect(isOptionListToolName('agent.ask_user_question')).toBe(true);
@@ -260,7 +260,7 @@ describe('OptionListCard and helpers', () => {
         {
           type: 'tool-call',
           toolCallId: 'tc-opt-1',
-          toolName: 'pachat_ask_options',
+          toolName: 'chatbot_ask_options',
           argsText: JSON.stringify({
             question: '选择缓存方案',
             options: [
@@ -555,7 +555,7 @@ describe('OptionListCard and helpers', () => {
         {
           type: 'tool-call',
           toolCallId: 'tc-opt-reload',
-          toolName: 'pachat_ask_options',
+          toolName: 'chatbot_ask_options',
           argsText: JSON.stringify({
             question: '选择前端打包方案',
             options: [
@@ -615,7 +615,7 @@ describe('OptionListCard and helpers', () => {
         {
           type: 'tool-call',
           toolCallId: 'tc-opt-readonly',
-          toolName: 'pachat_ask_options',
+          toolName: 'chatbot_ask_options',
           argsText: JSON.stringify({
             question: '选择发布窗口',
             options: [
@@ -673,7 +673,7 @@ describe('OptionListCard and helpers', () => {
         {
           type: 'tool-call',
           toolCallId: 'tc-opt-secret',
-          toolName: 'pachat_ask_options',
+          toolName: 'chatbot_ask_options',
           argsText: JSON.stringify({
             question: 'SECRET_QUESTION_TITLE',
             options: [
@@ -710,7 +710,7 @@ describe('OptionListCard and helpers', () => {
         {
           type: 'tool-call',
           toolCallId: 'tc-opt-bad',
-          toolName: 'pachat_ask_options',
+          toolName: 'chatbot_ask_options',
           argsText: '{"invalid": true}',
           result: 'error',
         },

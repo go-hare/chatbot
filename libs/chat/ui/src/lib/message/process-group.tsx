@@ -10,7 +10,7 @@ import {
   type MessagePrimitive,
   type PartState,
 } from '@assistant-ui/react';
-import { PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import { CheckCircle2, ChevronRight, Loader2, XCircle } from 'lucide-react';
 
@@ -191,7 +191,7 @@ export function ProcessGroup({ part, children }: ProcessGroupProps) {
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+            transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
             className="overflow-hidden"
           >
             <div

@@ -26,7 +26,7 @@ afterEach(() => {
 
 describe('readSafeLocalFile', () => {
   it('reads .svg files with both UTF-8 textContent and base64 dataUrl', async () => {
-    const dir = createTempDir('pachat-local-svg-');
+    const dir = createTempDir('chatbot-local-svg-');
     const svgPath = path.join(dir, 'diagram.svg');
     const svgContent =
       '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><circle cx="5" cy="5" r="4"/></svg>';
@@ -46,7 +46,7 @@ describe('readSafeLocalFile', () => {
   });
 
   it('reads .png files as base64 dataUrl without textContent', async () => {
-    const dir = createTempDir('pachat-local-png-');
+    const dir = createTempDir('chatbot-local-png-');
     const pngPath = path.join(dir, 'preview.png');
     const pngBytes = Buffer.from([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
@@ -67,7 +67,7 @@ describe('readSafeLocalFile', () => {
   });
 
   it('reads file:// URLs containing spaces and Chinese characters', async () => {
-    const dir = createTempDir('pachat-local-url-');
+    const dir = createTempDir('chatbot-local-url-');
     const nestedDir = path.join(dir, '输出 目录');
     fs.mkdirSync(nestedDir);
     const mdPath = path.join(nestedDir, '架构 说明.md');
@@ -92,7 +92,7 @@ describe('readSafeLocalFile', () => {
   });
 
   it('infers mime types for text, code, .env.example, and unknown extensions', async () => {
-    const dir = createTempDir('pachat-local-types-');
+    const dir = createTempDir('chatbot-local-types-');
     const htmlPath = path.join(dir, 'report.html');
     const envExamplePath = path.join(dir, '.env.example');
     const unknownTextPath = path.join(dir, 'notes.customext');
@@ -126,7 +126,7 @@ describe('readSafeLocalFile', () => {
   });
 
   it('rejects relative paths, empty strings, invalid URLs, directories, and missing files', async () => {
-    const dir = createTempDir('pachat-local-invalid-');
+    const dir = createTempDir('chatbot-local-invalid-');
 
     for (const invalidInput of [
       '',
@@ -152,7 +152,7 @@ describe('readSafeLocalFile', () => {
   });
 
   it('blocks sensitive secret paths both directly and through symlinks', async () => {
-    const dir = createTempDir('pachat-local-secret-');
+    const dir = createTempDir('chatbot-local-secret-');
     const sshDir = path.join(dir, '.ssh');
     fs.mkdirSync(sshDir);
     const keyFile = path.join(sshDir, 'id_rsa');
@@ -180,10 +180,15 @@ describe('readSafeLocalFile', () => {
     const envLocalFile = path.join(dir, '.env.local');
     fs.writeFileSync(envLocalFile, 'TOKEN=abc\n', 'utf8');
 
-    const daemonDir = path.join(dir, '.pachat-daemon');
+    const daemonDir = path.join(dir, '.chatbot-daemon');
     fs.mkdirSync(daemonDir);
     const daemonConfig = path.join(daemonDir, 'config.json');
     fs.writeFileSync(daemonConfig, '{"token":"secret"}', 'utf8');
+
+    const legacyDaemonDir = path.join(dir, '.pachat-daemon');
+    fs.mkdirSync(legacyDaemonDir);
+    const legacyDaemonConfig = path.join(legacyDaemonDir, 'config.json');
+    fs.writeFileSync(legacyDaemonConfig, '{"token":"secret"}', 'utf8');
 
     const kubeDir = path.join(dir, '.kube');
     fs.mkdirSync(kubeDir);
@@ -227,6 +232,7 @@ describe('readSafeLocalFile', () => {
       envFile,
       envLocalFile,
       daemonConfig,
+      legacyDaemonConfig,
       kubeConfig,
       dockerConfig,
       gitConfig,
@@ -264,7 +270,7 @@ describe('readSafeLocalFile', () => {
   });
 
   it('enforces size limits for text/svg (2 MiB) and binary media (10 MiB)', async () => {
-    const dir = createTempDir('pachat-local-size-');
+    const dir = createTempDir('chatbot-local-size-');
 
     const oversizedSvgPath = path.join(dir, 'huge.svg');
     fs.writeFileSync(

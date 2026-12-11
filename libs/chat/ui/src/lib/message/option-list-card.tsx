@@ -17,7 +17,7 @@ import { ToolCallCard } from '../tool-call-card';
 import { useChatMessageContext } from './message-context';
 
 const OPTION_LIST_TOOL_NAMES: ReadonlySet<string> = new Set([
-  'pachat_ask_options',
+  'chatbot_ask_options',
   'option_list',
   'ask_options',
   'ask_user_question',

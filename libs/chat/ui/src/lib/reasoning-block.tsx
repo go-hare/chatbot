@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import type { ReasoningMessagePartProps } from '@assistant-ui/react';
-import { PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import { ChevronRight, Sparkles } from 'lucide-react';
 import { useIsInProcessTimeline } from './message/process-group';
@@ -71,7 +71,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+              transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
               className="overflow-hidden"
             >
               <div className="mt-1.5 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-sm leading-relaxed whitespace-pre-wrap text-ink-muted">
@@ -118,7 +118,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+            transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
             className="overflow-hidden"
           >
             <div className="border-t border-line-subtle px-3 py-2 text-ui-sm leading-relaxed whitespace-pre-wrap text-ink-muted">

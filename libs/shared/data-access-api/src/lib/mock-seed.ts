@@ -21,7 +21,7 @@ export function createInitialWorkspaces(): Workspace[] {
   return [
     {
       id: DEFAULT_WORKSPACE_ID,
-      name: '核心研发空间',
+      name: 'ChatBot',
       slug: 'core-eng',
       description: '多 Agent 协作研发、架构评审与任务流转主工作空间',
       issuePrefix: 'TASK',
@@ -103,12 +103,12 @@ export function createInitialWorkspaceSkills(): SkillEntry[] {
     },
     {
       id: 'sk-ws-design',
-      key: 'pachat-token-lint',
-      name: 'Pachat 设计令牌走查',
+      key: 'chatbot-token-lint',
+      name: 'ChatBot 设计令牌走查',
       description: '校验 Tailwind v4 语义颜色与 HeroUI v3 弹窗布局规范。',
       root: 'workspace',
       enabled: true,
-      sourcePath: '.agents/skills/pachat-token-lint/SKILL.md',
+      sourcePath: '.agents/skills/chatbot-token-lint/SKILL.md',
     },
     {
       id: 'sk-prov-claude',
@@ -406,7 +406,7 @@ export const AGENT_ANTIGRAVITY: AgentSender = {
   acceptFriendRequests: true,
   cardCode: 'ag-gm7r',
   ownerName: '林深',
-  skills: DEFAULT_AGENT_SKILLS.filter((s) => s.key === 'pachat-token-lint'),
+  skills: DEFAULT_AGENT_SKILLS.filter((s) => s.key === 'chatbot-token-lint'),
   runtimeSkills: DEFAULT_AGENT_SKILLS.filter((s) => s.root === 'universal'),
   mountedWorkspaceIds: [DEFAULT_WORKSPACE_ID, 'ws-design'],
 };
@@ -527,7 +527,7 @@ export function createInitialGroups(): ChatGroup[] {
       id: 'grp-arch',
       workspaceId: DEFAULT_WORKSPACE_ID,
       name: '产品设计与架构评审',
-      topic: '多 Agent 群聊边界、流式事件协议与 Pachat 极简设计规范',
+      topic: '多 Agent 群聊边界、流式事件协议与 ChatBot 极简设计规范',
       category: '研发架构',
       unreadCount: 1,
       lastSeq: 5,
@@ -692,7 +692,7 @@ export function createInitialMessagesByGroup(): Record<string, ChatMessage[]> {
         attachments: [
           {
             id: 'att-design-spec',
-            name: 'pachat-tokens-v1.json',
+            name: 'chatbot-tokens-v1.json',
             mimeType: 'application/json',
             size: 4280,
             url: 'data:application/json;charset=utf-8,%7B%22surface%22%3A%22%23f5f5f7%22%2C%22ink%22%3A%22%23000000db%22%7D',
@@ -873,7 +873,7 @@ export const INITIAL_KNOWLEDGE_FILES_BY_GROUP: Readonly<
     {
       id: 'kb-arch-1',
       groupId: 'grp-arch',
-      name: 'pachat-tokens-v1.json',
+      name: 'chatbot-tokens-v1.json',
       bytes: 4301,
       mimeType: 'application/json',
       uploadedBy: SELF_USER,

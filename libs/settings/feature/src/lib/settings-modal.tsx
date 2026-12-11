@@ -459,7 +459,7 @@ export function SettingsModal({
                 </div>
 
                 <p className="pt-1 text-center text-ui-xs text-ink-muted">
-                  Chatbot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）
+                  ChatBot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）
                 </p>
               </div>
             ) : null}

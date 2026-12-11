@@ -3,7 +3,7 @@ import { useAui } from '@assistant-ui/react';
 import type { AgentSender, Sender } from '@chatbot/shared-util-domain';
 import {
   AgentAvatar,
-  PACHAT_TOKENS,
+  CHATBOT_TOKENS,
   PlatformBadge,
   WakeStateBadge,
   cn,
@@ -153,7 +153,7 @@ export function MentionPopover({
           initial={{ opacity: 0, y: 8, scale: 0.98 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
           exit={{ opacity: 0, y: 6, scale: 0.98 }}
-          transition={{ duration: 0.18, ease: PACHAT_TOKENS.easing }}
+          transition={{ duration: 0.18, ease: CHATBOT_TOKENS.easing }}
           className="absolute bottom-[calc(100%+8px)] left-0 z-30 w-full max-w-[340px] rounded-2xl border border-line bg-surface/95 p-1.5 shadow-popover backdrop-blur-xl"
         >
           <div className="px-2.5 py-1.5 text-2xs font-medium tracking-wide text-indigo-600/75">

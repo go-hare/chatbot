@@ -70,7 +70,7 @@ export function runGuestDialogMainWorldBootstrap(
 
   const ObjectCtor = winRoot.Object || Object;
   const defProp = ObjectCtor.defineProperty;
-  const installedSymbol = Symbol.for('pachat.dialogBridgeInstalled');
+  const installedSymbol = Symbol.for('chatbot.dialogBridgeInstalled');
   if (winRoot[installedSymbol]) {
     return;
   }
@@ -232,8 +232,8 @@ export function installGuestDialogBridge(
   }
 
   installedWindows.add(win);
-  const reqType = `__pachat_dlg_req_${token}`;
-  const resType = `__pachat_dlg_res_${token}`;
+  const reqType = `__chatbot_dlg_req_${token}`;
+  const resType = `__chatbot_dlg_res_${token}`;
 
   const sendSync =
     options?.sendSyncDialog ??

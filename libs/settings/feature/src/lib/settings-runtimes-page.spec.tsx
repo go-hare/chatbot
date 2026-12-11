@@ -16,9 +16,9 @@ function createDaemonStatus(
 ): ManagedDaemonStatus {
   return {
     state: 'not_configured',
-    binaryPath: '/Applications/Pachat.app/Contents/Resources/bin/pachat-daemon',
+    binaryPath: '/Applications/ChatBot.app/Contents/Resources/bin/chatbot-daemon',
     binaryFound: true,
-    configPath: '/Users/demo/.pachat/daemon.json',
+    configPath: '/Users/demo/.chatbot/daemon.json',
     configured: false,
     serverUrl: null,
     pid: null,

@@ -29,7 +29,7 @@ import {
   useSettingsStore,
 } from '@chatbot/settings-data-access';
 import { AuthView } from '@chatbot/settings-feature';
-import { AvatarThemeProvider, PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { AvatarThemeProvider, CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
@@ -767,7 +767,7 @@ export function App() {
                   initial={{ width: 0, opacity: 0 }}
                   animate={{ width: 300, opacity: 1 }}
                   exit={{ width: 0, opacity: 0 }}
-                  transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+                  transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
                   className="h-full shrink-0 overflow-hidden"
                 >
                   <GroupMembersPanel

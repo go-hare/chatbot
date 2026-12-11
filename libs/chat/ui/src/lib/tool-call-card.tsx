@@ -3,7 +3,7 @@ import {
   useAuiState,
   type ToolCallMessagePartProps,
 } from '@assistant-ui/react';
-import { PACHAT_TOKENS, cn } from '@chatbot/shared-ui';
+import { CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 import {
   CheckCircle2,
@@ -125,7 +125,7 @@ export function extractToolSummaryHint(
   }
 
   if (
-    lower.startsWith('pachat_browser') ||
+    lower.startsWith('chatbot_browser') ||
     lower === 'webfetch' ||
     lower.includes('browser') ||
     lower.includes('fetch')
@@ -394,7 +394,7 @@ export function ToolCallCard({
               initial={{ height: 0, opacity: 0 }}
               animate={{ height: 'auto', opacity: 1 }}
               exit={{ height: 0, opacity: 0 }}
-              transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+              transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
               className="overflow-hidden"
             >
               <div className="mt-1.5 space-y-2 rounded-chip border border-line-subtle bg-surface/55 px-2.5 py-2 text-ui-xs">
@@ -470,7 +470,7 @@ export function ToolCallCard({
             initial={{ height: 0, opacity: 0 }}
             animate={{ height: 'auto', opacity: 1 }}
             exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.2, ease: PACHAT_TOKENS.easing }}
+            transition={{ duration: 0.2, ease: CHATBOT_TOKENS.easing }}
             className="overflow-hidden"
           >
             <div className="space-y-2 border-t border-line-subtle bg-surface/35 px-3 py-2.5 text-ui-xs">

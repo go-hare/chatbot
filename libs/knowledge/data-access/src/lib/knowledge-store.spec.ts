@@ -95,7 +95,7 @@ describe('useKnowledgeStore', () => {
     const countBeforeReplace =
       useKnowledgeStore.getState().knowledgeFilesByGroup['grp-arch']?.length ??
       0;
-    const replacement = new File(['updated tokens'], 'pachat-tokens-v1.json', {
+    const replacement = new File(['updated tokens'], 'chatbot-tokens-v1.json', {
       type: 'application/json',
     });
     await useKnowledgeStore
@@ -106,7 +106,7 @@ describe('useKnowledgeStore', () => {
       useKnowledgeStore.getState().knowledgeFilesByGroup['grp-arch'] ?? [];
     expect(afterReplace).toHaveLength(countBeforeReplace);
     expect(
-      afterReplace.find((f) => f.name === 'pachat-tokens-v1.json')?.bytes
+      afterReplace.find((f) => f.name === 'chatbot-tokens-v1.json')?.bytes
     ).toBe(replacement.size);
 
     // Deleting calls transport and removes the file cleanly
