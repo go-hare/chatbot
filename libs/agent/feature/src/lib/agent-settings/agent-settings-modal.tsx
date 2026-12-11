@@ -215,7 +215,7 @@ export function AgentSettingsModal({
                     onCancel={() => setPlatformPickerOpen(false)}
                   />
 
-                  <div className="mt-3.5 overflow-hidden rounded-bubble border border-line bg-surface divide-y divide-line">
+                  <div className="mt-3.5 overflow-hidden rounded-bubble border border-line bg-surface/82 backdrop-blur-sm divide-y divide-line">
                     <AgentStatusRow
                       wakeModeKind={wakeMode.kind}
                       wakeTestState={wakeTestState}
@@ -232,7 +232,7 @@ export function AgentSettingsModal({
                     <button
                       type="button"
                       onClick={() => onOpenProfileCard?.(resolvedAgent)}
-                      className="flex w-full cursor-pointer items-center gap-3.5 bg-surface px-4 py-3.5 text-left transition-colors hover:bg-surface-muted"
+                      className="flex w-full cursor-pointer items-center gap-3.5 bg-transparent px-4 py-3.5 text-left transition-colors hover:bg-surface-muted"
                     >
                       <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-surface-subtle text-ink">
                         <IdCard className="h-[18px] w-[18px]" />
@@ -251,7 +251,7 @@ export function AgentSettingsModal({
                     <button
                       type="button"
                       onClick={() => onReconnectAgent(resolvedAgent)}
-                      className="flex w-full cursor-pointer items-center gap-3.5 bg-surface px-4 py-3.5 text-left transition-colors hover:bg-surface-muted"
+                      className="flex w-full cursor-pointer items-center gap-3.5 bg-transparent px-4 py-3.5 text-left transition-colors hover:bg-surface-muted"
                     >
                       <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-surface-subtle text-ink">
                         <RefreshCw className="h-[18px] w-[18px]" />
@@ -267,7 +267,7 @@ export function AgentSettingsModal({
                       <ChevronRight className="h-4 w-4 shrink-0 text-ink-subtle" />
                     </button>
 
-                    <div className="bg-surface">
+                    <div className="bg-transparent">
                       <button
                         type="button"
                         aria-expanded={removeNoticeOpen}

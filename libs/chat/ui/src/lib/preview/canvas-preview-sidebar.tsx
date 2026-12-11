@@ -1411,7 +1411,7 @@ export function CanvasPreviewSidebar({
         data-slot="preview-file-loading"
         role="status"
         aria-label="正在加载文件内容"
-        className="space-y-3 p-5"
+        className="ui-page-gradient h-full space-y-3 p-5"
       >
         <div className="h-4 w-1/3 animate-pulse rounded bg-surface-hover" />
         <div className="h-3 w-full animate-pulse rounded bg-surface-muted" />
@@ -1423,7 +1423,7 @@ export function CanvasPreviewSidebar({
     const renderFileError = (message: string) => (
       <div
         data-slot="preview-file-error"
-        className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
+        className="ui-page-gradient flex h-full flex-col items-center justify-center gap-3 p-6 text-center"
       >
         <span className="flex h-10 w-10 items-center justify-center rounded-full bg-danger-bg text-danger">
           <AlertCircle className="h-5 w-5" />
@@ -1490,9 +1490,9 @@ export function CanvasPreviewSidebar({
         return (
           <div
             data-slot="preview-image-viewer"
-            className="flex h-full flex-col bg-surface-tint"
+            className="ui-page-gradient flex h-full flex-col"
           >
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface px-3.5 py-2">
+            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface/85 px-3.5 py-2 backdrop-blur-sm">
               <div className="flex items-center gap-2 text-2xs text-ink-muted tabular-nums">
                 {activeItem.width && activeItem.height ? (
                   <span>
@@ -1555,7 +1555,7 @@ export function CanvasPreviewSidebar({
           return media.node;
         }
         return (
-          <div className="flex h-full flex-col items-center justify-center gap-4 p-6">
+          <div className="ui-page-gradient flex h-full flex-col items-center justify-center gap-4 p-6">
             <FileTypeBadge
               filename={activeItem.title}
               mimeType={activeItem.mimeType}
@@ -1574,7 +1574,7 @@ export function CanvasPreviewSidebar({
           return media.node;
         }
         return (
-          <div className="flex h-full items-center justify-center bg-surface-tint p-4">
+          <div className="ui-page-gradient flex h-full items-center justify-center p-4">
             <video
               controls
               src={media.src}
@@ -1651,7 +1651,7 @@ export function CanvasPreviewSidebar({
                 className="h-full rounded-none border-0"
               />
             ) : (
-              <div className="h-full overflow-auto p-5">
+              <div className="ui-page-gradient h-full overflow-auto p-5">
                 <StandaloneMarkdown content={resolvedText} />
               </div>
             );
@@ -1664,7 +1664,7 @@ export function CanvasPreviewSidebar({
                 className="h-full rounded-none border-0"
               />
             ) : (
-              <div className="h-full overflow-auto p-4">
+              <div className="ui-page-gradient h-full overflow-auto p-4">
                 <MermaidDiagram code={resolvedText} />
               </div>
             );
@@ -1700,7 +1700,7 @@ export function CanvasPreviewSidebar({
         return (
           <div
             data-slot="preview-binary-card"
-            className="flex h-full flex-col items-center justify-center gap-4 p-6 text-center"
+            className="ui-page-gradient flex h-full flex-col items-center justify-center gap-4 p-6 text-center"
           >
             <FileTypeBadge
               filename={activeItem.title}
@@ -1766,9 +1766,9 @@ export function CanvasPreviewSidebar({
             className="h-full rounded-none border-0"
           />
         ) : (
-          <div className="h-full overflow-auto p-5">
+          <div className="ui-page-gradient h-full overflow-auto p-5">
             {activeItem.meta ? (
-              <div className="mb-3 rounded-chip border border-line-subtle bg-surface-tint px-3 py-1.5 text-ui-xs text-ink-muted">
+              <div className="mb-3 rounded-chip border border-line-subtle bg-surface/85 px-3 py-1.5 text-ui-xs text-ink-muted backdrop-blur-sm">
                 {activeItem.meta}
               </div>
             ) : null}
@@ -1784,13 +1784,13 @@ export function CanvasPreviewSidebar({
             className="h-full rounded-none border-0"
           />
         ) : (
-          <div className="h-full overflow-auto p-4">
+          <div className="ui-page-gradient h-full overflow-auto p-4">
             <MermaidDiagram code={activeItem.code} />
           </div>
         );
       case 'file-tree':
         return (
-          <div className="h-full overflow-auto p-4">
+          <div className="ui-page-gradient h-full overflow-auto p-4">
             <FileTree
               files={activeItem.files}
               title={activeItem.title}
@@ -2041,6 +2041,10 @@ export function CanvasPreviewSidebar({
         data-slot="canvas-preview-sidebar-body"
         className={cn(
           'min-h-0 flex-1 overflow-hidden',
+          !isCollapsedKeepAlive &&
+            activeItem &&
+            activeItem.kind !== 'webview' &&
+            'ui-page-gradient',
           isResizing && 'pointer-events-none'
         )}
       >

@@ -1295,7 +1295,7 @@ export function BrowserWebView({
       )}
     >
       {/* Row 1: Navigation + URL bar + Page actions */}
-      <div className="flex shrink-0 items-center gap-1.5 border-b border-line-subtle bg-surface-muted/80 px-2.5 py-2">
+      <div className="ui-header-gradient flex shrink-0 items-center gap-1.5 border-b border-line-subtle px-2.5 py-2">
         <div className="flex shrink-0 items-center gap-0.5">
           <button
             type="button"
@@ -1658,9 +1658,9 @@ export function BrowserWebView({
       ) : (
         <div
           data-slot="browser-webview-empty"
-          className="flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-auto bg-surface-tint p-6 text-center"
+          className="ui-page-gradient flex min-h-0 flex-1 flex-col items-center justify-center gap-5 overflow-auto p-6 text-center"
         >
-          <div className="flex h-11 w-11 items-center justify-center rounded-card border border-line bg-surface text-ink-secondary shadow-card">
+          <div className="flex h-11 w-11 items-center justify-center rounded-card border border-line bg-surface/90 text-ink-secondary shadow-card backdrop-blur-sm">
             <Globe className="h-5 w-5" aria-hidden="true" />
           </div>
           <div className="max-w-xs space-y-1">
@@ -1677,7 +1677,7 @@ export function BrowserWebView({
                 key={preset.url}
                 type="button"
                 onClick={() => navigateTo(preset.url)}
-                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-item border border-line bg-surface px-3 py-2 text-left transition-colors hover:border-line-strong hover:bg-surface-hover"
+                className="flex w-full cursor-pointer items-center justify-between gap-2 rounded-item border border-line bg-surface/90 px-3 py-2 text-left backdrop-blur-sm transition-colors hover:border-line-strong hover:bg-surface-hover"
               >
                 <div className="min-w-0">
                   <div className="truncate text-ui-xs font-medium text-ink">

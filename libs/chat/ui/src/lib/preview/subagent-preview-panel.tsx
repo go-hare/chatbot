@@ -72,14 +72,14 @@ export function SubagentPreviewPanel({
       data-slot="subagent-preview-panel"
       data-subagent-status={item.status}
       className={cn(
-        'h-full space-y-4 overflow-y-auto bg-surface p-4 text-ui-sm text-ink',
+        'ui-page-gradient h-full space-y-4 overflow-y-auto p-4 text-ui-sm text-ink',
         className
       )}
     >
       {/* Status & metadata header */}
       <section
         data-slot="subagent-preview-header"
-        className="space-y-2.5 rounded-item border border-line bg-surface-tint p-3"
+        className="ui-banner-gradient space-y-2.5 rounded-item border border-line p-3"
       >
         <div className="flex flex-wrap items-center gap-2">
           <span className="inline-flex items-center gap-1 rounded-chip bg-brand-violet-soft px-2 py-0.5 text-2xs font-medium text-brand-violet">
@@ -147,7 +147,7 @@ export function SubagentPreviewPanel({
       {promptText ? (
         <section
           data-slot="subagent-preview-prompt"
-          className="overflow-hidden rounded-item border border-line bg-surface"
+          className="overflow-hidden rounded-item border border-line bg-surface/90 backdrop-blur-sm"
         >
           <button
             type="button"
@@ -194,7 +194,7 @@ export function SubagentPreviewPanel({
       {/* Full vertical tool timeline */}
       <section
         data-slot="subagent-preview-timeline"
-        className="overflow-hidden rounded-item border border-line bg-surface"
+        className="overflow-hidden rounded-item border border-line bg-surface/90 backdrop-blur-sm"
       >
         <div className="flex items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted/60 px-3 py-2">
           <h3 className="text-ui-xs font-semibold text-ink">执行时间线</h3>
@@ -232,7 +232,7 @@ export function SubagentPreviewPanel({
       {/* Final report */}
       <section
         data-slot="subagent-preview-report"
-        className="overflow-hidden rounded-item border border-line bg-surface"
+        className="overflow-hidden rounded-item border border-line bg-surface/90 backdrop-blur-sm"
       >
         <div className="border-b border-line-subtle bg-surface-muted/60 px-3 py-2">
           <h3 className="text-ui-xs font-semibold text-ink">最终汇报</h3>
