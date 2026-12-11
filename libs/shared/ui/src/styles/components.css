@@ -82,7 +82,13 @@
   }
 
   .ui-list-gradient {
-    background: linear-gradient(180deg, #fff7f1 0, #fcfafb 150px, #fafafb 100%);
+    background: linear-gradient(
+      180deg,
+      #fff9f4 0px,
+      #fdfbfe 120px,
+      #ffffff 280px,
+      #ffffff 100%
+    );
   }
 
   .ui-page-gradient {
