@@ -7,6 +7,7 @@ import type {
   AuthSessionPayload,
   ChatGroup,
   ChatMessage,
+  ContactSearchResult,
   ContactsBundle,
   CreateAgentInput,
   CreatedPersonalAccessToken,
@@ -17,6 +18,7 @@ import type {
   CreateScheduledJobInput,
   CreateWorkspaceInput,
   DaemonRuntimeStatus,
+  FriendRequest,
   GroupSettingsPatch,
   HumanSender,
   IssueStatusEntry,
@@ -30,6 +32,8 @@ import type {
   RegisterUserInput,
   ScheduledJob,
   ScheduledJobRun,
+  SendFriendRequestInput,
+  SendFriendRequestResult,
   SendMessageInput,
   Sender,
   SkillEntry,
@@ -397,6 +401,33 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
         type: 'schedule.deleted',
         groupId: parsed['groupId'],
         jobId: parsed['jobId'],
+      };
+    }
+
+    case 'contacts.updated': {
+      const reason =
+        typeof parsed['reason'] === 'string' &&
+        parsed['reason'].trim().length > 0
+          ? parsed['reason'].trim()
+          : undefined;
+      const affectedUserIds = Array.isArray(parsed['affectedUserIds'])
+        ? parsed['affectedUserIds'].filter(
+            (id): id is string => typeof id === 'string' && id.length > 0
+          )
+        : undefined;
+      const rawRequest = parsed['request'];
+      const request =
+        isRecord(rawRequest) &&
+        typeof rawRequest['id'] === 'string' &&
+        isRecord(rawRequest['from']) &&
+        isRecord(rawRequest['to'])
+          ? (rawRequest as unknown as FriendRequest)
+          : undefined;
+      return {
+        type: 'contacts.updated',
+        ...(reason !== undefined ? { reason } : {}),
+        ...(affectedUserIds !== undefined ? { affectedUserIds } : {}),
+        ...(request !== undefined ? { request } : {}),
       };
     }
 
@@ -1085,14 +1116,68 @@ export class HttpChatTransport implements ChatTransport {
     return this.request<ContactsBundle>('GET', '/api/v1/contacts');
   }
 
+  async searchContacts(
+    query: string,
+    forMemberId?: string
+  ): Promise<readonly ContactSearchResult[]> {
+    const params = new URLSearchParams();
+    params.set('q', query);
+    if (forMemberId && forMemberId.trim().length > 0) {
+      params.set('forMemberId', forMemberId.trim());
+    }
+    const resp = await this.request<unknown>(
+      'GET',
+      `/api/v1/contacts/search?${params.toString()}`
+    );
+    return unpackListField<ContactSearchResult>(resp, 'results');
+  }
+
+  sendFriendRequest(
+    input: SendFriendRequestInput
+  ): Promise<SendFriendRequestResult> {
+    const body: Record<string, string> = {};
+    if (input.fromId !== undefined && input.fromId.trim().length > 0) {
+      body['fromId'] = input.fromId.trim();
+    }
+    if (input.toId !== undefined && input.toId.trim().length > 0) {
+      body['toId'] = input.toId.trim();
+    }
+    if (input.query !== undefined && input.query.trim().length > 0) {
+      body['query'] = input.query.trim();
+    }
+    if (input.note !== undefined) {
+      body['note'] = input.note;
+    }
+    return this.request<SendFriendRequestResult>(
+      'POST',
+      '/api/v1/contacts/friend-requests',
+      body
+    );
+  }
+
   async respondFriendRequest(
     requestId: string,
     accept: boolean
   ): Promise<void> {
-    await this.request<{ readonly handled: boolean }>(
+    await this.request<{
+      readonly handled: boolean;
+      readonly accepted?: boolean;
+      readonly request?: FriendRequest;
+    }>(
       'POST',
       `/api/v1/contacts/friend-requests/${encodeURIComponent(requestId)}/respond`,
       { accept }
+    );
+  }
+
+  async removeFriend(friendId: string, ownerId?: string): Promise<void> {
+    const query =
+      ownerId && ownerId.trim().length > 0
+        ? `?ownerId=${encodeURIComponent(ownerId.trim())}`
+        : '';
+    await this.request<{ readonly deleted: boolean }>(
+      'DELETE',
+      `/api/v1/contacts/friends/${encodeURIComponent(friendId)}${query}`
     );
   }
 

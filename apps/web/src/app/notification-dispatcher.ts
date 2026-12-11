@@ -17,6 +17,8 @@ export interface NotificationDispatchContext {
   readonly notificationsEnabled: boolean;
   readonly soundEnabled: boolean;
   readonly activeGroupId: string | null;
+  readonly currentUserId?: string;
+  readonly ownAgentIds?: readonly string[];
   readonly findGroup: (groupId: string) => ChatGroup | undefined;
   readonly findMessage: (
     groupId: string,
@@ -202,6 +204,47 @@ export function createNotificationDispatcher(
         return;
       }
       dispatchMessage(message, ctx);
+      return;
+    }
+
+    if (
+      event.type === 'contacts.updated' &&
+      event.reason === 'friend_request_created' &&
+      event.request
+    ) {
+      const { request } = event;
+      if (
+        isSelfSender(request.from) ||
+        (ctx.currentUserId !== undefined &&
+          request.from.id === ctx.currentUserId)
+      ) {
+        return;
+      }
+      const ownedTargetIds = new Set<string>([
+        ...(ctx.currentUserId ? [ctx.currentUserId] : []),
+        ...(ctx.ownAgentIds ?? []),
+      ]);
+      const isTargetedToSelfOrOwnAgent =
+        isSelfSender(request.to) ||
+        (ownedTargetIds.size > 0 && ownedTargetIds.has(request.to.id));
+      if (!isTargetedToSelfOrOwnAgent) {
+        return;
+      }
+      if (!rememberNotified(`friend-request:${request.id}`)) {
+        return;
+      }
+      const normalizedNote = request.note?.replace(/\s+/g, ' ').trim();
+      const body = normalizedNote
+        ? normalizedNote.length <= MAX_NOTIFICATION_BODY_LENGTH
+          ? normalizedNote
+          : `${normalizedNote.slice(0, MAX_NOTIFICATION_BODY_LENGTH - 1).trimEnd()}…`
+        : '请求添加你为好友';
+      void ctx.showNotification({
+        title: request.from.name,
+        subtitle: '新的好友申请',
+        body,
+        silent: !ctx.soundEnabled,
+      });
     }
   };
 

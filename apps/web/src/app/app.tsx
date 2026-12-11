@@ -674,7 +674,7 @@ export function App() {
                   currentUser={view.currentUser}
                   selectedAgent={view.selectedRailAgent}
                   ownAgents={view.railAgents}
-                  onAddFriend={ui.openInviteOthers}
+                  onAddFriend={ui.openAddFriend}
                   onSelectSender={ui.openMemberProfile}
                   onGroupInvitationAccepted={ui.resetToSelfChat}
                 />
@@ -812,6 +812,7 @@ export function App() {
         <WorkspaceModals
           ui={ui}
           activeGroup={view.activeGroup}
+          selectedRailAgent={view.selectedRailAgent}
           railAgents={view.railAgents}
           activeAgents={view.activeAgents}
           onAgentCreated={handleAgentCreated}

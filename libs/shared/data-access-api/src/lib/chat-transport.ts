@@ -7,6 +7,7 @@ import type {
   AuthSessionPayload,
   ChatGroup,
   ChatMessage,
+  ContactSearchResult,
   ContactsBundle,
   CreateAgentInput,
   CreatedPersonalAccessToken,
@@ -27,6 +28,8 @@ import type {
   RegisterUserInput,
   ScheduledJob,
   ScheduledJobRun,
+  SendFriendRequestInput,
+  SendFriendRequestResult,
   SendMessageInput,
   Sender,
   SkillEntry,
@@ -176,7 +179,15 @@ export interface ChatTransport {
 
   // Contacts & Knowledge
   listContacts(): Promise<ContactsBundle>;
+  searchContacts(
+    query: string,
+    forMemberId?: string
+  ): Promise<readonly ContactSearchResult[]>;
+  sendFriendRequest(
+    input: SendFriendRequestInput
+  ): Promise<SendFriendRequestResult>;
   respondFriendRequest(requestId: string, accept: boolean): Promise<void>;
+  removeFriend(friendId: string, ownerId?: string): Promise<void>;
   respondGroupInvitation(
     invitationId: string,
     accept: boolean

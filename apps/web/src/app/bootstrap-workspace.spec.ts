@@ -199,4 +199,32 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
 
     listWorkspacesSpy.mockRestore();
   });
+
+  it('hydrates friendsByMemberId and outgoingFriendRequests and refreshes contacts on contacts.updated events', async () => {
+    const transport = new MockChatTransport();
+    await bootstrapWorkspace(transport);
+
+    expect(useContactsStore.getState().friendsByMemberId['human-self']).toHaveLength(2);
+    expect(useContactsStore.getState().friendsByMemberId['agent-claude']).toHaveLength(2);
+    expect(useContactsStore.getState().outgoingFriendRequests).toEqual([]);
+
+    const refreshSpy = vi.spyOn(useContactsStore.getState(), 'refreshContacts');
+
+    // Sending via transport emits contacts.updated -> bootstrap listener calls refreshContacts
+    const sent = await transport.sendFriendRequest({
+      fromId: 'human-self',
+      toId: 'human-suhang',
+      note: 'SSE 同步测试',
+    });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(refreshSpy).toHaveBeenCalledWith('human-self');
+    expect(
+      useContactsStore
+        .getState()
+        .outgoingFriendRequests.some((req) => req.id === sent.request.id)
+    ).toBe(true);
+
+    refreshSpy.mockRestore();
+  });
 });

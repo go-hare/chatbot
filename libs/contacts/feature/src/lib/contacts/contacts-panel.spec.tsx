@@ -274,4 +274,42 @@ describe('ContactsPanel', () => {
     expect(screen.getByText('还没有好友')).toBeTruthy();
     expect(screen.getByText('Claude 架构师')).toBeTruthy();
   });
+
+  it('in Mode B (selected Agent), displays 为 {Agent} 添加好友 CTA and incoming friend requests addressed to that Agent', () => {
+    const onAddFriend = vi.fn();
+    const onRespondFriendRequest = vi.fn();
+
+    render(
+      <ContactsPanel
+        currentUser={selfUser}
+        selectedAgent={ownDeepSeek}
+        ownAgents={[ownClaude, ownDeepSeek]}
+        friendRequests={sampleFriendRequests}
+        groupInvitations={sampleGroupInvitations}
+        friendsByMemberId={{ [ownDeepSeek.id]: [] }}
+        onAddFriend={onAddFriend}
+        onRespondFriendRequest={onRespondFriendRequest}
+        onRespondGroupInvitation={vi.fn()}
+        onSelectSender={vi.fn()}
+      />
+    );
+
+    // Top CTA calls onAddFriend(ownDeepSeek)
+    fireEvent.click(
+      screen.getByRole('button', { name: '为 DeepSeek 调研员 添加好友' })
+    );
+    expect(onAddFriend).toHaveBeenCalledWith(ownDeepSeek);
+
+    // Only incoming friend request addressed to ownDeepSeek (fr-2) is shown, not fr-1 (to selfUser)
+    expect(screen.getByText('新请求 (1)')).toBeTruthy();
+    expect(screen.queryByTestId('friend-request-fr-1')).toBeNull();
+    const fr2Card = screen.getByTestId('friend-request-fr-2');
+    expect(within(fr2Card).getByRole('button', { name: /陈念/ })).toBeTruthy();
+
+    fireEvent.click(within(fr2Card).getByRole('button', { name: '通过' }));
+    expect(onRespondFriendRequest).toHaveBeenCalledWith('fr-2', 'accept');
+
+    fireEvent.click(within(fr2Card).getByRole('button', { name: '忽略' }));
+    expect(onRespondFriendRequest).toHaveBeenCalledWith('fr-2', 'ignore');
+  });
 });

@@ -164,6 +164,12 @@ describe('notification-dispatcher', () => {
               message.groupId === groupId && message.id === messageId
           )),
       showNotification: overrides.showNotification ?? showNotification,
+      ...(overrides.currentUserId !== undefined
+        ? { currentUserId: overrides.currentUserId }
+        : {}),
+      ...(overrides.ownAgentIds !== undefined
+        ? { ownAgentIds: overrides.ownAgentIds }
+        : {}),
       ...(overrides.isWindowBackgrounded
         ? { isWindowBackgrounded: overrides.isWindowBackgrounded }
         : {}),
@@ -510,5 +516,93 @@ describe('notification-dispatcher', () => {
         })
       )
     ).toBe('发来一条新消息');
+  });
+
+  it('dispatches desktop notification for incoming friend_request_created addressed to self or own Agent and ignores self-originated or unrelated requests', () => {
+    const dispatcher = createNotificationDispatcher();
+    const { ctx, showNotification } = createContext({
+      soundEnabled: true,
+      currentUserId: SELF_USER.id,
+      ownAgentIds: [AGENT_CLAUDE.id],
+    });
+
+    // Incoming friend request to self -> notifies once with note
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'contacts.updated',
+        reason: 'friend_request_created',
+        request: {
+          id: 'fr-notify-1',
+          from: OTHER_HUMAN,
+          to: SELF_USER,
+          note: '一起讨论新架构',
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      ctx
+    );
+    expect(showNotification).toHaveBeenCalledTimes(1);
+    expect(showNotification).toHaveBeenLastCalledWith({
+      title: '周云',
+      subtitle: '新的好友申请',
+      body: '一起讨论新架构',
+      silent: false,
+    });
+
+    // Duplicate friend_request_created is deduplicated
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'contacts.updated',
+        reason: 'friend_request_created',
+        request: {
+          id: 'fr-notify-1',
+          from: OTHER_HUMAN,
+          to: SELF_USER,
+          note: '一起讨论新架构',
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      ctx
+    );
+    expect(showNotification).toHaveBeenCalledTimes(1);
+
+    // Incoming friend request to own Agent without note -> falls back to default body
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'contacts.updated',
+        reason: 'friend_request_created',
+        request: {
+          id: 'fr-notify-2',
+          from: OTHER_HUMAN,
+          to: AGENT_CLAUDE,
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      ctx
+    );
+    expect(showNotification).toHaveBeenCalledTimes(2);
+    expect(showNotification).toHaveBeenLastCalledWith({
+      title: '周云',
+      subtitle: '新的好友申请',
+      body: '请求添加你为好友',
+      silent: false,
+    });
+
+    // Outgoing friend request from self to someone else -> suppressed
+    dispatcher.handleRealtimeNotificationEvent(
+      {
+        type: 'contacts.updated',
+        reason: 'friend_request_created',
+        request: {
+          id: 'fr-notify-3',
+          from: SELF_USER,
+          to: OTHER_HUMAN,
+          note: '我发出的',
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      },
+      ctx
+    );
+    expect(showNotification).toHaveBeenCalledTimes(2);
   });
 });

@@ -377,4 +377,58 @@ describe('MockChatTransport', () => {
     );
     expect(agentAfterLeave?.mountedWorkspaceIds).toEqual([]);
   });
+
+  it('supports stateful friend search, request sending, auto-accept, bidirectional accept, removal, and contacts.updated events', async () => {
+    const transport = new MockChatTransport();
+    const events: RealtimeEvent[] = [];
+    const unsubscribe = transport.subscribe((event) => events.push(event));
+
+    // Initial search includes 苏杭 as relation 'none' and 苏杭的 GLM as 'incoming_pending'
+    const initialResults = await transport.searchContacts('');
+    const suhang = initialResults.find((r) => r.sender.id === 'human-suhang');
+    const peerGlm = initialResults.find(
+      (r) => r.sender.id === 'agent-suhang-glm'
+    );
+    expect(suhang?.relation).toBe('none');
+    expect(peerGlm?.relation).toBe('incoming_pending');
+    expect(peerGlm?.pendingRequestId).toBe('fr-seed-1');
+
+    // Sending friend request to 苏杭 creates outgoing request and emits contacts.updated
+    const sent = await transport.sendFriendRequest({
+      toId: 'human-suhang',
+      note: '一起交流多 Agent 协作',
+    });
+    expect(sent.autoAccepted).toBe(false);
+    expect(sent.request.to.id).toBe('human-suhang');
+
+    const bundleAfterSend = await transport.listContacts();
+    expect(
+      bundleAfterSend.outgoingFriendRequests?.some(
+        (req) => req.id === sent.request.id
+      )
+    ).toBe(true);
+    expect(bundleAfterSend.friendsByMemberId?.['agent-claude']).toBeDefined();
+
+    // Sending friend request to 苏杭的 GLM (who already sent incoming request) auto-accepts!
+    const auto = await transport.sendFriendRequest({
+      toId: 'agent-suhang-glm',
+    });
+    expect(auto.autoAccepted).toBe(true);
+    const bundleAfterAuto = await transport.listContacts();
+    expect(
+      bundleAfterAuto.friends.some((f) => f.id === 'agent-suhang-glm')
+    ).toBe(true);
+    expect(bundleAfterAuto.friendRequests).toHaveLength(0);
+
+    // Removing friend updates friendsByMemberId and emits contacts.updated
+    await transport.removeFriend('agent-suhang-glm', 'human-self');
+    const bundleAfterRemove = await transport.listContacts();
+    expect(
+      bundleAfterRemove.friends.some((f) => f.id === 'agent-suhang-glm')
+    ).toBe(false);
+
+    unsubscribe();
+    const contactEvents = events.filter((e) => e.type === 'contacts.updated');
+    expect(contactEvents.length).toBeGreaterThanOrEqual(3);
+  });
 });

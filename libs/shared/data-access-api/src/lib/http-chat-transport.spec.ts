@@ -1248,4 +1248,112 @@ describe('HttpChatTransport', () => {
     );
     expect(calls[0]?.credentials).toBe('include');
   });
+
+  it('calls contacts search, sendFriendRequest, removeFriend endpoints and parses contacts.updated SSE event', async () => {
+    const calls: CapturedCall[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({
+        url,
+        method,
+        headers,
+        credentials: init?.credentials,
+        body,
+      });
+
+      if (url.includes('/api/v1/contacts/search')) {
+        return createJsonResponse({
+          code: 200,
+          data: [
+            {
+              sender: { kind: 'human', id: 'human-suhang', name: '苏杭' },
+              relation: 'none',
+            },
+          ],
+        });
+      }
+      if (url.endsWith('/api/v1/contacts/friend-requests') && method === 'POST') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            request: {
+              id: 'fr-99',
+              from: { kind: 'agent', id: 'agent-claude', name: 'Claude 架构师', platform: 'claude', badge: 'Claude', wakeState: 'online' },
+              to: { kind: 'human', id: 'human-suhang', name: '苏杭' },
+              note: '一起协作',
+              createdAt: '2026-12-11T00:00:00.000Z',
+            },
+            autoAccepted: false,
+          },
+        });
+      }
+      if (url.includes('/api/v1/contacts/friends/') && method === 'DELETE') {
+        return createJsonResponse({ code: 200, data: { deleted: true } });
+      }
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-default',
+      fetchImpl: fetchMock,
+    });
+
+    const results = await transport.searchContacts('苏杭', 'agent-claude');
+    expect(results).toHaveLength(1);
+    expect(results[0]?.sender.id).toBe('human-suhang');
+    expect(results[0]?.relation).toBe('none');
+
+    const sent = await transport.sendFriendRequest({
+      fromId: 'agent-claude',
+      toId: 'human-suhang',
+      note: '一起协作',
+    });
+    expect(sent.request.id).toBe('fr-99');
+    expect(sent.autoAccepted).toBe(false);
+
+    await transport.removeFriend('human-suhang', 'agent-claude');
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET http://127.0.0.1:7900/api/v1/contacts/search?q=%E8%8B%8F%E6%9D%AD&forMemberId=agent-claude',
+      'POST http://127.0.0.1:7900/api/v1/contacts/friend-requests',
+      'DELETE http://127.0.0.1:7900/api/v1/contacts/friends/human-suhang?ownerId=agent-claude',
+    ]);
+    expect(calls[1]?.body).toEqual({
+      fromId: 'agent-claude',
+      toId: 'human-suhang',
+      note: '一起协作',
+    });
+
+    const parsed = parseRealtimeEventPayload(
+      JSON.stringify({
+        type: 'contacts.updated',
+        reason: 'friend_request_created',
+        affectedUserIds: ['human-self', 'human-suhang'],
+        request: {
+          id: 'fr-100',
+          from: { kind: 'human', id: 'human-suhang', name: '苏杭' },
+          to: { kind: 'human', id: 'human-self', name: '林深' },
+          note: '你好',
+          createdAt: '2026-12-11T00:00:00.000Z',
+        },
+      })
+    );
+    expect(parsed).toEqual({
+      type: 'contacts.updated',
+      reason: 'friend_request_created',
+      affectedUserIds: ['human-self', 'human-suhang'],
+      request: {
+        id: 'fr-100',
+        from: { kind: 'human', id: 'human-suhang', name: '苏杭' },
+        to: { kind: 'human', id: 'human-self', name: '林深' },
+        note: '你好',
+        createdAt: '2026-12-11T00:00:00.000Z',
+      },
+    });
+  });
 });

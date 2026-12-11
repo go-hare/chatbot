@@ -57,6 +57,7 @@ export type ActiveModal =
       readonly attachToGroup: boolean;
     }
   | { readonly kind: 'invite-others' }
+  | { readonly kind: 'add-friend'; readonly forMember: Sender | null }
   | { readonly kind: 'agent-settings'; readonly agentId: string }
   | { readonly kind: 'agent-card'; readonly agentId: string }
   | { readonly kind: 'agent-wake'; readonly agentId: string }
@@ -160,6 +161,11 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
   );
   const openInviteOthers = useCallback(
     () => setActiveModal({ kind: 'invite-others' }),
+    []
+  );
+  const openAddFriend = useCallback(
+    (forMember?: Sender | null) =>
+      setActiveModal({ kind: 'add-friend', forMember: forMember ?? null }),
     []
   );
   const openAgentSettings = useCallback(
@@ -320,6 +326,7 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     openPairingOwnList,
     openPairingForAgent,
     openInviteOthers,
+    openAddFriend,
     openAgentSettings,
     openAgentCard,
     openAgentWake,

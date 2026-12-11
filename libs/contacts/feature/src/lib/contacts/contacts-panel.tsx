@@ -98,12 +98,44 @@ export function ContactsPanel({
 
   if (selectedAgent) {
     const agentFriends = friendsByMemberId[selectedAgent.id] ?? [];
+    const agentIncomingRequests = friendRequests.filter(
+      (request) => request.to.id === selectedAgent.id
+    );
     const otherOwnAgents = ownAgents.filter(
       (agent) => agent.id !== selectedAgent.id
     );
 
     return (
       <div className="flex flex-col gap-3 pb-4">
+        <button
+          type="button"
+          onClick={() => onAddFriend(selectedAgent)}
+          className="flex h-[38px] w-full cursor-pointer items-center justify-center gap-1.5 rounded-full border-[1.5px] border-line-ink bg-surface px-3 text-ui-md font-semibold text-ink transition-colors hover:bg-line-subtle"
+        >
+          <Plus className="h-4 w-4 shrink-0" />
+          <span className="truncate">为 {selectedAgent.name} 添加好友</span>
+        </button>
+
+        {agentIncomingRequests.length > 0 ? (
+          <section className="flex flex-col">
+            <div className="px-1.5 pt-1 pb-1 text-ui-xs font-semibold text-ink-muted">
+              新请求 ({agentIncomingRequests.length})
+            </div>
+            <div className="flex flex-col gap-2">
+              {agentIncomingRequests.map((request) => (
+                <FriendRequestCard
+                  key={request.id}
+                  request={request}
+                  currentUser={currentUser}
+                  ownAgentIds={ownAgentIds}
+                  onSelectSender={onSelectSender}
+                  onRespond={handleRespondFriendRequest}
+                />
+              ))}
+            </div>
+          </section>
+        ) : null}
+
         <section className="flex flex-col">
           <div className="px-1.5 pt-1 pb-1 text-ui-xs font-semibold text-ink-muted">
             好友 ({agentFriends.length})

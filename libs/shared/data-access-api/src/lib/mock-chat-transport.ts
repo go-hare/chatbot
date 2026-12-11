@@ -14,6 +14,8 @@ import {
   type AuthSessionPayload,
   type ChatGroup,
   type ChatMessage,
+  type ContactRelationStatus,
+  type ContactSearchResult,
   type ContactsBundle,
   type CreateAgentInput,
   type CreatedPersonalAccessToken,
@@ -37,6 +39,8 @@ import {
   type ScheduledJob,
   type ScheduledJobRun,
   type ScheduledJobType,
+  type SendFriendRequestInput,
+  type SendFriendRequestResult,
   type SendMessageInput,
   type Sender,
   type SkillEntry,
@@ -64,6 +68,8 @@ import type {
 import {
   AVAILABLE_AGENTS,
   DEFAULT_WORKSPACE_ID,
+  PEER_AGENT_CHENNIAN_QWEN,
+  PEER_AGENT_SUHANG_GLM,
   PERSONAL_WORKSPACE_ID,
   SEED_HUMAN_CONTACTS,
   SELF_USER,
@@ -286,8 +292,9 @@ export class MockChatTransport implements ChatTransport {
   private issuesByWorkspace: Record<string, TeamIssue[]>;
   private issueCountersByWorkspace: Record<string, number>;
   private friendRequests: FriendRequest[];
+  private outgoingFriendRequests: FriendRequest[];
   private groupInvitations: GroupInvitation[];
-  private friends: Sender[];
+  private friendsByMemberId: Record<string, Sender[]>;
   private knowledgeByGroup: Record<string, KnowledgeFile[]>;
   private schedulesByGroup: Record<string, ScheduledJob[]>;
   private scheduleRunsByJob: Record<string, ScheduledJobRun[]>;
@@ -356,8 +363,9 @@ export class MockChatTransport implements ChatTransport {
       [PERSONAL_WORKSPACE_ID]: 0,
     };
     this.friendRequests = createInitialFriendRequests();
+    this.outgoingFriendRequests = [];
     this.groupInvitations = createInitialGroupInvitations();
-    this.friends = [...(createInitialFriendsByMemberId()[SELF_USER.id] ?? [])];
+    this.friendsByMemberId = createInitialFriendsByMemberId();
     this.knowledgeByGroup = createInitialKnowledgeFilesByGroup();
     this.schedulesByGroup = {};
     this.scheduleRunsByJob = {};
@@ -1789,12 +1797,251 @@ export class MockChatTransport implements ChatTransport {
   // Contacts & Knowledge
   // ============================================================================
 
+  private getOwnIdentityIds(): Set<string> {
+    const ids = new Set<string>([this.currentUser.id]);
+    for (const agent of this.availableAgents) {
+      if (!agent.ownerId || agent.ownerId === this.currentUser.id) {
+        ids.add(agent.id);
+      }
+    }
+    return ids;
+  }
+
+  private getMockEmailForSender(sender: Sender): string | undefined {
+    if (sender.kind !== 'human') {
+      return undefined;
+    }
+    if (sender.id === this.currentUser.id) {
+      return this.authAccount.email;
+    }
+    switch (sender.id) {
+      case 'human-self':
+        return 'lin@chatbot.local';
+      case 'human-yun':
+        return 'zhou@chatbot.local';
+      case 'human-suhang':
+        return 'suhang@chatbot.local';
+      case 'human-chennian':
+        return 'chennian@chatbot.local';
+      default:
+        return undefined;
+    }
+  }
+
+  private getContactDirectory(): Sender[] {
+    const map = new Map<string, Sender>();
+    const add = (sender: Sender) => {
+      if (!map.has(sender.id)) {
+        map.set(sender.id, sender);
+      }
+    };
+    add(this.currentUser);
+    for (const human of SEED_HUMAN_CONTACTS) {
+      add(human);
+    }
+    for (const agent of this.availableAgents) {
+      add(agent);
+    }
+    add(PEER_AGENT_SUHANG_GLM);
+    add(PEER_AGENT_CHENNIAN_QWEN);
+    for (const group of this.groups) {
+      for (const member of group.members) {
+        add(member);
+      }
+    }
+    return [...map.values()];
+  }
+
+  private addBidirectionalMockFriend(a: Sender, b: Sender): void {
+    const listA = this.friendsByMemberId[a.id] ?? [];
+    if (!listA.some((item) => item.id === b.id)) {
+      this.friendsByMemberId[a.id] = [b, ...listA];
+    }
+    const listB = this.friendsByMemberId[b.id] ?? [];
+    if (!listB.some((item) => item.id === a.id)) {
+      this.friendsByMemberId[b.id] = [a, ...listB];
+    }
+  }
+
+  private resolveContactRelation(
+    actorId: string,
+    targetId: string
+  ): {
+    readonly relation: ContactRelationStatus;
+    readonly pendingRequestId?: string;
+  } {
+    const friends = this.friendsByMemberId[actorId] ?? [];
+    if (friends.some((friend) => friend.id === targetId)) {
+      return { relation: 'friend' };
+    }
+    const incoming = this.friendRequests.find(
+      (req) => req.from.id === targetId && req.to.id === actorId
+    );
+    if (incoming) {
+      return { relation: 'incoming_pending', pendingRequestId: incoming.id };
+    }
+    const outgoing = this.outgoingFriendRequests.find(
+      (req) => req.from.id === actorId && req.to.id === targetId
+    );
+    if (outgoing) {
+      return { relation: 'outgoing_pending', pendingRequestId: outgoing.id };
+    }
+    return { relation: 'none' };
+  }
+
   async listContacts(): Promise<ContactsBundle> {
+    const ownIds = this.getOwnIdentityIds();
+    const friendsByMemberId: Record<string, Sender[]> = {};
+    for (const memberId of ownIds) {
+      friendsByMemberId[memberId] = [...(this.friendsByMemberId[memberId] ?? [])];
+    }
     return {
-      friends: [...this.friends],
-      friendRequests: [...this.friendRequests],
+      friends: [...(this.friendsByMemberId[this.currentUser.id] ?? [])],
+      friendsByMemberId,
+      friendRequests: this.friendRequests.filter((req) => ownIds.has(req.to.id)),
+      outgoingFriendRequests: this.outgoingFriendRequests.filter((req) =>
+        ownIds.has(req.from.id)
+      ),
       groupInvitations: [...this.groupInvitations],
     };
+  }
+
+  async searchContacts(
+    query: string,
+    forMemberId?: string
+  ): Promise<readonly ContactSearchResult[]> {
+    const ownIds = this.getOwnIdentityIds();
+    const actorId = forMemberId?.trim() || this.currentUser.id;
+    const normalizedQuery = query.trim().toLowerCase();
+
+    const candidates = this.getContactDirectory().filter((candidate) => {
+      if (candidate.id === actorId) {
+        return false;
+      }
+      if (ownIds.has(actorId) && ownIds.has(candidate.id)) {
+        return false;
+      }
+      if (!normalizedQuery) {
+        return true;
+      }
+      const email = this.getMockEmailForSender(candidate);
+      const searchableFields: Array<string | undefined> = [
+        candidate.name,
+        candidate.id,
+        candidate.cardCode,
+        candidate.intro,
+        email,
+        candidate.kind === 'agent' ? candidate.platform : undefined,
+        candidate.kind === 'agent' ? candidate.badge : undefined,
+        candidate.kind === 'agent' ? candidate.ownerName : undefined,
+      ];
+      return searchableFields.some(
+        (field) =>
+          typeof field === 'string' &&
+          field.toLowerCase().includes(normalizedQuery)
+      );
+    });
+
+    return candidates.map((sender) => {
+      const { relation, pendingRequestId } = this.resolveContactRelation(
+        actorId,
+        sender.id
+      );
+      return {
+        sender,
+        relation,
+        ...(pendingRequestId ? { pendingRequestId } : {}),
+      };
+    });
+  }
+
+  async sendFriendRequest(
+    input: SendFriendRequestInput
+  ): Promise<SendFriendRequestResult> {
+    const fromId = input.fromId?.trim() || this.currentUser.id;
+    const ownIds = this.getOwnIdentityIds();
+    if (!ownIds.has(fromId)) {
+      throw new Error('无权以该身份发起好友申请');
+    }
+    const directory = this.getContactDirectory();
+    const fromSender = directory.find((item) => item.id === fromId);
+    if (!fromSender) {
+      throw new Error('未找到申请发起身份');
+    }
+
+    let toSender: Sender | undefined;
+    if (input.toId?.trim()) {
+      const targetId = input.toId.trim();
+      toSender = directory.find((item) => item.id === targetId);
+    } else if (input.query?.trim()) {
+      const q = input.query.trim().toLowerCase();
+      toSender = directory.find((item) => {
+        const email = this.getMockEmailForSender(item)?.toLowerCase();
+        return (
+          item.id.toLowerCase() === q ||
+          item.cardCode?.toLowerCase() === q ||
+          email === q ||
+          item.name.toLowerCase() === q
+        );
+      });
+    }
+
+    if (!toSender) {
+      throw new Error('未找到对应的用户或 Agent');
+    }
+    if (toSender.id === fromSender.id || ownIds.has(toSender.id)) {
+      throw new Error('不能添加自己或自己的 Agent 为好友');
+    }
+
+    const existingFriends = this.friendsByMemberId[fromSender.id] ?? [];
+    if (existingFriends.some((friend) => friend.id === toSender.id)) {
+      throw new Error('你们已经是好友了');
+    }
+
+    const reverseIncoming = this.friendRequests.find(
+      (req) => req.from.id === toSender.id && req.to.id === fromSender.id
+    );
+    if (reverseIncoming) {
+      this.friendRequests = this.friendRequests.filter(
+        (req) => req.id !== reverseIncoming.id
+      );
+      this.addBidirectionalMockFriend(fromSender, toSender);
+      this.emit({
+        type: 'contacts.updated',
+        reason: 'friend_request_accepted',
+        affectedUserIds: [fromSender.id, toSender.id],
+        request: reverseIncoming,
+      });
+      return { request: reverseIncoming, autoAccepted: true };
+    }
+
+    if (toSender.acceptFriendRequests === false) {
+      throw new Error('对方暂不接收好友申请');
+    }
+
+    const existingOutgoing = this.outgoingFriendRequests.find(
+      (req) => req.from.id === fromSender.id && req.to.id === toSender.id
+    );
+    if (existingOutgoing) {
+      return { request: existingOutgoing, autoAccepted: false };
+    }
+
+    const trimmedNote = input.note?.trim();
+    const request: FriendRequest = {
+      id: `fr-${++this.idCounter}`,
+      from: fromSender,
+      to: toSender,
+      ...(trimmedNote ? { note: trimmedNote } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    this.outgoingFriendRequests = [request, ...this.outgoingFriendRequests];
+    this.emit({
+      type: 'contacts.updated',
+      reason: 'friend_request_created',
+      affectedUserIds: [fromSender.id, toSender.id],
+      request,
+    });
+    return { request, autoAccepted: false };
   }
 
   async respondFriendRequest(
@@ -1803,9 +2050,35 @@ export class MockChatTransport implements ChatTransport {
   ): Promise<void> {
     const req = this.friendRequests.find((r) => r.id === requestId);
     this.friendRequests = this.friendRequests.filter((r) => r.id !== requestId);
-    if (accept && req && !this.friends.some((f) => f.id === req.from.id)) {
-      this.friends = [...this.friends, req.from];
+    this.outgoingFriendRequests = this.outgoingFriendRequests.filter(
+      (r) => r.id !== requestId
+    );
+    if (accept && req) {
+      this.addBidirectionalMockFriend(req.to, req.from);
     }
+    this.emit({
+      type: 'contacts.updated',
+      reason: accept ? 'friend_request_accepted' : 'friend_request_ignored',
+      ...(req ? { affectedUserIds: [req.from.id, req.to.id], request: req } : {}),
+    });
+  }
+
+  async removeFriend(friendId: string, ownerId?: string): Promise<void> {
+    const actorId = ownerId?.trim() || this.currentUser.id;
+    const actorList = this.friendsByMemberId[actorId] ?? [];
+    this.friendsByMemberId[actorId] = actorList.filter(
+      (friend) => friend.id !== friendId
+    );
+    if (this.friendsByMemberId[friendId]) {
+      this.friendsByMemberId[friendId] = this.friendsByMemberId[friendId].filter(
+        (friend) => friend.id !== actorId
+      );
+    }
+    this.emit({
+      type: 'contacts.updated',
+      reason: 'friend_removed',
+      affectedUserIds: [actorId, friendId],
+    });
   }
 
   async respondGroupInvitation(

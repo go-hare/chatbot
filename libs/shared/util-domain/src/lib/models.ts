@@ -611,6 +611,12 @@ export type RealtimeEvent =
       readonly type: 'schedule.deleted';
       readonly groupId: string;
       readonly jobId: string;
+    }
+  | {
+      readonly type: 'contacts.updated';
+      readonly reason?: string;
+      readonly affectedUserIds?: readonly string[];
+      readonly request?: FriendRequest;
     };
 
 export interface SendMessageInput {
@@ -638,9 +644,35 @@ export interface GroupInvitation {
   readonly createdAt: string;
 }
 
+export type ContactRelationStatus =
+  | 'none'
+  | 'friend'
+  | 'outgoing_pending'
+  | 'incoming_pending';
+
+export interface ContactSearchResult {
+  readonly sender: Sender;
+  readonly relation: ContactRelationStatus;
+  readonly pendingRequestId?: string;
+}
+
+export interface SendFriendRequestInput {
+  readonly fromId?: string;
+  readonly toId?: string;
+  readonly query?: string;
+  readonly note?: string;
+}
+
+export interface SendFriendRequestResult {
+  readonly request: FriendRequest;
+  readonly autoAccepted: boolean;
+}
+
 export interface ContactsBundle {
   readonly friends: readonly Sender[];
+  readonly friendsByMemberId?: Readonly<Record<string, readonly Sender[]>>;
   readonly friendRequests: readonly FriendRequest[];
+  readonly outgoingFriendRequests?: readonly FriendRequest[];
   readonly groupInvitations: readonly GroupInvitation[];
 }
 

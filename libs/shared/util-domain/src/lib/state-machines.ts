@@ -460,6 +460,7 @@ export function applyRealtimeEventToMessages(
     case 'issue.statuses.updated':
     case 'schedule.updated':
     case 'schedule.deleted':
+    case 'contacts.updated':
       return messages;
   }
 }
@@ -551,6 +552,7 @@ export function applyRealtimeEventToGroups(
     case 'issue.statuses.updated':
     case 'schedule.updated':
     case 'schedule.deleted':
+    case 'contacts.updated':
       return groups;
   }
 }

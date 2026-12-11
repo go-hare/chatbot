@@ -252,4 +252,76 @@ describe('MemberProfileModal', () => {
     fireEvent.click(screen.getByRole('button', { name: '返回' }));
     expect(screen.getByRole('heading', { name: 'DeepSeek 助手' })).toBeTruthy();
   });
+
+  it('supports persistent friend relation states: none (callback + error), outgoing_pending, incoming_pending, and friend removal', async () => {
+    const onSendFriendRequest = vi
+      .fn()
+      .mockRejectedValueOnce(new Error('对方暂不接收好友申请'))
+      .mockResolvedValueOnce(undefined);
+    const onAcceptFriendRequest = vi.fn().mockResolvedValue(undefined);
+    const onRemoveFriend = vi.fn().mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={PEER_HUMAN}
+        relationStatus="none"
+        onSendFriendRequest={onSendFriendRequest}
+        onAcceptFriendRequest={onAcceptFriendRequest}
+        onRemoveFriend={onRemoveFriend}
+      />
+    );
+
+    // Server error surfaces in alert and does not flip button to sent
+    fireEvent.click(screen.getByRole('button', { name: '加好友' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent('对方暂不接收好友申请');
+    });
+    expect(screen.getByRole('button', { name: '加好友' })).toBeTruthy();
+
+    // Retry succeeds -> transitions to disabled 已发送好友申请
+    fireEvent.click(screen.getByRole('button', { name: '加好友' }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: '已发送好友申请' })
+      ).toBeDisabled();
+    });
+    expect(onSendFriendRequest).toHaveBeenCalledWith(PEER_HUMAN);
+
+    // incoming_pending renders 通过好友申请 and invokes onAcceptFriendRequest
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={PEER_HUMAN}
+        relationStatus="incoming_pending"
+        incomingRequestId="fr-inc-1"
+        onAcceptFriendRequest={onAcceptFriendRequest}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '通过好友申请' }));
+    await waitFor(() => {
+      expect(onAcceptFriendRequest).toHaveBeenCalledWith('fr-inc-1');
+      expect(screen.getByRole('button', { name: '删除好友' })).toBeTruthy();
+    });
+
+    // friend renders 删除好友 -> confirmation -> invokes onRemoveFriend
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={PEER_HUMAN}
+        relationStatus="friend"
+        onRemoveFriend={onRemoveFriend}
+      />
+    );
+    expect(screen.queryByRole('button', { name: '加好友' })).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '删除好友' }));
+    fireEvent.click(screen.getByRole('button', { name: '确认删除' }));
+    await waitFor(() => {
+      expect(onRemoveFriend).toHaveBeenCalledWith(PEER_HUMAN);
+      expect(screen.getByRole('button', { name: '加好友' })).toBeTruthy();
+    });
+  });
 });

@@ -98,4 +98,72 @@ describe('useContactsStore', () => {
     expect(emitted.some((e) => e.type === 'group.joined')).toBe(false);
     expect((await transport.listContacts()).groupInvitations).toHaveLength(0);
   });
+
+  it('refreshes contacts, searches candidates, sends friend requests (including autoAccepted and error propagation), and removes friends', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+
+    await useContactsStore.getState().refreshContacts('human-self');
+    const refreshed = useContactsStore.getState();
+    expect(refreshed.friendRequests).toHaveLength(1);
+    expect(refreshed.friendsByMemberId['human-self']).toHaveLength(2);
+    expect(refreshed.friendsByMemberId['agent-claude']).toHaveLength(2);
+
+    const searchResults = await useContactsStore
+      .getState()
+      .searchContacts('苏杭');
+    expect(searchResults.some((item) => item.sender.id === 'human-suhang')).toBe(
+      true
+    );
+
+    const sent = await useContactsStore.getState().sendFriendRequest({
+      fromId: 'human-self',
+      toId: 'human-suhang',
+      note: '交个朋友',
+    });
+    expect(sent.autoAccepted).toBe(false);
+    expect(
+      useContactsStore
+        .getState()
+        .outgoingFriendRequests.some((req) => req.id === sent.request.id)
+    ).toBe(true);
+
+    // Sending to incoming requester auto-accepts and updates friendsByMemberId
+    const autoAccepted = await useContactsStore.getState().sendFriendRequest({
+      fromId: 'human-self',
+      toId: 'agent-suhang-glm',
+    });
+    expect(autoAccepted.autoAccepted).toBe(true);
+    expect(
+      useContactsStore
+        .getState()
+        .friendsByMemberId['human-self']?.some(
+          (friend) => friend.id === 'agent-suhang-glm'
+        )
+    ).toBe(true);
+    expect(useContactsStore.getState().friendRequests).toHaveLength(0);
+
+    // Remove friend updates friendsByMemberId
+    await useContactsStore
+      .getState()
+      .removeFriend('agent-suhang-glm', 'human-self');
+    expect(
+      useContactsStore
+        .getState()
+        .friendsByMemberId['human-self']?.some(
+          (friend) => friend.id === 'agent-suhang-glm'
+        )
+    ).toBe(false);
+
+    // Server errors propagate to callers instead of being swallowed
+    vi.spyOn(transport, 'sendFriendRequest').mockRejectedValueOnce(
+      new Error('对方暂不接收好友申请')
+    );
+    await expect(
+      useContactsStore.getState().sendFriendRequest({
+        fromId: 'human-self',
+        toId: 'human-suhang',
+      })
+    ).rejects.toThrow('对方暂不接收好友申请');
+  });
 });

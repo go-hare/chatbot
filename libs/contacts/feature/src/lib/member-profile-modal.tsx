@@ -5,21 +5,25 @@ import {
   resolveAgentPlatformMeta,
   resolveAgentWakeMode,
   type AgentSender,
+  type ContactRelationStatus,
   type Sender,
   type SkillEntry,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, Modal, PlatformBadge, cn } from '@chatbot/shared-ui';
 import {
+  AlertCircle,
   ArrowLeft,
   Check,
   ChevronRight,
   IdCard,
   Link2,
+  Loader2,
   MessageCircle,
   Pencil,
   Puzzle,
   Settings,
   UserCheck,
+  UserMinus,
   UserPlus,
 } from 'lucide-react';
 
@@ -100,6 +104,11 @@ export interface MemberProfileModalProps {
   readonly onOpenChange: (isOpen: boolean) => void;
   readonly member: Sender | null;
   readonly isOwnAgent?: boolean;
+  readonly relationStatus?: ContactRelationStatus;
+  readonly incomingRequestId?: string;
+  readonly onSendFriendRequest?: (member: Sender) => Promise<void> | void;
+  readonly onAcceptFriendRequest?: (requestId: string) => Promise<void> | void;
+  readonly onRemoveFriend?: (member: Sender) => Promise<void> | void;
   readonly onMessageSender?: (sender: Sender) => void;
   readonly onEditSelf?: () => void;
   readonly onEditAgentCard?: (agent: AgentSender) => void;
@@ -111,12 +120,21 @@ export function MemberProfileModal({
   onOpenChange,
   member,
   isOwnAgent = false,
+  relationStatus,
+  incomingRequestId,
+  onSendFriendRequest,
+  onAcceptFriendRequest,
+  onRemoveFriend,
   onMessageSender,
   onEditSelf,
   onEditAgentCard,
   onOpenAgentSettings,
 }: MemberProfileModalProps) {
-  const [friendRequestSent, setFriendRequestSent] = useState(false);
+  const [localRelationOverride, setLocalRelationOverride] =
+    useState<ContactRelationStatus | null>(null);
+  const [confirmingRemove, setConfirmingRemove] = useState(false);
+  const [actionPending, setActionPending] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const [activeView, setActiveView] = useState<'profile' | 'skills'>('profile');
   const [fetchedSkills, setFetchedSkills] = useState<readonly SkillEntry[] | null>(
@@ -125,7 +143,10 @@ export function MemberProfileModal({
   const copyTimerRef = useRef<number | null>(null);
 
   useEffect(() => {
-    setFriendRequestSent(false);
+    setLocalRelationOverride(null);
+    setConfirmingRemove(false);
+    setActionPending(false);
+    setActionError(null);
     setCopiedLink(false);
     setActiveView('profile');
     setFetchedSkills(null);
@@ -134,6 +155,12 @@ export function MemberProfileModal({
       copyTimerRef.current = null;
     }
   }, [isOpen, member?.id]);
+
+  useEffect(() => {
+    setLocalRelationOverride(null);
+    setConfirmingRemove(false);
+    setActionError(null);
+  }, [relationStatus]);
 
   useEffect(() => {
     if (!isOpen || !member || member.kind !== 'agent') {
@@ -206,6 +233,73 @@ export function MemberProfileModal({
       : '这个人很低调，还没有写个人简介。';
 
   const canSendFriendRequest = member?.acceptFriendRequests !== false;
+  const effectiveRelation: ContactRelationStatus =
+    localRelationOverride ?? relationStatus ?? 'none';
+
+  const handleSendFriendRequest = async () => {
+    if (!member || actionPending || !canSendFriendRequest) {
+      return;
+    }
+    setActionError(null);
+    if (!onSendFriendRequest) {
+      setLocalRelationOverride('outgoing_pending');
+      return;
+    }
+    setActionPending(true);
+    try {
+      await onSendFriendRequest(member);
+      setLocalRelationOverride('outgoing_pending');
+    } catch (error) {
+      setActionError(
+        error instanceof Error && error.message
+          ? error.message
+          : '发送好友申请失败，请稍后重试'
+      );
+    } finally {
+      setActionPending(false);
+    }
+  };
+
+  const handleAcceptFriendRequest = async () => {
+    if (!incomingRequestId || actionPending) {
+      return;
+    }
+    setActionError(null);
+    setActionPending(true);
+    try {
+      await onAcceptFriendRequest?.(incomingRequestId);
+      setLocalRelationOverride('friend');
+    } catch (error) {
+      setActionError(
+        error instanceof Error && error.message
+          ? error.message
+          : '通过好友申请失败，请稍后重试'
+      );
+    } finally {
+      setActionPending(false);
+    }
+  };
+
+  const handleConfirmRemoveFriend = async () => {
+    if (!member || actionPending) {
+      return;
+    }
+    setActionError(null);
+    setActionPending(true);
+    try {
+      await onRemoveFriend?.(member);
+      setLocalRelationOverride('none');
+      setConfirmingRemove(false);
+    } catch (error) {
+      setActionError(
+        error instanceof Error && error.message
+          ? error.message
+          : '删除好友失败，请稍后重试'
+      );
+    } finally {
+      setActionPending(false);
+    }
+  };
 
   const handleCopyCardLink = async () => {
     if (!member) {
@@ -475,55 +569,136 @@ export function MemberProfileModal({
                   ) : null}
 
                   {role === 'peer' ? (
-                    <div className="mt-4 flex items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={() => onMessageSender?.(member)}
-                        className="ui-btn-primary inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-ui-base font-semibold"
-                      >
-                        <MessageCircle className="h-4 w-4" />
-                        <span>发消息</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!canSendFriendRequest}
-                        aria-pressed={friendRequestSent}
-                        onClick={() => setFriendRequestSent((prev) => !prev)}
-                        className={cn(
-                          'inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-ui-md font-semibold transition-colors disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-ink-subtle',
-                          friendRequestSent
-                            ? 'bg-status-online-bg text-status-online-ink hover:opacity-90'
-                            : 'bg-surface-subtle text-ink hover:bg-surface-hover'
-                        )}
-                      >
-                        {friendRequestSent ? (
-                          <>
+                    <div className="mt-4 space-y-2.5">
+                      <div className="flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => onMessageSender?.(member)}
+                          className="ui-btn-primary inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-ui-base font-semibold"
+                        >
+                          <MessageCircle className="h-4 w-4" />
+                          <span>发消息</span>
+                        </button>
+
+                        {effectiveRelation === 'friend' ? (
+                          <button
+                            type="button"
+                            disabled={actionPending}
+                            onClick={() => setConfirmingRemove((prev) => !prev)}
+                            className={cn(
+                              'inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full px-4 text-ui-md font-semibold transition-colors disabled:opacity-60',
+                              confirmingRemove
+                                ? 'bg-danger-bg text-danger hover:opacity-90'
+                                : 'bg-surface-subtle text-ink hover:bg-surface-hover'
+                            )}
+                          >
+                            <UserMinus className="h-4 w-4" />
+                            <span>删除好友</span>
+                          </button>
+                        ) : effectiveRelation === 'incoming_pending' &&
+                          incomingRequestId ? (
+                          <button
+                            type="button"
+                            disabled={actionPending}
+                            onClick={() => {
+                              void handleAcceptFriendRequest();
+                            }}
+                            className="inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-status-online-bg px-4 text-ui-md font-semibold text-status-online-ink transition-opacity hover:opacity-90 disabled:opacity-60"
+                          >
+                            {actionPending ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : (
+                              <UserCheck className="h-4 w-4" />
+                            )}
+                            <span>通过好友申请</span>
+                          </button>
+                        ) : effectiveRelation === 'outgoing_pending' ? (
+                          <button
+                            type="button"
+                            disabled
+                            className="inline-flex h-[42px] flex-1 cursor-not-allowed items-center justify-center gap-1.5 rounded-full bg-status-online-bg px-4 text-ui-md font-semibold text-status-online-ink opacity-90"
+                          >
                             <UserCheck className="h-4 w-4" />
                             <span>已发送好友申请</span>
-                          </>
-                        ) : canSendFriendRequest ? (
-                          <>
-                            <UserPlus className="h-4 w-4" />
-                            <span>加好友</span>
-                          </>
+                          </button>
                         ) : (
-                          <span>暂不接收好友</span>
+                          <button
+                            type="button"
+                            disabled={!canSendFriendRequest || actionPending}
+                            onClick={() => {
+                              void handleSendFriendRequest();
+                            }}
+                            className="inline-flex h-[42px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-full bg-surface-subtle px-4 text-ui-md font-semibold text-ink transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:bg-surface-subtle disabled:text-ink-subtle"
+                          >
+                            {actionPending ? (
+                              <Loader2 className="h-4 w-4 animate-spin" />
+                            ) : canSendFriendRequest ? (
+                              <>
+                                <UserPlus className="h-4 w-4" />
+                                <span>加好友</span>
+                              </>
+                            ) : (
+                              <span>暂不接收好友</span>
+                            )}
+                          </button>
                         )}
-                      </button>
-                      <button
-                        type="button"
-                        aria-label="复制名片链接"
-                        onClick={() => {
-                          void handleCopyCardLink();
-                        }}
-                        className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
-                      >
-                        {copiedLink ? (
-                          <Check className="h-4 w-4 text-status-online" />
-                        ) : (
-                          <Link2 className="h-4 w-4" />
-                        )}
-                      </button>
+
+                        <button
+                          type="button"
+                          aria-label="复制名片链接"
+                          onClick={() => {
+                            void handleCopyCardLink();
+                          }}
+                          className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
+                        >
+                          {copiedLink ? (
+                            <Check className="h-4 w-4 text-status-online" />
+                          ) : (
+                            <Link2 className="h-4 w-4" />
+                          )}
+                        </button>
+                      </div>
+
+                      {effectiveRelation === 'friend' && confirmingRemove ? (
+                        <div className="flex items-center justify-between gap-2 rounded-card border border-danger/25 bg-danger-bg px-3.5 py-2.5 text-ui-xs text-danger">
+                          <span className="min-w-0 flex-1 font-medium">
+                            确定要删除好友 {member.name} 吗？
+                          </span>
+                          <div className="flex shrink-0 items-center gap-1.5">
+                            <button
+                              type="button"
+                              disabled={actionPending}
+                              onClick={() => {
+                                void handleConfirmRemoveFriend();
+                              }}
+                              className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-full bg-danger px-3 text-ui-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:opacity-60"
+                            >
+                              {actionPending ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : null}
+                              <span>确认删除</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={actionPending}
+                              onClick={() => setConfirmingRemove(false)}
+                              className="inline-flex h-7 cursor-pointer items-center rounded-full bg-surface px-2.5 text-ui-xs font-semibold text-ink transition-colors hover:bg-surface-hover disabled:opacity-60"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+
+                      {actionError ? (
+                        <div
+                          role="alert"
+                          className="flex items-center gap-2 rounded-card border border-danger/30 bg-danger-bg px-3.5 py-2 text-ui-xs font-medium text-danger"
+                        >
+                          <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                          <span className="min-w-0 flex-1">{actionError}</span>
+                        </div>
+                      ) : null}
                     </div>
                   ) : null}
                 </>

@@ -88,10 +88,22 @@ function subscribeTransportEvents(transport: ChatTransport): void {
       event.type === 'schedule.deleted'
     ) {
       useScheduleStore.getState().applyScheduleEvent(event);
+    } else if (event.type === 'contacts.updated') {
+      void useContactsStore
+        .getState()
+        .refreshContacts(useSettingsStore.getState().currentUser?.id);
     }
 
     const groupState = useGroupStore.getState();
     const settingsState = useSettingsStore.getState();
+    const currentUserId = settingsState.currentUser?.id;
+    const ownAgentIds = useAgentStore
+      .getState()
+      .availableAgents.filter(
+        (agent) =>
+          !currentUserId || !agent.ownerId || agent.ownerId === currentUserId
+      )
+      .map((agent) => agent.id);
     const bridge = getDesktopBridge();
     void bridge.setBadgeCount(
       computeTotalUnread(
@@ -105,6 +117,8 @@ function subscribeTransportEvents(transport: ChatTransport): void {
       notificationsEnabled: settingsState.settings.notificationsEnabled,
       soundEnabled: settingsState.settings.soundEnabled,
       activeGroupId: groupState.activeGroupId,
+      ...(currentUserId ? { currentUserId } : {}),
+      ownAgentIds,
       findGroup: (groupId) =>
         groupState.groups.find((group) => group.id === groupId),
       findMessage: (groupId, messageId) =>
@@ -173,14 +187,21 @@ async function hydrateWorkspaceFromTransport(
   }
 
   const friendsByMemberId: Record<string, readonly Sender[]> =
-    transport instanceof MockChatTransport
+    contacts.friendsByMemberId
       ? {
-          ...createInitialFriendsByMemberId(),
-          [currentUser.id]: contacts.friends,
+          ...contacts.friendsByMemberId,
+          ...(currentUser.id in contacts.friendsByMemberId
+            ? {}
+            : { [currentUser.id]: contacts.friends }),
         }
-      : {
-          [currentUser.id]: contacts.friends,
-        };
+      : transport instanceof MockChatTransport
+        ? {
+            ...createInitialFriendsByMemberId(),
+            [currentUser.id]: contacts.friends,
+          }
+        : {
+            [currentUser.id]: contacts.friends,
+          };
 
   useSettingsStore.getState().hydrateSettings({
     currentUser,
@@ -194,6 +215,7 @@ async function hydrateWorkspaceFromTransport(
   useAgentStore.getState().hydrateAgents(availableAgents);
   useContactsStore.getState().hydrateContacts({
     friendRequests: contacts.friendRequests,
+    outgoingFriendRequests: contacts.outgoingFriendRequests ?? [],
     groupInvitations: contacts.groupInvitations,
     friendsByMemberId,
   });
