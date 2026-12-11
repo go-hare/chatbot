@@ -20,6 +20,11 @@ export const HIDDEN_GROUPS_STORAGE_KEY = 'chatbot:hidden-groups:v1';
 export const MANUAL_UNREAD_GROUPS_STORAGE_KEY = 'chatbot:manual-unread-groups:v1';
 
 const inFlightDirectChats = new Map<string, Promise<void>>();
+let activeGroupAutoReadEnabled = true;
+
+export function setActiveGroupAutoReadEnabled(enabled: boolean): void {
+  activeGroupAutoReadEnabled = enabled;
+}
 
 function getSafeLocalStorage(): Storage | null {
   try {
@@ -418,7 +423,11 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
       lastSeq,
     });
 
-    if (targetGroup && unreadCount > 0) {
+    if (
+      targetGroup &&
+      lastSeq > 0 &&
+      (unreadCount > 0 || prevReadSeq < lastSeq)
+    ) {
       await getChatTransport().markGroupRead(groupId, lastSeq);
       set((state) => ({
         groups: state.groups.map((group) => {
@@ -889,6 +898,7 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
 
   resetGroupStore() {
     inFlightDirectChats.clear();
+    activeGroupAutoReadEnabled = true;
     clearPersistedIdList(HIDDEN_GROUPS_STORAGE_KEY);
     clearPersistedIdList(MANUAL_UNREAD_GROUPS_STORAGE_KEY);
     set({
@@ -1005,6 +1015,7 @@ export function ensureGroupStoreSubscriptions(): void {
                   : group.lastSeq;
               const isActiveGroup = group.id === state.activeGroupId;
               if (
+                activeGroupAutoReadEnabled &&
                 isActiveGroup &&
                 event.incrementUnread &&
                 event.seq !== undefined &&
@@ -1012,7 +1023,9 @@ export function ensureGroupStoreSubscriptions(): void {
               ) {
                 seqToMarkRead = nextLastSeq;
               }
-              const shouldMarkRead = isActiveGroup || !event.incrementUnread;
+              const shouldMarkRead =
+                (activeGroupAutoReadEnabled && isActiveGroup) ||
+                !event.incrementUnread;
               const nextReadSeq = shouldMarkRead
                 ? Math.max(group.readSeq, nextLastSeq)
                 : group.readSeq;

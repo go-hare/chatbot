@@ -869,4 +869,101 @@ describe('useMessageStore', () => {
     expect(remaining).toHaveLength(1);
     expect(remaining[0]?.name).toBe('second.txt');
   });
+
+  it('immediately marks prior peer messages as read by self when self replies via sendMessage or message.created', async () => {
+    const transport = await hydrateArchGroup();
+    const peerHuman = {
+      kind: 'human' as const,
+      id: 'human-peer',
+      name: '周云',
+      isSelf: false,
+    };
+
+    const existing = useMessageStore.getState().messagesByGroup['grp-arch'] ?? [];
+    const baseSeq = existing.reduce((max, item) => Math.max(max, item.seq), 0);
+    const peerSeq = baseSeq + 1;
+
+    // Peer sends a message that self has not read yet
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-peer-unread-1',
+        groupId: 'grp-arch',
+        seq: peerSeq,
+        opKey: 'op-peer-unread-1',
+        sender: peerHuman,
+        text: '你看到这份更新了吗？',
+        attachments: [],
+        readByIds: [peerHuman.id],
+        createdAt: '2026-12-11T06:00:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    const beforeReply = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-peer-unread-1');
+    expect(beforeReply?.readByIds).toEqual([peerHuman.id]);
+
+    // Self replies via sendMessage -> peer message immediately includes SELF_USER.id
+    const sendSpy = vi.spyOn(transport, 'sendMessage').mockResolvedValueOnce({
+      id: 'msg-self-reply-1',
+      groupId: 'grp-arch',
+      seq: peerSeq + 1,
+      opKey: 'op-self-reply-1',
+      sender: SELF_USER,
+      text: '看到了，这就处理',
+      attachments: [],
+      readByIds: [SELF_USER.id],
+      createdAt: '2026-12-11T06:01:00.000Z',
+      status: 'sent',
+    });
+
+    await useMessageStore.getState().sendMessage('grp-arch', '看到了，这就处理');
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+
+    const afterReply = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-peer-unread-1');
+    expect(afterReply?.readByIds).toContain(SELF_USER.id);
+
+    // Another peer message arrives, then self message.created arrives via SSE
+    const peerSeq2 = peerSeq + 2;
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-peer-unread-2',
+        groupId: 'grp-arch',
+        seq: peerSeq2,
+        opKey: 'op-peer-unread-2',
+        sender: peerHuman,
+        text: '还有一条补充',
+        attachments: [],
+        readByIds: [peerHuman.id],
+        createdAt: '2026-12-11T06:02:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-self-sse-reply',
+        groupId: 'grp-arch',
+        seq: peerSeq2 + 1,
+        opKey: 'op-self-sse-reply',
+        sender: SELF_USER,
+        text: '收到补充',
+        attachments: [],
+        readByIds: [SELF_USER.id],
+        createdAt: '2026-12-11T06:03:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    const afterSseSelfReply = useMessageStore
+      .getState()
+      .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-peer-unread-2');
+    expect(afterSseSelfReply?.readByIds).toContain(SELF_USER.id);
+  });
 });

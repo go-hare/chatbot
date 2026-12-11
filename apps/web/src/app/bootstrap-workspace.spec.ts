@@ -9,8 +9,10 @@ import { useSettingsStore } from '@chatbot/settings-data-access';
 import {
   MockChatTransport,
   PERSONAL_WORKSPACE_ID,
+  TEAMMATE_YUN,
   getChatTransport,
 } from '@chatbot/shared-data-access-api';
+import type { ChatMessage, RealtimeEvent } from '@chatbot/shared-util-domain';
 import {
   bootstrapWorkspace,
   completeAuthentication,
@@ -226,5 +228,151 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
     ).toBe(true);
 
     refreshSpy.mockRestore();
+  });
+
+  it('auto-marks active group read when focused and a peer message arrives, guards duplicates/seq<=0, and skips when backgrounded', async () => {
+    const transport = new MockChatTransport();
+    const listeners = new Set<(event: RealtimeEvent) => void>();
+    const originalSubscribe = transport.subscribe.bind(transport);
+    vi.spyOn(transport, 'subscribe').mockImplementation((listener) => {
+      listeners.add(listener);
+      const unsub = originalSubscribe(listener);
+      return () => {
+        listeners.delete(listener);
+        unsub();
+      };
+    });
+    const emitIncoming = (event: RealtimeEvent) => {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    };
+
+    await bootstrapWorkspace(transport);
+
+    const activeGroupId = useGroupStore.getState().activeGroupId;
+    const currentUser = useSettingsStore.getState().currentUser;
+    expect(activeGroupId).toBeTruthy();
+    expect(currentUser).toBeTruthy();
+    if (!activeGroupId || !currentUser) {
+      return;
+    }
+
+    const activeGroupBefore = useGroupStore
+      .getState()
+      .groups.find((group) => group.id === activeGroupId);
+    expect(activeGroupBefore).toBeDefined();
+    if (!activeGroupBefore) {
+      return;
+    }
+    const nextSeq = activeGroupBefore.lastSeq + 1;
+
+    const markGroupReadSpy = vi
+      .spyOn(transport, 'markGroupRead')
+      .mockResolvedValue(undefined);
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+
+    const peerMessage: ChatMessage = {
+      id: 'msg-peer-focused-1',
+      groupId: activeGroupId,
+      seq: nextSeq,
+      opKey: 'op-peer-focused-1',
+      sender: TEAMMATE_YUN,
+      text: '在看这个群吗？',
+      attachments: [],
+      readByIds: [TEAMMATE_YUN.id],
+      createdAt: '2026-12-11T06:10:00.000Z',
+      status: 'sent',
+    };
+
+    // 1. Focused window + active group peer message -> marks read once and updates local stores
+    emitIncoming({ type: 'message.created', message: peerMessage });
+    expect(markGroupReadSpy).toHaveBeenCalledTimes(1);
+    expect(markGroupReadSpy).toHaveBeenCalledWith(activeGroupId, nextSeq);
+
+    const storedFocusedMsg = useMessageStore
+      .getState()
+      .messagesByGroup[activeGroupId]?.find(
+        (msg) => msg.id === peerMessage.id
+      );
+    expect(storedFocusedMsg?.readByIds).toContain(currentUser.id);
+    const updatedActiveGroup = useGroupStore
+      .getState()
+      .groups.find((group) => group.id === activeGroupId);
+    expect(updatedActiveGroup?.readSeq).toBe(nextSeq);
+    expect(updatedActiveGroup?.unreadCount).toBe(0);
+
+    // 2. Duplicate seq and non-positive seq do not trigger redundant markGroupRead calls
+    emitIncoming({ type: 'message.created', message: peerMessage });
+    emitIncoming({
+      type: 'message.created',
+      message: {
+        ...peerMessage,
+        id: 'msg-peer-zero-seq',
+        opKey: 'op-peer-zero-seq',
+        seq: 0,
+      },
+    });
+    expect(markGroupReadSpy).toHaveBeenCalledTimes(1);
+
+    // 3. System message or inactive group message does not auto-mark read
+    const inactiveGroup = useGroupStore
+      .getState()
+      .groups.find((group) => group.id !== activeGroupId);
+    expect(inactiveGroup).toBeDefined();
+    if (!inactiveGroup) {
+      return;
+    }
+    emitIncoming({
+      type: 'message.created',
+      message: {
+        ...peerMessage,
+        id: 'msg-system-active',
+        opKey: 'op-system-active',
+        kind: 'system',
+        seq: nextSeq + 1,
+      },
+    });
+    emitIncoming({
+      type: 'message.created',
+      message: {
+        ...peerMessage,
+        id: 'msg-peer-inactive',
+        opKey: 'op-peer-inactive',
+        groupId: inactiveGroup.id,
+        seq: inactiveGroup.lastSeq + 1,
+      },
+    });
+    expect(markGroupReadSpy).toHaveBeenCalledTimes(1);
+
+    // 4. Backgrounded window -> does NOT auto-mark read active group; unreadCount increments
+    hasFocusSpy.mockReturnValue(false);
+    const bgSeq = nextSeq + 2;
+    const bgMessage: ChatMessage = {
+      id: 'msg-peer-bg-1',
+      groupId: activeGroupId,
+      seq: bgSeq,
+      opKey: 'op-peer-bg-1',
+      sender: TEAMMATE_YUN,
+      text: '窗口切走后发的消息',
+      attachments: [],
+      readByIds: [TEAMMATE_YUN.id],
+      createdAt: '2026-12-11T06:12:00.000Z',
+      status: 'sent',
+    };
+    emitIncoming({ type: 'message.created', message: bgMessage });
+
+    expect(markGroupReadSpy).toHaveBeenCalledTimes(1);
+    const storedBgMsg = useMessageStore
+      .getState()
+      .messagesByGroup[activeGroupId]?.find((msg) => msg.id === bgMessage.id);
+    expect(storedBgMsg?.readByIds).toEqual([TEAMMATE_YUN.id]);
+    const groupAfterBg = useGroupStore
+      .getState()
+      .groups.find((group) => group.id === activeGroupId);
+    expect(groupAfterBg?.unreadCount).toBeGreaterThan(0);
+
+    hasFocusSpy.mockRestore();
+    markGroupReadSpy.mockRestore();
   });
 });

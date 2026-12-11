@@ -166,11 +166,14 @@ export function MessageBubble({
     ? 'rounded-card rounded-tr-[6px]'
     : 'rounded-card rounded-tl-[6px]';
   const sender = chatMessage?.sender;
-  const bubbleSurfaceClass = isHumanSender
+  const isSelfHuman = sender
+    ? isSelfSender(sender)
+    : isHumanSender && isRightAligned;
+  const bubbleSurfaceClass = isSelfHuman
     ? 'bg-bubble-self'
     : sender && sender.kind === 'agent'
       ? pickAgentBubbleSurface(sender.platform, sender.badge, sender.id)
-      : 'bg-bubble-peer';
+      : 'bg-bubble-peer border border-line-subtle';
 
   const renderReadReceipt = (side: 'left' | 'right') =>
     hasReadReceiptPeers && (side === 'right' ? isRightAligned : !isRightAligned) ? (
@@ -212,7 +215,7 @@ export function MessageBubble({
                   'border-l-2 pl-2.5 text-ui-sm leading-snug text-ink-muted',
                   hasPrimaryBody && 'mb-2',
                   isEmptyStreaming && 'flex items-center gap-2',
-                  isHumanSender ? 'border-emerald-500/40' : 'border-line-strong'
+                  isSelfHuman ? 'border-emerald-500/40' : 'border-line-strong'
                 )}
               >
                 <div className={cn(isEmptyStreaming && 'min-w-0 flex-1')}>

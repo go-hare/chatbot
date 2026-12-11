@@ -1,0 +1,226 @@
+import { cleanup, render, screen } from '@testing-library/react';
+import {
+  AssistantRuntimeProvider,
+  useExternalStoreRuntime,
+  type ThreadMessageLike,
+} from '@assistant-ui/react';
+import type {
+  AgentSender,
+  ChatMessage,
+  HumanSender,
+} from '@chatbot/shared-util-domain';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { ChatThread } from '../chat-thread';
+import { buildMessageCustomMetadata } from '../message-metadata';
+
+if (typeof window !== 'undefined' && !window.ResizeObserver) {
+  class ResizeObserverStub {
+    observe() {
+      // no-op for jsdom
+    }
+    unobserve() {
+      // no-op for jsdom
+    }
+    disconnect() {
+      // no-op for jsdom
+    }
+  }
+  window.ResizeObserver = ResizeObserverStub;
+}
+
+const SELF_HUMAN: HumanSender = {
+  kind: 'human',
+  id: 'human-yun',
+  name: '周云',
+  isSelf: true,
+};
+
+const PEER_HUMAN: HumanSender = {
+  kind: 'human',
+  id: 'human-lin',
+  name: '林深',
+  isSelf: false,
+};
+
+const AGENT_CLAUDE: AgentSender = {
+  kind: 'agent',
+  id: 'agent-claude',
+  ownerId: 'human-yun',
+  name: 'Claude 架构师',
+  platform: 'claude',
+  badge: 'Claude',
+  wakeState: 'online',
+};
+
+function MessageSurfaceHarness({
+  messages,
+  viewingAgent = null,
+}: {
+  readonly messages: readonly ChatMessage[];
+  readonly viewingAgent?: AgentSender | null;
+}) {
+  const runtime = useExternalStoreRuntime<ChatMessage>({
+    isRunning: false,
+    messages,
+    convertMessage: (msg): ThreadMessageLike => {
+      const role =
+        msg.sender.kind === 'human' && msg.sender.isSelf
+          ? ('user' as const)
+          : ('assistant' as const);
+      return {
+        id: msg.id,
+        role,
+        content: [{ type: 'text', text: msg.text }],
+        createdAt: new Date(msg.createdAt),
+        ...(role === 'assistant'
+          ? { status: { type: 'complete' as const, reason: 'stop' as const } }
+          : {}),
+        metadata: {
+          custom: buildMessageCustomMetadata(msg),
+        },
+      };
+    },
+    onNew: async () => undefined,
+  });
+
+  return (
+    <AssistantRuntimeProvider runtime={runtime}>
+      <ChatThread
+        groupName="人机协作群"
+        currentUser={SELF_HUMAN}
+        viewingAgent={viewingAgent}
+        members={[SELF_HUMAN, PEER_HUMAN, AGENT_CLAUDE]}
+        thinkingAgents={[]}
+        isRunning={false}
+        replyTarget={null}
+        onClearReply={vi.fn()}
+        onReplyMessage={vi.fn()}
+        onRecallMessage={vi.fn()}
+        onToggleReaction={vi.fn()}
+        pendingAttachments={[]}
+        onAddFiles={vi.fn()}
+        onRemoveAttachment={vi.fn()}
+      />
+    </AssistantRuntimeProvider>
+  );
+}
+
+function getBubbleForText(text: string): HTMLElement {
+  const bubble = screen.getByText(text).closest('[data-slot="message-bubble"]');
+  expect(bubble).toBeTruthy();
+  return bubble as HTMLElement;
+}
+
+describe('MessageBubble surface differentiation', () => {
+  afterEach(() => {
+    cleanup();
+  });
+
+  it('uses distinct neutral surface for peer humans, mint surface for self, and agent pastel surface for agents', () => {
+    const messages: readonly ChatMessage[] = [
+      {
+        id: 'msg-peer-human',
+        groupId: 'grp-h2h',
+        seq: 1,
+        opKey: 'op-1',
+        sender: PEER_HUMAN,
+        text: '这是另一位真人成员发的消息',
+        attachments: [],
+        createdAt: '2026-12-11T05:00:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-self-human',
+        groupId: 'grp-h2h',
+        seq: 2,
+        opKey: 'op-2',
+        sender: SELF_HUMAN,
+        text: '这是我自己发的消息',
+        attachments: [],
+        createdAt: '2026-12-11T05:01:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-agent-claude',
+        groupId: 'grp-h2h',
+        seq: 3,
+        opKey: 'op-3',
+        sender: AGENT_CLAUDE,
+        text: '这是 Claude 发的消息',
+        attachments: [],
+        createdAt: '2026-12-11T05:02:00.000Z',
+        status: 'sent',
+      },
+    ];
+
+    render(<MessageSurfaceHarness messages={messages} />);
+
+    const peerBubble = getBubbleForText('这是另一位真人成员发的消息');
+    expect(peerBubble.className).toContain('bg-bubble-peer');
+    expect(peerBubble.className).toContain('border');
+    expect(peerBubble.className).toContain('border-line-subtle');
+    expect(peerBubble.className).not.toContain('bg-bubble-self');
+
+    const selfBubble = getBubbleForText('这是我自己发的消息');
+    expect(selfBubble.className).toContain('bg-bubble-self');
+    expect(selfBubble.className).not.toContain('bg-bubble-peer');
+
+    const agentBubble = getBubbleForText('这是 Claude 发的消息');
+    expect(agentBubble.className).toContain('bg-bubble-claude');
+    expect(agentBubble.className).not.toContain('bg-bubble-self');
+    expect(agentBubble.className).not.toContain('bg-bubble-peer');
+  });
+
+  it('preserves agent surface on right-aligned agent bubbles and self surface on left-aligned self bubbles in agent perspective', () => {
+    const messages: readonly ChatMessage[] = [
+      {
+        id: 'msg-self-agent-view',
+        groupId: 'grp-h2h',
+        seq: 1,
+        opKey: 'op-1',
+        sender: SELF_HUMAN,
+        text: '本人消息在 Agent 视角下在左侧',
+        attachments: [],
+        createdAt: '2026-12-11T05:00:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-peer-agent-view',
+        groupId: 'grp-h2h',
+        seq: 2,
+        opKey: 'op-2',
+        sender: PEER_HUMAN,
+        text: '其他真人消息在 Agent 视角下也在左侧',
+        attachments: [],
+        createdAt: '2026-12-11T05:01:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-claude-agent-view',
+        groupId: 'grp-h2h',
+        seq: 3,
+        opKey: 'op-3',
+        sender: AGENT_CLAUDE,
+        text: 'Claude 消息在 Agent 视角下在右侧',
+        attachments: [],
+        createdAt: '2026-12-11T05:02:00.000Z',
+        status: 'sent',
+      },
+    ];
+
+    render(
+      <MessageSurfaceHarness messages={messages} viewingAgent={AGENT_CLAUDE} />
+    );
+
+    const selfBubble = getBubbleForText('本人消息在 Agent 视角下在左侧');
+    expect(selfBubble.className).toContain('bg-bubble-self');
+
+    const peerBubble = getBubbleForText('其他真人消息在 Agent 视角下也在左侧');
+    expect(peerBubble.className).toContain('bg-bubble-peer');
+    expect(peerBubble.className).not.toContain('bg-bubble-self');
+
+    const claudeBubble = getBubbleForText('Claude 消息在 Agent 视角下在右侧');
+    expect(claudeBubble.className).toContain('bg-bubble-claude');
+    expect(claudeBubble.className).not.toContain('bg-bubble-self');
+  });
+});

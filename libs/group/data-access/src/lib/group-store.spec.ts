@@ -691,4 +691,46 @@ describe('useGroupStore', () => {
       )
     ).toBe(4);
   });
+
+  it('selectGroup calls markGroupRead when prevReadSeq lags behind lastSeq even if unreadCount is 0', async () => {
+    const transport = await hydrateFromTransport();
+    const markSpy = vi.spyOn(transport, 'markGroupRead');
+
+    useGroupStore.getState().upsertGroup({
+      id: 'grp-stale-readseq',
+      name: '已读进度滞后群',
+      topic: '',
+      unreadCount: 0,
+      lastSeq: 8,
+      readSeq: 5,
+      members: [SELF_USER, TEAMMATE_YUN],
+      updatedAt: '2026-12-11T06:00:00.000Z',
+    });
+
+    useGroupStore.getState().upsertGroup({
+      id: 'grp-empty',
+      name: '空群',
+      topic: '',
+      unreadCount: 0,
+      lastSeq: 0,
+      readSeq: 0,
+      members: [SELF_USER, TEAMMATE_YUN],
+      updatedAt: '2026-12-11T06:00:00.000Z',
+    });
+
+    await useGroupStore.getState().selectGroup('grp-stale-readseq');
+    expect(markSpy).toHaveBeenCalledTimes(1);
+    expect(markSpy).toHaveBeenCalledWith('grp-stale-readseq', 8);
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === 'grp-stale-readseq')?.readSeq
+    ).toBe(8);
+
+    // Selecting an already caught-up or empty group does not call markGroupRead
+    markSpy.mockClear();
+    await useGroupStore.getState().selectGroup('grp-stale-readseq');
+    await useGroupStore.getState().selectGroup('grp-empty');
+    expect(markSpy).not.toHaveBeenCalled();
+  });
 });

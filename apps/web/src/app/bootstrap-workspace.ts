@@ -11,6 +11,7 @@ import {
 import {
   computeTotalUnread,
   resetGroupStore,
+  setActiveGroupAutoReadEnabled,
   useGroupStore,
   useScheduleStore,
 } from '@chatbot/group-data-access';
@@ -32,16 +33,18 @@ import {
   type ChatTransport,
 } from '@chatbot/shared-data-access-api';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
-import type {
-  AuthSessionPayload,
-  ChatMessage,
-  KnowledgeFile,
-  RealtimeEvent,
-  Sender,
+import {
+  isSelfSender,
+  type AuthSessionPayload,
+  type ChatMessage,
+  type KnowledgeFile,
+  type RealtimeEvent,
+  type Sender,
 } from '@chatbot/shared-util-domain';
 import {
   attachWindowFocusListener,
   handleRealtimeNotificationEvent,
+  isNotificationWindowBackgrounded,
   resetNotificationState,
 } from './notification-dispatcher';
 
@@ -49,6 +52,7 @@ const HEALTH_PROBE_TIMEOUT_MS = 1200;
 
 let unsubscribeTransport: (() => void) | null = null;
 let bootstrapInFlight: Promise<void> | null = null;
+const lastAutoReadSeqByGroup = new Map<string, number>();
 
 function resetDomainStoresToUnauthenticated(): void {
   disposeWorkspace();
@@ -72,6 +76,8 @@ function handleUnauthorized(): void {
 
 function subscribeTransportEvents(transport: ChatTransport): void {
   unsubscribeTransport?.();
+  lastAutoReadSeqByGroup.clear();
+  setActiveGroupAutoReadEnabled(false);
   attachWindowFocusListener();
   unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
     useMessageStore.getState().applyRealtimeEvent(event);
@@ -94,9 +100,39 @@ function subscribeTransportEvents(transport: ChatTransport): void {
         .refreshContacts(useSettingsStore.getState().currentUser?.id);
     }
 
-    const groupState = useGroupStore.getState();
     const settingsState = useSettingsStore.getState();
     const currentUserId = settingsState.currentUser?.id;
+    const preAutoReadGroupState = useGroupStore.getState();
+    if (
+      event.type === 'message.created' &&
+      event.message.kind !== 'system' &&
+      event.message.seq > 0 &&
+      !isSelfSender(event.message.sender) &&
+      (!currentUserId || event.message.sender.id !== currentUserId) &&
+      event.message.groupId === preAutoReadGroupState.activeGroupId &&
+      !isNotificationWindowBackgrounded()
+    ) {
+      const { groupId, seq } = event.message;
+      const activeGroup = preAutoReadGroupState.groups.find(
+        (group) => group.id === groupId
+      );
+      const alreadyAutoReadSeq = Math.max(
+        lastAutoReadSeqByGroup.get(groupId) ?? 0,
+        activeGroup?.readSeq ?? 0
+      );
+      if (seq > alreadyAutoReadSeq) {
+        lastAutoReadSeqByGroup.set(groupId, seq);
+        useMessageStore.getState().applyRealtimeEvent({
+          type: 'group.read',
+          groupId,
+          readSeq: seq,
+          ...(currentUserId ? { readerId: currentUserId } : {}),
+        });
+        void transport.markGroupRead(groupId, seq).catch(() => undefined);
+      }
+    }
+
+    const groupState = useGroupStore.getState();
     const ownAgentIds = useAgentStore
       .getState()
       .availableAgents.filter(
@@ -409,6 +445,8 @@ export async function bootstrapAppTransport(): Promise<void> {
 export function disposeWorkspace(): void {
   unsubscribeTransport?.();
   unsubscribeTransport = null;
+  lastAutoReadSeqByGroup.clear();
+  setActiveGroupAutoReadEnabled(true);
   resetNotificationState();
 }
 

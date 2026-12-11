@@ -487,6 +487,30 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     );
     if (!alreadyRecorded) {
       get().applyRealtimeEvent({ type: 'message.created', message: sent });
+    } else if (sent.seq > 1 && sent.kind !== 'system') {
+      const normalizedSender = normalizeSender(sent.sender);
+      if (isSelfSender(normalizedSender)) {
+        set((state) => {
+          const currentMessages = state.messagesByGroup[groupId];
+          if (!currentMessages) {
+            return state;
+          }
+          const updated = applyReadReceiptToMessages(
+            currentMessages,
+            sent.seq - 1,
+            normalizedSender.id
+          );
+          if (updated === currentMessages) {
+            return state;
+          }
+          return {
+            messagesByGroup: {
+              ...state.messagesByGroup,
+              [groupId]: updated,
+            },
+          };
+        });
+      }
     }
   },
 
@@ -836,6 +860,18 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
           currentMessages,
           eventToApply
         );
+        if (
+          normalizedEvent.type === 'message.created' &&
+          normalizedEvent.message.kind !== 'system' &&
+          normalizedEvent.message.seq > 1 &&
+          isSelfSender(normalizedEvent.message.sender)
+        ) {
+          updatedMessages = applyReadReceiptToMessages(
+            updatedMessages,
+            normalizedEvent.message.seq - 1,
+            normalizedEvent.message.sender.id
+          );
+        }
         return {
           messagesByGroup: {
             ...state.messagesByGroup,
@@ -852,7 +888,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
           preview: formatMessagePreview(msg),
           updatedAt: msg.createdAt,
           seq: msg.seq,
-          incrementUnread: !isSelfSender(msg.sender),
+          incrementUnread: !isSelfSender(msg.sender) && msg.kind !== 'system',
         });
       } else if (
         normalizedEvent.type === 'message.delta' ||

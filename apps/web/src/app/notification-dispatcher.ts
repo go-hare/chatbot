@@ -271,6 +271,10 @@ export function resetNotificationState(): void {
   defaultDispatcher.reset();
 }
 
+export function isNotificationWindowBackgrounded(): boolean {
+  return defaultDispatcher.isWindowBackgrounded();
+}
+
 export function handleRealtimeNotificationEvent(
   event: RealtimeEvent,
   ctx: NotificationDispatchContext
