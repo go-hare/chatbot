@@ -316,3 +316,35 @@ CREATE TABLE IF NOT EXISTS scheduled_job_runs (
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_job_runs_job_started
     ON scheduled_job_runs (job_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS entity_friendships (
+    owner_id TEXT NOT NULL,
+    owner_kind TEXT NOT NULL,
+    friend_id TEXT NOT NULL,
+    friend_kind TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (owner_id, friend_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_friendships_owner
+    ON entity_friendships (owner_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS entity_friend_requests (
+    id TEXT PRIMARY KEY,
+    from_id TEXT NOT NULL,
+    from_kind TEXT NOT NULL,
+    to_id TEXT NOT NULL,
+    to_kind TEXT NOT NULL,
+    sender_user_id TEXT NOT NULL,
+    target_user_id TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending',
+    created_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_friend_requests_target_status
+    ON entity_friend_requests (target_user_id, status, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_entity_friend_requests_sender_status
+    ON entity_friend_requests (sender_user_id, status, created_at DESC);

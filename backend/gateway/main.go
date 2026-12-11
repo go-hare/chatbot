@@ -93,6 +93,11 @@ func run() error {
 	handler.SetScheduler(schedulerEngine)
 	if schedDB != nil {
 		handler.SetWorkspaceMemberRemover(pgWorkspaceMemberRemover{db: schedDB.GORM()})
+		pgContactsStore, cErr := imdao.NewPostgresContactsGraphStore(schedDB.GORM())
+		if cErr != nil {
+			return fmt.Errorf("初始化好友关系表失败: %w", cErr)
+		}
+		handler.SetContactsGraphStore(pgContactsStore)
 	}
 	defer func() {
 		schedulerEngine.Stop()

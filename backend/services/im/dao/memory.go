@@ -54,6 +54,8 @@ type MemoryStore struct {
 
 	friendsByUser    map[string][]model.Sender
 	friendRequests   map[string][]model.FriendRequest
+	friendships      map[string]map[string]memoryFriendshipEdge
+	graphFriendReqs  map[string]memoryFriendRequestRecord
 	groupInvitations map[string][]model.GroupInvitation
 	knowledgeFiles   map[string][]model.KnowledgeFile
 }
@@ -83,6 +85,8 @@ func NewMemoryStore() *MemoryStore {
 		issueSeq:         make(map[string]int),
 		friendsByUser:    make(map[string][]model.Sender),
 		friendRequests:   make(map[string][]model.FriendRequest),
+		friendships:      make(map[string]map[string]memoryFriendshipEdge),
+		graphFriendReqs:  make(map[string]memoryFriendRequestRecord),
 		groupInvitations: make(map[string][]model.GroupInvitation),
 		knowledgeFiles:   make(map[string][]model.KnowledgeFile),
 	}

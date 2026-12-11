@@ -198,7 +198,10 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 
 	// Contacts & Knowledge
 	api.GET("/contacts", handler.ListContacts)
+	api.GET("/contacts/search", handler.SearchContacts)
+	api.POST("/contacts/friend-requests", handler.SendFriendRequest)
 	api.POST("/contacts/friend-requests/:id/respond", handler.RespondFriendRequest)
+	api.DELETE("/contacts/friends/:friendId", handler.RemoveFriend)
 	api.POST("/contacts/group-invitations/:id/respond", handler.RespondGroupInvitation)
 	api.GET("/groups/:id/knowledge", handler.ListKnowledgeFiles)
 	api.POST("/groups/:id/knowledge", handler.AddKnowledgeFile)

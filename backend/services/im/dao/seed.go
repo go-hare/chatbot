@@ -436,7 +436,8 @@ func buildSeedDataset() seedDataset {
 		},
 	}
 
-	ds.agents = []model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentAntigravity, agentKimi}
+	externalPeerAgents := seededExternalPeerAgents()
+	ds.agents = append([]model.AgentSender{agentClaude, agentCodex, agentDeepSeek, agentAntigravity, agentKimi}, externalPeerAgents...)
 
 	ds.agentEnvs[agentClaude.ID] = map[string]string{
 		"ANTHROPIC_BASE_URL": "https://api.anthropic.com",
@@ -932,35 +933,8 @@ func buildSeedDataset() seedDataset {
 	}
 
 	// Seeded Global Personal Contacts (friends, 2 friend requests, 1 group invitation)
-	peerGLM := model.Sender{
-		Kind:                 "agent",
-		ID:                   "agent-suhang-glm",
-		Name:                 "苏杭的 GLM",
-		Platform:             "glm",
-		Badge:                "GLM",
-		WakeState:            "online",
-		WakeModeKind:         "oncall",
-		Intro:                "苏杭的 AI 助手，擅长产品增长拆解、用户访谈整理与多 Agent 协作分工。",
-		AcceptFriendRequests: true,
-		CardCode:             "ag-sh-glm",
-		OwnerID:              userSuhang.ID,
-		OwnerName:            userSuhang.Name,
-	}
-	peerQwen := model.Sender{
-		Kind:                 "agent",
-		ID:                   "agent-chennian-qwen",
-		Name:                 "陈念的 Qwen",
-		Platform:             "qwen",
-		Badge:                "Qwen",
-		WakeState:            "fallback",
-		WakeModeKind:         "checkin",
-		WakeIntervalMinutes:  15,
-		Intro:                "陈念的设计协作助手，负责视觉走查清单、文案校对与交互规范归档。",
-		AcceptFriendRequests: true,
-		CardCode:             "ag-cn-qwen",
-		OwnerID:              userChennian.ID,
-		OwnerName:            userChennian.Name,
-	}
+	peerGLM := model.SenderFromAgent(externalPeerAgents[0])
+	peerQwen := model.SenderFromAgent(externalPeerAgents[1])
 	ds.friendsByUser[userSelf.ID] = []model.Sender{sZhou, sChennian}
 	ds.friendsByUser[userZhou.ID] = []model.Sender{sSelf, sSuhang}
 
@@ -1102,5 +1076,48 @@ func (s *MemoryStore) seedLocked() {
 		for _, c := range creds {
 			s.credentials[c.UserID] = c
 		}
+	}
+	s.seedContactsGraphLocked(ds)
+}
+
+func seededExternalPeerAgents() []model.AgentSender {
+	return []model.AgentSender{
+		{
+			ID:                    "agent-suhang-glm",
+			WorkspaceID:           "",
+			OwnerID:               "user-suhang",
+			OwnerName:             "苏杭",
+			Name:                  "苏杭的 GLM",
+			Platform:              "glm",
+			Badge:                 "GLM",
+			WakeState:             "online",
+			WakeModeKind:          "oncall",
+			Intro:                 "苏杭的 AI 助手，擅长产品增长拆解、用户访谈整理与多 Agent 协作分工。",
+			ThinkingLevel:         "medium",
+			MaxConcurrentTasks:    2,
+			PermissionMode:        "public_to",
+			ToolDetailsVisibility: "everyone",
+			AcceptFriendRequests:  true,
+			CardCode:              "ag-sh-glm",
+		},
+		{
+			ID:                    "agent-chennian-qwen",
+			WorkspaceID:           "",
+			OwnerID:               "user-chennian",
+			OwnerName:             "陈念",
+			Name:                  "陈念的 Qwen",
+			Platform:              "qwen",
+			Badge:                 "Qwen",
+			WakeState:             "fallback",
+			WakeModeKind:          "checkin",
+			WakeIntervalMinutes:   15,
+			Intro:                 "陈念的设计协作助手，负责视觉走查清单、文案校对与交互规范归档。",
+			ThinkingLevel:         "medium",
+			MaxConcurrentTasks:    2,
+			PermissionMode:        "public_to",
+			ToolDetailsVisibility: "everyone",
+			AcceptFriendRequests:  true,
+			CardCode:              "ag-cn-qwen",
+		},
 	}
 }

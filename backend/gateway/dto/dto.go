@@ -362,9 +362,17 @@ type GroupInvitation struct {
 }
 
 type ContactsBundle struct {
-	Friends          []Sender          `json:"friends"`
-	FriendRequests   []FriendRequest   `json:"friendRequests"`
-	GroupInvitations []GroupInvitation `json:"groupInvitations"`
+	Friends                []Sender            `json:"friends"`
+	FriendsByMemberID      map[string][]Sender `json:"friendsByMemberId,omitempty"`
+	FriendRequests         []FriendRequest     `json:"friendRequests"`
+	OutgoingFriendRequests []FriendRequest     `json:"outgoingFriendRequests,omitempty"`
+	GroupInvitations       []GroupInvitation   `json:"groupInvitations"`
+}
+
+type ContactSearchResult struct {
+	Sender           Sender `json:"sender"`
+	Relation         string `json:"relation"` // none | friend | outgoing_pending | incoming_pending
+	PendingRequestID string `json:"pendingRequestId,omitempty"`
 }
 
 type KnowledgeFile struct {

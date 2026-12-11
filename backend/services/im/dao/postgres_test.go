@@ -54,7 +54,8 @@ func resetAndApplySchema(t *testing.T, db boot.Database) {
 		user_credentials, personal_access_tokens,
 		agents, workspace_agent_bindings, pairing_codes,
 		groups, messages, issue_statuses, issues,
-		user_contacts, knowledge_files, workspace_skills,
+		user_contacts, entity_friendships, entity_friend_requests,
+		knowledge_files, workspace_skills,
 		scheduled_job_runs, scheduled_jobs;`
 	if err := db.GORM().Exec(truncate).Error; err != nil {
 		t.Fatalf("清空测试表失败: %v", err)

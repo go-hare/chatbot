@@ -6,10 +6,13 @@ import (
 	"strings"
 
 	"chatbot/backend/gateway/dto"
+	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/pkg/errno"
 	applog "chatbot/backend/pkg/log"
 	"chatbot/backend/pkg/response"
+	imdao "chatbot/backend/services/im/dao"
+	"chatbot/backend/services/im/model"
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
@@ -730,7 +733,127 @@ func (h *Handler) ImportAgentSkill(ctx context.Context, c *app.RequestContext) {
 // Contacts & Knowledge
 // ============================================================================
 
+func (h *Handler) senderFromModel(s model.Sender) dto.Sender {
+	var wm *dto.WakeMode
+	if s.WakeModeKind != "" {
+		wm = &dto.WakeMode{Kind: s.WakeModeKind, IntervalMinutes: s.WakeIntervalMinutes}
+	}
+	out := dto.Sender{
+		Kind:                 s.Kind,
+		ID:                   s.ID,
+		Name:                 s.Name,
+		Avatar:               s.Avatar,
+		IsSelf:               s.IsSelf,
+		Intro:                s.Intro,
+		AcceptFriendRequests: s.AcceptFriendRequests,
+		CardCode:             s.CardCode,
+		Platform:             s.Platform,
+		Badge:                s.Badge,
+		WakeState:            s.WakeState,
+		WakeMode:             wm,
+		OwnerID:              s.OwnerID,
+		OwnerName:            s.OwnerName,
+	}
+	h.applyLivePresenceToSender(&out)
+	return out
+}
+
+func (h *Handler) sendersFromModel(list []model.Sender) []dto.Sender {
+	out := make([]dto.Sender, len(list))
+	for i, s := range list {
+		out[i] = h.senderFromModel(s)
+	}
+	return out
+}
+
+func (h *Handler) friendRequestFromModel(r model.FriendRequest) dto.FriendRequest {
+	return dto.FriendRequest{
+		ID:        r.ID,
+		From:      h.senderFromModel(r.From),
+		To:        h.senderFromModel(r.To),
+		Note:      r.Note,
+		CreatedAt: r.CreatedAt,
+	}
+}
+
+func (h *Handler) friendRequestsFromModel(list []model.FriendRequest) []dto.FriendRequest {
+	out := make([]dto.FriendRequest, len(list))
+	for i, r := range list {
+		out[i] = h.friendRequestFromModel(r)
+	}
+	return out
+}
+
+func (h *Handler) convertGroupInvitations(list []*im.GroupInvitation) []dto.GroupInvitation {
+	invs := make([]dto.GroupInvitation, len(list))
+	for i, inv := range list {
+		if inv == nil {
+			continue
+		}
+		inviters := dto.FromSenders(inv.Inviters)
+		for j := range inviters {
+			h.applyLivePresenceToSender(&inviters[j])
+		}
+		members := dto.FromSenders(inv.GroupMembers)
+		for j := range members {
+			h.applyLivePresenceToSender(&members[j])
+		}
+		invs[i] = dto.GroupInvitation{
+			ID:           inv.Id,
+			Inviters:     inviters,
+			GroupName:    inv.GroupName,
+			GroupTopic:   inv.GroupTopic,
+			GroupMembers: members,
+			CreatedAt:    inv.CreatedAt,
+		}
+	}
+	return invs
+}
+
+func (h *Handler) publishContactsUpdated(affectedUserIDs []string, payload map[string]any) {
+	if h == nil || h.hub == nil {
+		return
+	}
+	topics := make([]string, 0, len(affectedUserIDs)+1)
+	topics = append(topics, sse.GlobalScope)
+	for _, uid := range affectedUserIDs {
+		if u := strings.TrimSpace(uid); u != "" {
+			topics = append(topics, "user:"+u)
+		}
+	}
+	h.hub.PublishMany(topics, "contacts.updated", payload)
+}
+
 func (h *Handler) ListContacts(ctx context.Context, c *app.RequestContext) {
+	if h.contactsStore != nil {
+		overview, err := h.contactsStore.GetContactsOverview(ctx, actorID(c))
+		if err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		invs := []dto.GroupInvitation{}
+		if h.client != nil {
+			resp, err := h.client.ListContacts(ctx, &im.ListContactsRequest{WorkspaceId: scopedWorkspaceID(c)})
+			if err != nil {
+				response.Reply(c, nil, err)
+				return
+			}
+			invs = h.convertGroupInvitations(resp.GetGroupInvitations())
+		}
+		friendsByMemberID := make(map[string][]dto.Sender, len(overview.FriendsByMemberID))
+		for ownerID, list := range overview.FriendsByMemberID {
+			friendsByMemberID[ownerID] = h.sendersFromModel(list)
+		}
+		response.Success(c, dto.ContactsBundle{
+			Friends:                h.sendersFromModel(overview.Friends),
+			FriendsByMemberID:      friendsByMemberID,
+			FriendRequests:         h.friendRequestsFromModel(overview.FriendRequests),
+			OutgoingFriendRequests: h.friendRequestsFromModel(overview.OutgoingFriendRequests),
+			GroupInvitations:       invs,
+		})
+		return
+	}
+
 	resp, err := h.client.ListContacts(ctx, &im.ListContactsRequest{WorkspaceId: scopedWorkspaceID(c)})
 	if err != nil {
 		response.Reply(c, nil, err)
@@ -750,25 +873,7 @@ func (h *Handler) ListContacts(ctx context.Context, c *app.RequestContext) {
 			CreatedAt: r.CreatedAt,
 		}
 	}
-	invs := make([]dto.GroupInvitation, len(resp.GetGroupInvitations()))
-	for i, inv := range resp.GetGroupInvitations() {
-		inviters := dto.FromSenders(inv.Inviters)
-		for j := range inviters {
-			h.applyLivePresenceToSender(&inviters[j])
-		}
-		members := dto.FromSenders(inv.GroupMembers)
-		for j := range members {
-			h.applyLivePresenceToSender(&members[j])
-		}
-		invs[i] = dto.GroupInvitation{
-			ID:           inv.Id,
-			Inviters:     inviters,
-			GroupName:    inv.GroupName,
-			GroupTopic:   inv.GroupTopic,
-			GroupMembers: members,
-			CreatedAt:    inv.CreatedAt,
-		}
-	}
+	invs := h.convertGroupInvitations(resp.GetGroupInvitations())
 	friends := dto.FromSenders(resp.GetFriends())
 	for i := range friends {
 		h.applyLivePresenceToSender(&friends[i])
@@ -777,6 +882,71 @@ func (h *Handler) ListContacts(ctx context.Context, c *app.RequestContext) {
 		Friends:          friends,
 		FriendRequests:   reqs,
 		GroupInvitations: invs,
+	})
+}
+
+func (h *Handler) SearchContacts(ctx context.Context, c *app.RequestContext) {
+	if h.contactsStore == nil {
+		response.Reply(c, nil, errno.New(http.StatusNotImplemented, "NOT_IMPLEMENTED", "好友搜索功能未启用"))
+		return
+	}
+	hits, err := h.contactsStore.SearchContacts(ctx, actorID(c), c.Query("forMemberId"), c.Query("q"))
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	out := make([]dto.ContactSearchResult, len(hits))
+	for i, hit := range hits {
+		out[i] = dto.ContactSearchResult{
+			Sender:           h.senderFromModel(hit.Sender),
+			Relation:         hit.Relation,
+			PendingRequestID: hit.PendingRequestID,
+		}
+	}
+	response.Success(c, out)
+}
+
+type sendFriendRequestBody struct {
+	FromID string `json:"fromId"`
+	ToID   string `json:"toId"`
+	Query  string `json:"query"`
+	Note   string `json:"note"`
+}
+
+func (h *Handler) SendFriendRequest(ctx context.Context, c *app.RequestContext) {
+	if h.contactsStore == nil {
+		response.Reply(c, nil, errno.New(http.StatusNotImplemented, "NOT_IMPLEMENTED", "好友申请功能未启用"))
+		return
+	}
+	var body sendFriendRequestBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	res, err := h.contactsStore.SendFriendRequest(ctx, actorID(c), imdao.SendFriendRequestInput{
+		FromID: body.FromID,
+		ToID:   body.ToID,
+		Query:  body.Query,
+		Note:   body.Note,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	dtoReq := h.friendRequestFromModel(res.Request)
+	reason := "friend_request_created"
+	if res.AutoAccepted {
+		reason = "friend_request_accepted"
+	}
+	h.publishContactsUpdated(res.AffectedUserIDs, map[string]any{
+		"type":            "contacts.updated",
+		"reason":          reason,
+		"affectedUserIds": res.AffectedUserIDs,
+		"request":         dtoReq,
+	})
+	response.Success(c, map[string]any{
+		"request":      dtoReq,
+		"autoAccepted": res.AutoAccepted,
 	})
 }
 
@@ -790,6 +960,30 @@ func (h *Handler) RespondFriendRequest(ctx context.Context, c *app.RequestContex
 		response.Reply(c, nil, err)
 		return
 	}
+	if h.contactsStore != nil {
+		res, err := h.contactsStore.RespondFriendRequestGraph(ctx, actorID(c), c.Param("id"), body.Accept)
+		if err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		dtoReq := h.friendRequestFromModel(res.Request)
+		reason := "friend_request_ignored"
+		if res.Accepted {
+			reason = "friend_request_accepted"
+		}
+		h.publishContactsUpdated(res.AffectedUserIDs, map[string]any{
+			"type":            "contacts.updated",
+			"reason":          reason,
+			"affectedUserIds": res.AffectedUserIDs,
+			"request":         dtoReq,
+		})
+		response.Success(c, map[string]any{
+			"handled":  true,
+			"accepted": res.Accepted,
+			"request":  dtoReq,
+		})
+		return
+	}
 	if err := h.client.RespondFriendRequest(ctx, &im.RespondFriendRequestRequest{
 		WorkspaceId: scopedWorkspaceID(c),
 		RequestId:   c.Param("id"),
@@ -799,6 +993,26 @@ func (h *Handler) RespondFriendRequest(ctx context.Context, c *app.RequestContex
 		return
 	}
 	response.Success(c, map[string]any{"handled": true})
+}
+
+func (h *Handler) RemoveFriend(ctx context.Context, c *app.RequestContext) {
+	if h.contactsStore == nil {
+		response.Reply(c, nil, errno.New(http.StatusNotImplemented, "NOT_IMPLEMENTED", "好友管理功能未启用"))
+		return
+	}
+	res, err := h.contactsStore.RemoveFriend(ctx, actorID(c), c.Query("ownerId"), c.Param("friendId"))
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	h.publishContactsUpdated(res.AffectedUserIDs, map[string]any{
+		"type":            "contacts.updated",
+		"reason":          "friend_removed",
+		"affectedUserIds": res.AffectedUserIDs,
+		"ownerId":         res.OwnerID,
+		"friendId":        res.FriendID,
+	})
+	response.Success(c, map[string]any{"deleted": true})
 }
 
 func (h *Handler) RespondGroupInvitation(ctx context.Context, c *app.RequestContext) {

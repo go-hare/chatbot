@@ -15,12 +15,15 @@ import (
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/pkg/request"
 	"chatbot/backend/pkg/response"
+	imdao "chatbot/backend/services/im/dao"
 	"github.com/cloudwego/hertz/pkg/app"
 )
 
 type WorkspaceMemberRemover interface {
 	RemoveWorkspaceMember(ctx context.Context, workspaceID, actorID, targetUserID string) ([]string, error)
 }
+
+type ContactsGraphStore = imdao.ContactsGraphStore
 
 type Handler struct {
 	client                 imservice.Client
@@ -29,6 +32,7 @@ type Handler struct {
 	daemonHub              *daemonws.Hub
 	scheduler              *scheduler.Engine
 	workspaceMemberRemover WorkspaceMemberRemover
+	contactsStore          ContactsGraphStore
 	jwtSecret              []byte
 	uploadsDir             string
 }
@@ -131,6 +135,13 @@ func (h *Handler) SetWorkspaceMemberRemover(r WorkspaceMemberRemover) {
 	h.workspaceMemberRemover = r
 }
 
+func (h *Handler) SetContactsGraphStore(s ContactsGraphStore) {
+	if h == nil {
+		return
+	}
+	h.contactsStore = s
+}
+
 func workspaceID(c *app.RequestContext) string {
 	if ws := strings.TrimSpace(string(c.GetHeader("X-Workspace-ID"))); ws != "" {
 		return ws
@@ -196,6 +207,8 @@ func (h *Handler) Ping(ctx context.Context, c *app.RequestContext) {
 
 func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 	scope := scopedWorkspaceID(c)
+	uid := actorID(c)
+	userTopic := "user:" + uid
 	var ch <-chan sse.Event
 	var unsubscribe func()
 	if isGlobalScopeParam(scope) {
@@ -205,12 +218,13 @@ func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 				response.Reply(c, nil, err)
 				return
 			}
-			ids := make([]string, 0, len(wsResp.GetWorkspaces()))
+			ids := make([]string, 0, len(wsResp.GetWorkspaces())+1)
 			for _, w := range wsResp.GetWorkspaces() {
 				if w != nil && w.Id != "" {
 					ids = append(ids, w.Id)
 				}
 			}
+			ids = append(ids, userTopic)
 			ch, unsubscribe = h.hub.SubscribeMany(ids)
 		} else {
 			ch, unsubscribe = h.hub.Subscribe(sse.GlobalScope)
@@ -234,7 +248,7 @@ func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 				return
 			}
 		}
-		ch, unsubscribe = h.hub.Subscribe(scope)
+		ch, unsubscribe = h.hub.SubscribeMany([]string{scope, userTopic})
 	}
 
 	c.Response.Header.Set("Content-Type", "text/event-stream; charset=utf-8")
