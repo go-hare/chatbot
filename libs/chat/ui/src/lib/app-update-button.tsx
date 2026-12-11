@@ -208,22 +208,21 @@ export function AppUpdateButton({
         }
         onClick={handlePillClick}
         className={cn(
-          'desktop-no-drag relative inline-flex h-[32px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-full border px-3 text-ui-xs font-semibold whitespace-nowrap transition-colors active:scale-[0.98]',
+          'desktop-no-drag relative inline-flex h-[32px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-full px-3 text-ui-sm font-semibold whitespace-nowrap transition-colors active:scale-[0.97]',
           state.status === 'available' &&
-            'border-brand-violet/30 bg-brand-violet-soft text-brand-violet hover:border-brand-violet/50',
+            'bg-surface-subtle text-ink hover:bg-surface-hover',
           state.status === 'downloading' &&
-            'border-brand-violet/30 bg-surface-subtle text-brand-violet hover:border-brand-violet/45',
-          state.status === 'ready' &&
-            'border-status-online/35 bg-status-online-bg text-status-online-ink hover:border-status-online/55',
+            'bg-surface-subtle text-ink hover:bg-surface-hover',
+          state.status === 'ready' && 'ui-btn-primary',
           state.status === 'error' &&
-            'border-danger/30 bg-danger-bg text-danger hover:border-danger/50'
+            'bg-danger-bg text-danger hover:opacity-90'
         )}
       >
         {state.status === 'downloading' ? (
           <span
             aria-hidden="true"
             data-slot="app-update-pill-progress"
-            className="pointer-events-none absolute inset-y-0 left-0 bg-brand-violet-soft transition-[width] duration-200"
+            className="pointer-events-none absolute inset-y-0 left-0 bg-ink/[0.07] transition-[width] duration-200"
             style={{ width: `${progressPercent}%` }}
           />
         ) : null}
@@ -233,12 +232,8 @@ export function AppUpdateButton({
             <>
               <span
                 aria-hidden="true"
-                className="relative flex h-1.5 w-1.5 shrink-0"
-              >
-                <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand-violet opacity-60" />
-                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-brand-violet" />
-              </span>
-              <ArrowUpCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-status-online"
+              />
               <span>{targetVersion ? `更新 v${targetVersion}` : '发现更新'}</span>
             </>
           ) : null}
@@ -246,7 +241,7 @@ export function AppUpdateButton({
           {state.status === 'downloading' ? (
             <>
               <Loader2
-                className="h-3.5 w-3.5 shrink-0 animate-spin"
+                className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-secondary"
                 aria-hidden="true"
               />
               <span className="tabular-nums">下载中 {progressPercent}%</span>
@@ -281,7 +276,7 @@ export function AppUpdateButton({
           role="dialog"
           aria-label="版本更新"
           data-native-overlay="true"
-          className="absolute top-[calc(100%+8px)] right-0 z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-card border border-line bg-surface p-4 text-left text-ink shadow-popover"
+          className="absolute top-[calc(100%+8px)] right-0 z-50 w-[320px] max-w-[calc(100vw-24px)] rounded-card bg-surface p-4 text-left text-ink shadow-popover ring-1 ring-line-subtle"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
