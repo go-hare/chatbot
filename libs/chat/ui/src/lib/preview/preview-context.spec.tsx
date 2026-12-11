@@ -290,6 +290,62 @@ describe('PreviewContext', () => {
     rerender();
   });
 
+  it('opens distinct non-webview items in separate permanent tabs by default and deduplicates re-opens', () => {
+    const { result } = renderHook(() => usePreview(), {
+      wrapper: createWrapper({ scopeId: 'grp-default-tabs' }),
+    });
+
+    const fileA: PreviewItem = {
+      kind: 'code',
+      id: 'file-a',
+      title: 'a.ts',
+      language: 'ts',
+      code: 'const a = 1;',
+    };
+    const fileB: PreviewItem = {
+      kind: 'markdown',
+      id: 'file-b',
+      title: 'b.md',
+      markdown: '# B',
+    };
+    const fileC: PreviewItem = {
+      kind: 'file',
+      id: 'file-c',
+      title: 'c.pdf',
+      url: 'https://files.example.com/c.pdf',
+      mimeType: 'application/pdf',
+    };
+
+    act(() => {
+      result.current.openPreview(fileA);
+      result.current.openPreview(fileB);
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.tabs.map((t) => t.id)).toEqual(['file-a', 'file-b']);
+    expect(result.current.tabs[0].isPreview).toBeUndefined();
+    expect(result.current.tabs[1].isPreview).toBeUndefined();
+    expect(result.current.activeTabId).toBe('file-b');
+
+    act(() => {
+      result.current.openPreview(fileA);
+    });
+    expect(result.current.tabs).toHaveLength(2);
+    expect(result.current.activeTabId).toBe('file-a');
+
+    act(() => {
+      result.current.openPreview(fileC, { preview: true });
+    });
+    expect(result.current.tabs).toHaveLength(3);
+    expect(result.current.tabs[2]).toMatchObject({ id: 'file-c', isPreview: true });
+
+    act(() => {
+      result.current.openPreview(fileC);
+    });
+    expect(result.current.tabs).toHaveLength(3);
+    expect(result.current.tabs[2]).toMatchObject({ id: 'file-c', isPreview: false });
+    expect(result.current.activeTabId).toBe('file-c');
+  });
+
   it('supports preview-tab reuse, keepTabOpen, pin/unpin ordering, reorderTabs, closeOtherTabs, and tab cycling', () => {
     const { result } = renderHook(() => usePreview(), {
       wrapper: createWrapper({ scopeId: 'grp-antigravity' }),
@@ -316,32 +372,32 @@ describe('PreviewContext', () => {
       code: 'const c = 3;',
     };
 
-    // Opening non-webview items defaults to temporary preview mode (reuses single preview tab)
+    // Opt-in preview: true reuses the single transient preview tab
     act(() => {
-      result.current.openPreview(fileA);
+      result.current.openPreview(fileA, { preview: true });
     });
     expect(result.current.tabs).toHaveLength(1);
     expect(result.current.tabs[0].isPreview).toBe(true);
 
     act(() => {
-      result.current.openPreview(fileB);
+      result.current.openPreview(fileB, { preview: true });
     });
     expect(result.current.tabs).toHaveLength(1);
     expect(result.current.activeTabId).toBe('file-b');
     expect(result.current.tabs[0].isPreview).toBe(true);
 
-    // Promote file-b via keepTabOpen, then open file-c as new preview tab
+    // Promote file-b via keepTabOpen, then open file-c as a new opt-in preview tab
     act(() => {
       result.current.keepTabOpen('file-b');
-      result.current.openPreview(fileC);
+      result.current.openPreview(fileC, { preview: true });
     });
     expect(result.current.tabs).toHaveLength(2);
     expect(result.current.tabs[0]).toMatchObject({ id: 'file-b', isPreview: false });
     expect(result.current.tabs[1]).toMatchObject({ id: 'file-c', isPreview: true });
 
-    // Explicit preview: false appends permanently without replacing preview tab
+    // Default openPreview appends permanently without replacing the preview tab
     act(() => {
-      result.current.openPreview(fileA, { preview: false });
+      result.current.openPreview(fileA);
     });
     expect(result.current.tabs.map((t) => t.id)).toEqual(['file-b', 'file-c', 'file-a']);
     expect(result.current.tabs[2].isPreview).toBeUndefined();

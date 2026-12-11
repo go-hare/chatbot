@@ -377,7 +377,7 @@ export function openPreviewInScopePanel(
 
   if (existingIndex >= 0) {
     const existingTab = panel.tabs[existingIndex];
-    const shouldPromote = options?.preview === false && existingTab.isPreview;
+    const shouldPromote = options?.preview !== true && existingTab.isPreview;
     const updatedTab: PreviewTab = shouldPromote
       ? {
           ...existingTab,
@@ -404,7 +404,7 @@ export function openPreviewInScopePanel(
     };
   }
 
-  const shouldBePreview = options?.preview !== false;
+  const shouldBePreview = options?.preview === true;
   const previewIndex = shouldBePreview
     ? panel.tabs.findIndex((tab) => Boolean(tab.isPreview) && !tab.isPinned)
     : -1;
