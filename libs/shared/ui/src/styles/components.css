@@ -7,10 +7,7 @@
   .ui-modal-dialog {
     border-radius: var(--radius-modal);
     border: 1px solid var(--ui-line);
-    background:
-      radial-gradient(65% 36% at 0% 0%, rgba(255, 238, 226, 0.42) 0%, transparent 72%),
-      radial-gradient(65% 36% at 100% 0%, rgba(232, 240, 255, 0.44) 0%, transparent 72%),
-      var(--ui-surface);
+    background: linear-gradient(180deg, #fff6f1 0%, #fff5f8 34%, #f9f5fe 64%, #f3f5ff 100%);
     box-shadow: var(--shadow-modal);
   }
 
@@ -82,30 +79,18 @@
   }
 
   .ui-list-gradient {
-    background: linear-gradient(
-      180deg,
-      #fff9f4 0px,
-      #fdfbfe 120px,
-      #ffffff 280px,
-      #ffffff 100%
-    );
+    background: linear-gradient(180deg, #fff5ef 0%, #fff4f7 34%, #f8f3fd 64%, #f1f3ff 100%);
   }
 
   .ui-page-gradient {
-    background: linear-gradient(
-      180deg,
-      #fff9f4 0px,
-      #fdfbfe 120px,
-      #ffffff 280px,
-      #ffffff 100%
-    );
+    background: linear-gradient(180deg, #fff5ef 0%, #fff4f7 34%, #f8f3fd 64%, #f1f3ff 100%);
   }
 
   .ui-header-gradient {
     background: linear-gradient(
       180deg,
-      rgba(255, 249, 244, 0.92) 0%,
-      rgba(255, 255, 255, 0.92) 100%
+      rgba(255, 245, 239, 0.92) 0%,
+      rgba(255, 245, 241, 0.88) 100%
     );
     backdrop-filter: blur(12px);
   }
