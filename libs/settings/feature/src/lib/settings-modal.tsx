@@ -353,14 +353,6 @@ export function SettingsModal({
                         onUpdateSettings({ soundEnabled: value })
                       }
                     />
-                    <ToggleSwitch
-                      title="语音听写入口"
-                      description="在输入框保留麦克风听写按钮"
-                      checked={settings.voiceDictationEnabled}
-                      onChange={(value) =>
-                        onUpdateSettings({ voiceDictationEnabled: value })
-                      }
-                    />
                   </div>
                 </section>
 

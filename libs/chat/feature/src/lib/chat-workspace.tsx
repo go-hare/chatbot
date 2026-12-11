@@ -2,7 +2,6 @@ import {
   useCallback,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -39,46 +38,6 @@ import { convertChatMessageToThreadMessageLike } from './message-adapter';
 
 const EMPTY_MESSAGES: readonly ChatMessage[] = [];
 const EMPTY_ATTACHMENTS: readonly MessageAttachment[] = [];
-
-interface BrowserSpeechRecognitionAlternative {
-  readonly transcript: string;
-}
-
-interface BrowserSpeechRecognitionResult {
-  readonly isFinal?: boolean;
-  readonly [index: number]: BrowserSpeechRecognitionAlternative | undefined;
-}
-
-interface BrowserSpeechRecognitionEvent {
-  readonly results: {
-    readonly length: number;
-    readonly [index: number]: BrowserSpeechRecognitionResult | undefined;
-  };
-}
-
-interface BrowserSpeechRecognition {
-  lang: string;
-  interimResults: boolean;
-  continuous: boolean;
-  onresult: ((event: BrowserSpeechRecognitionEvent) => void) | null;
-  onerror: (() => void) | null;
-  onend: (() => void) | null;
-  start: () => void;
-  stop: () => void;
-}
-
-type BrowserSpeechRecognitionCtor = new () => BrowserSpeechRecognition;
-
-function getSpeechRecognitionConstructor(): BrowserSpeechRecognitionCtor | null {
-  if (typeof window === 'undefined') {
-    return null;
-  }
-  const win = window as unknown as {
-    SpeechRecognition?: BrowserSpeechRecognitionCtor;
-    webkitSpeechRecognition?: BrowserSpeechRecognitionCtor;
-  };
-  return win.SpeechRecognition ?? win.webkitSpeechRecognition ?? null;
-}
 
 export function formatQuotedComposerText(
   currentText: string,
@@ -180,12 +139,6 @@ function ChatWorkspaceInner({
     query: string;
     activeIndex: number;
   }>({ open: false, query: '', activeIndex: 0 });
-  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
-  const speechRecognitionRef = useRef<BrowserSpeechRecognition | null>(null);
-  const speechRecognitionCtor = useMemo(
-    () => getSpeechRecognitionConstructor(),
-    []
-  );
 
   const groupAgents = useMemo(
     () => activeGroup.members.filter(isAgentSender),
@@ -256,13 +209,6 @@ function ChatWorkspaceInner({
     }
     onConsumeQuoteRequest?.();
   }, [aui, onConsumeQuoteRequest, pendingQuoteRequest]);
-
-  useEffect(() => {
-    return () => {
-      speechRecognitionRef.current?.stop();
-      speechRecognitionRef.current = null;
-    };
-  }, []);
 
   const closeMentionMenu = useCallback(() => {
     setMentionState({ open: false, query: '', activeIndex: 0 });
@@ -358,54 +304,6 @@ function ChatWorkspaceInner({
       activeIndex: 0,
     }));
   }, []);
-
-  const handleToggleVoice = useCallback(() => {
-    if (!speechRecognitionCtor) {
-      return;
-    }
-    if (speechRecognitionRef.current) {
-      speechRecognitionRef.current.stop();
-      speechRecognitionRef.current = null;
-      setIsRecordingVoice(false);
-      return;
-    }
-    try {
-      const recognition = new speechRecognitionCtor();
-      recognition.lang = 'zh-CN';
-      recognition.interimResults = false;
-      recognition.continuous = false;
-      recognition.onresult = (event) => {
-        const chunks: string[] = [];
-        for (let i = 0; i < event.results.length; i += 1) {
-          const transcript = event.results[i]?.[0]?.transcript?.trim();
-          if (transcript) {
-            chunks.push(transcript);
-          }
-        }
-        const spoken = chunks.join(' ').trim();
-        if (spoken) {
-          const current = aui.composer().getState().text;
-          aui
-            .composer()
-            .setText(current ? `${current} ${spoken}` : spoken);
-        }
-      };
-      recognition.onerror = () => {
-        speechRecognitionRef.current = null;
-        setIsRecordingVoice(false);
-      };
-      recognition.onend = () => {
-        speechRecognitionRef.current = null;
-        setIsRecordingVoice(false);
-      };
-      speechRecognitionRef.current = recognition;
-      setIsRecordingVoice(true);
-      recognition.start();
-    } catch {
-      speechRecognitionRef.current = null;
-      setIsRecordingVoice(false);
-    }
-  }, [aui, speechRecognitionCtor]);
 
   const handleReplyMessage = useCallback(
     (message: ChatMessage) => {
@@ -509,11 +407,7 @@ function ChatWorkspaceInner({
       onComposerInputChange={handleComposerInputChange}
       onComposerKeyDown={handleComposerKeyDown}
       onToggleMentionMenu={handleToggleMentionMenu}
-      voiceEnabled={Boolean(
-        settings.voiceDictationEnabled && speechRecognitionCtor
-      )}
-      isRecordingVoice={isRecordingVoice}
-      onToggleVoice={speechRecognitionCtor ? handleToggleVoice : undefined}
+      voiceEnabled={false}
       density={settings.density}
       onDropPreviewTab={handleDropPreviewTab}
       mentionPopoverSlot={

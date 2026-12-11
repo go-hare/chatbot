@@ -71,10 +71,7 @@ describe('SettingsModal', () => {
     fireEvent.click(screen.getByRole('switch', { name: '提示音' }));
     expect(onUpdateSettings).toHaveBeenCalledWith({ soundEnabled: true });
 
-    fireEvent.click(screen.getByRole('switch', { name: '语音听写入口' }));
-    expect(onUpdateSettings).toHaveBeenCalledWith({
-      voiceDictationEnabled: false,
-    });
+    expect(screen.queryByRole('switch', { name: '语音听写入口' })).toBeNull();
 
     fireEvent.click(
       screen.getByRole('switch', { name: '本地 Agent 兜底监听' })
