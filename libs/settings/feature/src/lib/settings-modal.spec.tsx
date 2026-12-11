@@ -4,6 +4,7 @@ import {
   resetSettingsStore,
   useSettingsStore,
 } from '@chatbot/settings-data-access';
+import type { AppUpdateState } from '@chatbot/shared-util-desktop';
 import {
   DEFAULT_USER_SETTINGS,
   type AuthAccount,
@@ -673,6 +674,252 @@ describe('SettingsModal', () => {
       rejectPending(new Error('UNErrorDomain错误1'));
       await new Promise((resolve) => setTimeout(resolve, 0));
       expect(screen.queryByRole('alert')).toBeNull();
+    } finally {
+      window.chatbotDesktop = originalBridge;
+    }
+  });
+
+  it('renders 版本与更新 section across update lifecycle states and wires action buttons', () => {
+    const onCheckForUpdates = vi.fn();
+    const onDownloadUpdate = vi.fn();
+    const onInstallUpdate = vi.fn();
+
+    const baseState: AppUpdateState = {
+      currentVersion: '0.1.0',
+      status: 'up-to-date',
+      available: null,
+      progressPercent: 0,
+      transferredBytes: 0,
+      totalBytes: 0,
+      downloadedFilePath: null,
+      checkedAt: '2026-12-11T08:00:00Z',
+      error: null,
+      supportsAutoInstall: true,
+    };
+
+    const { rerender } = render(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        updateState={baseState}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
+      />
+    );
+
+    expect(screen.getByText('版本与更新')).toBeTruthy();
+    expect(screen.getByText('ChatBot v0.1.0')).toBeTruthy();
+    expect(screen.getByText('已是最新版本')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        updateState={{ ...baseState, status: 'checking' }}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
+      />
+    );
+    expect(screen.getByText('正在检查更新...')).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: '检查更新' }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        updateState={{
+          ...baseState,
+          status: 'available',
+          available: {
+            version: '0.2.0',
+            downloadUrl: 'https://example.com/ChatBot-0.2.0.dmg',
+          },
+        }}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
+      />
+    );
+    expect(screen.getByText('发现新版本 v0.2.0')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '下载更新' }));
+    expect(onDownloadUpdate).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        updateState={{
+          ...baseState,
+          status: 'available',
+          available: {
+            version: '0.2.0',
+            releasePageUrl: 'https://example.com/releases/v0.2.0',
+          },
+        }}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '前往下载' }));
+    expect(onInstallUpdate).toHaveBeenCalledTimes(1);
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        updateState={{
+          ...baseState,
+          status: 'downloading',
+          available: { version: '0.2.0' },
+          progressPercent: 64,
+        }}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
+      />
+    );
+    expect(screen.getByText('正在下载 64%')).toBeTruthy();
+    expect(
+      (screen.getByRole('button', { name: '下载中 64%' }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        updateState={{
+          ...baseState,
+          status: 'ready',
+          available: { version: '0.2.0' },
+        }}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
+      />
+    );
+    expect(screen.getByText('新版本 v0.2.0 已就绪')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '安装新版' }));
+    expect(onInstallUpdate).toHaveBeenCalledTimes(2);
+
+    rerender(
+      <SettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        settings={DEFAULT_USER_SETTINGS}
+        onUpdateSettings={vi.fn()}
+        currentUser={CURRENT_USER}
+        updateState={{
+          ...baseState,
+          status: 'error',
+          error: '检查更新失败：网络连接超时',
+        }}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
+      />
+    );
+    const alert = screen.getByRole('alert');
+    expect(alert.textContent).toBe('检查更新失败：网络连接超时');
+    expect(alert.className).toContain('text-danger');
+  });
+
+  it('falls back to getDesktopBridge().updater when updater props are omitted', async () => {
+    const initialState: AppUpdateState = {
+      currentVersion: '0.1.5',
+      status: 'up-to-date',
+      available: null,
+      progressPercent: 0,
+      transferredBytes: 0,
+      totalBytes: 0,
+      downloadedFilePath: null,
+      checkedAt: null,
+      error: null,
+      supportsAutoInstall: true,
+    };
+    const nextState: AppUpdateState = {
+      ...initialState,
+      status: 'available',
+      available: {
+        version: '0.2.0',
+        downloadUrl: 'https://example.com/ChatBot-0.2.0.dmg',
+      },
+    };
+    const checkForUpdates = vi.fn().mockResolvedValue(nextState);
+    const originalBridge = window.chatbotDesktop;
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: false }),
+      openExternal: vi.fn().mockResolvedValue(true),
+      updater: {
+        getState: vi.fn().mockResolvedValue(initialState),
+        checkForUpdates,
+        downloadUpdate: vi.fn().mockResolvedValue(nextState),
+        installUpdate: vi.fn().mockResolvedValue(true),
+        onStateChange: vi.fn().mockReturnValue(() => undefined),
+      },
+    };
+
+    try {
+      render(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={DEFAULT_USER_SETTINGS}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      await waitFor(() => {
+        expect(screen.getByText('ChatBot v0.1.5')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+
+      await waitFor(() => {
+        expect(checkForUpdates).toHaveBeenCalledTimes(1);
+        expect(screen.getByText('发现新版本 v0.2.0')).toBeTruthy();
+      });
     } finally {
       window.chatbotDesktop = originalBridge;
     }

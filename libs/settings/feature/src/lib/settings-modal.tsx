@@ -3,7 +3,10 @@ import {
   normalizeThemePreference,
   useSettingsStore,
 } from '@chatbot/settings-data-access';
-import { getDesktopBridge } from '@chatbot/shared-util-desktop';
+import {
+  getDesktopBridge,
+  type AppUpdateState,
+} from '@chatbot/shared-util-desktop';
 import {
   DEFAULT_USER_SETTINGS,
   type AuthAccount,
@@ -16,12 +19,14 @@ import {
 import { AgentAvatar, Modal, ToggleSwitch } from '@chatbot/shared-ui';
 import {
   ArrowLeft,
+  ArrowUpCircle,
   Bell,
   Check,
   ChevronRight,
   Cpu,
   Globe,
   KeyRound,
+  Loader2,
   Lock,
   LogOut,
   Palette,
@@ -49,6 +54,10 @@ export interface SettingsModalProps {
   readonly currentUser?: HumanSender | null;
   readonly authAccount?: AuthAccount | null;
   readonly onLogout?: () => Promise<void> | void;
+  readonly updateState?: AppUpdateState | null;
+  readonly onCheckForUpdates?: () => Promise<void> | void;
+  readonly onDownloadUpdate?: () => Promise<void> | void;
+  readonly onInstallUpdate?: () => Promise<void> | void;
 }
 
 const PAGE_TITLES: Record<SettingsPage, string> = {
@@ -139,6 +148,18 @@ interface TestNotificationFeedback {
   readonly message: string;
 }
 
+function normalizeVersionText(version: string): string {
+  const trimmed = version.trim().replace(/^[vV]+/, '');
+  return trimmed || version.trim();
+}
+
+function clampPercent(value: number): number {
+  if (!Number.isFinite(value)) {
+    return 0;
+  }
+  return Math.max(0, Math.min(100, Math.round(value)));
+}
+
 export function SettingsModal({
   isOpen,
   onOpenChange,
@@ -148,6 +169,10 @@ export function SettingsModal({
   currentUser: currentUserProp,
   authAccount: authAccountProp,
   onLogout,
+  updateState: updateStateProp,
+  onCheckForUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
 }: SettingsModalProps) {
   const storeSettings = useSettingsStore((s) => s.settings);
   const storeCurrentUser = useSettingsStore((s) => s.currentUser);
@@ -169,13 +194,47 @@ export function SettingsModal({
     useState(false);
   const [testNotificationStatus, setTestNotificationStatus] =
     useState<TestNotificationFeedback | null>(null);
+  const [bridgeUpdateState, setBridgeUpdateState] =
+    useState<AppUpdateState | null>(null);
   const testNotifSeqRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
   const capabilities = getDesktopBridge().getCapabilities();
+  const resolvedUpdateState =
+    updateStateProp !== undefined ? updateStateProp : bridgeUpdateState;
   const onlineRuntimeCount = daemonRuntimes.filter(
     (runtime) => runtime.online
   ).length;
+
+  useEffect(() => {
+    if (!isOpen || updateStateProp !== undefined) {
+      return;
+    }
+    const updater = getDesktopBridge().updater;
+    if (!updater) {
+      return;
+    }
+    let cancelled = false;
+    const unsubscribe = updater.onStateChange((next) => {
+      if (!cancelled) {
+        setBridgeUpdateState(next);
+      }
+    });
+    void updater
+      .getState()
+      .then((initial) => {
+        if (!cancelled) {
+          setBridgeUpdateState(initial);
+        }
+      })
+      .catch(() => {
+        // Ignore bridge read failures in fallback mode.
+      });
+    return () => {
+      cancelled = true;
+      unsubscribe();
+    };
+  }, [isOpen, updateStateProp]);
 
   useEffect(() => {
     testNotifSeqRef.current += 1;
@@ -289,6 +348,50 @@ export function SettingsModal({
       setIsLoggingOut(false);
     }
   };
+
+  const handleCheckForUpdatesClick = async () => {
+    if (onCheckForUpdates) {
+      await onCheckForUpdates();
+      return;
+    }
+    const next = await getDesktopBridge().updater?.checkForUpdates();
+    if (next && updateStateProp === undefined) {
+      setBridgeUpdateState(next);
+    }
+  };
+
+  const handleDownloadUpdateClick = async () => {
+    if (onDownloadUpdate) {
+      await onDownloadUpdate();
+      return;
+    }
+    const next = await getDesktopBridge().updater?.downloadUpdate();
+    if (next && updateStateProp === undefined) {
+      setBridgeUpdateState(next);
+    }
+  };
+
+  const handleInstallUpdateClick = async () => {
+    if (onInstallUpdate) {
+      await onInstallUpdate();
+      return;
+    }
+    await getDesktopBridge().updater?.installUpdate();
+  };
+
+  const updateStatus = resolvedUpdateState?.status ?? 'idle';
+  const currentAppVersion = normalizeVersionText(
+    resolvedUpdateState?.currentVersion ?? '0.1.0'
+  );
+  const availableVersion = resolvedUpdateState?.available?.version
+    ? normalizeVersionText(resolvedUpdateState.available.version)
+    : null;
+  const updateProgressPercent = clampPercent(
+    resolvedUpdateState?.progressPercent ?? 0
+  );
+  const hasDirectDownloadUrl = Boolean(
+    resolvedUpdateState?.available?.downloadUrl
+  );
 
   const currentLocale: LocalePreference =
     settings.locale ?? DEFAULT_USER_SETTINGS.locale ?? 'zh-CN';
@@ -520,6 +623,122 @@ export function SettingsModal({
                       宿主环境：
                       {capabilities.isDesktop ? 'Electron 桌面端' : '浏览器模式'}
                     </div>
+                  </div>
+                </section>
+
+                <section className="space-y-2">
+                  <h3 className="px-1 text-ui font-medium text-ink-muted">
+                    版本与更新
+                  </h3>
+                  <div className="ui-card-muted px-3.5 py-3">
+                    <div className="flex items-center justify-between gap-3">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        {updateStatus === 'checking' ||
+                        updateStatus === 'downloading' ? (
+                          <Loader2
+                            aria-hidden="true"
+                            className="h-4 w-4 shrink-0 animate-spin text-brand-violet"
+                          />
+                        ) : (
+                          <ArrowUpCircle
+                            aria-hidden="true"
+                            className={
+                              updateStatus === 'ready'
+                                ? 'h-4 w-4 shrink-0 text-status-online'
+                                : updateStatus === 'available'
+                                  ? 'h-4 w-4 shrink-0 text-brand-violet'
+                                  : 'h-4 w-4 shrink-0 text-ink-muted'
+                            }
+                          />
+                        )}
+                        <div className="min-w-0">
+                          <div className="truncate text-ui-base font-medium text-ink tabular-nums">
+                            ChatBot v{currentAppVersion}
+                          </div>
+                          {updateStatus !== 'error' ? (
+                            <div className="mt-0.5 text-ui-xs leading-snug text-ink-muted tabular-nums">
+                              {updateStatus === 'checking'
+                                ? '正在检查更新...'
+                                : updateStatus === 'available'
+                                  ? availableVersion
+                                    ? `发现新版本 v${availableVersion}`
+                                    : '发现新版本'
+                                  : updateStatus === 'downloading'
+                                    ? `正在下载 ${updateProgressPercent}%`
+                                    : updateStatus === 'ready'
+                                      ? availableVersion
+                                        ? `新版本 v${availableVersion} 已就绪`
+                                        : '新版本已就绪'
+                                      : '已是最新版本'}
+                            </div>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {updateStatus === 'available' ? (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void (hasDirectDownloadUrl
+                              ? handleDownloadUpdateClick()
+                              : handleInstallUpdateClick())
+                          }
+                          className="ui-btn-primary inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-semibold"
+                        >
+                          {hasDirectDownloadUrl ? '下载更新' : '前往下载'}
+                        </button>
+                      ) : updateStatus === 'downloading' ? (
+                        <button
+                          type="button"
+                          disabled={true}
+                          className="ui-btn-secondary inline-flex h-[32px] shrink-0 cursor-not-allowed items-center justify-center rounded-item px-3 text-ui-xs font-medium tabular-nums opacity-60"
+                        >
+                          下载中 {updateProgressPercent}%
+                        </button>
+                      ) : updateStatus === 'ready' ? (
+                        <button
+                          type="button"
+                          onClick={() => void handleInstallUpdateClick()}
+                          className="inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item bg-status-online-bg px-3 text-ui-xs font-semibold text-status-online-ink transition-opacity hover:opacity-85"
+                        >
+                          安装新版
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          disabled={updateStatus === 'checking'}
+                          onClick={() => void handleCheckForUpdatesClick()}
+                          className="ui-btn-secondary inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          检查更新
+                        </button>
+                      )}
+                    </div>
+
+                    {updateStatus === 'downloading' ? (
+                      <div
+                        role="progressbar"
+                        aria-label="更新下载进度"
+                        aria-valuenow={updateProgressPercent}
+                        aria-valuemin={0}
+                        aria-valuemax={100}
+                        className="mt-2.5 h-1.5 w-full overflow-hidden rounded-full bg-surface-subtle"
+                      >
+                        <div
+                          className="h-full rounded-full bg-brand-violet transition-[width] duration-200"
+                          style={{ width: `${updateProgressPercent}%` }}
+                        />
+                      </div>
+                    ) : null}
+
+                    {updateStatus === 'error' ? (
+                      <p
+                        role="alert"
+                        className="mt-2 text-ui-xs leading-relaxed text-danger"
+                      >
+                        {resolvedUpdateState?.error || '检查更新失败，请稍后重试'}
+                      </p>
+                    ) : null}
                   </div>
                 </section>
 

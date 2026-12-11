@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type {
   ChatGroup,
   IssueStatusEntry,
@@ -43,6 +43,7 @@ export interface ChatHeaderProps {
   readonly onToggleMembersDrawer: () => void;
   readonly onToggleAddMembers: (anchorRect: DOMRect) => void;
   readonly onSelectPaneTab: (tab: MainPaneTab) => void;
+  readonly updateSlot?: ReactNode;
 }
 
 export function ChatHeader({
@@ -66,6 +67,7 @@ export function ChatHeader({
   onToggleMembersDrawer,
   onToggleAddMembers,
   onSelectPaneTab,
+  updateSlot,
 }: ChatHeaderProps) {
   const [statusMenuOpen, setStatusMenuOpen] = useState(false);
   const statusMenuRef = useRef<HTMLDivElement | null>(null);
@@ -350,6 +352,8 @@ export function ChatHeader({
             <span aria-hidden="true" className="mx-0.5 h-4 w-px shrink-0 bg-line @max-[480px]:hidden" />
           </>
         ) : null}
+
+        {updateSlot ?? null}
 
         {activeGroup && !activeGroup.isDirect ? (
           <button

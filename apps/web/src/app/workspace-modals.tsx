@@ -17,6 +17,7 @@ import { AddMembersPopover, CreateGroupModal } from '@chatbot/group-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { ProfileCardModal, SettingsModal } from '@chatbot/settings-feature';
 import { SEED_HUMAN_CONTACTS } from '@chatbot/shared-data-access-api';
+import type { AppUpdateState } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
   ChatGroup,
@@ -34,6 +35,10 @@ export interface WorkspaceModalsProps {
   readonly activeAgents: readonly AgentSender[];
   readonly onAgentCreated?: (agent: AgentSender) => Promise<void> | void;
   readonly onLogout?: () => Promise<void> | void;
+  readonly updateState?: AppUpdateState | null;
+  readonly onCheckForUpdates?: () => Promise<void> | void;
+  readonly onDownloadUpdate?: () => Promise<void> | void;
+  readonly onInstallUpdate?: () => Promise<void> | void;
 }
 
 export function WorkspaceModals({
@@ -44,6 +49,10 @@ export function WorkspaceModals({
   activeAgents,
   onAgentCreated,
   onLogout,
+  updateState,
+  onCheckForUpdates,
+  onDownloadUpdate,
+  onInstallUpdate,
 }: WorkspaceModalsProps) {
   const currentUser = useSettingsStore((s) => s.currentUser);
   const availableAgents = useAgentStore((s) => s.availableAgents);
@@ -361,6 +370,10 @@ export function WorkspaceModals({
         onOpenChange={closeWhen('settings')}
         initialPage={activeModal.kind === 'settings' ? activeModal.initialPage : 'main'}
         onLogout={onLogout}
+        updateState={updateState}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownloadUpdate={onDownloadUpdate}
+        onInstallUpdate={onInstallUpdate}
       />
     </>
   );

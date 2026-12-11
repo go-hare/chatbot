@@ -1,8 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { useMessageStore } from '@chatbot/chat-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
 import {
+  AppUpdateButton,
   CanvasPreviewSidebar,
   ChatHeader,
   OnboardingBanner,
@@ -50,6 +58,7 @@ import {
   syncActiveGroupReadIfVisible,
 } from './bootstrap-workspace';
 import { setChatTimelineVisible } from './notification-dispatcher';
+import { useAppUpdater } from './use-app-updater';
 import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state';
 import { WorkspaceModals } from './workspace-modals';
 
@@ -86,6 +95,14 @@ export function App() {
     ? activeGroupSchedules.filter((job) => job.enabled).length
     : 0;
   const messagesByGroup = useMessageStore((s) => s.messagesByGroup);
+  const updater = useAppUpdater();
+  const hasActiveAgentTask = useMemo(
+    () =>
+      Object.values(messagesByGroup).some((messages) =>
+        messages.some((message) => message.status === 'streaming')
+      ),
+    [messagesByGroup]
+  );
   const ui = useWorkspaceUiState(activeGroupId);
   const view = useWorkspaceView(ui.selectedIdentityId);
   const { activeGroup } = view;
@@ -763,6 +780,16 @@ export function App() {
                 onToggleMembersDrawer={ui.toggleMembersDrawer}
                 onToggleAddMembers={ui.toggleAddMembersAnchor}
                 onSelectPaneTab={ui.setActivePaneTab}
+                updateSlot={
+                  <AppUpdateButton
+                    state={updater.updateState}
+                    isDismissed={updater.isDismissed}
+                    hasActiveAgentTask={hasActiveAgentTask}
+                    onDownload={updater.downloadUpdate}
+                    onInstall={updater.installUpdate}
+                    onDismiss={updater.dismissVersion}
+                  />
+                }
               />
 
               <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -862,6 +889,10 @@ export function App() {
           activeAgents={view.activeAgents}
           onAgentCreated={handleAgentCreated}
           onLogout={handleLogout}
+          updateState={updater.updateState}
+          onCheckForUpdates={updater.checkForUpdates}
+          onDownloadUpdate={updater.downloadUpdate}
+          onInstallUpdate={updater.installUpdate}
         />
 
         {toastNotice ? (
