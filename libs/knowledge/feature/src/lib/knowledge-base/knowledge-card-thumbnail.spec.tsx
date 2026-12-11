@@ -7,6 +7,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
 import type { HumanSender, KnowledgeFile } from '@chatbot/shared-util-domain';
 import {
   classifyKnowledgePreviewKind,
@@ -611,5 +612,295 @@ describe('KnowledgeCardThumbnail', () => {
       container.querySelector('[data-slot="kb-text-thumbnail"]')
     ).toBeNull();
     expect(screen.getByText('MD')).toBeTruthy();
+  });
+
+  it('clears cached thumbnails when useKnowledgeStore resets for cross-account isolation', async () => {
+    const accountAPdfTask = createMockPdfTask();
+    const accountBPdfTask = createMockPdfTask();
+    getDocumentMock
+      .mockReturnValueOnce(accountAPdfTask.loadingTask)
+      .mockReturnValueOnce(accountBPdfTask.loadingTask);
+    const { toDataUrlSpy } = mockCanvasForPdf(
+      'data:image/png;base64,ACCOUNT_A_THUMB'
+    );
+
+    const pdfBytes = new Uint8Array([37, 80, 68, 70, 45, 49, 46, 52]);
+    const pdfFile = makeFile({
+      name: 'confidential.pdf',
+      mimeType: 'application/pdf',
+      url: '/api/files/confidential.pdf',
+    });
+    const textFile = makeFile({
+      name: 'notes.txt',
+      mimeType: 'text/plain',
+      url: '/api/files/notes.txt',
+    });
+
+    useKnowledgeStore.getState().hydrateKnowledge({
+      'grp-test': [pdfFile, textFile],
+    });
+
+    let currentAccount: 'A' | 'B' = 'A';
+    const fetchMock = vi
+      .spyOn(globalThis, 'fetch')
+      .mockImplementation(async (input) => {
+        const requestUrl = String(input);
+        if (requestUrl === '/api/files/confidential.pdf') {
+          return new Response(pdfBytes, {
+            status: 200,
+            headers: { 'Content-Type': 'application/pdf' },
+          });
+        }
+        return new Response(
+          currentAccount === 'A' ? 'account-a-secret' : 'account-b-public',
+          {
+            status: 200,
+            headers: { 'Content-Type': 'text/plain' },
+          }
+        );
+      });
+
+    const firstRender = render(
+      <>
+        <KnowledgeCardThumbnail file={pdfFile} />
+        <KnowledgeCardThumbnail file={textFile} />
+      </>
+    );
+
+    expect(
+      await screen.findByRole('img', { name: 'confidential.pdf 首页预览' })
+    ).toHaveAttribute('src', 'data:image/png;base64,ACCOUNT_A_THUMB');
+    await waitFor(() => {
+      expect(
+        firstRender.container.querySelector('[data-slot="kb-text-thumbnail"] pre')
+          ?.textContent
+      ).toContain('account-a-secret');
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    firstRender.unmount();
+
+    act(() => {
+      useKnowledgeStore.getState().resetKnowledgeStore();
+    });
+    currentAccount = 'B';
+    toDataUrlSpy.mockReturnValue('data:image/png;base64,ACCOUNT_B_THUMB');
+
+    const secondRender = render(
+      <>
+        <KnowledgeCardThumbnail file={pdfFile} />
+        <KnowledgeCardThumbnail file={textFile} />
+      </>
+    );
+
+    expect(
+      screen.queryByRole('img', { name: 'confidential.pdf 首页预览' })
+    ).toBeNull();
+    expect(
+      secondRender.container.querySelector('[data-slot="kb-text-thumbnail"]')
+    ).toBeNull();
+
+    expect(
+      await screen.findByRole('img', { name: 'confidential.pdf 首页预览' })
+    ).toHaveAttribute('src', 'data:image/png;base64,ACCOUNT_B_THUMB');
+    await waitFor(() => {
+      expect(
+        secondRender.container.querySelector('[data-slot="kb-text-thumbnail"] pre')
+          ?.textContent
+      ).toContain('account-b-public');
+    });
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+  });
+
+  it('bounds concurrent PDF renders to at most 2 simultaneous tasks', async () => {
+    mockCanvasForPdf('data:image/png;base64,CONCURRENT_PDF_THUMB');
+
+    let activeRenders = 0;
+    let maxConcurrentRenders = 0;
+    let startedCount = 0;
+    const renderResolvers: Array<() => void> = [];
+
+    getDocumentMock.mockImplementation(() => {
+      const page = {
+        getViewport: vi.fn(({ scale }: { scale: number }) => ({
+          width: 600 * scale,
+          height: 800 * scale,
+        })),
+        render: vi.fn(() => {
+          startedCount += 1;
+          activeRenders += 1;
+          maxConcurrentRenders = Math.max(maxConcurrentRenders, activeRenders);
+          const promise = new Promise<void>((resolve) => {
+            renderResolvers.push(() => {
+              activeRenders -= 1;
+              resolve();
+            });
+          });
+          return {
+            promise,
+            cancel: vi.fn(),
+          };
+        }),
+        cleanup: vi.fn(),
+      };
+      const doc = {
+        numPages: 1,
+        getPage: vi.fn().mockResolvedValue(page),
+      };
+      return {
+        promise: Promise.resolve(doc),
+        destroy: vi.fn().mockResolvedValue(undefined),
+      };
+    });
+
+    const files = [1, 2, 3, 4].map((index) =>
+      makeFile({
+        name: `doc-${index}.pdf`,
+        mimeType: 'application/pdf',
+        url: `data:application/pdf;base64,${btoa(`%PDF-1.4\ndoc-${index}`)}`,
+      })
+    );
+
+    render(
+      <>
+        {files.map((file) => (
+          <KnowledgeCardThumbnail key={file.id} file={file} />
+        ))}
+      </>
+    );
+
+    await waitFor(() => {
+      expect(startedCount).toBe(2);
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(startedCount).toBe(2);
+    expect(activeRenders).toBe(2);
+    expect(maxConcurrentRenders).toBe(2);
+
+    act(() => {
+      renderResolvers[0]?.();
+    });
+    await waitFor(() => {
+      expect(startedCount).toBe(3);
+    });
+    expect(maxConcurrentRenders).toBe(2);
+
+    act(() => {
+      renderResolvers[1]?.();
+    });
+    await waitFor(() => {
+      expect(startedCount).toBe(4);
+    });
+    expect(maxConcurrentRenders).toBe(2);
+
+    act(() => {
+      renderResolvers[2]?.();
+      renderResolvers[3]?.();
+    });
+
+    await waitFor(() => {
+      expect(screen.getAllByRole('img')).toHaveLength(4);
+    });
+    expect(maxConcurrentRenders).toBe(2);
+    expect(activeRenders).toBe(0);
+  });
+
+  it('cancels active PDF renderTask and destroys loadingTask when aborted mid-render', async () => {
+    mockCanvasForPdf('data:image/png;base64,ABORTED_PDF_THUMB');
+
+    const cancelSpy = vi.fn();
+    const cleanupSpy = vi.fn();
+    const destroySpy = vi.fn().mockResolvedValue(undefined);
+    const renderSpy = vi.fn(() => ({
+      promise: new Promise<void>(() => {
+        // intentionally pending to test mid-render abort
+      }),
+      cancel: cancelSpy,
+    }));
+
+    const page = {
+      getViewport: vi.fn(({ scale }: { scale: number }) => ({
+        width: 600 * scale,
+        height: 800 * scale,
+      })),
+      render: renderSpy,
+      cleanup: cleanupSpy,
+    };
+    const doc = {
+      numPages: 1,
+      getPage: vi.fn().mockResolvedValue(page),
+    };
+    getDocumentMock.mockReturnValueOnce({
+      promise: Promise.resolve(doc),
+      destroy: destroySpy,
+    });
+
+    const pdfFile = makeFile({
+      name: 'slow-render.pdf',
+      mimeType: 'application/pdf',
+      url: `data:application/pdf;base64,${btoa('%PDF-1.4\nslow-render')}`,
+    });
+
+    const { unmount } = render(<KnowledgeCardThumbnail file={pdfFile} />);
+
+    await waitFor(() => {
+      expect(renderSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(cancelSpy).not.toHaveBeenCalled();
+    expect(destroySpy).not.toHaveBeenCalled();
+
+    unmount();
+
+    expect(cancelSpy).toHaveBeenCalledTimes(1);
+    expect(destroySpy).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(cleanupSpy).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('gates video element mounting behind IntersectionObserver', () => {
+    let observerCallback: IntersectionObserverCallback | null = null;
+    const disconnectSpy = vi.fn();
+    class MockIntersectionObserver {
+      constructor(cb: IntersectionObserverCallback) {
+        observerCallback = cb;
+      }
+      observe() {
+        // tracked via callback trigger
+      }
+      unobserve() {
+        // no-op
+      }
+      disconnect = disconnectSpy;
+    }
+    vi.stubGlobal('IntersectionObserver', MockIntersectionObserver);
+
+    const videoFile = makeFile({
+      name: 'lazy-clip.mp4',
+      mimeType: 'video/mp4',
+      url: '/api/files/lazy-clip.mp4',
+    });
+
+    const { container } = render(<KnowledgeCardThumbnail file={videoFile} />);
+
+    expect(
+      container.querySelector('video[data-slot="kb-video-thumbnail"]')
+    ).toBeNull();
+    expect(screen.getByText('MP4')).toBeTruthy();
+
+    act(() => {
+      observerCallback?.(
+        [{ isIntersecting: true } as IntersectionObserverEntry],
+        {} as IntersectionObserver
+      );
+    });
+
+    const video = container.querySelector(
+      'video[data-slot="kb-video-thumbnail"]'
+    ) as HTMLVideoElement | null;
+    expect(video).not.toBeNull();
+    expect(video).toHaveAttribute('src', '/api/files/lazy-clip.mp4');
+    expect(disconnectSpy).toHaveBeenCalled();
   });
 });

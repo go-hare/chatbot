@@ -1,11 +1,16 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
 import type { KnowledgeFile } from '@chatbot/shared-util-domain';
 import {
   cn,
   FileTypeBadge,
   resolveFileTypeBadge,
 } from '@chatbot/shared-ui';
-import type { PDFDocumentLoadingTask } from 'pdfjs-dist';
+import type {
+  PDFDocumentLoadingTask,
+  PDFPageProxy,
+  RenderTask,
+} from 'pdfjs-dist';
 
 export type KnowledgePreviewKind =
   | 'image'
@@ -33,6 +38,7 @@ const TEXT_MIME_TYPES = new Set<string>([
 ]);
 
 const MAX_CACHE_ENTRIES = 64;
+const MAX_CONCURRENT_PDF_RENDERS = 2;
 const MAX_TEXT_FETCH_BYTES = 8 * 1024;
 const MAX_TEXT_PREVIEW_LINES = 12;
 const MAX_TEXT_PREVIEW_CHARS = 900;
@@ -45,13 +51,103 @@ interface InFlightTask<T> {
   subscribers: number;
 }
 
+interface PdfRenderWaiter {
+  readonly resolve: () => void;
+  readonly reject: (reason: Error) => void;
+  readonly onAbort: () => void;
+  readonly signal: AbortSignal;
+}
+
 const pdfThumbnailCache = new Map<string, string>();
 const textSnippetCache = new Map<string, string>();
 const pdfInFlight = new Map<string, InFlightTask<string | null>>();
 const textInFlight = new Map<string, InFlightTask<string | null>>();
 
+let activePdfRenders = 0;
+const pdfRenderQueue: PdfRenderWaiter[] = [];
+
 type PdfJsModule = typeof import('pdfjs-dist');
 let pdfjsModulePromise: Promise<PdfJsModule> | null = null;
+
+function createAbortError(): Error {
+  const error = new Error('PDF thumbnail render aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+function acquirePdfRenderSlot(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  if (activePdfRenders < MAX_CONCURRENT_PDF_RENDERS) {
+    activePdfRenders += 1;
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve, reject) => {
+    const waiter: PdfRenderWaiter = {
+      resolve: () => {
+        signal.removeEventListener('abort', waiter.onAbort);
+        resolve();
+      },
+      reject: (reason: Error) => {
+        signal.removeEventListener('abort', waiter.onAbort);
+        reject(reason);
+      },
+      onAbort: () => {
+        const index = pdfRenderQueue.indexOf(waiter);
+        if (index !== -1) {
+          pdfRenderQueue.splice(index, 1);
+        }
+        waiter.reject(createAbortError());
+      },
+      signal,
+    };
+    pdfRenderQueue.push(waiter);
+    signal.addEventListener('abort', waiter.onAbort, { once: true });
+  });
+}
+
+function releasePdfRenderSlot(): void {
+  while (pdfRenderQueue.length > 0) {
+    const next = pdfRenderQueue.shift();
+    if (!next) {
+      break;
+    }
+    if (next.signal.aborted) {
+      next.reject(createAbortError());
+      continue;
+    }
+    next.resolve();
+    return;
+  }
+  activePdfRenders = Math.max(0, activePdfRenders - 1);
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal
+): Promise<T> {
+  if (signal.aborted) {
+    void promise.catch(() => undefined);
+    return Promise.reject(createAbortError());
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      reject(createAbortError());
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
 
 function normalizeMimeType(mimeType: string): string {
   return mimeType.trim().toLowerCase().split(';')[0]?.trim() ?? '';
@@ -99,6 +195,15 @@ export function clearKnowledgeThumbnailCaches(): void {
   textInFlight.clear();
 }
 
+useKnowledgeStore.subscribe((state, prevState) => {
+  if (
+    state.knowledgeFilesByGroup !== prevState.knowledgeFilesByGroup &&
+    Object.keys(state.knowledgeFilesByGroup).length === 0
+  ) {
+    clearKnowledgeThumbnailCaches();
+  }
+});
+
 function setBoundedCacheEntry(
   cache: Map<string, string>,
   key: string,
@@ -115,16 +220,12 @@ function setBoundedCacheEntry(
   cache.set(key, value);
 }
 
-function getCachedEntry(
-  cache: Map<string, string>,
-  key: string
-): string | undefined {
+function touchCachedEntry(cache: Map<string, string>, key: string): void {
   const value = cache.get(key);
   if (value !== undefined) {
     cache.delete(key);
     cache.set(key, value);
   }
-  return value;
 }
 
 function subscribeInFlight<T>(
@@ -230,7 +331,7 @@ function decodeDataUrlToText(dataUrl: string): string | null {
   return new TextDecoder('utf-8', { fatal: false }).decode(bytes);
 }
 
-function resolveSyncDataTextPreview(
+function formatSyncDataTextPreview(
   url: string,
   filename: string,
   mimeType: string
@@ -243,11 +344,7 @@ function resolveSyncDataTextPreview(
     return null;
   }
   const formatted = formatTextPreview(raw, filename, mimeType);
-  if (!formatted) {
-    return null;
-  }
-  setBoundedCacheEntry(textSnippetCache, url, formatted);
-  return formatted;
+  return formatted || null;
 }
 
 function canRenderCanvasThumbnail(): boolean {
@@ -401,9 +498,39 @@ async function renderPdfFirstPageThumbnail(
   url: string,
   signal: AbortSignal
 ): Promise<string | null> {
+  let slotAcquired = false;
   let loadingTask: PDFDocumentLoadingTask | null = null;
+  let page: PDFPageProxy | null = null;
+  let renderTask: RenderTask | null = null;
+  let canvas: HTMLCanvasElement | null = null;
+  let loadingTaskDestroyed = false;
+
+  const destroyLoadingTaskOnce = (): void => {
+    if (!loadingTask || loadingTaskDestroyed) {
+      return;
+    }
+    loadingTaskDestroyed = true;
+    void Promise.resolve(loadingTask.destroy()).catch(() => undefined);
+  };
+
+  const onAbort = (): void => {
+    try {
+      renderTask?.cancel();
+    } catch {
+      // Ignore cancellation errors during teardown.
+    }
+    destroyLoadingTaskOnce();
+  };
+
+  signal.addEventListener('abort', onAbort, { once: true });
 
   try {
+    await acquirePdfRenderSlot(signal);
+    slotAcquired = true;
+    if (signal.aborted) {
+      return null;
+    }
+
     let bytes: Uint8Array;
     if (url.startsWith('data:')) {
       const decoded = decodeDataUrlToBytes(url);
@@ -432,12 +559,12 @@ async function renderPdfFirstPageThumbnail(
     }
 
     loadingTask = pdfjs.getDocument({ data: bytes });
-    const doc = await loadingTask.promise;
+    const doc = await raceWithAbort(loadingTask.promise, signal);
     if (signal.aborted || doc.numPages < 1) {
       return null;
     }
 
-    const page = await doc.getPage(1);
+    page = await raceWithAbort(doc.getPage(1), signal);
     if (signal.aborted) {
       return null;
     }
@@ -455,7 +582,7 @@ async function renderPdfFirstPageThumbnail(
       return null;
     }
 
-    const canvas = document.createElement('canvas');
+    canvas = document.createElement('canvas');
     canvas.width = Math.max(1, Math.floor(viewport.width));
     canvas.height = Math.max(1, Math.floor(viewport.height));
 
@@ -470,8 +597,8 @@ async function renderPdfFirstPageThumbnail(
       context.fillRect(0, 0, canvas.width, canvas.height);
     }
 
-    const renderTask = page.render({ canvas, viewport });
-    await renderTask.promise;
+    renderTask = page.render({ canvas, viewport });
+    await raceWithAbort(renderTask.promise, signal);
     if (signal.aborted) {
       return null;
     }
@@ -492,8 +619,19 @@ async function renderPdfFirstPageThumbnail(
   } catch {
     return null;
   } finally {
-    if (loadingTask) {
-      void Promise.resolve(loadingTask.destroy()).catch(() => undefined);
+    signal.removeEventListener('abort', onAbort);
+    try {
+      page?.cleanup?.();
+    } catch {
+      // Ignore page cleanup errors during teardown.
+    }
+    if (canvas) {
+      canvas.width = 0;
+      canvas.height = 0;
+    }
+    destroyLoadingTaskOnce();
+    if (slotAcquired) {
+      releasePdfRenderSlot();
     }
   }
 }
@@ -567,18 +705,21 @@ export function KnowledgeCardThumbnail({ file }: KnowledgeCardThumbnailProps) {
 
   const cachedContent =
     kind === 'pdf' && url
-      ? getCachedEntry(pdfThumbnailCache, url)
+      ? pdfThumbnailCache.get(url)
       : kind === 'text' && url
-        ? getCachedEntry(textSnippetCache, url)
+        ? textSnippetCache.get(url)
         : undefined;
 
-  const syncDataTextContent =
-    kind === 'text' &&
-    cachedContent === undefined &&
-    inView &&
-    url.startsWith('data:')
-      ? resolveSyncDataTextPreview(url, file.name, file.mimeType)
-      : null;
+  const syncDataTextContent = useMemo(
+    () =>
+      kind === 'text' &&
+      cachedContent === undefined &&
+      inView &&
+      url.startsWith('data:')
+        ? formatSyncDataTextPreview(url, file.name, file.mimeType)
+        : null,
+    [cachedContent, file.mimeType, file.name, inView, kind, url]
+  );
 
   const isLocalDataText = kind === 'text' && url.startsWith('data:');
   const pdfCanvasSupported =
@@ -589,8 +730,27 @@ export function KnowledgeCardThumbnail({ file }: KnowledgeCardThumbnailProps) {
       (kind === 'text' && !isLocalDataText));
   const needsViewportGate =
     Boolean(url) &&
-    ((kind === 'pdf' && pdfCanvasSupported) || kind === 'text');
+    ((kind === 'pdf' && pdfCanvasSupported) ||
+      kind === 'text' ||
+      kind === 'video');
   const previewKey = needsAsyncPreview ? `${kind}:${url}` : '';
+
+  useEffect(() => {
+    if (!url) {
+      return;
+    }
+    if (kind === 'pdf' && cachedContent !== undefined) {
+      touchCachedEntry(pdfThumbnailCache, url);
+      return;
+    }
+    if (kind === 'text') {
+      if (cachedContent !== undefined) {
+        touchCachedEntry(textSnippetCache, url);
+      } else if (syncDataTextContent !== null) {
+        setBoundedCacheEntry(textSnippetCache, url, syncDataTextContent);
+      }
+    }
+  }, [cachedContent, kind, syncDataTextContent, url]);
 
   useEffect(() => {
     if (
@@ -734,7 +894,7 @@ export function KnowledgeCardThumbnail({ file }: KnowledgeCardThumbnailProps) {
       );
     }
 
-    if (kind === 'video' && url && failedMediaUrl !== url) {
+    if (kind === 'video' && url && inView && failedMediaUrl !== url) {
       return (
         <>
           <video
