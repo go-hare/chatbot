@@ -238,7 +238,7 @@ export function ChatThread({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className="ui-page-gradient relative flex h-full min-h-0 flex-1 flex-col bg-surface"
+          className="relative flex h-full min-h-0 flex-1 flex-col bg-surface"
         >
         {!viewingAgent && dragKind ? (
           <div
