@@ -564,6 +564,7 @@ export function GroupSidebar({
 
           <AppTooltip
             label={selectedAgent ? `${selectedAgent.name} 设置` : '你的资料'}
+            placement="bottom"
           >
             <button
               type="button"
