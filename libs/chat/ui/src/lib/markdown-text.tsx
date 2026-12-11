@@ -27,6 +27,15 @@ import { cn } from '@chatbot/shared-ui';
 import { Check, Copy, Image as ImageIcon, PanelRightOpen } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
 import {
+  DEFAULT_MENTION_DIRECTORY,
+  buildMentionDirectory,
+  getMentionPillClasses,
+  getMentionRegex,
+  tokenizeMentions,
+  type MentionDirectory,
+  type MentionSegment,
+} from './mention-highlight';
+import {
   MermaidDiagram,
   buildLocalFilePreviewItem,
   extractLocalFileBasename,
@@ -34,47 +43,17 @@ import {
   usePreview,
 } from './preview';
 
-export interface MentionDirectory {
-  readonly agentTokens: readonly string[];
-  readonly humanTokens: readonly string[];
-}
-
-const DEFAULT_MENTION_DIRECTORY: MentionDirectory = {
-  agentTokens: ['claude', 'cursor', 'openclaw', 'antigravity', 'codex'],
-  humanTokens: ['林深', '周云'],
+export {
+  buildMentionDirectory,
+  getMentionPillClasses,
+  tokenizeMentions,
+  type MentionDirectory,
+  type MentionSegment,
 };
 
 const MentionDirectoryContext = createContext<MentionDirectory>(
   DEFAULT_MENTION_DIRECTORY
 );
-
-export function buildMentionDirectory(
-  members: readonly Sender[]
-): MentionDirectory {
-  if (members.length === 0) {
-    return DEFAULT_MENTION_DIRECTORY;
-  }
-  const agentSet = new Set<string>(DEFAULT_MENTION_DIRECTORY.agentTokens);
-  const humanSet = new Set<string>();
-
-  for (const member of members) {
-    const fullName = member.name.trim().toLowerCase();
-    const firstWord = fullName.split(/\s+/)[0] ?? '';
-    if (member.kind === 'agent') {
-      if (fullName) agentSet.add(fullName);
-      if (firstWord) agentSet.add(firstWord);
-      if (member.badge.trim()) agentSet.add(member.badge.trim().toLowerCase());
-    } else {
-      if (fullName) humanSet.add(fullName);
-      if (firstWord) humanSet.add(firstWord);
-    }
-  }
-
-  return {
-    agentTokens: Array.from(agentSet).sort((a, b) => b.length - a.length),
-    humanTokens: Array.from(humanSet).sort((a, b) => b.length - a.length),
-  };
-}
 
 export function MentionDirectoryProvider({
   members,
@@ -91,112 +70,43 @@ export function MentionDirectoryProvider({
   );
 }
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 const REMARK_PLUGINS = [remarkGfm];
-const PRECEDING_NON_MENTION_CHAR_RE = /[\p{L}\p{N}._+\-/\\@]/u;
-const FOLLOWING_DOMAIN_CONTINUATION_RE = /^\.[\p{L}\p{N}]/u;
-
-const mentionRegexCache = new WeakMap<MentionDirectory, RegExp>();
-
-function compileMentionRegex(directory: MentionDirectory): RegExp {
-  const allTokens = [...directory.agentTokens, ...directory.humanTokens]
-    .filter(Boolean)
-    .sort((a, b) => b.length - a.length);
-
-  const tokenPattern =
-    allTokens.length > 0
-      ? `@(?:(?:${allTokens.map(escapeRegex).join('|')})(?![A-Za-z0-9_-])|[\\p{L}\\p{N}_-]+)`
-      : '@[\\p{L}\\p{N}_-]+';
-
-  return new RegExp(tokenPattern, 'giu');
-}
-
-function getMentionRegex(directory: MentionDirectory): RegExp {
-  let cached = mentionRegexCache.get(directory);
-  if (!cached) {
-    cached = compileMentionRegex(directory);
-    mentionRegexCache.set(directory, cached);
-  }
-  return cached;
-}
 
 export function highlightMentionsInString(
   text: string,
   directory: MentionDirectory,
   compiledRegex?: RegExp
 ): ReactNode {
-  if (!text.includes('@')) {
+  const segments = tokenizeMentions(text, directory, compiledRegex);
+  if (!segments.some((segment) => segment.kind === 'mention')) {
     return text;
   }
 
-  const regex = compiledRegex ?? getMentionRegex(directory);
-  regex.lastIndex = 0;
-  const nodes: ReactNode[] = [];
-  let lastIndex = 0;
-  let matchCount = 0;
+  let offset = 0;
+  return segments.map((segment) => {
+    const keyOffset = offset;
+    offset += segment.text.length;
 
-  for (const match of text.matchAll(regex)) {
-    const matched = match[0];
-    const start = match.index ?? 0;
-    const end = start + matched.length;
-    const prevChar = start > 0 ? text[start - 1] : '';
-    const afterText = text.slice(end);
-    const nextChar = afterText[0] ?? '';
-
-    const invalidBefore =
-      prevChar !== '' && PRECEDING_NON_MENTION_CHAR_RE.test(prevChar);
-    const invalidAfter =
-      nextChar === '/' ||
-      nextChar === '\\' ||
-      nextChar === '@' ||
-      FOLLOWING_DOMAIN_CONTINUATION_RE.test(afterText);
-
-    if (invalidBefore || invalidAfter) {
-      continue;
-    }
-
-    if (start > lastIndex) {
-      nodes.push(
-        <Fragment key={`t-${lastIndex}`}>
-          {text.slice(lastIndex, start)}
-        </Fragment>
+    if (segment.kind === 'mention') {
+      const mentionKind = segment.mentionKind ?? 'agent';
+      return (
+        <span
+          key={`m-${keyOffset}`}
+          data-mention-kind={mentionKind}
+          data-mention-platform={segment.platform}
+          className={getMentionPillClasses(
+            mentionKind,
+            segment.platform,
+            'message'
+          )}
+        >
+          {segment.text}
+        </span>
       );
     }
 
-    const handle = matched.slice(1).toLowerCase();
-    const isHuman = directory.humanTokens.some(
-      (token) => handle === token || handle.startsWith(`${token} `)
-    );
-
-    nodes.push(
-      <span
-        key={`m-${start}`}
-        className={cn(
-          'font-medium',
-          isHuman ? 'text-emerald-600' : 'text-sky-600'
-        )}
-      >
-        {matched}
-      </span>
-    );
-    lastIndex = end;
-    matchCount += 1;
-  }
-
-  if (matchCount === 0) {
-    return text;
-  }
-
-  if (lastIndex < text.length) {
-    nodes.push(
-      <Fragment key={`t-${lastIndex}`}>{text.slice(lastIndex)}</Fragment>
-    );
-  }
-
-  return nodes;
+    return <Fragment key={`t-${keyOffset}`}>{segment.text}</Fragment>;
+  });
 }
 
 function highlightMentionsInChildren(

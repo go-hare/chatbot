@@ -387,6 +387,7 @@ export function ChatThread({
           ) : (
             <ChatComposer
               currentUser={currentUser}
+              members={members}
               isRunning={isRunning}
               replyTarget={replyTarget}
               onClearReply={onClearReply}

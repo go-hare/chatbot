@@ -1,5 +1,7 @@
 import {
+  Fragment,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
@@ -12,6 +14,7 @@ import type {
   ChatMessage,
   HumanSender,
   MessageAttachment,
+  Sender,
 } from '@chatbot/shared-util-domain';
 import { AppTooltip, cn } from '@chatbot/shared-ui';
 import {
@@ -27,6 +30,11 @@ import {
   X,
 } from 'lucide-react';
 import { AttachmentCards } from './attachment-cards';
+import {
+  buildMentionDirectory,
+  getMentionPillClasses,
+  tokenizeMentions,
+} from './mention-highlight';
 
 const COMMON_EMOJIS = [
   '😀',
@@ -49,6 +57,7 @@ const COMMON_EMOJIS = [
 
 export interface ChatComposerProps {
   readonly currentUser?: HumanSender | null;
+  readonly members?: readonly Sender[];
   readonly placeholder?: string;
   readonly isRunning: boolean;
   readonly replyTarget: ChatMessage | null;
@@ -69,6 +78,7 @@ export interface ChatComposerProps {
 }
 
 export function ChatComposer({
+  members,
   placeholder = '以你自己的身份说点什么',
   isRunning,
   replyTarget,
@@ -88,18 +98,38 @@ export function ChatComposer({
   onToggleVoice,
 }: ChatComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const backdropRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const emojiPickerRef = useRef<HTMLDivElement | null>(null);
   const emojiTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
+  const [isComposing, setIsComposing] = useState(false);
 
   const aui = useAui();
   const composerText = useAuiState((s) => s.composer.text);
+  const mentionDirectory = useMemo(
+    () => buildMentionDirectory(members),
+    [members]
+  );
+  const mentionSegments = useMemo(
+    () => tokenizeMentions(composerText, mentionDirectory),
+    [composerText, mentionDirectory]
+  );
+  const hasMentionHighlight =
+    !isComposing &&
+    mentionSegments.some((segment) => segment.kind === 'mention');
   const isAttachmentOnlySend =
     composerText.trim().length === 0 && pendingAttachments.length > 0;
   const hasContent =
     composerText.trim().length > 0 || pendingAttachments.length > 0;
+
+  useEffect(() => {
+    if (backdropRef.current && inputRef.current) {
+      backdropRef.current.scrollTop = inputRef.current.scrollTop;
+      backdropRef.current.scrollLeft = inputRef.current.scrollLeft;
+    }
+  }, [composerText, hasMentionHighlight]);
 
   useEffect(() => {
     if (!emojiPickerOpen) {
@@ -180,6 +210,35 @@ export function ChatComposer({
         : ''
     : '';
 
+  const backdropNodes = useMemo(() => {
+    if (!hasMentionHighlight) {
+      return null;
+    }
+    let offset = 0;
+    return mentionSegments.map((segment) => {
+      const keyOffset = offset;
+      offset += segment.text.length;
+      if (segment.kind === 'mention') {
+        const mentionKind = segment.mentionKind ?? 'agent';
+        return (
+          <span
+            key={`cm-${keyOffset}`}
+            data-composer-mention={mentionKind}
+            data-composer-mention-platform={segment.platform}
+            className={getMentionPillClasses(
+              mentionKind,
+              segment.platform,
+              'composer'
+            )}
+          >
+            {segment.text}
+          </span>
+        );
+      }
+      return <Fragment key={`ct-${keyOffset}`}>{segment.text}</Fragment>;
+    });
+  }, [hasMentionHighlight, mentionSegments]);
+
   return (
     <div className="relative mx-auto flex w-full max-w-[820px] flex-col gap-2">
       {mentionPopoverSlot}
@@ -216,18 +275,46 @@ export function ChatComposer({
         ) : null}
 
         <div className="pt-[10px] pr-[10px] pb-[8px] pl-[16px]">
-          <ComposerPrimitive.Input
-            ref={inputRef}
-            rows={1}
-            autoFocus
-            placeholder={placeholder}
-            onPaste={handlePaste}
-            onKeyDown={handleKeyDown}
-            onChange={(event) => {
-              onInputChange?.(event.target.value);
-            }}
-            className="max-h-40 min-h-[28px] w-full resize-none bg-transparent pr-2 text-[14.5px] leading-relaxed text-ink placeholder:text-ink-faint focus:outline-none"
-          />
+          <div className="relative">
+            {hasMentionHighlight ? (
+              <div
+                ref={backdropRef}
+                aria-hidden="true"
+                data-composer-mention-backdrop="true"
+                className="pointer-events-none absolute -inset-1 overflow-hidden pt-1 pr-3 pb-1 pl-1 text-[14.5px] leading-relaxed font-normal whitespace-pre-wrap break-words text-ink"
+              >
+                {backdropNodes}
+                {composerText.endsWith('\n') ? '\u200b' : null}
+              </div>
+            ) : null}
+
+            <ComposerPrimitive.Input
+              ref={inputRef}
+              rows={1}
+              autoFocus
+              placeholder={placeholder}
+              onPaste={handlePaste}
+              onKeyDown={handleKeyDown}
+              onCompositionStart={() => setIsComposing(true)}
+              onCompositionEnd={() => setIsComposing(false)}
+              onScroll={(event) => {
+                if (backdropRef.current) {
+                  backdropRef.current.scrollTop = event.currentTarget.scrollTop;
+                  backdropRef.current.scrollLeft =
+                    event.currentTarget.scrollLeft;
+                }
+              }}
+              onChange={(event) => {
+                onInputChange?.(event.target.value);
+              }}
+              className={cn(
+                'relative z-10 block max-h-40 min-h-[28px] w-full resize-none bg-transparent pr-2 text-[14.5px] leading-relaxed font-normal placeholder:text-ink-faint focus:outline-none',
+                hasMentionHighlight
+                  ? 'text-transparent caret-ink selection:bg-brand-violet/20'
+                  : 'text-ink'
+              )}
+            />
+          </div>
 
           <div className="mt-2 flex items-center justify-between">
             <div className="relative flex items-center gap-0.5">

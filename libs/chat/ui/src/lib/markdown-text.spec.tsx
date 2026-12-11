@@ -20,6 +20,14 @@ describe('highlightMentionsInString', () => {
       wakeState: 'online',
     },
     {
+      kind: 'agent',
+      id: 'agent-antigravity',
+      name: 'Antigravity',
+      platform: 'antigravity',
+      badge: 'Antigravity',
+      wakeState: 'online',
+    },
+    {
       kind: 'human',
       id: 'user-zhou',
       name: '周云',
@@ -43,11 +51,11 @@ describe('highlightMentionsInString', () => {
     );
   });
 
-  it('highlights valid agent and human mentions at start-of-string or after whitespace/punctuation', () => {
+  it('highlights valid agent and human mentions as platform-colored pill chips', () => {
     const { container } = render(
       <p>
         {highlightMentionsInString(
-          '@Claude 架构师 请看看（@周云）和 @Claude. 顺便忽略 alice@example.com 和 @chatbot/chat-ui',
+          '@Claude 架构师 请看看（@周云）和 @Antigravity. 顺便忽略 alice@example.com 和 @chatbot/chat-ui',
           directory
         )}
       </p>
@@ -57,11 +65,22 @@ describe('highlightMentionsInString', () => {
     expect(spans.map((el) => el.textContent)).toEqual([
       '@Claude 架构师',
       '@周云',
-      '@Claude',
+      '@Antigravity',
     ]);
-    expect(spans[0]?.className).toContain('text-sky-600');
-    expect(spans[1]?.className).toContain('text-emerald-600');
-    expect(spans[2]?.className).toContain('text-sky-600');
+    expect(spans[0]?.getAttribute('data-mention-kind')).toBe('agent');
+    expect(spans[0]?.getAttribute('data-mention-platform')).toBe('claude');
+    expect(spans[0]?.className).toContain('bg-[#fae6d8]');
+    expect(spans[0]?.className).toContain('text-[#b44b24]');
+
+    expect(spans[1]?.getAttribute('data-mention-kind')).toBe('human');
+    expect(spans[1]?.getAttribute('data-mention-platform')).toBeNull();
+    expect(spans[1]?.className).toContain('bg-status-online-bg');
+    expect(spans[1]?.className).toContain('text-brand-human');
+
+    expect(spans[2]?.getAttribute('data-mention-kind')).toBe('agent');
+    expect(spans[2]?.getAttribute('data-mention-platform')).toBe('antigravity');
+    expect(spans[2]?.className).toContain('bg-[#eee6ff]');
+    expect(spans[2]?.className).toContain('text-[#6d28d9]');
   });
 
   it('produces consistent mention highlights across repeated calls with the same directory', () => {
