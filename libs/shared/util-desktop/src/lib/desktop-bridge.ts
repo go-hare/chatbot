@@ -25,7 +25,9 @@ export interface DesktopWindowState {
 export interface DesktopNotificationPayload {
   readonly title: string;
   readonly body: string;
+  readonly subtitle?: string;
   readonly groupId?: string;
+  readonly silent?: boolean;
 }
 
 export interface LocalAgentConsentResult {
@@ -565,7 +567,10 @@ const browserFallbackBridge: DesktopBridge = {
       'Notification' in globalThis &&
       globalThis.Notification.permission === 'granted'
     ) {
-      new globalThis.Notification(payload.title, { body: payload.body });
+      new globalThis.Notification(payload.title, {
+        body: payload.body,
+        silent: payload.silent,
+      });
     }
   },
 

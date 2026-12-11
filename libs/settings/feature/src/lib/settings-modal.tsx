@@ -16,6 +16,7 @@ import {
 import { AgentAvatar, Modal, ToggleSwitch } from '@chatbot/shared-ui';
 import {
   ArrowLeft,
+  Bell,
   Check,
   ChevronRight,
   Cpu,
@@ -159,6 +160,11 @@ export function SettingsModal({
 
   const [page, setPage] = useState<SettingsPage>(initialPage);
   const [isLoggingOut, setIsLoggingOut] = useState(false);
+  const [isSendingTestNotification, setIsSendingTestNotification] =
+    useState(false);
+  const [testNotificationStatus, setTestNotificationStatus] = useState<
+    string | null
+  >(null);
   const capabilities = getDesktopBridge().getCapabilities();
   const onlineRuntimeCount = daemonRuntimes.filter(
     (runtime) => runtime.online
@@ -167,10 +173,61 @@ export function SettingsModal({
   useEffect(() => {
     setPage(isOpen ? initialPage : 'main');
     setIsLoggingOut(false);
+    setIsSendingTestNotification(false);
+    setTestNotificationStatus(null);
     if (isOpen) {
       void loadDaemonRuntimes();
     }
   }, [isOpen, initialPage, loadDaemonRuntimes]);
+
+  const handleSendTestNotification = async () => {
+    if (isSendingTestNotification) {
+      return;
+    }
+    setIsSendingTestNotification(true);
+    setTestNotificationStatus(null);
+    try {
+      const bridge = getDesktopBridge();
+      const currentCapabilities = bridge.getCapabilities();
+      if (!currentCapabilities.isDesktop) {
+        if (typeof globalThis.Notification === 'undefined') {
+          setTestNotificationStatus('当前浏览器不支持系统通知');
+          return;
+        }
+        let permission = globalThis.Notification.permission;
+        if (permission === 'default') {
+          permission = await globalThis.Notification.requestPermission();
+        }
+        if (permission === 'denied') {
+          setTestNotificationStatus(
+            '浏览器已拦截通知权限，请在站点设置中允许通知'
+          );
+          return;
+        }
+        if (permission !== 'granted') {
+          setTestNotificationStatus('未授予通知权限，已取消发送');
+          return;
+        }
+      }
+
+      await bridge.showNotification({
+        title: 'ChatBot',
+        subtitle: '系统提醒测试',
+        body: '桌面端系统通知已就绪，收到新消息时会在这里提醒你。',
+        silent: !settings.soundEnabled,
+      });
+
+      setTestNotificationStatus(
+        currentCapabilities.isDesktop
+          ? '已发送测试通知；若未弹出，请在系统设置 → 通知中允许 ChatBot'
+          : '已发送测试通知'
+      );
+    } catch {
+      setTestNotificationStatus('测试通知发送失败，请检查系统通知权限');
+    } finally {
+      setIsSendingTestNotification(false);
+    }
+  };
 
   const handleLogoutClick = async () => {
     setIsLoggingOut(true);
@@ -339,7 +396,7 @@ export function SettingsModal({
                   <div className="space-y-2">
                     <ToggleSwitch
                       title="后台消息通知"
-                      description="非当前会话收到回复时提醒"
+                      description="窗口切到后台或非当前会话收到回复时弹出系统通知"
                       checked={settings.notificationsEnabled}
                       onChange={(value) =>
                         onUpdateSettings({ notificationsEnabled: value })
@@ -347,12 +404,43 @@ export function SettingsModal({
                     />
                     <ToggleSwitch
                       title="提示音"
-                      description="收到新的 @ 提及或回复时播放轻提示音"
+                      description="弹出系统通知时播放系统提示音（关闭则静音横幅）"
                       checked={settings.soundEnabled}
                       onChange={(value) =>
                         onUpdateSettings({ soundEnabled: value })
                       }
                     />
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        disabled={isSendingTestNotification}
+                        onClick={() => void handleSendTestNotification()}
+                        className={`${ROW_BASE_CLASS} disabled:cursor-not-allowed disabled:opacity-60`}
+                      >
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <Bell className="h-4 w-4 shrink-0 text-ink-muted" />
+                          <span className="min-w-0">
+                            <span className="block text-ui-base font-medium text-ink">
+                              发送测试通知
+                            </span>
+                            <span className="mt-0.5 block text-ui-xs leading-snug text-ink-muted">
+                              立即触发一条系统提醒，验证横幅与提示音效果
+                            </span>
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-ui text-ink-muted">
+                          {isSendingTestNotification ? '发送中...' : '测试'}
+                        </span>
+                      </button>
+                      {testNotificationStatus ? (
+                        <p
+                          role="status"
+                          className="px-1 text-ui-xs leading-relaxed text-ink-muted"
+                        >
+                          {testNotificationStatus}
+                        </p>
+                      ) : null}
+                    </div>
                   </div>
                 </section>
 

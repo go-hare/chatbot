@@ -32,14 +32,18 @@ import {
   type ChatTransport,
 } from '@chatbot/shared-data-access-api';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
-import {
-  isSelfSender,
-  type AuthSessionPayload,
-  type ChatMessage,
-  type KnowledgeFile,
-  type RealtimeEvent,
-  type Sender,
+import type {
+  AuthSessionPayload,
+  ChatMessage,
+  KnowledgeFile,
+  RealtimeEvent,
+  Sender,
 } from '@chatbot/shared-util-domain';
+import {
+  attachWindowFocusListener,
+  handleRealtimeNotificationEvent,
+  resetNotificationState,
+} from './notification-dispatcher';
 
 const HEALTH_PROBE_TIMEOUT_MS = 1200;
 
@@ -68,6 +72,7 @@ function handleUnauthorized(): void {
 
 function subscribeTransportEvents(transport: ChatTransport): void {
   unsubscribeTransport?.();
+  attachWindowFocusListener();
   unsubscribeTransport = transport.subscribe((event: RealtimeEvent) => {
     useMessageStore.getState().applyRealtimeEvent(event);
     useIssueStore.getState().applyRealtimeEvent(event);
@@ -96,23 +101,18 @@ function subscribeTransportEvents(transport: ChatTransport): void {
       )
     );
 
-    if (
-      event.type === 'message.created' &&
-      !isSelfSender(event.message.sender) &&
-      event.message.groupId !== groupState.activeGroupId &&
-      settingsState.settings.notificationsEnabled
-    ) {
-      const targetGroup = groupState.groups.find(
-        (group) => group.id === event.message.groupId
-      );
-      if (!targetGroup?.muted) {
-        void bridge.showNotification({
-          title: event.message.sender.name,
-          body: event.message.text || '发送了一条新消息',
-          groupId: event.message.groupId,
-        });
-      }
-    }
+    handleRealtimeNotificationEvent(event, {
+      notificationsEnabled: settingsState.settings.notificationsEnabled,
+      soundEnabled: settingsState.settings.soundEnabled,
+      activeGroupId: groupState.activeGroupId,
+      findGroup: (groupId) =>
+        groupState.groups.find((group) => group.id === groupId),
+      findMessage: (groupId, messageId) =>
+        useMessageStore
+          .getState()
+          .messagesByGroup[groupId]?.find((msg) => msg.id === messageId),
+      showNotification: (payload) => bridge.showNotification(payload),
+    });
   });
 }
 
@@ -387,6 +387,7 @@ export async function bootstrapAppTransport(): Promise<void> {
 export function disposeWorkspace(): void {
   unsubscribeTransport?.();
   unsubscribeTransport = null;
+  resetNotificationState();
 }
 
 export function resetWorkspaceStores(): void {

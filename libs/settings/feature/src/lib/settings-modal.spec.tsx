@@ -410,4 +410,120 @@ describe('SettingsModal', () => {
     fireEvent.click(screen.getByRole('radio', { name: /^暗黑/ }));
     expect(onUpdateSettings).toHaveBeenCalledWith({ theme: 'dark' });
   });
+
+  it('sends test notification with silent matching soundEnabled and shows desktop feedback', async () => {
+    const showNotification = vi.fn().mockResolvedValue(undefined);
+    const originalBridge = window.chatbotDesktop;
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification,
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: false }),
+      openExternal: vi.fn().mockResolvedValue(true),
+    };
+
+    try {
+      const { rerender } = render(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={{ ...DEFAULT_USER_SETTINGS, soundEnabled: false }}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      expect(
+        screen.getByText('窗口切到后台或非当前会话收到回复时弹出系统通知')
+      ).toBeTruthy();
+      expect(
+        screen.getByText('弹出系统通知时播放系统提示音（关闭则静音横幅）')
+      ).toBeTruthy();
+
+      fireEvent.click(screen.getByRole('button', { name: /发送测试通知/ }));
+
+      await waitFor(() => {
+        expect(showNotification).toHaveBeenCalledWith({
+          title: 'ChatBot',
+          subtitle: '系统提醒测试',
+          body: '桌面端系统通知已就绪，收到新消息时会在这里提醒你。',
+          silent: true,
+        });
+        expect(screen.getByRole('status').textContent).toBe(
+          '已发送测试通知；若未弹出，请在系统设置 → 通知中允许 ChatBot'
+        );
+      });
+
+      rerender(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={{ ...DEFAULT_USER_SETTINGS, soundEnabled: true }}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /发送测试通知/ }));
+
+      await waitFor(() => {
+        expect(showNotification).toHaveBeenLastCalledWith({
+          title: 'ChatBot',
+          subtitle: '系统提醒测试',
+          body: '桌面端系统通知已就绪，收到新消息时会在这里提醒你。',
+          silent: false,
+        });
+      });
+    } finally {
+      window.chatbotDesktop = originalBridge;
+    }
+  });
+
+  it('requests browser notification permission and reports denied status in browser mode', async () => {
+    const requestPermission = vi.fn().mockResolvedValue('denied');
+    const MockNotification = vi.fn() as unknown as typeof Notification;
+    Object.defineProperty(MockNotification, 'permission', {
+      configurable: true,
+      value: 'default',
+    });
+    Object.defineProperty(MockNotification, 'requestPermission', {
+      configurable: true,
+      value: requestPermission,
+    });
+    vi.stubGlobal('Notification', MockNotification);
+
+    try {
+      render(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={{ ...DEFAULT_USER_SETTINGS, soundEnabled: true }}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /发送测试通知/ }));
+
+      await waitFor(() => {
+        expect(requestPermission).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('status').textContent).toBe(
+          '浏览器已拦截通知权限，请在站点设置中允许通知'
+        );
+      });
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 });
