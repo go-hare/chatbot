@@ -222,8 +222,17 @@ export function SettingsModal({
           ? '已发送测试通知；若未弹出，请在系统设置 → 通知中允许 ChatBot'
           : '已发送测试通知'
       );
-    } catch {
-      setTestNotificationStatus('测试通知发送失败，请检查系统通知权限');
+    } catch (error: unknown) {
+      if (
+        error instanceof Error &&
+        /UNErrorDomain|NotAllowed|permission|denied/i.test(error.message)
+      ) {
+        setTestNotificationStatus(
+          '系统未允许 ChatBot 发送通知，请在「系统设置 → 通知 → ChatBot」中开启允许通知'
+        );
+      } else {
+        setTestNotificationStatus('测试通知发送失败，请检查系统通知权限');
+      }
     } finally {
       setIsSendingTestNotification(false);
     }

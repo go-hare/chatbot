@@ -526,4 +526,52 @@ describe('SettingsModal', () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it('shows actionable macOS System Settings guidance when desktop notification is rejected with UNErrorDomain', async () => {
+    const showNotification = vi
+      .fn()
+      .mockRejectedValue(new Error('UNErrorDomain错误1'));
+    const originalBridge = window.chatbotDesktop;
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification,
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: false }),
+      openExternal: vi.fn().mockResolvedValue(true),
+    };
+
+    try {
+      render(
+        <SettingsModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          settings={{ ...DEFAULT_USER_SETTINGS, soundEnabled: true }}
+          onUpdateSettings={vi.fn()}
+          currentUser={CURRENT_USER}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: /发送测试通知/ }));
+
+      await waitFor(() => {
+        expect(showNotification).toHaveBeenCalledTimes(1);
+        expect(screen.getByRole('status').textContent).toBe(
+          '系统未允许 ChatBot 发送通知，请在「系统设置 → 通知 → ChatBot」中开启允许通知'
+        );
+      });
+    } finally {
+      window.chatbotDesktop = originalBridge;
+    }
+  });
 });

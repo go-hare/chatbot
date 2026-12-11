@@ -17,7 +17,10 @@ import { fileURLToPath } from 'node:url';
 
 const APP_NAME = 'ChatBot';
 const BUNDLE_IDENTIFIER = 'com.chatbot.desktop';
+const BUNDLE_SIGN_VERSION = 'signed-v1';
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy';
+const LSREGISTER =
+  '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
 
 const ICONSET_ENTRIES = [
   ['icon_16x16.png', 16],
@@ -115,14 +118,14 @@ function prepareMacAppBundle(binaryPath) {
   const sourceApp = path.resolve(path.dirname(binaryPath), '..', '..');
   const targetApp = path.resolve(distDir, `${APP_NAME}.app`);
   const targetBinary = path.join(targetApp, 'Contents', 'MacOS', 'Electron');
-  const stampPath = path.join(targetApp, '.chatbot-stamp');
+  const stampPath = path.join(distDir, '.chatbot-app-stamp');
   const plistPath = path.join(targetApp, 'Contents', 'Info.plist');
   const icnsPath = path.join(targetApp, 'Contents', 'Resources', 'electron.icns');
 
   const iconMtime = existsSync(iconPngPath)
     ? String(statSync(iconPngPath).mtimeMs)
     : 'none';
-  const expectedStamp = `${binaryPath}\n${iconMtime}\n${APP_NAME}\n`;
+  const expectedStamp = `${binaryPath}\n${iconMtime}\n${APP_NAME}\n${BUNDLE_IDENTIFIER}\n${BUNDLE_SIGN_VERSION}\n`;
 
   const currentStamp = existsSync(stampPath)
     ? readFileSync(stampPath, 'utf8')
@@ -131,13 +134,35 @@ function prepareMacAppBundle(binaryPath) {
   if (currentStamp !== expectedStamp || !existsSync(targetBinary)) {
     mkdirSync(distDir, { recursive: true });
     cloneAppBundle(sourceApp, targetApp);
+    rmSync(path.join(targetApp, '.chatbot-stamp'), { force: true });
     setPlistString(plistPath, 'CFBundleName', APP_NAME);
     setPlistString(plistPath, 'CFBundleDisplayName', APP_NAME);
     setPlistString(plistPath, 'CFBundleIdentifier', BUNDLE_IDENTIFIER);
     if (existsSync(iconPngPath)) {
       buildIcnsIcon(iconPngPath, icnsPath);
     }
-    writeFileSync(stampPath, expectedStamp, 'utf8');
+    let signed = false;
+    try {
+      execFileSync(
+        'codesign',
+        ['--force', '--sign', '-', '--identifier', BUNDLE_IDENTIFIER, targetApp],
+        { stdio: 'ignore' }
+      );
+      signed = true;
+    } catch (error) {
+      console.warn(
+        `[launch-dev] Failed to ad-hoc sign ${targetApp}; macOS notifications may be blocked:`,
+        error instanceof Error ? error.message : error
+      );
+    }
+    if (existsSync(LSREGISTER)) {
+      spawnSync(LSREGISTER, ['-f', targetApp], { stdio: 'ignore' });
+    }
+    if (signed) {
+      writeFileSync(stampPath, expectedStamp, 'utf8');
+    } else {
+      rmSync(stampPath, { force: true });
+    }
   }
 
   return targetBinary;
