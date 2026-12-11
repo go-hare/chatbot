@@ -51,7 +51,7 @@ describe('highlightMentionsInString', () => {
     );
   });
 
-  it('highlights valid agent and human mentions as platform-colored pill chips', () => {
+  it('highlights valid agent and human mentions as borderless colored text', () => {
     const { container } = render(
       <p>
         {highlightMentionsInString(
@@ -69,23 +69,26 @@ describe('highlightMentionsInString', () => {
     ]);
     expect(spans[0]?.getAttribute('data-mention-kind')).toBe('agent');
     expect(spans[0]?.getAttribute('data-mention-platform')).toBe('claude');
-    expect(spans[0]?.className).toContain('bg-surface/65');
-    expect(spans[0]?.className).toContain('ring-line-subtle');
+    expect(spans[0]?.className).toContain('font-medium');
     expect(spans[0]?.className).toContain('text-[var(--ui-mention-claude-ink)]');
+    expect(spans[0]?.className).not.toMatch(/\bbg-/);
+    expect(spans[0]?.className).not.toMatch(/\bring-/);
 
     expect(spans[1]?.getAttribute('data-mention-kind')).toBe('human');
     expect(spans[1]?.getAttribute('data-mention-platform')).toBeNull();
-    expect(spans[1]?.className).toContain('bg-surface/65');
-    expect(spans[1]?.className).toContain('ring-line-subtle');
+    expect(spans[1]?.className).toContain('font-medium');
     expect(spans[1]?.className).toContain('text-brand-human');
+    expect(spans[1]?.className).not.toMatch(/\bbg-/);
+    expect(spans[1]?.className).not.toMatch(/\bring-/);
 
     expect(spans[2]?.getAttribute('data-mention-kind')).toBe('agent');
     expect(spans[2]?.getAttribute('data-mention-platform')).toBe('antigravity');
-    expect(spans[2]?.className).toContain('bg-surface/65');
-    expect(spans[2]?.className).toContain('ring-line-subtle');
+    expect(spans[2]?.className).toContain('font-medium');
     expect(spans[2]?.className).toContain(
       'text-[var(--ui-mention-antigravity-ink)]'
     );
+    expect(spans[2]?.className).not.toMatch(/\bbg-/);
+    expect(spans[2]?.className).not.toMatch(/\bring-/);
   });
 
   it('produces consistent mention highlights across repeated calls with the same directory', () => {

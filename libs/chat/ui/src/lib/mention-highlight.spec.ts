@@ -158,7 +158,7 @@ describe('mention-highlight', () => {
       'minimax',
     ] as const;
 
-    it('returns distinct platform inks over translucent neutral surface for message pills', () => {
+    it('returns borderless background-free colored text classes for message mentions', () => {
       const messageClasses = platforms.map((platform) =>
         getMentionPillClasses('agent', platform, 'message')
       );
@@ -166,16 +166,20 @@ describe('mention-highlight', () => {
 
       for (const [index, classes] of messageClasses.entries()) {
         const platform = platforms[index];
-        expect(classes).toContain('bg-surface/65');
-        expect(classes).toContain('ring-line-subtle');
-        expect(classes).toContain(`text-[var(--ui-mention-${platform}-ink)]`);
-        expect(classes).not.toContain(`bg-[var(--ui-mention-${platform}-bg)]`);
+        expect(classes).toBe(
+          `font-medium text-[var(--ui-mention-${platform}-ink)]`
+        );
+        expect(classes).not.toMatch(/\bbg-/);
+        expect(classes).not.toMatch(/\bring-/);
+        expect(classes).not.toMatch(/\brounded-/);
+        expect(classes).not.toMatch(/\bpx-/);
+        expect(classes).not.toContain('inline-flex');
       }
 
       const humanMessage = getMentionPillClasses('human', undefined, 'message');
-      expect(humanMessage).toContain('bg-surface/65');
-      expect(humanMessage).toContain('ring-line-subtle');
-      expect(humanMessage).toContain('text-brand-human');
+      expect(humanMessage).toBe('font-medium text-brand-human');
+      expect(humanMessage).not.toMatch(/\bbg-/);
+      expect(humanMessage).not.toMatch(/\bring-/);
 
       const fallbackMessage = getMentionPillClasses(
         'agent',
@@ -187,9 +191,9 @@ describe('mention-highlight', () => {
         'opencode',
         'message'
       );
-      expect(fallbackMessage).toContain('bg-surface/65');
-      expect(fallbackMessage).toContain('ring-line-subtle');
-      expect(fallbackMessage).toContain('text-brand-violet');
+      expect(fallbackMessage).toBe('font-medium text-brand-violet');
+      expect(fallbackMessage).not.toMatch(/\bbg-/);
+      expect(fallbackMessage).not.toMatch(/\bring-/);
       expect(fallbackMessage).toBe(opencodeMessage);
     });
 

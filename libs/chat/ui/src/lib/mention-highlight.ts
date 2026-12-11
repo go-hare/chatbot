@@ -33,8 +33,7 @@ interface MentionPillPalette {
   readonly chip: string;
 }
 
-const MESSAGE_PILL_BASE_CLASSES =
-  'inline-flex items-baseline rounded-[6px] bg-surface/65 px-1.5 py-[0.5px] mx-[1px] font-medium ring-1 ring-inset ring-line-subtle';
+const MESSAGE_PILL_BASE_CLASSES = 'font-medium';
 
 const CHIP_BASE_CLASSES =
   'inline-flex items-center gap-1.5 rounded-full border py-0.5 pr-1.5 pl-1 text-ui-xs font-medium transition-colors';
