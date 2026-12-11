@@ -477,3 +477,97 @@ func TestHubFindOnlineRuntimeForPlatformAndRuntimeOwner(t *testing.T) {
 		t.Fatalf("expected offline after WS close, got (%q, %v)", rt, ok)
 	}
 }
+
+func TestHubListOnlineAgentsAndHasActiveGroupTask(t *testing.T) {
+	hub := daemonws.NewHub()
+	addr := startTestWSServer(t, hub)
+
+	hub.BindAgentRuntime("agent-z", "user-b", "d2:codex", "codex")
+	hub.BindAgentRuntime("agent-a", "", "d1:claude", "claude") // empty binding owner -> falls back to runtimeOwner
+	hub.BindAgentRuntime("agent-offline", "user-a", "d3:gemini", "gemini")
+
+	if got := hub.ListOnlineAgents(); len(got) != 0 {
+		t.Fatalf("expected 0 online agents before WS connects, got %+v", got)
+	}
+
+	connA := dialTestWS(t, "http://"+addr+"/ws?userId=user-a&daemonId=d1&runtimeIds=d1:claude")
+	connB := dialTestWS(t, "http://"+addr+"/ws?userId=user-b&daemonId=d2&runtimeIds=d2:codex")
+	_ = connB
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if len(hub.ListOnlineAgents()) == 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	got := hub.ListOnlineAgents()
+	if len(got) != 2 {
+		t.Fatalf("expected 2 online agents, got %+v", got)
+	}
+	if got[0].AgentID != "agent-a" || got[0].OwnerID != "user-a" || got[0].RuntimeID != "d1:claude" {
+		t.Fatalf("unexpected first online agent: %+v", got[0])
+	}
+	if got[1].AgentID != "agent-z" || got[1].OwnerID != "user-b" || got[1].RuntimeID != "d2:codex" {
+		t.Fatalf("unexpected second online agent: %+v", got[1])
+	}
+
+	// HasActiveGroupTask lifecycle: idle -> pending -> running -> finished -> idle
+	if hub.HasActiveGroupTask("grp-busy") {
+		t.Fatal("expected grp-busy to be idle initially")
+	}
+
+	hub.EnqueueTask(&daemonws.ActiveTask{
+		Task: daemonws.DaemonTask{
+			TaskID:    "task-pending-1",
+			RuntimeID: "d1:claude",
+			AgentID:   "agent-a",
+			GroupID:   "grp-busy",
+		},
+		OwnerUserID: "user-a",
+	})
+	_ = readWSFrame(t, connA) // drain task_available
+
+	if !hub.HasActiveGroupTask("grp-busy") {
+		t.Fatal("expected HasActiveGroupTask=true while task is pending")
+	}
+	if !hub.HasActiveGroupTask(" grp-busy ") {
+		t.Fatal("expected HasActiveGroupTask to trim groupID")
+	}
+
+	if _, ok := hub.ClaimNextTask("user-a", "d1:claude"); !ok {
+		t.Fatal("ClaimNextTask failed")
+	}
+	if !hub.HasActiveGroupTask("grp-busy") {
+		t.Fatal("expected HasActiveGroupTask=true while task is running")
+	}
+
+	if _, ok := hub.FinishTask("task-pending-1"); !ok {
+		t.Fatal("FinishTask failed")
+	}
+	if hub.HasActiveGroupTask("grp-busy") {
+		t.Fatal("expected HasActiveGroupTask=false after FinishTask")
+	}
+
+	// Pending task cancelled via CancelGroupTask clears HasActiveGroupTask immediately.
+	hub.EnqueueTask(&daemonws.ActiveTask{
+		Task: daemonws.DaemonTask{
+			TaskID:    "task-pending-2",
+			RuntimeID: "d1:claude",
+			AgentID:   "agent-a",
+			GroupID:   "grp-busy",
+		},
+		OwnerUserID: "user-a",
+	})
+	_ = readWSFrame(t, connA)
+	if !hub.HasActiveGroupTask("grp-busy") {
+		t.Fatal("expected HasActiveGroupTask=true for second pending task")
+	}
+	if _, cancelled := hub.CancelGroupTask("grp-busy"); !cancelled {
+		t.Fatal("CancelGroupTask failed")
+	}
+	if hub.HasActiveGroupTask("grp-busy") {
+		t.Fatal("expected HasActiveGroupTask=false after pending task cancelled")
+	}
+}

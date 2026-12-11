@@ -7,6 +7,7 @@ import (
 	"sync"
 	"time"
 
+	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im"
@@ -25,6 +26,17 @@ type PresenceChecker interface {
 	OnlineRuntimeForAgent(agentID string) (string, bool)
 }
 
+// OnlineAgentLister optionally lists all currently online agents (implemented by *daemonws.Hub).
+type OnlineAgentLister interface {
+	ListOnlineAgents() []daemonws.OnlineAgentRef
+}
+
+// GroupTaskChecker optionally reports whether a group currently has an active daemon task
+// (implemented by *daemonws.Hub).
+type GroupTaskChecker interface {
+	HasActiveGroupTask(groupID string) bool
+}
+
 // Responder dispatches a scheduled trigger message to the target online agent and reports terminal completion.
 type Responder interface {
 	TriggerForScheduledJob(
@@ -32,6 +44,18 @@ type Responder interface {
 		group dto.ChatGroup,
 		agent dto.Sender,
 		triggerMsg dto.ChatMessage,
+		onTerminal func(status, messageID, errMsg string),
+	)
+}
+
+// CheckinResponder optionally dispatches non-preemptive periodic check-ins (implemented by *sse.AgentResponder).
+type CheckinResponder interface {
+	TriggerForCheckin(
+		workspaceID, ownerID, requestID string,
+		group dto.ChatGroup,
+		agent dto.Sender,
+		prompt string,
+		replyToSeq *int64,
 		onTerminal func(status, messageID, errMsg string),
 	)
 }
@@ -49,11 +73,12 @@ type Engine struct {
 	runTimeout   time.Duration
 	nowFunc      func() time.Time
 
-	mu          sync.Mutex
-	runningJobs map[string]struct{}
-	started     bool
-	cancel      context.CancelFunc
-	wg          sync.WaitGroup
+	mu              sync.Mutex
+	runningJobs     map[string]struct{}
+	runningCheckins map[string]struct{}
+	started         bool
+	cancel          context.CancelFunc
+	wg              sync.WaitGroup
 }
 
 func NewEngine(
@@ -64,15 +89,16 @@ func NewEngine(
 	responder Responder,
 ) *Engine {
 	return &Engine{
-		store:        store,
-		imClient:     imClient,
-		sseHub:       sseHub,
-		presence:     presence,
-		responder:    responder,
-		tickInterval: defaultTickInterval,
-		runTimeout:   defaultRunTimeout,
-		nowFunc:      func() time.Time { return time.Now().UTC() },
-		runningJobs:  make(map[string]struct{}),
+		store:           store,
+		imClient:        imClient,
+		sseHub:          sseHub,
+		presence:        presence,
+		responder:       responder,
+		tickInterval:    defaultTickInterval,
+		runTimeout:      defaultRunTimeout,
+		nowFunc:         func() time.Time { return time.Now().UTC() },
+		runningJobs:     make(map[string]struct{}),
+		runningCheckins: make(map[string]struct{}),
 	}
 }
 
@@ -176,7 +202,7 @@ func (e *Engine) Stop() {
 	e.wg.Wait()
 }
 
-// Tick evaluates all enabled due jobs once at current time.
+// Tick evaluates all enabled due jobs once at current time, then ticks periodic check-ins.
 func (e *Engine) Tick(ctx context.Context) {
 	if e == nil || e.store == nil {
 		return
@@ -185,15 +211,18 @@ func (e *Engine) Tick(ctx context.Context) {
 	due, err := e.store.ListDueEnabled(ctx, now)
 	if err != nil {
 		slog.Warn("查询到期定时任务失败", "error", err)
-		return
+	} else {
+		for _, job := range due {
+			if ctx.Err() != nil {
+				return
+			}
+			if _, err := e.TriggerJob(ctx, job, TriggerScheduled); err != nil {
+				slog.Warn("触发到期定时任务失败", "job_id", job.ID, "error", err)
+			}
+		}
 	}
-	for _, job := range due {
-		if ctx.Err() != nil {
-			return
-		}
-		if _, err := e.TriggerJob(ctx, job, TriggerScheduled); err != nil {
-			slog.Warn("触发到期定时任务失败", "job_id", job.ID, "error", err)
-		}
+	if ctx.Err() == nil {
+		e.TickCheckins(ctx)
 	}
 }
 
@@ -274,6 +303,11 @@ func (e *Engine) CleanupJobsForRemovedMember(ctx context.Context, workspaceID, r
 			continue
 		}
 		e.PublishScheduleDeleted(wsID, job.GroupID, job.ID)
+	}
+	for agentID := range agentSet {
+		if err := e.store.DeleteCheckinCursorsForAgent(ctx, agentID); err != nil {
+			slog.Warn("移除成员后清理定时巡检游标失败", "workspace_id", wsID, "agent_id", agentID, "error", err)
+		}
 	}
 	return nil
 }

@@ -10,6 +10,7 @@ import (
 	"chatbot/backend/pkg/boot"
 	"chatbot/backend/pkg/errno"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const scheduledJobsDDL = `
@@ -58,6 +59,21 @@ CREATE TABLE IF NOT EXISTS scheduled_job_runs (
 
 CREATE INDEX IF NOT EXISTS idx_scheduled_job_runs_job_started
     ON scheduled_job_runs (job_id, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS agent_checkin_cursors (
+    agent_id TEXT NOT NULL,
+    group_id TEXT NOT NULL,
+    workspace_id TEXT NOT NULL DEFAULT '',
+    last_checked_seq BIGINT NOT NULL DEFAULT 0,
+    last_checkin_at TIMESTAMPTZ NOT NULL,
+    last_status TEXT NOT NULL DEFAULT '',
+    last_error TEXT NOT NULL DEFAULT '',
+    updated_at TIMESTAMPTZ NOT NULL,
+    PRIMARY KEY (agent_id, group_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_agent_checkin_cursors_agent
+    ON agent_checkin_cursors (agent_id);
 `
 
 type scheduledJobRow struct {
@@ -364,4 +380,83 @@ func (s *PostgresStore) ListRuns(ctx context.Context, jobID string, limit int) (
 		out[i] = r.toDomain()
 	}
 	return out, nil
+}
+
+type agentCheckinCursorRow struct {
+	AgentID        string    `gorm:"column:agent_id;primaryKey"`
+	GroupID        string    `gorm:"column:group_id;primaryKey"`
+	WorkspaceID    string    `gorm:"column:workspace_id"`
+	LastCheckedSeq int64     `gorm:"column:last_checked_seq"`
+	LastCheckinAt  time.Time `gorm:"column:last_checkin_at"`
+	LastStatus     string    `gorm:"column:last_status"`
+	LastError      string    `gorm:"column:last_error"`
+	UpdatedAt      time.Time `gorm:"column:updated_at"`
+}
+
+func (agentCheckinCursorRow) TableName() string { return "agent_checkin_cursors" }
+
+func toCheckinCursorRow(c AgentCheckinCursor) agentCheckinCursorRow {
+	return agentCheckinCursorRow{
+		AgentID:        c.AgentID,
+		GroupID:        c.GroupID,
+		WorkspaceID:    c.WorkspaceID,
+		LastCheckedSeq: c.LastCheckedSeq,
+		LastCheckinAt:  c.LastCheckinAt.UTC(),
+		LastStatus:     c.LastStatus,
+		LastError:      c.LastError,
+		UpdatedAt:      c.UpdatedAt.UTC(),
+	}
+}
+
+func (r agentCheckinCursorRow) toDomain() AgentCheckinCursor {
+	return AgentCheckinCursor{
+		AgentID:        r.AgentID,
+		GroupID:        r.GroupID,
+		WorkspaceID:    r.WorkspaceID,
+		LastCheckedSeq: r.LastCheckedSeq,
+		LastCheckinAt:  r.LastCheckinAt.UTC(),
+		LastStatus:     r.LastStatus,
+		LastError:      r.LastError,
+		UpdatedAt:      r.UpdatedAt.UTC(),
+	}
+}
+
+func (s *PostgresStore) GetCheckinCursor(ctx context.Context, agentID, groupID string) (AgentCheckinCursor, bool, error) {
+	var row agentCheckinCursorRow
+	err := s.db.WithContext(ctx).
+		Where("agent_id = ? AND group_id = ?", agentID, groupID).
+		First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return AgentCheckinCursor{}, false, nil
+	}
+	if err != nil {
+		return AgentCheckinCursor{}, false, err
+	}
+	return row.toDomain(), true, nil
+}
+
+func (s *PostgresStore) UpsertCheckinCursor(ctx context.Context, cursor AgentCheckinCursor) (AgentCheckinCursor, error) {
+	row := toCheckinCursorRow(cursor)
+	if err := s.db.WithContext(ctx).
+		Clauses(clause.OnConflict{
+			Columns: []clause.Column{{Name: "agent_id"}, {Name: "group_id"}},
+			DoUpdates: clause.AssignmentColumns([]string{
+				"workspace_id",
+				"last_checked_seq",
+				"last_checkin_at",
+				"last_status",
+				"last_error",
+				"updated_at",
+			}),
+		}).
+		Create(&row).Error; err != nil {
+		return AgentCheckinCursor{}, err
+	}
+	return row.toDomain(), nil
+}
+
+func (s *PostgresStore) DeleteCheckinCursorsForAgent(ctx context.Context, agentID string) error {
+	return s.db.WithContext(ctx).
+		Where("agent_id = ?", agentID).
+		Delete(&agentCheckinCursorRow{}).Error
 }

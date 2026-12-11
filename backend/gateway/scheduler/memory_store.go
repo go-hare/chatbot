@@ -13,18 +13,24 @@ import (
 
 // MemoryStore is a mutex-protected in-memory Store for unit tests and no-DB runs.
 type MemoryStore struct {
-	mu   sync.RWMutex
-	jobs map[string]ScheduledJob
-	runs map[string]ScheduledJobRun
+	mu       sync.RWMutex
+	jobs     map[string]ScheduledJob
+	runs     map[string]ScheduledJobRun
+	checkins map[string]AgentCheckinCursor
 }
 
 var _ Store = (*MemoryStore)(nil)
 
 func NewMemoryStore() *MemoryStore {
 	return &MemoryStore{
-		jobs: make(map[string]ScheduledJob),
-		runs: make(map[string]ScheduledJobRun),
+		jobs:     make(map[string]ScheduledJob),
+		runs:     make(map[string]ScheduledJobRun),
+		checkins: make(map[string]AgentCheckinCursor),
 	}
+}
+
+func checkinCursorKey(agentID, groupID string) string {
+	return agentID + "\x00" + groupID
 }
 
 func (s *MemoryStore) ListByGroup(_ context.Context, groupID string) ([]ScheduledJob, error) {
@@ -180,4 +186,36 @@ func (s *MemoryStore) ListRuns(_ context.Context, jobID string, limit int) ([]Sc
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+func (s *MemoryStore) GetCheckinCursor(_ context.Context, agentID, groupID string) (AgentCheckinCursor, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+
+	cur, ok := s.checkins[checkinCursorKey(agentID, groupID)]
+	if !ok {
+		return AgentCheckinCursor{}, false, nil
+	}
+	return cloneCheckinCursor(cur), true, nil
+}
+
+func (s *MemoryStore) UpsertCheckinCursor(_ context.Context, cursor AgentCheckinCursor) (AgentCheckinCursor, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	saved := cloneCheckinCursor(cursor)
+	s.checkins[checkinCursorKey(saved.AgentID, saved.GroupID)] = saved
+	return cloneCheckinCursor(saved), nil
+}
+
+func (s *MemoryStore) DeleteCheckinCursorsForAgent(_ context.Context, agentID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for k, cur := range s.checkins {
+		if cur.AgentID == agentID {
+			delete(s.checkins, k)
+		}
+	}
+	return nil
 }

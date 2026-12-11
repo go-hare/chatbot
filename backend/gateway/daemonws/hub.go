@@ -25,6 +25,13 @@ type OnlineRuntimeInfo struct {
 	Online    bool   `json:"online"`
 }
 
+// OnlineAgentRef identifies one agent currently backed by a live daemon WS connection.
+type OnlineAgentRef struct {
+	AgentID   string
+	OwnerID   string
+	RuntimeID string
+}
+
 const (
 	writeWait               = 10 * time.Second
 	pongWait                = 60 * time.Second
@@ -258,6 +265,65 @@ func (h *Hub) OnlineRuntimeForAgent(agentID string) (string, bool) {
 		return "", false
 	}
 	return binding.RuntimeID, true
+}
+
+// ListOnlineAgents returns all agents currently backed by at least one live daemon WS connection,
+// sorted deterministically by AgentID.
+func (h *Hub) ListOnlineAgents() []OnlineAgentRef {
+	out := make([]OnlineAgentRef, 0)
+	if h == nil {
+		return out
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	for agentID, binding := range h.agentRuntime {
+		if binding.RuntimeID == "" || len(h.byRuntime[binding.RuntimeID]) == 0 {
+			continue
+		}
+		ownerID := binding.OwnerID
+		if ownerID == "" {
+			ownerID = h.runtimeOwner[binding.RuntimeID]
+		}
+		out = append(out, OnlineAgentRef{
+			AgentID:   agentID,
+			OwnerID:   ownerID,
+			RuntimeID: binding.RuntimeID,
+		})
+	}
+	slices.SortFunc(out, func(a, b OnlineAgentRef) int {
+		return cmp.Compare(a.AgentID, b.AgentID)
+	})
+	return out
+}
+
+// HasActiveGroupTask reports whether groupID currently has a running or pending daemon task.
+func (h *Hub) HasActiveGroupTask(groupID string) bool {
+	if h == nil {
+		return false
+	}
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	id, ok := h.byGroup[groupID]
+	if !ok || id == "" {
+		return false
+	}
+	if _, running := h.running[id]; running {
+		return true
+	}
+	for _, queue := range h.pending {
+		for _, t := range queue {
+			if t != nil && t.Task.TaskID == id {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (h *Hub) RuntimeConnectionCount(runtimeID string) int {

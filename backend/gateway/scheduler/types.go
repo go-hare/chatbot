@@ -19,7 +19,26 @@ const (
 	DefaultTimezone    = "Asia/Shanghai"
 	MinIntervalMinutes = 1
 	MaxIntervalMinutes = 10080
+
+	CheckinStatusBaseline    = "baseline"
+	CheckinStatusIdle        = "idle"
+	CheckinStatusRunning     = "running"
+	CheckinStatusSucceeded   = "succeeded"
+	CheckinStatusFailed      = "failed"
+	CheckinStatusSkippedBusy = "skipped_busy"
 )
+
+// AgentCheckinCursor tracks the per-(agent, group) progress of periodic check-ins.
+type AgentCheckinCursor struct {
+	AgentID        string    `json:"agentId"`
+	GroupID        string    `json:"groupId"`
+	WorkspaceID    string    `json:"workspaceId"`
+	LastCheckedSeq int64     `json:"lastCheckedSeq"`
+	LastCheckinAt  time.Time `json:"lastCheckinAt"`
+	LastStatus     string    `json:"lastStatus,omitempty"`
+	LastError      string    `json:"lastError,omitempty"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
 
 // ScheduleSpec captures the scheduling parameters of a job.
 type ScheduleSpec struct {
@@ -126,4 +145,10 @@ func cloneRun(r ScheduledJobRun) ScheduledJobRun {
 	r.StartedAt = r.StartedAt.UTC()
 	r.FinishedAt = cloneTimePtr(r.FinishedAt)
 	return r
+}
+
+func cloneCheckinCursor(c AgentCheckinCursor) AgentCheckinCursor {
+	c.LastCheckinAt = c.LastCheckinAt.UTC()
+	c.UpdatedAt = c.UpdatedAt.UTC()
+	return c
 }

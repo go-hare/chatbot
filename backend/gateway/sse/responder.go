@@ -111,6 +111,17 @@ func findMentionedAgent(agents []dto.Sender, prompt string) *dto.Sender {
 	return nil
 }
 
+func senderWakeModeKind(s dto.Sender) string {
+	if s.WakeMode == nil {
+		return "oncall"
+	}
+	kind := strings.ToLower(strings.TrimSpace(s.WakeMode.Kind))
+	if kind == "" {
+		return "oncall"
+	}
+	return kind
+}
+
 func selectOnlineAgent(group dto.ChatGroup, prompt string, dh *daemonws.Hub) (*dto.Sender, string) {
 	if dh == nil {
 		return nil, ""
@@ -119,6 +130,9 @@ func selectOnlineAgent(group dto.ChatGroup, prompt string, dh *daemonws.Hub) (*d
 	runtimes := make(map[string]string)
 	for _, m := range group.Members {
 		if m.Kind != "agent" {
+			continue
+		}
+		if senderWakeModeKind(m) != "oncall" {
 			continue
 		}
 		if rt, online := dh.OnlineRuntimeForAgent(m.ID); online {
@@ -185,9 +199,12 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 
 	dh := r.getDaemonHub()
 	if explicitTarget != nil {
+		if senderWakeModeKind(*explicitTarget) == "paused" {
+			return
+		}
 		if dh != nil {
 			if runtimeID, online := dh.OnlineRuntimeForAgent(explicitTarget.ID); online {
-				r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *explicitTarget, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, nil)
+				r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *explicitTarget, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, true, nil)
 				return
 			}
 		}
@@ -199,7 +216,7 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 	if agent == nil {
 		return
 	}
-	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, nil)
+	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, true, nil)
 }
 
 // TriggerForIssue dispatches a real daemon task only when at least one agent in the issue group is online.
@@ -213,7 +230,7 @@ func (r *AgentResponder) TriggerForIssue(workspaceID, actorID, requestID string,
 		return
 	}
 	prompt := fmt.Sprintf("任务 %s：%s。%s", issue.Identifier, issue.Title, issue.Description)
-	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, openingMsg.Attachments, &openingMsg.Seq, nil)
+	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, openingMsg.Attachments, &openingMsg.Seq, true, nil)
 }
 
 // TriggerForScheduledJob dispatches a daemon task directly targeting agent and wires onTerminal
@@ -260,6 +277,66 @@ func (r *AgentResponder) TriggerForScheduledJob(
 		triggerMsg.Text,
 		triggerMsg.Attachments,
 		&triggerMsg.Seq,
+		true,
+		onTerminal,
+	)
+}
+
+const checkinBusyErrMsg = "群聊当前有进行中的回复，跳过本次巡检"
+
+// TriggerForCheckin dispatches a non-preemptive periodic check-in turn directly targeting agent.
+// If the group already has an active daemon task, it invokes onTerminal with "skipped_busy"
+// without cancelling the active task or creating a streaming message shell.
+func (r *AgentResponder) TriggerForCheckin(
+	workspaceID, ownerID, requestID string,
+	group dto.ChatGroup,
+	agent dto.Sender,
+	prompt string,
+	replyToSeq *int64,
+	onTerminal func(status, messageID, errMsg string),
+) {
+	notifyFail := func(errMsg string) {
+		if onTerminal != nil {
+			onTerminal("failed", "", errMsg)
+		}
+	}
+	if r == nil || r.client == nil || r.hub == nil {
+		notifyFail("Agent Responder 未就绪")
+		return
+	}
+	if r.isClosed() {
+		notifyFail("网关正在关闭")
+		return
+	}
+	dh := r.getDaemonHub()
+	if dh == nil {
+		notifyFail("Daemon Hub 未就绪")
+		return
+	}
+	runtimeID, online := dh.OnlineRuntimeForAgent(agent.ID)
+	if !online {
+		notifyFail("Agent 当前离线")
+		return
+	}
+	if dh.HasActiveGroupTask(group.ID) {
+		if onTerminal != nil {
+			onTerminal("skipped_busy", "", checkinBusyErrMsg)
+		}
+		return
+	}
+	r.startDaemonStream(
+		dh,
+		runtimeID,
+		workspaceID,
+		ownerID,
+		requestID,
+		group,
+		agent,
+		"定时巡检",
+		prompt,
+		nil,
+		replyToSeq,
+		false,
 		onTerminal,
 	)
 }
@@ -328,6 +405,138 @@ func (r *AgentResponder) sendOfflineNotice(
 	}()
 }
 
+func (r *AgentResponder) fetchDaemonTaskContext(
+	rpcBase context.Context,
+	workspaceID, actorID, groupID, skipMessageID string,
+	agent dto.Sender,
+) ([]daemonws.HistoryMessage, daemonws.TaskAgentConfig, string, bool) {
+	// Fetch recent group messages (last 10 non-empty messages) for history.
+	var history []daemonws.HistoryMessage
+	listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
+	msgResp, msgErr := r.client.ListMessages(listCtx, &im.ListMessagesRequest{
+		WorkspaceId: workspaceID,
+		GroupId:     groupID,
+	})
+	listCancel()
+	if msgErr == nil && msgResp != nil {
+		for _, m := range msgResp.GetMessages() {
+			if m == nil || (skipMessageID != "" && m.Id == skipMessageID) || m.Status == "recalled" {
+				continue
+			}
+			text := strings.TrimSpace(m.Text)
+			if text == "" {
+				continue
+			}
+			sName := ""
+			sKind := ""
+			if m.Sender != nil {
+				sName = m.Sender.Name
+				sKind = m.Sender.Kind
+			}
+			history = append(history, daemonws.HistoryMessage{
+				SenderName: sName,
+				SenderKind: sKind,
+				Text:       text,
+			})
+		}
+		if len(history) > 10 {
+			history = history[len(history)-10:]
+		}
+	}
+
+	// Fetch full agent details and owner-only custom env.
+	ownerID := agent.OwnerID
+	agentCfg := daemonws.TaskAgentConfig{}
+	agentCtx, agentCancel := context.WithTimeout(rpcBase, 3*time.Second)
+	agResp, agErr := r.client.ListAgents(agentCtx, &im.ListAgentsRequest{WorkspaceId: "all"})
+	agentCancel()
+	if agErr == nil && agResp != nil {
+		for _, ag := range agResp.GetAgents() {
+			if ag != nil && ag.Id == agent.ID {
+				if ag.OwnerId != "" {
+					ownerID = ag.OwnerId
+				}
+				agentCfg = daemonws.TaskAgentConfig{
+					Instructions:  ag.Instructions,
+					Model:         ag.Model,
+					ThinkingLevel: ag.ThinkingLevel,
+					CustomArgs:    ag.CustomArgs_,
+					MCPConfigJSON: ag.McpConfigJson,
+				}
+				break
+			}
+		}
+	}
+
+	isOwnerTurn := ownerID != "" && ownerID == actorID
+	if isOwnerTurn {
+		envCtx, envCancel := context.WithTimeout(rpcBase, 3*time.Second)
+		envResp, envErr := r.client.GetAgentEnv(envCtx, &im.GetAgentEnvRequest{
+			WorkspaceId: workspaceID,
+			AgentId:     agent.ID,
+		})
+		envCancel()
+		if envErr == nil && envResp != nil && len(envResp.GetEnv()) > 0 {
+			agentCfg.CustomEnv = envResp.GetEnv()
+		}
+	} else {
+		agentCfg.CustomEnv = nil
+		agentCfg.MCPConfigJSON = ""
+	}
+	return history, agentCfg, ownerID, isOwnerTurn
+}
+
+func (r *AgentResponder) createStreamingShell(
+	rpcBase context.Context,
+	workspaceID string,
+	group dto.ChatGroup,
+	agent dto.Sender,
+	replyToSeq *int64,
+) (*im.ChatMessage, error) {
+	r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+		"type":     "agent.thinking",
+		"groupId":  group.ID,
+		"agentId":  agent.ID,
+		"thinking": true,
+	})
+
+	createCtx, createCancel := context.WithTimeout(rpcBase, 3*time.Second)
+	shell, err := r.client.CreateStreamingMessage(createCtx, &im.CreateStreamingMessageRequest{
+		WorkspaceId: workspaceID,
+		GroupId:     group.ID,
+		SenderId:    agent.ID,
+		ReplyToSeq:  replyToSeq,
+	})
+	createCancel()
+	if err != nil {
+		slog.Warn("创建 Daemon 流式消息占位失败", "group_id", group.ID, "agent_id", agent.ID, "error", err)
+		r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+			"type":     "agent.thinking",
+			"groupId":  group.ID,
+			"agentId":  agent.ID,
+			"thinking": false,
+		})
+		return nil, err
+	}
+	shellDTO := dto.FromMessage(shell)
+	r.hub.Publish(workspaceID, "message.created", map[string]any{
+		"type":        "message.created",
+		"workspaceId": workspaceID,
+		"groupId":     group.ID,
+		"message":     shellDTO,
+	})
+	if shell.Seq > 1 {
+		r.hub.Publish(workspaceID, "group.read", map[string]any{
+			"type":        "group.read",
+			"workspaceId": workspaceID,
+			"groupId":     group.ID,
+			"readSeq":     shell.Seq - 1,
+			"readerId":    agent.ID,
+		})
+	}
+	return shell, nil
+}
+
 func (r *AgentResponder) startDaemonStream(
 	dh *daemonws.Hub,
 	runtimeID, workspaceID, actorID, requestID string,
@@ -336,6 +545,7 @@ func (r *AgentResponder) startDaemonStream(
 	senderName, prompt string,
 	attachments []dto.MessageAttachment,
 	replyToSeq *int64,
+	cancelExisting bool,
 	onTerminal func(status, messageID, errMsg string),
 ) {
 	if r.isClosed() {
@@ -344,7 +554,14 @@ func (r *AgentResponder) startDaemonStream(
 		}
 		return
 	}
-	dh.CancelGroupTask(group.ID)
+	if cancelExisting {
+		dh.CancelGroupTask(group.ID)
+	} else if dh.HasActiveGroupTask(group.ID) {
+		if onTerminal != nil {
+			onTerminal("skipped_busy", "", checkinBusyErrMsg)
+		}
+		return
+	}
 
 	taskAttachments := toTaskAttachments(attachments)
 
@@ -357,125 +574,53 @@ func (r *AgentResponder) startDaemonStream(
 			rpcBase = metainfo.WithPersistentValue(rpcBase, "request_id", requestID)
 		}
 
-		// 1. Broadcast agent.thinking = true
-		r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
-			"type":     "agent.thinking",
-			"groupId":  group.ID,
-			"agentId":  agent.ID,
-			"thinking": true,
-		})
+		var (
+			shell       *im.ChatMessage
+			history     []daemonws.HistoryMessage
+			agentCfg    daemonws.TaskAgentConfig
+			ownerID     string
+			isOwnerTurn bool
+			err         error
+		)
 
-		// 2. Create streaming message shell via IMService RPC
-		createCtx, createCancel := context.WithTimeout(rpcBase, 3*time.Second)
-		shell, err := r.client.CreateStreamingMessage(createCtx, &im.CreateStreamingMessageRequest{
-			WorkspaceId: workspaceID,
-			GroupId:     group.ID,
-			SenderId:    agent.ID,
-			ReplyToSeq:  replyToSeq,
-		})
-		createCancel()
-		if err != nil {
-			slog.Warn("创建 Daemon 流式消息占位失败", "group_id", group.ID, "agent_id", agent.ID, "error", err)
-			r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
-				"type":     "agent.thinking",
-				"groupId":  group.ID,
-				"agentId":  agent.ID,
-				"thinking": false,
-			})
-			if onTerminal != nil {
-				onTerminal("failed", "", "创建流式消息失败: "+err.Error())
-			}
-			return
-		}
-		shellDTO := dto.FromMessage(shell)
-		r.hub.Publish(workspaceID, "message.created", map[string]any{
-			"type":        "message.created",
-			"workspaceId": workspaceID,
-			"groupId":     group.ID,
-			"message":     shellDTO,
-		})
-		if shell.Seq > 1 {
-			r.hub.Publish(workspaceID, "group.read", map[string]any{
-				"type":        "group.read",
-				"workspaceId": workspaceID,
-				"groupId":     group.ID,
-				"readSeq":     shell.Seq - 1,
-				"readerId":    agent.ID,
-			})
-		}
-
-		// 3. Fetch recent group messages (last 10 non-empty messages) for history
-		var history []daemonws.HistoryMessage
-		listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
-		msgResp, msgErr := r.client.ListMessages(listCtx, &im.ListMessagesRequest{
-			WorkspaceId: workspaceID,
-			GroupId:     group.ID,
-		})
-		listCancel()
-		if msgErr == nil && msgResp != nil {
-			for _, m := range msgResp.GetMessages() {
-				if m == nil || m.Id == shell.Id || m.Status == "recalled" {
-					continue
+		if cancelExisting {
+			shell, err = r.createStreamingShell(rpcBase, workspaceID, group, agent, replyToSeq)
+			if err != nil {
+				if onTerminal != nil {
+					onTerminal("failed", "", "创建流式消息失败: "+err.Error())
 				}
-				text := strings.TrimSpace(m.Text)
-				if text == "" {
-					continue
-				}
-				sName := ""
-				sKind := ""
-				if m.Sender != nil {
-					sName = m.Sender.Name
-					sKind = m.Sender.Kind
-				}
-				history = append(history, daemonws.HistoryMessage{
-					SenderName: sName,
-					SenderKind: sKind,
-					Text:       text,
-				})
+				return
 			}
-			if len(history) > 10 {
-				history = history[len(history)-10:]
-			}
-		}
-
-		// 4. Fetch full agent details and owner-only custom env
-		ownerID := agent.OwnerID
-		agentCfg := daemonws.TaskAgentConfig{}
-		agentCtx, agentCancel := context.WithTimeout(rpcBase, 3*time.Second)
-		agResp, agErr := r.client.ListAgents(agentCtx, &im.ListAgentsRequest{WorkspaceId: "all"})
-		agentCancel()
-		if agErr == nil && agResp != nil {
-			for _, ag := range agResp.GetAgents() {
-				if ag != nil && ag.Id == agent.ID {
-					if ag.OwnerId != "" {
-						ownerID = ag.OwnerId
-					}
-					agentCfg = daemonws.TaskAgentConfig{
-						Instructions:  ag.Instructions,
-						Model:         ag.Model,
-						ThinkingLevel: ag.ThinkingLevel,
-						CustomArgs:    ag.CustomArgs_,
-						MCPConfigJSON: ag.McpConfigJson,
-					}
-					break
-				}
-			}
-		}
-
-		isOwnerTurn := ownerID != "" && ownerID == actorID
-		if isOwnerTurn {
-			envCtx, envCancel := context.WithTimeout(rpcBase, 3*time.Second)
-			envResp, envErr := r.client.GetAgentEnv(envCtx, &im.GetAgentEnvRequest{
-				WorkspaceId: workspaceID,
-				AgentId:     agent.ID,
-			})
-			envCancel()
-			if envErr == nil && envResp != nil && len(envResp.GetEnv()) > 0 {
-				agentCfg.CustomEnv = envResp.GetEnv()
-			}
+			history, agentCfg, ownerID, isOwnerTurn = r.fetchDaemonTaskContext(rpcBase, workspaceID, actorID, group.ID, shell.Id, agent)
 		} else {
-			agentCfg.CustomEnv = nil
-			agentCfg.MCPConfigJSON = ""
+			if dh.HasActiveGroupTask(group.ID) {
+				if onTerminal != nil {
+					onTerminal("skipped_busy", "", checkinBusyErrMsg)
+				}
+				return
+			}
+			history, agentCfg, ownerID, isOwnerTurn = r.fetchDaemonTaskContext(rpcBase, workspaceID, actorID, group.ID, "", agent)
+			if dh.HasActiveGroupTask(group.ID) {
+				if onTerminal != nil {
+					onTerminal("skipped_busy", "", checkinBusyErrMsg)
+				}
+				return
+			}
+			currentRuntimeID, stillOnline := dh.OnlineRuntimeForAgent(agent.ID)
+			if !stillOnline {
+				if onTerminal != nil {
+					onTerminal("failed", "", offlineReplyText(agent.Name))
+				}
+				return
+			}
+			runtimeID = currentRuntimeID
+			shell, err = r.createStreamingShell(rpcBase, workspaceID, group, agent, replyToSeq)
+			if err != nil {
+				if onTerminal != nil {
+					onTerminal("failed", "", "创建流式消息失败: "+err.Error())
+				}
+				return
+			}
 		}
 
 		sessionKey := "sandbox:" + group.ID + ":" + agent.ID
@@ -488,6 +633,20 @@ func (r *AgentResponder) startDaemonStream(
 		ownerUserID := ownerID
 		if ownerUserID == "" {
 			ownerUserID, _ = dh.RuntimeOwner(runtimeID)
+		}
+
+		// Re-check busy state right before enqueueing for non-preemptive turns.
+		if !cancelExisting && dh.HasActiveGroupTask(group.ID) {
+			r.hub.Publish(workspaceID, "agent.thinking", map[string]any{
+				"type":     "agent.thinking",
+				"groupId":  group.ID,
+				"agentId":  agent.ID,
+				"thinking": false,
+			})
+			if onTerminal != nil {
+				onTerminal("skipped_busy", "", checkinBusyErrMsg)
+			}
+			return
 		}
 
 		// Re-check runtime liveness right before enqueueing so we fail cleanly if WS just dropped.

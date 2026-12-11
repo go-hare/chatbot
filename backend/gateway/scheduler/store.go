@@ -17,4 +17,7 @@ type Store interface {
 	CreateRun(ctx context.Context, run ScheduledJobRun) (ScheduledJobRun, error)
 	UpdateRun(ctx context.Context, run ScheduledJobRun) (ScheduledJobRun, error)
 	ListRuns(ctx context.Context, jobID string, limit int) ([]ScheduledJobRun, error)
+	GetCheckinCursor(ctx context.Context, agentID, groupID string) (AgentCheckinCursor, bool, error)
+	UpsertCheckinCursor(ctx context.Context, cursor AgentCheckinCursor) (AgentCheckinCursor, error)
+	DeleteCheckinCursorsForAgent(ctx context.Context, agentID string) error
 }

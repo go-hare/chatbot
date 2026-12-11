@@ -529,6 +529,17 @@ func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext
 		return
 	}
 	ag := dto.FromAgent(resp)
+	if h.scheduler != nil {
+		owner := strings.TrimSpace(ag.OwnerID)
+		if owner == "" {
+			owner = actorID(c)
+		}
+		wakeKind := body.Kind
+		if ag.WakeMode != nil && strings.TrimSpace(ag.WakeMode.Kind) != "" {
+			wakeKind = ag.WakeMode.Kind
+		}
+		h.scheduler.SyncAgentCheckinBaseline(ctx, owner, ag.ID, wakeKind)
+	}
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
