@@ -1,0 +1,33 @@
+{
+  "version": "0.0.1",
+  "publishedAt": "2026-12-11T00:00:00Z",
+  "notes": "ChatBot 桌面端当前版本。",
+  "mandatory": false,
+  "minSupportedVersion": "0.0.1",
+  "downloadUrl": "",
+  "releasePageUrl": "",
+  "sha256": "",
+  "size": 0,
+  "assets": {
+    "darwin-arm64": {
+      "downloadUrl": "",
+      "sha256": "",
+      "size": 0
+    },
+    "darwin-x64": {
+      "downloadUrl": "",
+      "sha256": "",
+      "size": 0
+    },
+    "win32-x64": {
+      "downloadUrl": "",
+      "sha256": "",
+      "size": 0
+    },
+    "linux-x64": {
+      "downloadUrl": "",
+      "sha256": "",
+      "size": 0
+    }
+  }
+}

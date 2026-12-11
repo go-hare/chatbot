@@ -119,6 +119,7 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 
 	// Public routes
 	h.GET("/api/v1/ping", handler.Ping)
+	h.GET("/api/v1/app/version", handler.GetAppVersion)
 	h.POST("/api/v1/auth/register", handler.Register)
 	h.POST("/api/v1/auth/login", handler.Login)
 	h.POST("/api/v1/auth/logout", handler.Logout)
