@@ -1,4 +1,3 @@
-import { useState } from 'react';
 import type { KnowledgeFile, PreviewItem } from '@chatbot/shared-util-domain';
 import {
   AgentAvatar,
@@ -7,17 +6,8 @@ import {
   type AppDropdownItem,
 } from '@chatbot/shared-ui';
 import { Download, MoreHorizontal, PanelRightOpen, Trash2 } from 'lucide-react';
+import { KnowledgeCardThumbnail } from './knowledge-card-thumbnail';
 import { formatKnowledgeBytes } from './knowledge-header';
-
-const IMAGE_EXTENSION_RE = /\.(png|jpe?g|webp|gif|bmp|avif|svg)$/i;
-
-function isImageFile(file: KnowledgeFile): boolean {
-  return (
-    Boolean(file.url) &&
-    (file.mimeType.toLowerCase().startsWith('image/') ||
-      IMAGE_EXTENSION_RE.test(file.name))
-  );
-}
 
 export function toKnowledgePreviewItem(file: KnowledgeFile): PreviewItem {
   return {
@@ -225,10 +215,7 @@ export function KnowledgeFileCard({
   onRequestDelete,
   onPreviewFile,
 }: KnowledgeFileRowProps) {
-  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const shortTime = formatShortTime(file.uploadedAt);
-  const showImageThumbnail =
-    isImageFile(file) && Boolean(file.url) && failedUrl !== file.url;
 
   const handleOpenPreview = () => {
     onPreviewFile?.(toKnowledgePreviewItem(file));
@@ -250,27 +237,7 @@ export function KnowledgeFileCard({
         }}
         className="kb-open flex w-full flex-1 cursor-pointer flex-col text-left"
       >
-        <div className="relative flex h-[116px] w-full items-center justify-center overflow-hidden border-b border-line-subtle bg-surface-muted/60">
-          {showImageThumbnail && file.url ? (
-            <img
-              src={file.url}
-              alt={file.name}
-              loading="lazy"
-              onError={() => setFailedUrl(file.url ?? null)}
-              className="h-full w-full object-cover transition-transform duration-200 group-hover:scale-[1.03]"
-            />
-          ) : (
-            <div className="flex flex-col items-center gap-2">
-              <div className="scale-125">
-                <FileTypeBadge
-                  filename={file.name}
-                  mimeType={file.mimeType}
-                  variant="soft"
-                />
-              </div>
-            </div>
-          )}
-        </div>
+        <KnowledgeCardThumbnail file={file} />
 
         <div className="flex w-full min-w-0 flex-1 flex-col gap-2 p-3 text-left">
           <div
