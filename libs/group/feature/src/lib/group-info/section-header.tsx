@@ -39,9 +39,9 @@ export function InfoDrawerShell({ title, onClose, children }: InfoDrawerShellPro
   return (
     <aside
       aria-label={title}
-      className="flex h-full w-[300px] shrink-0 flex-col overflow-hidden border-l border-line bg-surface-tint shadow-popover"
+      className="ui-list-gradient flex h-full w-[300px] shrink-0 flex-col overflow-hidden border-l border-line shadow-popover"
     >
-      <div className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between border-b border-line px-5">
+      <div className="desktop-drag-region ui-header-gradient flex h-[56px] shrink-0 items-center justify-between border-b border-line px-5">
         <h2 className="text-ui-lg font-bold text-ink">{title}</h2>
         <button
           type="button"

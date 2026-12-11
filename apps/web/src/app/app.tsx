@@ -558,7 +558,7 @@ export function App() {
       <div
         role="status"
         aria-label="正在验证登录状态"
-        className="flex h-screen w-screen items-center justify-center bg-surface text-ink"
+        className="ui-page-gradient flex h-screen w-screen items-center justify-center text-ink"
       >
         <div className="flex items-center gap-2.5 text-ui text-ink-muted">
           <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
@@ -690,7 +690,7 @@ export function App() {
               onRemoveGroup={handleRemoveGroup}
             />
 
-            <main className="relative flex min-w-0 flex-1 flex-col bg-surface select-text">
+            <main className="ui-page-gradient relative flex min-w-0 flex-1 flex-col select-text">
               <ChatHeader
                 activeGroup={view.activeGroup}
                 title={view.chatHeaderTitle}

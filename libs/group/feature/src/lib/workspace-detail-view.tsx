@@ -598,10 +598,10 @@ export function WorkspaceDetailView({
   return (
     <section
       aria-label="组织管理"
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface select-text"
+      className="ui-page-gradient flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-text"
     >
       {/* Top Header */}
-      <header className="desktop-drag-region flex flex-none items-center justify-between gap-3 border-b border-line px-6 py-4">
+      <header className="desktop-drag-region ui-header-gradient flex flex-none items-center justify-between gap-3 border-b border-line px-6 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-item bg-brand-violet-soft text-brand-violet">
@@ -1082,7 +1082,7 @@ export function WorkspaceDetailView({
 
       {!activeWorkspace ? (
         <div className="flex min-h-0 flex-1 items-center justify-center overflow-y-auto px-6 py-10">
-          <div className="w-full max-w-[460px] rounded-card border border-line bg-surface p-6 text-center shadow-card">
+          <div className="w-full max-w-[460px] rounded-card border border-line bg-surface/90 p-6 text-center shadow-card backdrop-blur-sm">
             <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-bubble bg-brand-violet-soft text-brand-violet">
               <Building2 className="h-6 w-6" />
             </div>
@@ -1225,7 +1225,7 @@ export function WorkspaceDetailView({
         <div
           role="status"
           aria-label="最新生成的组织邀请码"
-          className="mx-6 mt-4 flex flex-none flex-wrap items-center justify-between gap-3 rounded-card border border-line bg-brand-violet-soft/65 px-4 py-3"
+          className="ui-banner-gradient mx-6 mt-4 flex flex-none flex-wrap items-center justify-between gap-3 rounded-card border border-brand-violet/18 px-4 py-3"
         >
           <div className="flex min-w-0 items-center gap-3">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-item bg-surface text-brand-violet shadow-card">
@@ -1363,7 +1363,7 @@ export function WorkspaceDetailView({
       <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-6">
         {activeTab === 'invites' ? (
           <div className="space-y-4">
-            <div className="overflow-hidden rounded-card border border-line bg-surface">
+            <div className="overflow-hidden rounded-card border border-line bg-surface/90 backdrop-blur-sm">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-surface-tint px-4 py-3">
                 <div>
                   <h2 className="text-ui-md font-semibold text-ink">
@@ -1453,7 +1453,7 @@ export function WorkspaceDetailView({
             </div>
 
             {/* Inline join another workspace card */}
-            <div className="rounded-card border border-line bg-surface-tint p-4">
+            <div className="rounded-card border border-line bg-surface/90 p-4 backdrop-blur-sm">
               <div className="flex items-center gap-2 text-ui-md font-semibold text-ink">
                 <KeyRound className="h-4 w-4 text-ink-secondary" />
                 <span>凭邀请码加入其他组织</span>
@@ -1497,7 +1497,7 @@ export function WorkspaceDetailView({
             </div>
           </div>
         ) : isDirectoryEmpty ? (
-          <div className="rounded-card border border-line bg-surface px-6 py-12 text-center">
+          <div className="rounded-card border border-line bg-surface/90 px-6 py-12 text-center backdrop-blur-sm">
             <p className="text-ui font-medium text-ink-secondary">
               {normalizedQuery
                 ? `没有找到与「${searchQuery.trim()}」匹配的成员或 Agent`
@@ -1505,7 +1505,7 @@ export function WorkspaceDetailView({
             </p>
           </div>
         ) : (
-          <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface">
+          <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface/90 backdrop-blur-sm">
             {showMembers
               ? filteredMembers.map((member) => {
                   const isSelf = Boolean(

@@ -1886,7 +1886,7 @@ export function CanvasPreviewSidebar({
       {/* Row 1: 56px Header aligned with ChatHeader */}
       {!isCollapsedKeepAlive && activeTab && activeItem ? (
         isMultiTabMode ? (
-          <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-2.5">
+          <header className="desktop-drag-region ui-header-gradient flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line px-2.5">
             <div className="desktop-no-drag flex min-w-0 flex-1 items-center gap-1">
               <div
                 role="tablist"
@@ -2014,7 +2014,7 @@ export function CanvasPreviewSidebar({
             </div>
           </header>
         ) : (
-          <header className="desktop-drag-region flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line bg-surface px-4">
+          <header className="desktop-drag-region ui-header-gradient flex h-[56px] shrink-0 items-center justify-between gap-2 border-b border-line px-4">
             <div className="flex min-w-0 items-center gap-2">
               {renderKindIcon(activeItem, fileRoute)}
               <h2

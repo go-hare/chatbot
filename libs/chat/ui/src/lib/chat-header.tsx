@@ -122,7 +122,7 @@ export function ChatHeader({
 
   const showIssueBadge = Boolean(activeGroup && boundIssue);
   return (
-    <header className="desktop-drag-region @container relative z-10 flex h-[56px] shrink-0 items-center justify-between gap-2.5 border-b border-line bg-surface px-5 @max-[560px]:px-3.5 @max-[480px]:gap-1.5 @max-[480px]:px-3">
+    <header className="desktop-drag-region ui-header-gradient @container relative z-10 flex h-[56px] shrink-0 items-center justify-between gap-2.5 border-b border-line px-5 @max-[560px]:px-3.5 @max-[480px]:gap-1.5 @max-[480px]:px-3">
       <div className="flex min-w-0 flex-1 items-center gap-2">
         <h1 className="min-w-0 truncate text-[15px] font-semibold tracking-[-0.015em] text-ink">
           {activeGroup ? (

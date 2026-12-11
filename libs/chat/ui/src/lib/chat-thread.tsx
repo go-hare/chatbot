@@ -238,7 +238,7 @@ export function ChatThread({
           onDragOver={handleDragOver}
           onDragLeave={handleDragLeave}
           onDrop={handleDrop}
-          className="relative flex h-full min-h-0 flex-1 flex-col bg-surface"
+          className="ui-page-gradient relative flex h-full min-h-0 flex-1 flex-col bg-surface"
         >
         {!viewingAgent && dragKind ? (
           <div
@@ -257,7 +257,7 @@ export function ChatThread({
           </div>
         ) : null}
         {topBannerSlot ? (
-          <div className="shrink-0 bg-surface px-6 pt-3 pb-1">
+          <div className="shrink-0 px-6 pt-3 pb-1">
             <div className="mx-auto w-full max-w-[772px]">{topBannerSlot}</div>
           </div>
         ) : null}
@@ -348,7 +348,7 @@ export function ChatThread({
           <div className="h-6 shrink-0" />
         </ThreadPrimitive.Viewport>
 
-        <div className="relative shrink-0 bg-surface px-6 pt-3.5 pb-5">
+        <div className="relative shrink-0 px-6 pt-3.5 pb-5">
           <div className="pointer-events-none absolute right-0 bottom-full left-0 mb-2 flex flex-col items-center gap-1.5">
             <ThreadPrimitive.ScrollToBottom asChild>
               <button
@@ -365,7 +365,7 @@ export function ChatThread({
             <div
               role="status"
               aria-label={`正在以 ${viewingAgent.name} 的视角查看`}
-              className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3 rounded-card border border-dashed border-line-strong bg-surface py-[9px] pr-[9px] pl-4 text-ui-base text-ink-secondary"
+              className="mx-auto flex w-full max-w-[780px] items-center justify-between gap-3 rounded-card border border-dashed border-line-strong bg-surface/90 py-[9px] pr-[9px] pl-4 text-ui-base text-ink-secondary backdrop-blur-sm"
             >
               <span className="min-w-0">
                 你看到的是{' '}

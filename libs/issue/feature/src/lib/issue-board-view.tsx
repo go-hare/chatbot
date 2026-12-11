@@ -319,9 +319,9 @@ export function IssueBoardView({
   return (
     <section
       aria-label="团队任务看板"
-      className="flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden bg-surface"
+      className="ui-page-gradient flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden"
     >
-      <header className="desktop-drag-region flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4">
+      <header className="desktop-drag-region ui-header-gradient flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-line px-6 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-2.5">
           <h1 className="text-[18px] font-bold tracking-[-0.015em] text-ink">
             任务看板
@@ -454,7 +454,7 @@ export function IssueBoardView({
                   }
                   onDrop={(event) => handleColumnDrop(event, status.key)}
                   className={cn(
-                    'flex max-h-full w-[304px] shrink-0 flex-col rounded-panel border border-line bg-surface-muted/80 transition-colors',
+                    'flex max-h-full w-[304px] shrink-0 flex-col rounded-panel border border-line bg-surface/65 backdrop-blur-sm transition-colors',
                     isDropTarget &&
                       'ring-2 ring-brand-violet/40 bg-brand-violet-soft/30'
                   )}
@@ -527,7 +527,7 @@ export function IssueBoardView({
                           }
                           onDragEnd={handleCardDragEnd}
                           className={cn(
-                            'group cursor-grab rounded-card border border-line bg-surface p-3 shadow-card transition-all hover:border-line-strong active:cursor-grabbing',
+                            'group cursor-grab rounded-card border border-line bg-surface/95 p-3 shadow-card transition-all hover:border-line-strong active:cursor-grabbing',
                             draggingIssueId === issue.id &&
                               'opacity-60 ring-2 ring-brand-violet/40'
                           )}

@@ -174,9 +174,9 @@ export function GroupSchedulesView({
   return (
     <div
       data-schedules-group={group.id}
-      className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface"
+      className="ui-page-gradient flex h-full min-h-0 flex-1 flex-col overflow-hidden"
     >
-      <div className="flex-none border-b border-line-subtle px-6 pt-5 pb-4">
+      <div className="ui-header-gradient flex-none border-b border-line-subtle px-6 pt-5 pb-4">
         <div className="mx-auto flex w-full max-w-[820px] flex-wrap items-center justify-between gap-3">
           <div className="flex items-baseline gap-2.5">
             <h2 className="text-[17px] font-semibold tracking-[-0.015em] text-ink">
@@ -254,7 +254,7 @@ export function GroupSchedulesView({
                 <span>创建第一个定时任务</span>
               </button>
 
-              <div className="mt-5 w-full rounded-card border border-line bg-surface-tint px-4 py-3 text-left text-ui-xs leading-relaxed text-ink-muted">
+              <div className="ui-banner-gradient mt-5 w-full rounded-card border border-line px-4 py-3 text-left text-ui-xs leading-relaxed text-ink-muted">
                 也可以在「消息」里直接对你的 Agent
                 说：「每天早上 9 点帮我巡检仓库状态」
               </div>
@@ -283,7 +283,7 @@ export function GroupSchedulesView({
                   key={job.id}
                   data-testid="schedule-job-card"
                   className={cn(
-                    'rounded-card border border-line bg-surface p-4 shadow-card transition-colors',
+                    'rounded-card border border-line bg-surface/90 p-4 shadow-card backdrop-blur-sm transition-colors',
                     !job.enabled && 'bg-surface-tint/70'
                   )}
                 >

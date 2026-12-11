@@ -31,7 +31,7 @@ export function OnboardingBanner({
   );
 
   return (
-    <div className="flex items-center justify-between gap-3 rounded-bubble bg-[linear-gradient(135deg,#fff1e8_0%,#f6e9fa_50%,#e7f0ff_100%)] px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-line-subtle">
+    <div className="ui-banner-gradient flex items-center justify-between gap-3 rounded-bubble px-4 py-3 shadow-[0_6px_18px_#7850a01f] ring-1 ring-line-subtle">
       <div className="flex min-w-0 items-center gap-3">
         <div className="flex shrink-0 items-center gap-1.5">
           <AgentAvatar

@@ -184,7 +184,7 @@ export function ChatComposer({
     <div className="relative mx-auto flex w-full max-w-[820px] flex-col gap-2">
       {mentionPopoverSlot}
 
-      <ComposerPrimitive.Root className="rounded-panel border border-line-strong bg-surface transition-all focus-within:border-line-ink focus-within:ring-4 focus-within:ring-line">
+      <ComposerPrimitive.Root className="rounded-panel border border-line-strong bg-surface/92 shadow-card backdrop-blur-md transition-all focus-within:border-line-ink focus-within:ring-4 focus-within:ring-line">
         {replyTarget ? (
           <div className="flex items-center justify-between gap-2 border-b border-line bg-surface-muted px-4 py-2 first:rounded-t-[19px]">
             <div className="flex min-w-0 items-center gap-2 text-ui-xs text-ink-muted">

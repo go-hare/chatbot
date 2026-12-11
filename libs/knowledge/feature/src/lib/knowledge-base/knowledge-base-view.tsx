@@ -230,8 +230,10 @@ export function KnowledgeBaseView({
       onDragLeave={handleDragLeave}
       onDrop={handleDrop}
       className={cn(
-        'kb flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-surface transition-colors',
-        isDragOver && 'kb-over bg-brand-violet-soft ring-2 ring-brand-violet/45 ring-inset'
+        'kb flex h-full min-h-0 flex-1 flex-col overflow-hidden transition-colors',
+        isDragOver
+          ? 'kb-over bg-brand-violet-soft ring-2 ring-brand-violet/45 ring-inset'
+          : 'ui-page-gradient'
       )}
     >
       <input

@@ -80,6 +80,28 @@
   .ui-list-gradient {
     background: linear-gradient(180deg, #fff7f1 0, #fcfafb 150px, #fafafb 100%);
   }
+
+  .ui-page-gradient {
+    background:
+      radial-gradient(62% 48% at 0% 0%, rgba(255, 234, 220, 0.62) 0%, transparent 72%),
+      radial-gradient(58% 46% at 100% 0%, rgba(228, 238, 255, 0.66) 0%, transparent 72%),
+      radial-gradient(52% 42% at 50% 100%, rgba(244, 234, 255, 0.42) 0%, transparent 74%),
+      var(--ui-surface);
+  }
+
+  .ui-header-gradient {
+    background: linear-gradient(
+      90deg,
+      rgba(255, 246, 240, 0.88) 0%,
+      rgba(250, 245, 255, 0.88) 52%,
+      rgba(240, 246, 255, 0.88) 100%
+    );
+    backdrop-filter: blur(12px);
+  }
+
+  .ui-banner-gradient {
+    background: linear-gradient(135deg, #fff1e8 0%, #f6e9fa 50%, #e7f0ff 100%);
+  }
 }
 
 @layer utilities {
