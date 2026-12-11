@@ -2,7 +2,9 @@ import type { Sender } from '@chatbot/shared-util-domain';
 import { describe, expect, it } from 'vitest';
 import {
   buildMentionDirectory,
+  extractComposerMentionChips,
   getMentionPillClasses,
+  removeMentionFromText,
   tokenizeMentions,
 } from './mention-highlight';
 
@@ -180,7 +182,7 @@ describe('mention-highlight', () => {
       expect(fallbackMessage).toBe(opencodeMessage);
     });
 
-    it('never adds layout-shifting classes in composer variant so textarea caret alignment stays exact', () => {
+    it('never adds layout-shifting or double-ring shadow classes in composer variant', () => {
       const composerVariants = [
         getMentionPillClasses('human', undefined, 'composer'),
         getMentionPillClasses('agent', undefined, 'composer'),
@@ -195,8 +197,135 @@ describe('mention-highlight', () => {
         expect(classes).not.toMatch(/\bpy-/);
         expect(classes).not.toContain('font-medium');
         expect(classes).not.toContain('inline-flex');
-        expect(classes).toContain('shadow-[');
+        expect(classes).not.toMatch(/\bshadow-/);
       }
+    });
+
+    it('returns distinct bordered pill chip classes for each platform and for humans', () => {
+      const chipClasses = platforms.map((platform) =>
+        getMentionPillClasses('agent', platform, 'chip')
+      );
+      expect(new Set(chipClasses).size).toBe(platforms.length);
+
+      for (const classes of [
+        getMentionPillClasses('human', undefined, 'chip'),
+        getMentionPillClasses('agent', undefined, 'chip'),
+        ...chipClasses,
+      ]) {
+        expect(classes).toContain('rounded-full');
+        expect(classes).toContain('border');
+        expect(classes).toContain('inline-flex');
+      }
+    });
+  });
+
+  describe('extractComposerMentionChips', () => {
+    const directory = buildMentionDirectory(SAMPLE_MEMBERS);
+
+    it('resolves group members by name, badge, platform, or first word and deduplicates by member id', () => {
+      const input =
+        '@Claude 架构师 先看，@Claude 补充，同步给 @周云，最后请 @deepseek 分析';
+      const segments = tokenizeMentions(input, directory);
+      const chips = extractComposerMentionChips(segments, SAMPLE_MEMBERS);
+
+      expect(chips).toEqual([
+        {
+          key: 'agent-claude',
+          label: 'Claude 架构师',
+          rawText: '@Claude 架构师',
+          mentionKind: 'agent',
+          platform: 'claude',
+          sender: SAMPLE_MEMBERS[0],
+        },
+        {
+          key: 'user-zhou',
+          label: '周云',
+          rawText: '@周云',
+          mentionKind: 'human',
+          sender: SAMPLE_MEMBERS[4],
+        },
+        {
+          key: 'agent-deepseek',
+          label: 'DeepSeek 分析师',
+          rawText: '@deepseek',
+          mentionKind: 'agent',
+          platform: 'deepseek',
+          sender: SAMPLE_MEMBERS[3],
+        },
+      ]);
+    });
+
+    it('falls back to handle-based chips when a mention does not match a group member', () => {
+      const segments = tokenizeMentions('@UnknownBot 看看 @unknownbot', directory);
+      const chips = extractComposerMentionChips(segments, SAMPLE_MEMBERS);
+
+      expect(chips).toEqual([
+        {
+          key: 'unknownbot',
+          label: 'UnknownBot',
+          rawText: '@UnknownBot',
+          mentionKind: 'agent',
+        },
+      ]);
+    });
+  });
+
+  describe('removeMentionFromText', () => {
+    const directory = buildMentionDirectory(SAMPLE_MEMBERS);
+
+    it('removes a leading mention and cleans up leading whitespace', () => {
+      const input = '@Claude 架构师 你负责 1+1 @Antigravity 你负责 2+2';
+      expect(
+        removeMentionFromText(input, directory, 'agent-claude', SAMPLE_MEMBERS)
+      ).toBe('你负责 1+1 @Antigravity 你负责 2+2');
+    });
+
+    it('removes a middle mention and collapses a single following space to avoid double spaces', () => {
+      const input = '@Claude 架构师 你负责 1+1 @Antigravity 你负责 2+2';
+      expect(
+        removeMentionFromText(
+          input,
+          directory,
+          'agent-antigravity',
+          SAMPLE_MEMBERS
+        )
+      ).toBe('@Claude 架构师 你负责 1+1 你负责 2+2');
+    });
+
+    it('removes repeated alias mentions for the same member and trims dangling space at the end', () => {
+      expect(
+        removeMentionFromText(
+          '@Claude 架构师 你好 @Claude 请看',
+          directory,
+          'agent-claude',
+          SAMPLE_MEMBERS
+        )
+      ).toBe('你好 请看');
+
+      expect(
+        removeMentionFromText(
+          '同步给 @周云',
+          directory,
+          'user-zhou',
+          SAMPLE_MEMBERS
+        )
+      ).toBe('同步给');
+
+      expect(
+        removeMentionFromText(
+          '@Antigravity ',
+          directory,
+          'agent-antigravity',
+          SAMPLE_MEMBERS
+        )
+      ).toBe('');
+    });
+
+    it('returns the original text unchanged when the target key is absent', () => {
+      const input = '请 @Antigravity 跟进';
+      expect(
+        removeMentionFromText(input, directory, 'agent-claude', SAMPLE_MEMBERS)
+      ).toBe(input);
     });
   });
 });

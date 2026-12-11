@@ -16,7 +16,7 @@ import type {
   MessageAttachment,
   Sender,
 } from '@chatbot/shared-util-domain';
-import { AppTooltip, cn } from '@chatbot/shared-ui';
+import { AgentAvatar, AppTooltip, cn } from '@chatbot/shared-ui';
 import {
   ArrowUp,
   AtSign,
@@ -32,7 +32,9 @@ import {
 import { AttachmentCards } from './attachment-cards';
 import {
   buildMentionDirectory,
+  extractComposerMentionChips,
   getMentionPillClasses,
+  removeMentionFromText,
   tokenizeMentions,
 } from './mention-highlight';
 
@@ -115,6 +117,10 @@ export function ChatComposer({
   const mentionSegments = useMemo(
     () => tokenizeMentions(composerText, mentionDirectory),
     [composerText, mentionDirectory]
+  );
+  const mentionChips = useMemo(
+    () => extractComposerMentionChips(mentionSegments, members),
+    [mentionSegments, members]
   );
   const hasMentionHighlight =
     !isComposing &&
@@ -202,6 +208,19 @@ export function ChatComposer({
     setEmojiPickerOpen(false);
   };
 
+  const handleRemoveMentionChip = (chipKey: string) => {
+    const current = aui.composer().getState().text;
+    const next = removeMentionFromText(
+      current,
+      mentionDirectory,
+      chipKey,
+      members
+    );
+    aui.composer().setText(next);
+    onInputChange?.(next);
+    inputRef.current?.focus();
+  };
+
   const replyPreviewText = replyTarget
     ? replyTarget.text.trim()
       ? replyTarget.text
@@ -275,13 +294,52 @@ export function ChatComposer({
         ) : null}
 
         <div className="pt-[10px] pr-[10px] pb-[8px] pl-[16px]">
+          {mentionChips.length > 0 ? (
+            <div
+              data-composer-mention-chips="true"
+              className="mb-2 flex flex-wrap items-center gap-1.5 pr-2"
+            >
+              {mentionChips.map((chip) => (
+                <span
+                  key={chip.key}
+                  className={getMentionPillClasses(
+                    chip.mentionKind,
+                    chip.platform,
+                    'chip'
+                  )}
+                >
+                  {chip.sender ? (
+                    <AgentAvatar
+                      sender={chip.sender}
+                      size="2xs"
+                      showStatusDot={false}
+                    />
+                  ) : (
+                    <span className="inline-flex h-4 w-4 items-center justify-center rounded-full bg-current/12 text-[10px] font-semibold">
+                      @
+                    </span>
+                  )}
+                  <span className="max-w-[140px] truncate">{chip.label}</span>
+                  <button
+                    type="button"
+                    aria-label={`移除提及 ${chip.label}`}
+                    onClick={() => handleRemoveMentionChip(chip.key)}
+                    className="inline-flex h-3.5 w-3.5 cursor-pointer items-center justify-center rounded-full opacity-60 transition-opacity hover:bg-current/12 hover:opacity-100"
+                  >
+                    <X className="h-2.5 w-2.5" aria-hidden="true" />
+                  </button>
+                </span>
+              ))}
+            </div>
+          ) : null}
+
           <div className="relative">
             {hasMentionHighlight ? (
               <div
                 ref={backdropRef}
                 aria-hidden="true"
                 data-composer-mention-backdrop="true"
-                className="pointer-events-none absolute -inset-1 overflow-hidden pt-1 pr-3 pb-1 pl-1 text-[14.5px] leading-relaxed font-normal whitespace-pre-wrap break-words text-ink"
+                className="pointer-events-none absolute inset-0 overflow-hidden pr-2 text-[14.5px] leading-relaxed font-normal whitespace-pre-wrap break-words text-ink"
               >
                 {backdropNodes}
                 {composerText.endsWith('\n') ? '\u200b' : null}
