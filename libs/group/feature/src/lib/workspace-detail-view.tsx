@@ -601,7 +601,7 @@ export function WorkspaceDetailView({
       className="ui-page-gradient flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden select-text"
     >
       {/* Top Header */}
-      <header className="desktop-drag-region ui-header-gradient flex flex-none items-center justify-between gap-3 border-b border-line px-6 py-4">
+      <header className="desktop-drag-region ui-header-gradient relative z-20 flex flex-none items-center justify-between gap-3 border-b border-line px-6 py-4">
         <div className="flex min-w-0 flex-wrap items-center gap-3">
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-item bg-brand-violet-soft text-brand-violet">

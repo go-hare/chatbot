@@ -87,6 +87,8 @@
   }
 
   .ui-header-gradient {
+    position: relative;
+    z-index: 20;
     background: var(--ui-gradient-header);
     backdrop-filter: blur(12px);
   }
