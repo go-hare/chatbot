@@ -1,6 +1,8 @@
 import { KNOWLEDGE_GROUP_QUOTA_BYTES } from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
-import { Upload } from 'lucide-react';
+import { LayoutGrid, List, Upload } from 'lucide-react';
+
+export type KnowledgeLayoutMode = 'grid' | 'list';
 
 export function formatKnowledgeBytes(bytes: number): string {
   if (bytes < 1024) {
@@ -22,6 +24,8 @@ export interface KnowledgeHeaderProps {
   readonly isNearLimit: boolean;
   readonly barWidthPercent: number;
   readonly onUploadClick: () => void;
+  readonly layoutMode?: KnowledgeLayoutMode;
+  readonly onChangeLayoutMode?: (mode: KnowledgeLayoutMode) => void;
 }
 
 export function KnowledgeHeader({
@@ -30,6 +34,8 @@ export function KnowledgeHeader({
   isNearLimit,
   barWidthPercent,
   onUploadClick,
+  layoutMode = 'grid',
+  onChangeLayoutMode,
 }: KnowledgeHeaderProps) {
   return (
     <div className="kb-head mb-3.5 flex items-center gap-4">
@@ -72,6 +78,45 @@ export function KnowledgeHeader({
           />
         </div>
       </div>
+
+      {onChangeLayoutMode ? (
+        <div
+          role="group"
+          aria-label="知识库视图模式"
+          className="inline-flex shrink-0 items-center rounded-full border border-line bg-surface-muted p-0.5"
+        >
+          <button
+            type="button"
+            aria-label="平铺视图"
+            aria-pressed={layoutMode === 'grid'}
+            title="平铺视图"
+            onClick={() => onChangeLayoutMode('grid')}
+            className={cn(
+              'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors',
+              layoutMode === 'grid'
+                ? 'bg-surface text-ink shadow-card'
+                : 'text-ink-muted hover:text-ink'
+            )}
+          >
+            <LayoutGrid className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="列表视图"
+            aria-pressed={layoutMode === 'list'}
+            title="列表视图"
+            onClick={() => onChangeLayoutMode('list')}
+            className={cn(
+              'inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-full transition-colors',
+              layoutMode === 'list'
+                ? 'bg-surface text-ink shadow-card'
+                : 'text-ink-muted hover:text-ink'
+            )}
+          >
+            <List className="h-3.5 w-3.5" aria-hidden="true" />
+          </button>
+        </div>
+      ) : null}
 
       <button
         type="button"

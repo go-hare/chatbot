@@ -137,6 +137,7 @@ function KnowledgeBaseHarness({
 describe('KnowledgeBaseView', () => {
   afterEach(() => {
     cleanup();
+    window.localStorage.removeItem('chatbot:knowledge-layout');
   });
 
   it('renders populated file count, usage bar, file rows, supports uploading a file, and removes a row after delete confirmation', async () => {
@@ -310,5 +311,80 @@ describe('KnowledgeBaseView', () => {
       />
     );
     expect(screen.queryByRole('alert')).toBeNull();
+  });
+
+  it('defaults to tiled grid view, renders image thumbnails with fallback and FileTypeBadge for non-images', () => {
+    const imageFile: KnowledgeFile = {
+      id: 'kb-arch-img',
+      groupId: ARCH_GROUP.id,
+      name: 'architecture-diagram.png',
+      bytes: 128000,
+      mimeType: 'image/png',
+      uploadedBy: SELF_USER,
+      uploadedAt: '2026-12-09T09:40:00.000Z',
+      url: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+    };
+
+    const { container } = render(
+      <KnowledgeBaseView
+        group={ARCH_GROUP}
+        files={[imageFile, ...SEEDED_ARCH_FILES]}
+      />
+    );
+
+    expect(container.querySelector('[data-kb-layout="grid"]')).not.toBeNull();
+    expect(container.querySelector('[data-kb-layout="list"]')).toBeNull();
+    expect(container.querySelectorAll('[data-kb-card]')).toHaveLength(4);
+
+    const gridButton = screen.getByRole('button', { name: '平铺视图' });
+    const listButton = screen.getByRole('button', { name: '列表视图' });
+    expect(gridButton).toHaveAttribute('aria-pressed', 'true');
+    expect(listButton).toHaveAttribute('aria-pressed', 'false');
+
+    const img = screen.getByRole('img', { name: 'architecture-diagram.png' });
+    expect(img).toHaveAttribute('src', imageFile.url);
+    expect(screen.getByText('JSON')).toBeTruthy();
+    expect(screen.getByText('MD')).toBeTruthy();
+    expect(screen.getByText('PDF')).toBeTruthy();
+
+    fireEvent.error(img);
+    expect(
+      screen.queryByRole('img', { name: 'architecture-diagram.png' })
+    ).toBeNull();
+    expect(screen.getByText('IMG')).toBeTruthy();
+  });
+
+  it('switches between list and grid views and persists the selection in localStorage', () => {
+    const { container, unmount } = render(
+      <KnowledgeBaseView group={ARCH_GROUP} files={SEEDED_ARCH_FILES} />
+    );
+
+    const gridButton = screen.getByRole('button', { name: '平铺视图' });
+    const listButton = screen.getByRole('button', { name: '列表视图' });
+
+    fireEvent.click(listButton);
+    expect(container.querySelector('[data-kb-layout="list"]')).not.toBeNull();
+    expect(container.querySelector('[data-kb-layout="grid"]')).toBeNull();
+    expect(listButton).toHaveAttribute('aria-pressed', 'true');
+    expect(gridButton).toHaveAttribute('aria-pressed', 'false');
+    expect(window.localStorage.getItem('chatbot:knowledge-layout')).toBe('list');
+
+    unmount();
+
+    const remounted = render(
+      <KnowledgeBaseView group={ARCH_GROUP} files={SEEDED_ARCH_FILES} />
+    );
+    expect(
+      remounted.container.querySelector('[data-kb-layout="list"]')
+    ).not.toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '平铺视图' }));
+    expect(
+      remounted.container.querySelector('[data-kb-layout="grid"]')
+    ).not.toBeNull();
+    expect(
+      remounted.container.querySelector('[data-kb-layout="list"]')
+    ).toBeNull();
+    expect(window.localStorage.getItem('chatbot:knowledge-layout')).toBe('grid');
   });
 });

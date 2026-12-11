@@ -21,12 +21,28 @@ import { cn } from '@chatbot/shared-ui';
 import { Upload, X } from 'lucide-react';
 import { KnowledgeDeleteModal } from './knowledge-delete-modal';
 import { KnowledgeEmptyState } from './knowledge-empty-state';
-import { KnowledgeFileRow } from './knowledge-file-row';
-import { KnowledgeHeader } from './knowledge-header';
+import { KnowledgeFileCard, KnowledgeFileRow } from './knowledge-file-row';
+import {
+  KnowledgeHeader,
+  type KnowledgeLayoutMode,
+} from './knowledge-header';
 
 export { formatKnowledgeBytes } from './knowledge-header';
 
 const EMPTY_KNOWLEDGE_FILES: readonly KnowledgeFile[] = [];
+const KNOWLEDGE_LAYOUT_STORAGE_KEY = 'chatbot:knowledge-layout';
+
+function readStoredKnowledgeLayout(): KnowledgeLayoutMode {
+  if (typeof window === 'undefined') {
+    return 'grid';
+  }
+  try {
+    const stored = window.localStorage.getItem(KNOWLEDGE_LAYOUT_STORAGE_KEY);
+    return stored === 'list' || stored === 'grid' ? stored : 'grid';
+  } catch {
+    return 'grid';
+  }
+}
 
 export interface KnowledgeBaseViewProps {
   readonly group: ChatGroup;
@@ -71,6 +87,18 @@ export function KnowledgeBaseView({
   const [pendingDeleteFile, setPendingDeleteFile] =
     useState<KnowledgeFile | null>(null);
   const [uploadNotice, setUploadNotice] = useState<string | null>(null);
+  const [layoutMode, setLayoutMode] = useState<KnowledgeLayoutMode>(
+    readStoredKnowledgeLayout
+  );
+
+  const handleChangeLayoutMode = useCallback((mode: KnowledgeLayoutMode) => {
+    setLayoutMode(mode);
+    try {
+      window.localStorage.setItem(KNOWLEDGE_LAYOUT_STORAGE_KEY, mode);
+    } catch {
+      return;
+    }
+  }, []);
 
   useEffect(() => {
     setUploadNotice(null);
@@ -276,26 +304,47 @@ export function KnowledgeBaseView({
               isNearLimit={isNearLimit}
               barWidthPercent={barWidthPercent}
               onUploadClick={openFilePicker}
+              layoutMode={layoutMode}
+              onChangeLayoutMode={handleChangeLayoutMode}
             />
           </div>
 
           <div className="min-h-0 flex-1 overflow-y-auto px-6 pb-7">
-            <div className="kb-list -mx-2.5 divide-y divide-line">
-              {files.map((file) => (
-                <KnowledgeFileRow
-                  key={file.id}
-                  file={file}
-                  onRequestDelete={setPendingDeleteFile}
-                  onPreviewFile={onPreviewFile}
-                />
-              ))}
-            </div>
+            {layoutMode === 'grid' ? (
+              <div
+                data-kb-layout="grid"
+                className="kb-grid grid grid-cols-[repeat(auto-fill,minmax(196px,1fr))] gap-3"
+              >
+                {files.map((file) => (
+                  <KnowledgeFileCard
+                    key={file.id}
+                    file={file}
+                    onRequestDelete={setPendingDeleteFile}
+                    onPreviewFile={onPreviewFile}
+                  />
+                ))}
+              </div>
+            ) : (
+              <div
+                data-kb-layout="list"
+                className="kb-list -mx-2.5 divide-y divide-line"
+              >
+                {files.map((file) => (
+                  <KnowledgeFileRow
+                    key={file.id}
+                    file={file}
+                    onRequestDelete={setPendingDeleteFile}
+                    onPreviewFile={onPreviewFile}
+                  />
+                ))}
+              </div>
+            )}
 
             <button
               type="button"
               onClick={openFilePicker}
               className={cn(
-                'kb-drop mt-3 flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-control border-[1.5px] border-dashed px-3 py-2 text-ui transition-colors',
+                'kb-drop mt-4 flex min-h-[52px] w-full cursor-pointer items-center justify-center gap-2 rounded-control border-[1.5px] border-dashed px-3 py-2 text-ui transition-colors',
                 isDragOver
                   ? 'border-brand-violet bg-brand-violet-soft text-brand-violet'
                   : 'border-line-strong text-ink-muted hover:border-ink-faint hover:text-ink-strong'
