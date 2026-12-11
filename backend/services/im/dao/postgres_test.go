@@ -479,12 +479,12 @@ func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
 	store := stores.IM
 
 	// 1. Seeded credentials exist on fresh DB
-	selfAcct, err := store.AuthenticateUser(ctx, "lin@pachat.local", "password123")
+	selfAcct, err := store.AuthenticateUser(ctx, "lin@chatbot.local", "password123")
 	if err != nil || selfAcct.UserID != "user-self" || selfAcct.Username != "linshen" {
 		t.Fatalf("seeded user-self login failed: %+v err=%v", selfAcct, err)
 	}
 	zhouAcct, err := store.AuthenticateUser(ctx, "zhouyun", "password123")
-	if err != nil || zhouAcct.UserID != "user-zhou" || zhouAcct.Email != "zhou@pachat.local" {
+	if err != nil || zhouAcct.UserID != "user-zhou" || zhouAcct.Email != "zhou@chatbot.local" {
 		t.Fatalf("seeded user-zhou login failed: %+v err=%v", zhouAcct, err)
 	}
 
@@ -498,7 +498,7 @@ func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
 	if _, err := store.AuthenticateUser(ctx, "linshen", "password123"); err != nil {
 		t.Fatalf("backfilled user-self credential login failed: %v", err)
 	}
-	if _, err := store.AuthenticateUser(ctx, "zhou@pachat.local", "password123"); err != nil {
+	if _, err := store.AuthenticateUser(ctx, "zhou@chatbot.local", "password123"); err != nil {
 		t.Fatalf("backfilled user-zhou credential login failed: %v", err)
 	}
 
@@ -565,10 +565,10 @@ func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
 	}
 	store2 := stores2.IM
 
-	if _, err := store2.AuthenticateUser(ctx, "lin@pachat.local", "password123"); errno.Code(err) != http.StatusUnauthorized {
+	if _, err := store2.AuthenticateUser(ctx, "lin@chatbot.local", "password123"); errno.Code(err) != http.StatusUnauthorized {
 		t.Fatalf("old password should remain invalid after reopen, got %v", err)
 	}
-	if _, err := store2.AuthenticateUser(ctx, "lin@pachat.local", "newpass456"); err != nil {
+	if _, err := store2.AuthenticateUser(ctx, "lin@chatbot.local", "newpass456"); err != nil {
 		t.Fatalf("changed password did not survive reopen: %v", err)
 	}
 	if _, err := store2.AuthenticateUser(ctx, "pg.tester", "pgsecret123"); err != nil {

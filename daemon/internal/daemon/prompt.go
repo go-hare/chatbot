@@ -16,18 +16,18 @@ const (
 
 	attachmentReadReminder = "请使用本地文件读取工具直接读取上述路径中的附件内容后再回答用户问题。"
 
-	sidebarBrowserCapabilitySection = `Sidebar Browser Tools (MCP server: pachat_browser):
-- You have native access to Pachat's right-hand sidebar browser via the pachat_browser MCP tools: pachat_browser_open_tab, pachat_browser_list_tabs, pachat_browser_action, pachat_browser_webmcp_list, pachat_browser_webmcp_call, and pachat_browser_release.
-- When the user asks to open, view, search, or interact with a web page in the sidebar browser, call pachat_browser_open_tab directly (do NOT search local source code or run Bash to find a browser entry).
-- If a tab returns TAB_LOCKED, open a dedicated new tab with pachat_browser_open_tab to work in parallel without disturbing other agents. Call pachat_browser_release when finished automating a tab.`
+	sidebarBrowserCapabilitySection = `Sidebar Browser Tools (MCP server: chatbot_browser):
+- You have native access to ChatBot's right-hand sidebar browser via the chatbot_browser MCP tools: chatbot_browser_open_tab, chatbot_browser_list_tabs, chatbot_browser_action, chatbot_browser_webmcp_list, chatbot_browser_webmcp_call, and chatbot_browser_release.
+- When the user asks to open, view, search, or interact with a web page in the sidebar browser, call chatbot_browser_open_tab directly (do NOT search local source code or run Bash to find a browser entry).
+- If a tab returns TAB_LOCKED, open a dedicated new tab with chatbot_browser_open_tab to work in parallel without disturbing other agents. Call chatbot_browser_release when finished automating a tab.`
 
-	askOptionsCapabilitySection = `Interactive Option Cards (MCP tool: pachat_ask_options):
-- When you need the user to choose between options, confirm preferences, or clarify requirements, call pachat_ask_options to render an interactive option card in chat instead of writing a plain numbered list.
+	askOptionsCapabilitySection = `Interactive Option Cards (MCP tool: chatbot_ask_options):
+- When you need the user to choose between options, confirm preferences, or clarify requirements, call chatbot_ask_options to render an interactive option card in chat instead of writing a plain numbered list.
 - Keep labels short, include description for tradeoffs, and set recommended: true when you have a clear recommendation.
-- After calling pachat_ask_options, end your turn briefly without repeating the options in plain text and wait for the user's reply.`
+- After calling chatbot_ask_options, end your turn briefly without repeating the options in plain text and wait for the user's reply.`
 
-	scheduleToolsCapabilitySection = `Scheduled Jobs (MCP tools: pachat_schedule_*):
-- When the user asks to create, list, pause, resume, edit, or delete recurring or one-time scheduled tasks or reminders in this chat, use pachat_schedule_create, pachat_schedule_list, pachat_schedule_update, and pachat_schedule_delete directly (do NOT use local shell crontab or sleep).
+	scheduleToolsCapabilitySection = `Scheduled Jobs (MCP tools: chatbot_schedule_*):
+- When the user asks to create, list, pause, resume, edit, or delete recurring or one-time scheduled tasks or reminders in this chat, use chatbot_schedule_create, chatbot_schedule_list, chatbot_schedule_update, and chatbot_schedule_delete directly (do NOT use local shell crontab or sleep).
 - Confirm the created or updated schedule name, cadence, and next run time concisely in your reply.`
 )
 

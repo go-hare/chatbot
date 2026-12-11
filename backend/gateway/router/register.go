@@ -49,7 +49,7 @@ func sha256Hex(raw string) string {
 
 // gatewayAuthMiddleware resolves credentials in order:
 //  1. Authorization: Bearer <token>
-//  2. Cookie pachat_session
+//  2. Cookie chatbot_session
 //  3. Query ?token=<token> (only when allowQueryToken is true, e.g. SSE EventSource)
 //
 // Tokens starting with "pat_" are validated via IMService.ResolvePersonalAccessToken;
@@ -123,13 +123,13 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	h.POST("/api/v1/auth/login", handler.Login)
 	h.POST("/api/v1/auth/logout", handler.Logout)
 
-	// SSE real-time stream (supports Bearer header, pachat_session cookie, or ?token=<token>)
+	// SSE real-time stream (supports Bearer header, chatbot_session cookie, or ?token=<token>)
 	h.GET("/api/v1/events/stream", gatewayAuthMiddleware(secret, handler.ResolvePAT, true), handler.StreamEvents)
 
-	// Local Agent Daemon WebSocket (supports Bearer header, pachat_session cookie, or ?token=<token>)
+	// Local Agent Daemon WebSocket (supports Bearer header, chatbot_session cookie, or ?token=<token>)
 	h.GET("/api/v1/daemon/ws", gatewayAuthMiddleware(secret, handler.ResolvePAT, true), handler.DaemonWebSocket)
 
-	// Authenticated REST API (supports Bearer JWT/PAT or pachat_session cookie)
+	// Authenticated REST API (supports Bearer JWT/PAT or chatbot_session cookie)
 	api := h.Group("/api/v1", gatewayAuthMiddleware(secret, handler.ResolvePAT, false))
 
 	// Auth & Personal Access Tokens

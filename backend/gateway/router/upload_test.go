@@ -48,8 +48,8 @@ func TestUploadsEndToEndSecurityAndLimits(t *testing.T) {
 		URL      string `json:"url"`
 	}
 
-	// Login to obtain both Bearer token and pachat_session HttpOnly cookie.
-	loginReq, err := http.NewRequest(http.MethodPost, base+"/api/v1/auth/login", strings.NewReader(`{"identifier":"lin@pachat.local","password":"password123"}`))
+	// Login to obtain both Bearer token and chatbot_session HttpOnly cookie.
+	loginReq, err := http.NewRequest(http.MethodPost, base+"/api/v1/auth/login", strings.NewReader(`{"identifier":"lin@chatbot.local","password":"password123"}`))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,13 +64,13 @@ func TestUploadsEndToEndSecurityAndLimits(t *testing.T) {
 	}
 	var sessionCookie *http.Cookie
 	for _, ck := range loginResp.Cookies() {
-		if ck.Name == "pachat_session" {
+		if ck.Name == "chatbot_session" {
 			sessionCookie = ck
 			break
 		}
 	}
 	if sessionCookie == nil {
-		t.Fatal("expected pachat_session cookie on login")
+		t.Fatal("expected chatbot_session cookie on login")
 	}
 	var loginEnv apiEnv
 	_ = json.NewDecoder(loginResp.Body).Decode(&loginEnv)
@@ -135,7 +135,7 @@ func TestUploadsEndToEndSecurityAndLimits(t *testing.T) {
 		t.Fatalf("empty file = %d %+v, want 400 INVALID_ARGUMENT", code, env)
 	}
 
-	// 3. Upload valid PNG -> persisted on disk and downloadable inline via pachat_session cookie.
+	// 3. Upload valid PNG -> persisted on disk and downloadable inline via chatbot_session cookie.
 	code, env = uploadMultipart("file", "arch-diagram.png", samplePNGBytes, loginData.Token, nil)
 	if code != http.StatusOK {
 		t.Fatalf("png upload failed: %d %+v", code, env)

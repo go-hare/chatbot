@@ -91,8 +91,8 @@ func TestSecurityWorkspaceMembershipSSEAndCleanup(t *testing.T) {
 		return ut.Header{Key: "Authorization", Value: "Bearer " + data.Token}
 	}
 
-	selfAuth := login("lin@pachat.local")
-	zhouAuth := login("zhou@pachat.local")
+	selfAuth := login("lin@chatbot.local")
+	zhouAuth := login("zhou@chatbot.local")
 
 	t.Run("non-member workspace invites members update and SSE stream return 403", func(t *testing.T) {
 		// user-zhou is NOT a member of ws-personal.

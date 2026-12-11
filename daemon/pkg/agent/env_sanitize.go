@@ -14,13 +14,13 @@ func IsDeniedChildEnvKey(key string) bool {
 		return false
 	}
 	switch upper {
-	case "PACHAT_SIDEBAR_BROWSER_TOKEN",
-		"PACHAT_SIDEBAR_BROWSER_URL",
-		"PACHAT_DAEMON_TOKEN",
-		"PACHAT_TOKEN":
+	case "CHATBOT_SIDEBAR_BROWSER_TOKEN",
+		"CHATBOT_SIDEBAR_BROWSER_URL",
+		"CHATBOT_DAEMON_TOKEN",
+		"CHATBOT_TOKEN":
 		return true
 	}
-	return strings.HasPrefix(upper, "PACHAT_SIDEBAR_BROWSER_")
+	return strings.HasPrefix(upper, "CHATBOT_SIDEBAR_BROWSER_")
 }
 
 // SanitizeChildEnv returns a copy of env with all denied daemon and sidebar

@@ -76,10 +76,10 @@ type activeTaskHandle struct {
 // New creates a Daemon configured with cfg and logger.
 func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 	if strings.TrimSpace(cfg.ServerURL) == "" {
-		return nil, errors.New("server URL is required (run `pachat-daemon login` or pass --server)")
+		return nil, errors.New("server URL is required (run `chatbot-daemon login` or pass --server)")
 	}
 	if strings.TrimSpace(cfg.Token) == "" {
-		return nil, errors.New("access token is required (run `pachat-daemon login` or pass --token)")
+		return nil, errors.New("access token is required (run `chatbot-daemon login` or pass --token)")
 	}
 	if strings.TrimSpace(cfg.DaemonID) == "" {
 		cfg.DaemonID = GenerateDaemonID()
@@ -120,14 +120,14 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 	var sidebarMcp *SidebarBrowserMcpServer
 	mcpSrv, mcpErr := NewSidebarBrowserMcpServer(sidebarBrowser, logger)
 	if mcpErr != nil {
-		logger.Warn("local pachat MCP server failed to start; interactive and sidebar browser tools disabled", "error", mcpErr)
+		logger.Warn("local ChatBot MCP server failed to start; interactive and sidebar browser tools disabled", "error", mcpErr)
 	} else {
 		mcpSrv.SetGatewayClient(client)
 		sidebarMcp = mcpSrv
 		if sidebarBrowser != nil {
-			logger.Info("local pachat MCP server listening", "url", mcpSrv.EndpointURL(), "sidebar_browser", true)
+			logger.Info("local ChatBot MCP server listening", "url", mcpSrv.EndpointURL(), "sidebar_browser", true)
 		} else {
-			logger.Info("local pachat MCP server listening (interaction-only)", "url", mcpSrv.EndpointURL(), "sidebar_browser", false)
+			logger.Info("local ChatBot MCP server listening (interaction-only)", "url", mcpSrv.EndpointURL(), "sidebar_browser", false)
 		}
 	}
 
@@ -622,7 +622,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		if endpointURL != "" && scopeToken != "" {
 			merged, mergeErr := MergeSidebarBrowserMcpConfig(mcpConfig, endpointURL, scopeToken)
 			if mergeErr != nil {
-				taskLog.Warn("existing mcp_config was invalid JSON; falling back to local pachat MCP config", "error", mergeErr)
+				taskLog.Warn("existing mcp_config was invalid JSON; falling back to local ChatBot MCP config", "error", mergeErr)
 			}
 			if len(merged) > 0 {
 				mcpConfig = merged
@@ -675,7 +675,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		localAttachments []LocalAttachment
 	)
 	if len(task.Attachments) > 0 {
-		if dir, mkErr := os.MkdirTemp("", "pachat-task-attachments-*"); mkErr != nil {
+		if dir, mkErr := os.MkdirTemp("", "chatbot-task-attachments-*"); mkErr != nil {
 			taskLog.Warn("failed creating attachment temp dir", "error", mkErr)
 		} else {
 			attDir = dir
@@ -1224,7 +1224,7 @@ func (d *Daemon) ensureManagedCodexHome(scopeKey string) (string, error) {
 	}
 	d.mu.RUnlock()
 
-	dir, err := os.MkdirTemp("", "pachat-codex-home-*")
+	dir, err := os.MkdirTemp("", "chatbot-codex-home-*")
 	if err != nil {
 		return "", err
 	}

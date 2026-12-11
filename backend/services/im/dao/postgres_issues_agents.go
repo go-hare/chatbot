@@ -1187,7 +1187,7 @@ func (s *PostgresStore) CreatePairingCode(ctx context.Context, workspaceID, grou
 		WorkspaceID: ws.ID,
 		GroupID:     groupID,
 		ExpiresAt:   s.now().Add(15 * time.Minute).Format(time.RFC3339Nano),
-		CommandHint: fmt.Sprintf("pachat pair --workspace %s --code %s", ws.ID, code),
+		CommandHint: fmt.Sprintf("chatbot pair --workspace %s --code %s", ws.ID, code),
 	}
 	if err := tx.Create(&row).Error; err != nil {
 		return model.PairingCode{}, err

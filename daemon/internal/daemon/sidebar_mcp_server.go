@@ -25,7 +25,7 @@ const (
 	// SidebarBrowserMcpServerName is the canonical MCP server key injected into
 	// agent MCP configs. It uses ASCII alphanumeric + "_" to satisfy Codex's
 	// bare TOML key requirement.
-	SidebarBrowserMcpServerName = "pachat_browser"
+	SidebarBrowserMcpServerName = "chatbot_browser"
 
 	defaultMcpProtocolVersion = "2025-03-26"
 	defaultScheduleTimezone   = "Asia/Shanghai"
@@ -53,11 +53,11 @@ func normalizeSidebarMcpScope(scope SidebarMcpScope) SidebarMcpScope {
 	return scope
 }
 
-// SidebarBrowserMcpServer exposes local Pachat MCP tools (interactive option
+// SidebarBrowserMcpServer exposes local ChatBot MCP tools (interactive option
 // cards and, when configured, Electron's sidebar browser) to local agent CLIs
 // over a scoped, loopback-only MCP Streamable HTTP endpoint (/mcp).
 //
-// Electron's master PACHAT_SIDEBAR_BROWSER_TOKEN stays strictly inside client
+// Electron's master CHATBOT_SIDEBAR_BROWSER_TOKEN stays strictly inside client
 // memory; spawned agents only receive per-scope random bearer tokens.
 type SidebarBrowserMcpServer struct {
 	client       *SidebarBrowserClient
@@ -79,7 +79,7 @@ type SidebarBrowserMcpServer struct {
 // NewSidebarBrowserMcpServer starts a loopback-only MCP Streamable HTTP server
 // bound to 127.0.0.1:0. When client is non-nil, scoped browser tool calls are
 // proxied to Electron's sidebar browser bridge; when client is nil, the server
-// still serves non-browser interactive tools such as pachat_ask_options.
+// still serves non-browser interactive tools such as chatbot_ask_options.
 func NewSidebarBrowserMcpServer(client *SidebarBrowserClient, logger *slog.Logger) (*SidebarBrowserMcpServer, error) {
 	if logger == nil {
 		logger = slog.Default()
@@ -204,12 +204,12 @@ func (s *SidebarBrowserMcpServer) Close() error {
 	return closeErr
 }
 
-// MergeSidebarBrowserMcpConfig merges the pachat_browser HTTP MCP server entry
+// MergeSidebarBrowserMcpConfig merges the chatbot_browser HTTP MCP server entry
 // into an existing Claude-style MCP config JSON object while preserving all
 // existing top-level keys and servers.
 //
 // If existing is malformed JSON, MergeSidebarBrowserMcpConfig still returns a
-// valid fallback MCP config containing pachat_browser along with a non-nil error
+// valid fallback MCP config containing chatbot_browser along with a non-nil error
 // so the caller can log a warning and proceed safely.
 func MergeSidebarBrowserMcpConfig(existing json.RawMessage, endpointURL, bearerToken string) (json.RawMessage, error) {
 	entryRaw, err := json.Marshal(map[string]any{
@@ -541,37 +541,37 @@ func (s *SidebarBrowserMcpServer) callTool(
 	rawArgs json.RawMessage,
 ) (*mcpToolCallResult, *mcpJSONRPCError) {
 	switch name {
-	case "pachat_ask_options":
+	case "chatbot_ask_options":
 		return s.toolAskOptions(rawArgs), nil
-	case "pachat_schedule_list":
+	case "chatbot_schedule_list":
 		return s.toolScheduleList(ctx, scope), nil
-	case "pachat_schedule_create":
+	case "chatbot_schedule_create":
 		return s.toolScheduleCreate(ctx, scope, rawArgs), nil
-	case "pachat_schedule_update":
+	case "chatbot_schedule_update":
 		return s.toolScheduleUpdate(ctx, scope, rawArgs), nil
-	case "pachat_schedule_delete":
+	case "chatbot_schedule_delete":
 		return s.toolScheduleDelete(ctx, scope, rawArgs), nil
-	case "pachat_browser_open_tab",
-		"pachat_browser_list_tabs",
-		"pachat_browser_action",
-		"pachat_browser_webmcp_list",
-		"pachat_browser_webmcp_call",
-		"pachat_browser_release":
+	case "chatbot_browser_open_tab",
+		"chatbot_browser_list_tabs",
+		"chatbot_browser_action",
+		"chatbot_browser_webmcp_list",
+		"chatbot_browser_webmcp_call",
+		"chatbot_browser_release":
 		if errRes := s.requireBrowserAccess(scope); errRes != nil {
 			return errRes, nil
 		}
 		switch name {
-		case "pachat_browser_open_tab":
+		case "chatbot_browser_open_tab":
 			return s.toolOpenTab(ctx, scope, rawArgs), nil
-		case "pachat_browser_list_tabs":
+		case "chatbot_browser_list_tabs":
 			return s.toolListTabs(ctx, scope), nil
-		case "pachat_browser_action":
+		case "chatbot_browser_action":
 			return s.toolAction(ctx, scope, rawArgs), nil
-		case "pachat_browser_webmcp_list":
+		case "chatbot_browser_webmcp_list":
 			return s.toolWebMcpList(ctx, scope, rawArgs), nil
-		case "pachat_browser_webmcp_call":
+		case "chatbot_browser_webmcp_call":
 			return s.toolWebMcpCall(ctx, scope, rawArgs), nil
-		case "pachat_browser_release":
+		case "chatbot_browser_release":
 			return s.toolRelease(ctx, scope, rawArgs), nil
 		}
 	}
@@ -1037,7 +1037,7 @@ func (s *SidebarBrowserMcpServer) toolAction(ctx context.Context, scope SidebarM
 			fmt.Sprintf("tabKey %q does not belong to current scope %q", tabKey, scope.ScopeID),
 			"",
 			"",
-			"Use pachat_browser_list_tabs to inspect tabs in this group or pachat_browser_open_tab to open a new one.",
+			"Use chatbot_browser_list_tabs to inspect tabs in this group or chatbot_browser_open_tab to open a new one.",
 		)
 	}
 
@@ -1117,7 +1117,7 @@ func (s *SidebarBrowserMcpServer) resolveScopedActiveTabKey(ctx context.Context,
 		fmt.Sprintf("no sidebar browser tab is currently open in scope %q", scope.ScopeID),
 		"",
 		"",
-		"Call pachat_browser_open_tab with a URL first to open a sidebar browser tab in this group.",
+		"Call chatbot_browser_open_tab with a URL first to open a sidebar browser tab in this group.",
 	)
 }
 
@@ -1135,7 +1135,7 @@ func (s *SidebarBrowserMcpServer) toolWebMcpList(ctx context.Context, scope Side
 			fmt.Sprintf("tabKey %q is required and must belong to current scope %q", tabKey, scope.ScopeID),
 			"",
 			"",
-			"Use pachat_browser_list_tabs to find a tabKey in this group.",
+			"Use chatbot_browser_list_tabs to find a tabKey in this group.",
 		)
 	}
 
@@ -1166,7 +1166,7 @@ func (s *SidebarBrowserMcpServer) toolWebMcpCall(ctx context.Context, scope Side
 			fmt.Sprintf("tabKey %q is required and must belong to current scope %q", tabKey, scope.ScopeID),
 			"",
 			"",
-			"Use pachat_browser_list_tabs to find a tabKey in this group.",
+			"Use chatbot_browser_list_tabs to find a tabKey in this group.",
 		)
 	}
 	name := strings.TrimSpace(args.Name)
@@ -1209,7 +1209,7 @@ func (s *SidebarBrowserMcpServer) toolRelease(ctx context.Context, scope Sidebar
 			fmt.Sprintf("tabKey %q is required and must belong to current scope %q", tabKey, scope.ScopeID),
 			"",
 			"",
-			"Use pachat_browser_list_tabs to find a tabKey in this group.",
+			"Use chatbot_browser_list_tabs to find a tabKey in this group.",
 		)
 	}
 
@@ -1305,9 +1305,9 @@ func mcpToolErrorFromGateway(err error) *mcpToolCallResult {
 func conflictHint(code string) string {
 	switch code {
 	case "TAB_LOCKED":
-		return "This tab is controlled by another agent. Call pachat_browser_open_tab to open a dedicated new tab and work in parallel without disturbing them."
+		return "This tab is controlled by another agent. Call chatbot_browser_open_tab to open a dedicated new tab and work in parallel without disturbing them."
 	case "AGENT_BUSY":
-		return "You already hold a lock on another tab. Call pachat_browser_release on that tab before controlling another tab."
+		return "You already hold a lock on another tab. Call chatbot_browser_release on that tab before controlling another tab."
 	default:
 		return ""
 	}
@@ -1438,8 +1438,8 @@ func askOptionsToolDefinition() mcpToolDefinition {
 		"description": "Multi-question form. Provide either this non-empty questions array OR top-level question + options.",
 	}
 	return mcpToolDefinition{
-		Name:        "pachat_ask_options",
-		Description: "Render an interactive single-select, multi-select, custom-other, or multi-question option card in Pachat chat so the user can click to answer. Returns immediately; end your turn briefly after calling it and wait for the user's reply.",
+		Name:        "chatbot_ask_options",
+		Description: "Render an interactive single-select, multi-select, custom-other, or multi-question option card in ChatBot chat so the user can click to answer. Returns immediately; end your turn briefly after calling it and wait for the user's reply.",
 		InputSchema: map[string]any{
 			"type":       "object",
 			"properties": topProps,
@@ -1450,7 +1450,7 @@ func askOptionsToolDefinition() mcpToolDefinition {
 func scheduleToolDefinitions() []mcpToolDefinition {
 	return []mcpToolDefinition{
 		{
-			Name:        "pachat_schedule_list",
+			Name:        "chatbot_schedule_list",
 			Description: "List all scheduled jobs configured in the current chat group.",
 			InputSchema: map[string]any{
 				"type":       "object",
@@ -1458,7 +1458,7 @@ func scheduleToolDefinitions() []mcpToolDefinition {
 			},
 		},
 		{
-			Name:        "pachat_schedule_create",
+			Name:        "chatbot_schedule_create",
 			Description: "Create a recurring or one-time scheduled job in the current chat group bound to this agent.",
 			InputSchema: map[string]any{
 				"type": "object",
@@ -1502,7 +1502,7 @@ func scheduleToolDefinitions() []mcpToolDefinition {
 			},
 		},
 		{
-			Name:        "pachat_schedule_update",
+			Name:        "chatbot_schedule_update",
 			Description: "Update an existing scheduled job in the current chat group (edit name, prompt, cadence, timezone, or pause/resume via enabled).",
 			InputSchema: map[string]any{
 				"type": "object",
@@ -1550,7 +1550,7 @@ func scheduleToolDefinitions() []mcpToolDefinition {
 			},
 		},
 		{
-			Name:        "pachat_schedule_delete",
+			Name:        "chatbot_schedule_delete",
 			Description: "Delete a scheduled job from the current chat group.",
 			InputSchema: map[string]any{
 				"type": "object",
@@ -1571,8 +1571,8 @@ func sidebarMcpToolDefinitions(includeBrowser, includeSchedules bool) []mcpToolD
 	if includeBrowser {
 		tools = append(tools,
 			mcpToolDefinition{
-				Name:        "pachat_browser_open_tab",
-				Description: "Open a new web page in Pachat's right-hand sidebar browser within the current conversation group. Defaults to foreground (background=false) so the user immediately sees the page.",
+				Name:        "chatbot_browser_open_tab",
+				Description: "Open a new web page in ChatBot's right-hand sidebar browser within the current conversation group. Defaults to foreground (background=false) so the user immediately sees the page.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
@@ -1589,22 +1589,22 @@ func sidebarMcpToolDefinitions(includeBrowser, includeSchedules bool) []mcpToolD
 				},
 			},
 			mcpToolDefinition{
-				Name:        "pachat_browser_list_tabs",
-				Description: "List open tabs in Pachat's sidebar browser scoped to the current conversation group, including active tab and agent lock ownership.",
+				Name:        "chatbot_browser_list_tabs",
+				Description: "List open tabs in ChatBot's sidebar browser scoped to the current conversation group, including active tab and agent lock ownership.",
 				InputSchema: map[string]any{
 					"type":       "object",
 					"properties": map[string]any{},
 				},
 			},
 			mcpToolDefinition{
-				Name:        "pachat_browser_action",
+				Name:        "chatbot_browser_action",
 				Description: "Perform a browser automation step (navigate, snapshot, click, type, scroll, press, back, forward, reload) on a sidebar browser tab in the current conversation group. If tabKey is omitted, targets the active tab in this group.",
 				InputSchema: map[string]any{
 					"type": "object",
 					"properties": map[string]any{
 						"tabKey": map[string]any{
 							"type":        "string",
-							"description": "Optional scoped tabKey from pachat_browser_open_tab or pachat_browser_list_tabs. Defaults to the active tab in this conversation group.",
+							"description": "Optional scoped tabKey from chatbot_browser_open_tab or chatbot_browser_list_tabs. Defaults to the active tab in this conversation group.",
 						},
 						"kind": map[string]any{
 							"type":        "string",
@@ -1660,7 +1660,7 @@ func sidebarMcpToolDefinitions(includeBrowser, includeSchedules bool) []mcpToolD
 				},
 			},
 			mcpToolDefinition{
-				Name:        "pachat_browser_webmcp_list",
+				Name:        "chatbot_browser_webmcp_list",
 				Description: "List WebMCP tools exposed natively by the web page loaded in a sidebar browser tab within the current conversation group.",
 				InputSchema: map[string]any{
 					"type": "object",
@@ -1674,7 +1674,7 @@ func sidebarMcpToolDefinitions(includeBrowser, includeSchedules bool) []mcpToolD
 				},
 			},
 			mcpToolDefinition{
-				Name:        "pachat_browser_webmcp_call",
+				Name:        "chatbot_browser_webmcp_call",
 				Description: "Invoke a page-provided WebMCP tool on a sidebar browser tab within the current conversation group.",
 				InputSchema: map[string]any{
 					"type": "object",
@@ -1685,7 +1685,7 @@ func sidebarMcpToolDefinitions(includeBrowser, includeSchedules bool) []mcpToolD
 						},
 						"name": map[string]any{
 							"type":        "string",
-							"description": "WebMCP tool name returned by pachat_browser_webmcp_list.",
+							"description": "WebMCP tool name returned by chatbot_browser_webmcp_list.",
 						},
 						"argsJson": map[string]any{
 							"type":        "string",
@@ -1700,7 +1700,7 @@ func sidebarMcpToolDefinitions(includeBrowser, includeSchedules bool) []mcpToolD
 				},
 			},
 			mcpToolDefinition{
-				Name:        "pachat_browser_release",
+				Name:        "chatbot_browser_release",
 				Description: "Release this agent's exclusive control lock on a sidebar browser tab when automation is complete.",
 				InputSchema: map[string]any{
 					"type": "object",

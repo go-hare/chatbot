@@ -14,10 +14,10 @@
         "{projectRoot}/**/*.go",
         "!{projectRoot}/**/*_test.go"
       ],
-      "outputs": ["{projectRoot}/bin/pachat-daemon"],
+      "outputs": ["{projectRoot}/bin/chatbot-daemon"],
       "options": {
         "cwd": "daemon",
-        "command": "go build -o ./bin/pachat-daemon ./cmd/pachat-daemon"
+        "command": "go build -o ./bin/chatbot-daemon ./cmd/chatbot-daemon"
       }
     },
     "test": {

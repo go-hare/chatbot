@@ -1129,17 +1129,17 @@ func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *test
 			t.Fatalf("owner turn leaked bridge env %s=%q", k, v)
 		}
 	}
-	if !strings.Contains(cOwner1.prompt, "pachat_browser_open_tab") {
+	if !strings.Contains(cOwner1.prompt, "chatbot_browser_open_tab") {
 		t.Fatalf("owner turn prompt missing sidebar browser capability hint:\n%s", cOwner1.prompt)
 	}
-	if !strings.Contains(cOwner1.prompt, "pachat_ask_options") {
+	if !strings.Contains(cOwner1.prompt, "chatbot_ask_options") {
 		t.Fatalf("owner turn prompt missing ask_options capability hint:\n%s", cOwner1.prompt)
 	}
-	if !strings.Contains(cOwner1.prompt, "pachat_schedule_create") {
+	if !strings.Contains(cOwner1.prompt, "chatbot_schedule_create") {
 		t.Fatalf("owner turn prompt missing schedule tools capability hint:\n%s", cOwner1.prompt)
 	}
 
-	// Parse injected pachat_browser server and call it live over HTTP to verify end-to-end proxying!
+	// Parse injected chatbot_browser server and call it live over HTTP to verify end-to-end proxying!
 	var parsedMCP struct {
 		McpServers map[string]struct {
 			Type    string            `json:"type"`
@@ -1155,18 +1155,18 @@ func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *test
 	}
 	browserSrv, ok := parsedMCP.McpServers[SidebarBrowserMcpServerName]
 	if !ok {
-		t.Fatalf("pachat_browser missing from owner McpConfig: %s", string(cOwner1.mcpConfig))
+		t.Fatalf("chatbot_browser missing from owner McpConfig: %s", string(cOwner1.mcpConfig))
 	}
 	scopeToken := strings.TrimPrefix(browserSrv.Headers["Authorization"], "Bearer ")
 	if scopeToken == "" || scopeToken == masterSecret {
 		t.Fatalf("invalid scoped bearer token in owner McpConfig: %q", scopeToken)
 	}
 
-	openRes := callMcpTool(t, browserSrv.URL, scopeToken, "pachat_browser_open_tab", map[string]any{
+	openRes := callMcpTool(t, browserSrv.URL, scopeToken, "chatbot_browser_open_tab", map[string]any{
 		"url": "https://www.baidu.com",
 	})
 	if openRes.IsError {
-		t.Fatalf("live MCP call to injected pachat_browser failed: %+v", openRes)
+		t.Fatalf("live MCP call to injected chatbot_browser failed: %+v", openRes)
 	}
 	bridge.mu.Lock()
 	gotOpen := bridge.lastOpenTab
@@ -1175,15 +1175,15 @@ func TestDaemonSidebarBrowserMcpInjectionOwnerBoundaryAndSecretIsolation(t *test
 		t.Fatalf("mock Electron bridge received unexpected open_tab identity: %+v", gotOpen)
 	}
 
-	// 2. Non-owner turn must NOT receive pachat_browser MCP server, scope token, master secret, or prompt hint.
+	// 2. Non-owner turn must NOT receive chatbot_browser MCP server, scope token, master secret, or prompt hint.
 	if strings.Contains(string(cGuest.mcpConfig), SidebarBrowserMcpServerName) ||
 		strings.Contains(string(cGuest.mcpConfig), scopeToken) ||
 		strings.Contains(string(cGuest.mcpConfig), masterSecret) {
-		t.Fatalf("non-owner turn must not receive pachat_browser MCP access: %s", string(cGuest.mcpConfig))
+		t.Fatalf("non-owner turn must not receive chatbot_browser MCP access: %s", string(cGuest.mcpConfig))
 	}
-	if strings.Contains(cGuest.prompt, "pachat_browser_open_tab") ||
-		strings.Contains(cGuest.prompt, "pachat_ask_options") ||
-		strings.Contains(cGuest.prompt, "pachat_schedule_create") {
+	if strings.Contains(cGuest.prompt, "chatbot_browser_open_tab") ||
+		strings.Contains(cGuest.prompt, "chatbot_ask_options") ||
+		strings.Contains(cGuest.prompt, "chatbot_schedule_create") {
 		t.Fatalf("non-owner turn prompt must not mention local MCP tools:\n%s", cGuest.prompt)
 	}
 	if !strings.Contains(cGuest.prompt, "non-owner chat participant") {
@@ -1219,7 +1219,7 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 		t.Fatal("expected Daemon.SidebarBrowser() to be nil when bridge env is unset")
 	}
 	if d.sidebarMcp == nil {
-		t.Fatal("expected Daemon.sidebarMcp to start even without PACHAT_SIDEBAR_BROWSER_URL")
+		t.Fatal("expected Daemon.sidebarMcp to start even without CHATBOT_SIDEBAR_BROWSER_URL")
 	}
 
 	type capturedExec struct {
@@ -1284,16 +1284,16 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 	cOwner, cOwnerGlobal, cGuest := captures[0], captures[1], captures[2]
 	mu.Unlock()
 
-	if !strings.Contains(cOwner.prompt, "pachat_ask_options") {
-		t.Fatalf("owner turn prompt missing pachat_ask_options guidance:\n%s", cOwner.prompt)
+	if !strings.Contains(cOwner.prompt, "chatbot_ask_options") {
+		t.Fatalf("owner turn prompt missing chatbot_ask_options guidance:\n%s", cOwner.prompt)
 	}
-	if !strings.Contains(cOwner.prompt, "pachat_schedule_create") {
-		t.Fatalf("owner turn prompt with groupId missing pachat_schedule guidance:\n%s", cOwner.prompt)
+	if !strings.Contains(cOwner.prompt, "chatbot_schedule_create") {
+		t.Fatalf("owner turn prompt with groupId missing chatbot_schedule guidance:\n%s", cOwner.prompt)
 	}
-	if strings.Contains(cOwner.prompt, "pachat_browser_open_tab") {
+	if strings.Contains(cOwner.prompt, "chatbot_browser_open_tab") {
 		t.Fatalf("owner turn prompt without browser bridge must not advertise sidebar browser tools:\n%s", cOwner.prompt)
 	}
-	if strings.Contains(cOwnerGlobal.prompt, "pachat_schedule_create") {
+	if strings.Contains(cOwnerGlobal.prompt, "chatbot_schedule_create") {
 		t.Fatalf("owner turn prompt with empty GroupID must not advertise schedule tools:\n%s", cOwnerGlobal.prompt)
 	}
 
@@ -1330,11 +1330,11 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
 	wantOwnerTools := map[string]bool{
-		"pachat_ask_options":     true,
-		"pachat_schedule_list":   true,
-		"pachat_schedule_create": true,
-		"pachat_schedule_update": true,
-		"pachat_schedule_delete": true,
+		"chatbot_ask_options":     true,
+		"chatbot_schedule_list":   true,
+		"chatbot_schedule_create": true,
+		"chatbot_schedule_update": true,
+		"chatbot_schedule_delete": true,
 	}
 	if len(listResp.Result.Tools) != len(wantOwnerTools) {
 		t.Fatalf("no-browser owner tools/list count = %d (%+v), want %d", len(listResp.Result.Tools), listResp.Result.Tools, len(wantOwnerTools))
@@ -1345,7 +1345,7 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 		}
 	}
 
-	askRes := callMcpTool(t, srv.URL, scopeToken, "pachat_ask_options", map[string]any{
+	askRes := callMcpTool(t, srv.URL, scopeToken, "chatbot_ask_options", map[string]any{
 		"question": "Pick a language",
 		"options": []map[string]any{
 			{"label": "Go"},
@@ -1353,22 +1353,22 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 		},
 	})
 	if askRes.IsError {
-		t.Fatalf("pachat_ask_options call failed: %+v", askRes)
+		t.Fatalf("chatbot_ask_options call failed: %+v", askRes)
 	}
-	schedCreateRes := callMcpTool(t, srv.URL, scopeToken, "pachat_schedule_create", map[string]any{
+	schedCreateRes := callMcpTool(t, srv.URL, scopeToken, "chatbot_schedule_create", map[string]any{
 		"name":         "Morning Check",
 		"prompt":       "Check build status",
 		"scheduleType": "cron",
 		"cronExpr":     "0 9 * * *",
 	})
 	if schedCreateRes.IsError || !strings.Contains(schedCreateRes.Content[0].Text, `"groupId":"grp-web-1"`) || !strings.Contains(schedCreateRes.Content[0].Text, `"agentId":"agent-claude"`) {
-		t.Fatalf("live pachat_schedule_create failed: %+v", schedCreateRes)
+		t.Fatalf("live chatbot_schedule_create failed: %+v", schedCreateRes)
 	}
-	schedListRes := callMcpTool(t, srv.URL, scopeToken, "pachat_schedule_list", map[string]any{})
+	schedListRes := callMcpTool(t, srv.URL, scopeToken, "chatbot_schedule_list", map[string]any{})
 	if schedListRes.IsError || !strings.Contains(schedListRes.Content[0].Text, `"Morning Check"`) {
-		t.Fatalf("live pachat_schedule_list failed: %+v", schedListRes)
+		t.Fatalf("live chatbot_schedule_list failed: %+v", schedListRes)
 	}
-	browserRes := callMcpTool(t, srv.URL, scopeToken, "pachat_browser_open_tab", map[string]any{
+	browserRes := callMcpTool(t, srv.URL, scopeToken, "chatbot_browser_open_tab", map[string]any{
 		"url": "https://example.test",
 	})
 	if !browserRes.IsError || !strings.Contains(browserRes.Content[0].Text, "BROWSER_UNAVAILABLE") {
@@ -1379,9 +1379,9 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 	if len(bytes.TrimSpace(cGuest.mcpConfig)) != 0 {
 		t.Fatalf("non-owner turn must not receive MCP config: %s", string(cGuest.mcpConfig))
 	}
-	if strings.Contains(cGuest.prompt, "pachat_ask_options") ||
-		strings.Contains(cGuest.prompt, "pachat_browser_open_tab") ||
-		strings.Contains(cGuest.prompt, "pachat_schedule_create") {
+	if strings.Contains(cGuest.prompt, "chatbot_ask_options") ||
+		strings.Contains(cGuest.prompt, "chatbot_browser_open_tab") ||
+		strings.Contains(cGuest.prompt, "chatbot_schedule_create") {
 		t.Fatalf("non-owner turn prompt must not mention local MCP tools:\n%s", cGuest.prompt)
 	}
 	if !strings.Contains(cGuest.prompt, "non-owner chat participant") {

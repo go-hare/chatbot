@@ -35,16 +35,16 @@ type tier1AgentSpec struct {
 }
 
 var tier1AgentSpecs = []tier1AgentSpec{
-	{platform: "claude", displayName: "Claude Code", defaultCmd: "claude", pathEnv: "PACHAT_CLAUDE_PATH"},
-	{platform: "codex", displayName: "Codex", defaultCmd: "codex", pathEnv: "PACHAT_CODEX_PATH"},
-	{platform: "opencode", displayName: "OpenCode", defaultCmd: "opencode", pathEnv: "PACHAT_OPENCODE_PATH"},
-	{platform: "antigravity", displayName: "Antigravity", defaultCmd: "agy", pathEnv: "PACHAT_ANTIGRAVITY_PATH"},
-	{platform: "cursor", displayName: "Cursor Agent", defaultCmd: "cursor-agent", pathEnv: "PACHAT_CURSOR_PATH"},
-	{platform: "kimi", displayName: "Kimi", defaultCmd: "kimi", pathEnv: "PACHAT_KIMI_PATH"},
-	{platform: "copilot", displayName: "GitHub Copilot", defaultCmd: "copilot", pathEnv: "PACHAT_COPILOT_PATH"},
-	{platform: "pi", displayName: "Pi", defaultCmd: "pi", pathEnv: "PACHAT_PI_PATH"},
-	{platform: "qwen", displayName: "Qwen Code", defaultCmd: "qwen", pathEnv: "PACHAT_QWEN_PATH"},
-	{platform: "grok", displayName: "Grok", defaultCmd: "grok", pathEnv: "PACHAT_GROK_PATH"},
+	{platform: "claude", displayName: "Claude Code", defaultCmd: "claude", pathEnv: "CHATBOT_CLAUDE_PATH"},
+	{platform: "codex", displayName: "Codex", defaultCmd: "codex", pathEnv: "CHATBOT_CODEX_PATH"},
+	{platform: "opencode", displayName: "OpenCode", defaultCmd: "opencode", pathEnv: "CHATBOT_OPENCODE_PATH"},
+	{platform: "antigravity", displayName: "Antigravity", defaultCmd: "agy", pathEnv: "CHATBOT_ANTIGRAVITY_PATH"},
+	{platform: "cursor", displayName: "Cursor Agent", defaultCmd: "cursor-agent", pathEnv: "CHATBOT_CURSOR_PATH"},
+	{platform: "kimi", displayName: "Kimi", defaultCmd: "kimi", pathEnv: "CHATBOT_KIMI_PATH"},
+	{platform: "copilot", displayName: "GitHub Copilot", defaultCmd: "copilot", pathEnv: "CHATBOT_COPILOT_PATH"},
+	{platform: "pi", displayName: "Pi", defaultCmd: "pi", pathEnv: "CHATBOT_PI_PATH"},
+	{platform: "qwen", displayName: "Qwen Code", defaultCmd: "qwen", pathEnv: "CHATBOT_QWEN_PATH"},
+	{platform: "grok", displayName: "Grok", defaultCmd: "grok", pathEnv: "CHATBOT_GROK_PATH"},
 }
 
 // ProbeAgents detects installed Tier-1 agent CLIs (optionally filtered by platforms)
@@ -62,7 +62,7 @@ func ProbeAgents(ctx context.Context, filter []string) []ProbedAgent {
 			platform:    rt.ID,
 			displayName: rt.DisplayName,
 			defaultCmd:  rt.DefaultCommand,
-			pathEnv:     "PACHAT_" + strings.ToUpper(rt.ID) + "_PATH",
+			pathEnv:     "CHATBOT_" + strings.ToUpper(rt.ID) + "_PATH",
 		})
 	}
 
@@ -238,7 +238,7 @@ func resolveAgentsViaLoginShell(names []string) map[string]string {
 		}
 	}
 
-	const marker = "__PACHAT_PATH_JSON__"
+	const marker = "__CHATBOT_PATH_JSON__"
 	script := `printf '` + marker + `'; for n in "$@"; do p=$(command -v -- "$n" 2>/dev/null || true); if [ -n "$p" ] && [ -x "$p" ]; then printf '%s=%s\n' "$n" "$p"; fi; done`
 	args := append([]string{"-lc", script, "--"}, names...)
 

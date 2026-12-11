@@ -2084,7 +2084,7 @@ func (s *MemoryStore) CreatePairingCode(_ context.Context, workspaceID, groupID 
 		WorkspaceID: ws.ID,
 		GroupID:     groupID,
 		ExpiresAt:   s.now().Add(15 * time.Minute).Format(time.RFC3339Nano),
-		CommandHint: fmt.Sprintf("pachat pair --workspace %s --code %s", ws.ID, code),
+		CommandHint: fmt.Sprintf("chatbot pair --workspace %s --code %s", ws.ID, code),
 	}
 	s.pairCodes[code] = pc
 	return pc, nil

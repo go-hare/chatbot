@@ -136,13 +136,13 @@ func TestAuthCookieJWTAndPATMiddleware(t *testing.T) {
 		return w, out
 	}
 
-	// 1. Login sets HttpOnly SameSite=Lax pachat_session cookie and returns token + account + workspaces
-	w, loginEnv := doJSON(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`)
+	// 1. Login sets HttpOnly SameSite=Lax chatbot_session cookie and returns token + account + workspaces
+	w, loginEnv := doJSON(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`)
 	if w.Code != http.StatusOK || loginEnv.Code != 200 {
 		t.Fatalf("login failed: %d %s", w.Code, w.Body.String())
 	}
 	setCookie := w.Header().Get("Set-Cookie")
-	if !strings.Contains(setCookie, "pachat_session=") || !strings.Contains(strings.ToLower(setCookie), "httponly") || !strings.Contains(strings.ToLower(setCookie), "samesite=lax") {
+	if !strings.Contains(setCookie, "chatbot_session=") || !strings.Contains(strings.ToLower(setCookie), "httponly") || !strings.Contains(strings.ToLower(setCookie), "samesite=lax") {
 		t.Fatalf("unexpected Set-Cookie header: %q", setCookie)
 	}
 	var loginData struct {
@@ -159,13 +159,13 @@ func TestAuthCookieJWTAndPATMiddleware(t *testing.T) {
 	}
 
 	// 2. Wrong password -> 401
-	wBad, badEnv := doJSON(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"wrong"}`)
+	wBad, badEnv := doJSON(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"wrong"}`)
 	if wBad.Code != http.StatusUnauthorized || badEnv.Reason != "UNAUTHORIZED" {
 		t.Fatalf("wrong password should be 401, got %d %s", wBad.Code, wBad.Body.String())
 	}
 
-	// 3. GET /api/v1/auth/me works with Cookie pachat_session (without Authorization header)
-	wMeCookie, meCookieEnv := doJSON(http.MethodGet, "/api/v1/auth/me", "", ut.Header{Key: "Cookie", Value: "pachat_session=" + loginData.Token})
+	// 3. GET /api/v1/auth/me works with Cookie chatbot_session (without Authorization header)
+	wMeCookie, meCookieEnv := doJSON(http.MethodGet, "/api/v1/auth/me", "", ut.Header{Key: "Cookie", Value: "chatbot_session=" + loginData.Token})
 	if wMeCookie.Code != http.StatusOK || !strings.Contains(string(meCookieEnv.Data), `"userId":"user-self"`) {
 		t.Fatalf("cookie auth on /auth/me failed: %d %s", wMeCookie.Code, wMeCookie.Body.String())
 	}
@@ -177,8 +177,8 @@ func TestAuthCookieJWTAndPATMiddleware(t *testing.T) {
 	}
 
 	// 5. Register a brand-new user
-	wReg, regEnv := doJSON(http.MethodPost, "/api/v1/auth/register", `{"username":"bob.dev","email":"bob@pachat.local","password":"bobpassword","displayName":"Bob"}`)
-	if wReg.Code != http.StatusOK || !strings.Contains(wReg.Header().Get("Set-Cookie"), "pachat_session=") {
+	wReg, regEnv := doJSON(http.MethodPost, "/api/v1/auth/register", `{"username":"bob.dev","email":"bob@chatbot.local","password":"bobpassword","displayName":"Bob"}`)
+	if wReg.Code != http.StatusOK || !strings.Contains(wReg.Header().Get("Set-Cookie"), "chatbot_session=") {
 		t.Fatalf("register failed: %d %s", wReg.Code, wReg.Body.String())
 	}
 	var regData struct {
@@ -244,7 +244,7 @@ func TestAuthCookieJWTAndPATMiddleware(t *testing.T) {
 		t.Fatalf("logout failed: %d %s", wLogout.Code, wLogout.Body.String())
 	}
 	logoutCookie := wLogout.Header().Get("Set-Cookie")
-	if !strings.Contains(logoutCookie, "pachat_session=;") {
-		t.Fatalf("logout should clear pachat_session cookie, got %q", logoutCookie)
+	if !strings.Contains(logoutCookie, "chatbot_session=;") {
+		t.Fatalf("logout should clear chatbot_session cookie, got %q", logoutCookie)
 	}
 }

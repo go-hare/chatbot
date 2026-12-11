@@ -24,8 +24,8 @@ func main() {
 
 func newRootCmd() *cobra.Command {
 	root := &cobra.Command{
-		Use:           "pachat-daemon",
-		Short:         "Local execution daemon connecting CLI coding agents to PaChat",
+		Use:           "chatbot-daemon",
+		Short:         "Local execution daemon connecting CLI coding agents to ChatBot",
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}
@@ -45,7 +45,7 @@ func newLoginCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "login",
-		Short: "Verify credentials against the PaChat server and save daemon configuration",
+		Short: "Verify credentials against the ChatBot server and save daemon configuration",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
 			token = strings.TrimSpace(token)
@@ -86,7 +86,7 @@ func newLoginCmd() *cobra.Command {
 		},
 	}
 
-	cmd.Flags().StringVar(&serverURL, "server", "", "PaChat gateway base URL (e.g. http://127.0.0.1:7900)")
+	cmd.Flags().StringVar(&serverURL, "server", "", "ChatBot gateway base URL (e.g. http://127.0.0.1:7900)")
 	cmd.Flags().StringVar(&token, "token", "", "Personal Access Token (pat_...) or Bearer JWT")
 	return cmd
 }
@@ -155,7 +155,7 @@ func newStartCmd() *cobra.Command {
 
 	cmd := &cobra.Command{
 		Use:   "start",
-		Short: "Start the PaChat local execution daemon",
+		Short: "Start the ChatBot local execution daemon",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := daemon.ResolveConfig(daemon.ConfigOverrides{
 				ServerURL:      serverURL,
@@ -182,7 +182,7 @@ func newStartCmd() *cobra.Command {
 			ctx, stop := signal.NotifyContext(cmd.Context(), syscall.SIGINT, syscall.SIGTERM)
 			defer stop()
 
-			logger.Info("starting pachat-daemon",
+			logger.Info("starting chatbot-daemon",
 				"daemon_id", cfg.DaemonID,
 				"server", cfg.ServerURL,
 				"workdir", cfg.Workdir,
@@ -191,12 +191,12 @@ func newStartCmd() *cobra.Command {
 			if err := d.Run(ctx); err != nil && ctx.Err() == nil {
 				return err
 			}
-			logger.Info("pachat-daemon stopped cleanly")
+			logger.Info("chatbot-daemon stopped cleanly")
 			return nil
 		},
 	}
 
-	cmd.Flags().StringVar(&serverURL, "server", "", "Override PaChat gateway base URL")
+	cmd.Flags().StringVar(&serverURL, "server", "", "Override ChatBot gateway base URL")
 	cmd.Flags().StringVar(&token, "token", "", "Override Bearer token")
 	cmd.Flags().StringSliceVar(&agentsFilter, "agents", nil, "Comma-separated list of agent platforms to register (e.g. claude,codex,opencode,antigravity)")
 	cmd.Flags().StringVar(&workdir, "workdir", "", "Working directory for executed agent tasks")
@@ -208,7 +208,7 @@ func newStartCmd() *cobra.Command {
 func newStatusCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "status",
-		Short: "Show saved PaChat daemon configuration status",
+		Short: "Show saved ChatBot daemon configuration status",
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfgPath, err := daemon.ConfigPath()
 			if err != nil {

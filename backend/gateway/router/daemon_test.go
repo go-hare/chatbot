@@ -218,7 +218,7 @@ func TestDaemonControlPlaneEndToEndLiveStreamingAndCancel(t *testing.T) {
 	}
 
 	// 1. Login as user-self and user-zhou, then mint a PAT for the daemon
-	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
 	if code != http.StatusOK {
 		t.Fatalf("login self failed: %d %+v", code, envSelf)
 	}
@@ -588,7 +588,7 @@ func TestDaemonStatusEndpointAndLivePresenceOverlay(t *testing.T) {
 		t.Fatalf("unauthenticated daemon status = %d, want 401", code)
 	}
 
-	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
 	if code != http.StatusOK {
 		t.Fatalf("login self failed: %d", code)
 	}
@@ -822,7 +822,7 @@ func TestOfflineTruthfulBehaviorAndTaskAttachmentsForwarding(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
-	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
 	if code != http.StatusOK {
 		t.Fatalf("login failed: %d %+v", code, envSelf)
 	}
@@ -884,7 +884,7 @@ doneQuietCheck:
 		t.Fatalf("expected exactly +1 human message (no fake bot reply), got before=%d after=%d", len(beforeMsgs), len(afterMsgs))
 	}
 
-	// 2. Explicitly @mentioning an offline agent in grp-arch -> honest status="error" notice mentioning pachat-daemon.
+	// 2. Explicitly @mentioning an offline agent in grp-arch -> honest status="error" notice mentioning chatbot-daemon.
 	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 帮我看下这个报错","opKey":"mention-offline-1"}`, selfLogin.Token, "ws-default")
 	if code != http.StatusOK {
 		t.Fatalf("send @Claude offline message failed: %d", code)
@@ -913,8 +913,8 @@ doneQuietCheck:
 				if payload.Status != "error" || payload.Message.Status != "error" {
 					t.Fatalf("expected status=error for offline agent in %s, got %s", groupID, ev.Data)
 				}
-				if !strings.Contains(payload.Message.Text, "当前未连接本地 Daemon（离线）") || !strings.Contains(payload.Message.Text, "pachat-daemon start") {
-					t.Fatalf("expected honest offline notice mentioning pachat-daemon in %s, got %q", groupID, payload.Message.Text)
+				if !strings.Contains(payload.Message.Text, "当前未连接本地 Daemon（离线）") || !strings.Contains(payload.Message.Text, "chatbot-daemon start") {
+					t.Fatalf("expected honest offline notice mentioning chatbot-daemon in %s, got %q", groupID, payload.Message.Text)
 				}
 				return
 			case <-deadline:
@@ -1041,7 +1041,7 @@ func TestCreateAgentMultiRuntimeBindingAndReconnect(t *testing.T) {
 	}
 
 	// 1. Login as user-self and user-zhou.
-	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
 	if code != http.StatusOK {
 		t.Fatalf("login self failed: %d %+v", code, envSelf)
 	}

@@ -17,8 +17,8 @@ import (
 )
 
 const (
-	EnvSidebarBrowserURL   = "PACHAT_SIDEBAR_BROWSER_URL"
-	EnvSidebarBrowserToken = "PACHAT_SIDEBAR_BROWSER_TOKEN"
+	EnvSidebarBrowserURL   = "CHATBOT_SIDEBAR_BROWSER_URL"
+	EnvSidebarBrowserToken = "CHATBOT_SIDEBAR_BROWSER_TOKEN"
 
 	defaultSidebarBrowserTimeout   = 30 * time.Second
 	maxSidebarBrowserResponseBytes = 8 << 20 // 8 MiB (accommodates screenshotBase64)
@@ -216,8 +216,8 @@ type SidebarBrowserClient struct {
 	http    *http.Client
 }
 
-// CaptureSidebarBrowserClientFromEnv reads PACHAT_SIDEBAR_BROWSER_URL and
-// PACHAT_SIDEBAR_BROWSER_TOKEN from the process environment and unconditionally
+// CaptureSidebarBrowserClientFromEnv reads CHATBOT_SIDEBAR_BROWSER_URL and
+// CHATBOT_SIDEBAR_BROWSER_TOKEN from the process environment and unconditionally
 // removes both variables via os.Unsetenv before returning so child processes
 // can never inherit the bridge credentials.
 //

@@ -81,8 +81,8 @@ func TestRemoveWorkspaceMemberHTTPRouter(t *testing.T) {
 
 	t.Run("owner removes teammate and unmounts teammate agent", func(t *testing.T) {
 		_, doJSON := newServer(true)
-		ownerTok := loginToken(doJSON, "lin@pachat.local")
-		zhouTok := loginToken(doJSON, "zhou@pachat.local")
+		ownerTok := loginToken(doJSON, "lin@chatbot.local")
+		zhouTok := loginToken(doJSON, "zhou@chatbot.local")
 		ownerAuth := ut.Header{Key: "Authorization", Value: "Bearer " + ownerTok}
 		zhouAuth := ut.Header{Key: "Authorization", Value: "Bearer " + zhouTok}
 
@@ -152,8 +152,8 @@ func TestRemoveWorkspaceMemberHTTPRouter(t *testing.T) {
 
 	t.Run("teammate voluntarily leaves workspace", func(t *testing.T) {
 		_, doJSON := newServer(true)
-		zhouTok := loginToken(doJSON, "zhou@pachat.local")
-		ownerTok := loginToken(doJSON, "lin@pachat.local")
+		zhouTok := loginToken(doJSON, "zhou@chatbot.local")
+		ownerTok := loginToken(doJSON, "lin@chatbot.local")
 		zhouAuth := ut.Header{Key: "Authorization", Value: "Bearer " + zhouTok}
 		ownerAuth := ut.Header{Key: "Authorization", Value: "Bearer " + ownerTok}
 
@@ -193,7 +193,7 @@ func TestRemoveWorkspaceMemberHTTPRouter(t *testing.T) {
 
 	t.Run("returns 501 when remover is not wired", func(t *testing.T) {
 		_, doJSON := newServer(false)
-		ownerTok := loginToken(doJSON, "lin@pachat.local")
+		ownerTok := loginToken(doJSON, "lin@chatbot.local")
 		ownerAuth := ut.Header{Key: "Authorization", Value: "Bearer " + ownerTok}
 
 		w, env := doJSON(http.MethodDelete, "/api/v1/workspaces/ws-default/members/user-zhou", "", ownerAuth)

@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	SessionCookieName   = "pachat_session"
+	SessionCookieName   = "chatbot_session"
 	SessionCookieMaxAge = 7 * 24 * 3600
 )
 

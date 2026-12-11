@@ -40,7 +40,7 @@ func (e *APIError) Error() string {
 	return fmt.Sprintf("api error %d", e.Status)
 }
 
-// Client speaks the PaChat gateway REST API (/api/v1/auth/me and /api/v1/daemon/*).
+// Client speaks the ChatBot gateway REST API (/api/v1/auth/me and /api/v1/daemon/*).
 type Client struct {
 	baseURL string
 	token   string
@@ -68,7 +68,7 @@ func (c *Client) Token() string {
 	return c.token
 }
 
-// GetAuthMe calls GET /api/v1/auth/me to verify credentials during `pachat-daemon login`.
+// GetAuthMe calls GET /api/v1/auth/me to verify credentials during `chatbot-daemon login`.
 func (c *Client) GetAuthMe(ctx context.Context) (*protocol.AuthMeResponse, error) {
 	var out protocol.AuthMeResponse
 	if err := c.doJSON(ctx, http.MethodGet, "/api/v1/auth/me", nil, &out); err != nil {

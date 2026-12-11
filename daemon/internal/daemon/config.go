@@ -20,7 +20,7 @@ const (
 	DefaultToolWatchdog       = 30 * time.Minute
 )
 
-// SavedConfig is persisted to ~/.pachat-daemon/config.json with mode 0600.
+// SavedConfig is persisted to ~/.chatbot-daemon/config.json with mode 0600.
 type SavedConfig struct {
 	ServerURL string   `json:"serverUrl"`
 	Token     string   `json:"token"`
@@ -54,21 +54,25 @@ type Config struct {
 	ToolWatchdog       time.Duration
 }
 
-// ConfigDir returns the directory holding daemon config and state (~/.pachat-daemon).
-// PACHAT_DAEMON_HOME overrides the directory for tests and isolated runs.
+// ConfigDir returns the directory holding daemon config and state (~/.chatbot-daemon).
+// CHATBOT_DAEMON_HOME overrides the directory for tests and isolated runs.
 func ConfigDir() (string, error) {
-	if override := strings.TrimSpace(os.Getenv("PACHAT_DAEMON_HOME")); override != "" {
+	if override := strings.TrimSpace(os.Getenv("CHATBOT_DAEMON_HOME")); override != "" {
 		return override, nil
 	}
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", fmt.Errorf("resolve home dir: %w", err)
 	}
-	return filepath.Join(home, ".pachat-daemon"), nil
+	return filepath.Join(home, ".chatbot-daemon"), nil
 }
 
-// ConfigPath returns the path to ~/.pachat-daemon/config.json.
+// ConfigPath returns the path to ~/.chatbot-daemon/config.json.
+// CHATBOT_DAEMON_CONFIG overrides the exact config file path.
 func ConfigPath() (string, error) {
+	if override := strings.TrimSpace(os.Getenv("CHATBOT_DAEMON_CONFIG")); override != "" {
+		return override, nil
+	}
 	dir, err := ConfigDir()
 	if err != nil {
 		return "", err
@@ -76,7 +80,10 @@ func ConfigPath() (string, error) {
 	return filepath.Join(dir, "config.json"), nil
 }
 
-// LoadSavedConfig reads ~/.pachat-daemon/config.json. Missing file returns zero value and nil error.
+// LoadSavedConfig reads ~/.chatbot-daemon/config.json. When no explicit config
+// path or home override is set and the default file does not exist, it migrates
+// an existing legacy ~/.pachat-daemon/config.json into place with mode 0600.
+// Missing config returns zero value and nil error.
 func LoadSavedConfig() (SavedConfig, error) {
 	path, err := ConfigPath()
 	if err != nil {
@@ -85,7 +92,7 @@ func LoadSavedConfig() (SavedConfig, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return SavedConfig{}, nil
+			return loadOrMigrateLegacyConfig(path)
 		}
 		return SavedConfig{}, fmt.Errorf("read config %s: %w", path, err)
 	}
@@ -96,14 +103,38 @@ func LoadSavedConfig() (SavedConfig, error) {
 	return cfg, nil
 }
 
-// SaveConfig atomically writes ~/.pachat-daemon/config.json with 0600 permissions.
+func loadOrMigrateLegacyConfig(destPath string) (SavedConfig, error) {
+	if strings.TrimSpace(os.Getenv("CHATBOT_DAEMON_CONFIG")) != "" ||
+		strings.TrimSpace(os.Getenv("CHATBOT_DAEMON_HOME")) != "" {
+		return SavedConfig{}, nil
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return SavedConfig{}, nil
+	}
+	legacyPath := filepath.Join(home, ".pachat-daemon", "config.json")
+	raw, err := os.ReadFile(legacyPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return SavedConfig{}, nil
+		}
+		return SavedConfig{}, fmt.Errorf("read legacy config %s: %w", legacyPath, err)
+	}
+	var cfg SavedConfig
+	if err := json.Unmarshal(raw, &cfg); err != nil {
+		return SavedConfig{}, fmt.Errorf("parse legacy config %s: %w", legacyPath, err)
+	}
+	if err := writeConfigAtomic(destPath, raw); err != nil {
+		return SavedConfig{}, fmt.Errorf("migrate legacy config to %s: %w", destPath, err)
+	}
+	return cfg, nil
+}
+
+// SaveConfig atomically writes ~/.chatbot-daemon/config.json with 0600 permissions.
 func SaveConfig(cfg SavedConfig) error {
-	dir, err := ConfigDir()
+	path, err := ConfigPath()
 	if err != nil {
 		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return fmt.Errorf("create config dir %s: %w", dir, err)
 	}
 	if strings.TrimSpace(cfg.DaemonID) == "" {
 		cfg.DaemonID = GenerateDaemonID()
@@ -117,25 +148,45 @@ func SaveConfig(cfg SavedConfig) error {
 		return fmt.Errorf("encode config: %w", err)
 	}
 	data = append(data, '\n')
+	return writeConfigAtomic(path, data)
+}
 
-	path := filepath.Join(dir, "config.json")
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o600); err != nil {
-		return fmt.Errorf("write temp config: %w", err)
+func writeConfigAtomic(path string, data []byte) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("create config dir %s: %w", dir, err)
 	}
-	if err := os.Chmod(tmp, 0o600); err != nil {
+	tmpFile, err := os.CreateTemp(dir, ".config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp config: %w", err)
+	}
+	tmp := tmpFile.Name()
+	cleanup := func() {
 		_ = os.Remove(tmp)
+	}
+	if err := tmpFile.Chmod(0o600); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
 		return fmt.Errorf("chmod temp config: %w", err)
 	}
+	if _, err := tmpFile.Write(data); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return fmt.Errorf("write temp config: %w", err)
+	}
+	if err := tmpFile.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close temp config: %w", err)
+	}
 	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
+		cleanup()
 		return fmt.Errorf("commit config: %w", err)
 	}
 	return nil
 }
 
 // ResolveConfig merges saved config, environment overrides, and CLI flags.
-// Precedence: CLI flags > env vars (PACHAT_SERVER_URL, PACHAT_TOKEN, PACHAT_WORKDIR) > config.json.
+// Precedence: CLI flags > env vars (CHATBOT_SERVER_URL, CHATBOT_TOKEN, CHATBOT_WORKDIR) > config.json.
 func ResolveConfig(overrides ConfigOverrides) (Config, error) {
 	saved, err := LoadSavedConfig()
 	if err != nil {
@@ -143,7 +194,7 @@ func ResolveConfig(overrides ConfigOverrides) (Config, error) {
 	}
 
 	serverURL := saved.ServerURL
-	if v := strings.TrimSpace(os.Getenv("PACHAT_SERVER_URL")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CHATBOT_SERVER_URL")); v != "" {
 		serverURL = v
 	}
 	if v := strings.TrimSpace(overrides.ServerURL); v != "" {
@@ -152,7 +203,7 @@ func ResolveConfig(overrides ConfigOverrides) (Config, error) {
 	serverURL = strings.TrimRight(strings.TrimSpace(serverURL), "/")
 
 	token := saved.Token
-	if v := strings.TrimSpace(os.Getenv("PACHAT_TOKEN")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CHATBOT_TOKEN")); v != "" {
 		token = v
 	}
 	if v := strings.TrimSpace(overrides.Token); v != "" {
@@ -160,7 +211,7 @@ func ResolveConfig(overrides ConfigOverrides) (Config, error) {
 	}
 
 	workdir := saved.Workdir
-	if v := strings.TrimSpace(os.Getenv("PACHAT_WORKDIR")); v != "" {
+	if v := strings.TrimSpace(os.Getenv("CHATBOT_WORKDIR")); v != "" {
 		workdir = v
 	}
 	if v := strings.TrimSpace(overrides.Workdir); v != "" {

@@ -120,7 +120,7 @@ func TestScheduledJobsEndToEndCRUDOwnerBoundaryRunAndSSE(t *testing.T) {
 	}
 
 	// 1. Login as user-self (owner of agent-claude) and user-zhou (also member of grp-arch, NOT owner of agent-claude).
-	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "")
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "")
 	if code != http.StatusOK {
 		t.Fatalf("login self failed: %d %+v", code, envSelf)
 	}

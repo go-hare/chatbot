@@ -53,7 +53,7 @@ func TestDaemonSubagentParentCallIDStreamingAndPersistence(t *testing.T) {
 		return resp.StatusCode, out
 	}
 
-	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "")
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
 	if code != http.StatusOK {
 		t.Fatalf("login failed: %d %+v", code, envSelf)
 	}

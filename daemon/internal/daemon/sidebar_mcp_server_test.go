@@ -311,7 +311,7 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 		t.Fatalf("unmarshal initialize response: %v (%s)", err, string(body))
 	}
 	if initResp.Result.ProtocolVersion != "2025-06-18" ||
-		initResp.Result.ServerInfo.Name != "pachat_browser" ||
+		initResp.Result.ServerInfo.Name != "chatbot_browser" ||
 		initResp.Result.ServerInfo.Version != "1.0.0" {
 		t.Fatalf("unexpected initialize result: %+v", initResp.Result)
 	}
@@ -358,7 +358,7 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 		t.Fatalf("unexpected ping response: %s", string(body))
 	}
 
-	// 7. tools/list -> all 7 tools (6 browser + pachat_ask_options) when AllowBrowser is true.
+	// 7. tools/list -> all 7 tools (6 browser + chatbot_ask_options) when AllowBrowser is true.
 	resp, body = postMCPRequest(t, ep1, tok1, "", map[string]any{
 		"jsonrpc": "2.0",
 		"id":      4,
@@ -376,13 +376,13 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
 	wantTools := []string{
-		"pachat_browser_open_tab",
-		"pachat_browser_list_tabs",
-		"pachat_browser_action",
-		"pachat_browser_webmcp_list",
-		"pachat_browser_webmcp_call",
-		"pachat_browser_release",
-		"pachat_ask_options",
+		"chatbot_browser_open_tab",
+		"chatbot_browser_list_tabs",
+		"chatbot_browser_action",
+		"chatbot_browser_webmcp_list",
+		"chatbot_browser_webmcp_call",
+		"chatbot_browser_release",
+		"chatbot_ask_options",
 	}
 	if len(listResp.Result.Tools) != len(wantTools) {
 		t.Fatalf("tools/list count = %d, want %d", len(listResp.Result.Tools), len(wantTools))
@@ -400,7 +400,7 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 		}
 	}
 
-	// 8. Scope with AllowBrowser=false exposes only pachat_ask_options and blocks browser tool calls.
+	// 8. Scope with AllowBrowser=false exposes only chatbot_ask_options and blocks browser tool calls.
 	if tokNoBrowser == tok1 {
 		t.Fatal("AllowBrowser=false scope must receive a distinct token from AllowBrowser=true")
 	}
@@ -420,10 +420,10 @@ func TestSidebarBrowserMcpServerProtocolAuthAndTokens(t *testing.T) {
 	if err := json.Unmarshal(body, &noBrowserListResp); err != nil {
 		t.Fatalf("unmarshal no-browser tools/list: %v", err)
 	}
-	if len(noBrowserListResp.Result.Tools) != 1 || noBrowserListResp.Result.Tools[0].Name != "pachat_ask_options" {
-		t.Fatalf("no-browser tools/list = %+v, want only pachat_ask_options", noBrowserListResp.Result.Tools)
+	if len(noBrowserListResp.Result.Tools) != 1 || noBrowserListResp.Result.Tools[0].Name != "chatbot_ask_options" {
+		t.Fatalf("no-browser tools/list = %+v, want only chatbot_ask_options", noBrowserListResp.Result.Tools)
 	}
-	forbiddenRes := callMcpTool(t, ep1, tokNoBrowser, "pachat_browser_open_tab", map[string]any{
+	forbiddenRes := callMcpTool(t, ep1, tokNoBrowser, "chatbot_browser_open_tab", map[string]any{
 		"url": "https://example.test",
 	})
 	if !forbiddenRes.IsError || !strings.Contains(forbiddenRes.Content[0].Text, "BROWSER_FORBIDDEN") {
@@ -489,12 +489,12 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 		AllowBrowser: true,
 	})
 
-	// 1. pachat_browser_open_tab defaults background=false and enforces scope & agent identity.
-	openRes := callMcpTool(t, ep, tok, "pachat_browser_open_tab", map[string]any{
+	// 1. chatbot_browser_open_tab defaults background=false and enforces scope & agent identity.
+	openRes := callMcpTool(t, ep, tok, "chatbot_browser_open_tab", map[string]any{
 		"url": "https://www.baidu.com",
 	})
 	if openRes.IsError {
-		t.Fatalf("pachat_browser_open_tab returned error: %+v", openRes)
+		t.Fatalf("chatbot_browser_open_tab returned error: %+v", openRes)
 	}
 	bridge.mu.Lock()
 	gotOpen := bridge.lastOpenTab
@@ -507,7 +507,7 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 
 	// Invalid URL scheme rejected before hitting Electron bridge.
 	prevOpenCalls := bridge.openTabCalls
-	badURLRes := callMcpTool(t, ep, tok, "pachat_browser_open_tab", map[string]any{
+	badURLRes := callMcpTool(t, ep, tok, "chatbot_browser_open_tab", map[string]any{
 		"url": "file:///etc/passwd",
 	})
 	if !badURLRes.IsError {
@@ -517,8 +517,8 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 		t.Fatal("invalid URL must be rejected before calling Electron bridge")
 	}
 
-	// 2. pachat_browser_list_tabs filters out other-group tabs and clears foreign activeTabKey.
-	listRes := callMcpTool(t, ep, tok, "pachat_browser_list_tabs", map[string]any{})
+	// 2. chatbot_browser_list_tabs filters out other-group tabs and clears foreign activeTabKey.
+	listRes := callMcpTool(t, ep, tok, "chatbot_browser_list_tabs", map[string]any{})
 	if listRes.IsError || len(listRes.Content) != 1 {
 		t.Fatalf("unexpected list_tabs result: %+v", listRes)
 	}
@@ -533,8 +533,8 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 		t.Fatalf("expected foreign activeTabKey to be cleared, got %q", tabsResp.ActiveTabKey)
 	}
 
-	// 3. pachat_browser_action rejects cross-scope tabKey without calling Electron bridge.
-	crossRes := callMcpTool(t, ep, tok, "pachat_browser_action", map[string]any{
+	// 3. chatbot_browser_action rejects cross-scope tabKey without calling Electron bridge.
+	crossRes := callMcpTool(t, ep, tok, "chatbot_browser_action", map[string]any{
 		"tabKey": "other-group:tab-9",
 		"kind":   "snapshot",
 	})
@@ -545,14 +545,14 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 		t.Fatalf("cross-scope action should never reach bridge, actionCalls=%d", bridge.actionCalls)
 	}
 
-	// 4. pachat_browser_action resolves omitted tabKey from current scope, injects agent identity,
+	// 4. chatbot_browser_action resolves omitted tabKey from current scope, injects agent identity,
 	//    and separates screenshotBase64 into an MCP image block without duplicating it in JSON text.
-	actRes := callMcpTool(t, ep, tok, "pachat_browser_action", map[string]any{
+	actRes := callMcpTool(t, ep, tok, "chatbot_browser_action", map[string]any{
 		"kind":              "snapshot",
 		"includeScreenshot": true,
 	})
 	if actRes.IsError {
-		t.Fatalf("pachat_browser_action returned error: %+v", actRes)
+		t.Fatalf("chatbot_browser_action returned error: %+v", actRes)
 	}
 	if len(actRes.Content) != 2 {
 		t.Fatalf("expected 2 content blocks (text + image), got %d: %+v", len(actRes.Content), actRes.Content)
@@ -584,7 +584,7 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 	}
 	bridge.mu.Unlock()
 
-	lockedRes := callMcpTool(t, ep, tok, "pachat_browser_action", map[string]any{
+	lockedRes := callMcpTool(t, ep, tok, "chatbot_browser_action", map[string]any{
 		"tabKey": "grp-1:tab-1",
 		"kind":   "click",
 		"selector": "#submit",
@@ -593,7 +593,7 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 		t.Fatalf("expected isError=true for 409 TAB_LOCKED, got %+v", lockedRes)
 	}
 	errText := lockedRes.Content[0].Text
-	for _, want := range []string{"TAB_LOCKED", "Codex 工程师", "pachat_browser_open_tab"} {
+	for _, want := range []string{"TAB_LOCKED", "Codex 工程师", "chatbot_browser_open_tab"} {
 		if !strings.Contains(errText, want) {
 			t.Fatalf("TAB_LOCKED error missing %q: %s", want, errText)
 		}
@@ -602,19 +602,19 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 		t.Fatalf("error text leaked master secret: %s", errText)
 	}
 
-	// 6. pachat_browser_webmcp_list, pachat_browser_webmcp_call, pachat_browser_release scoping & proxying.
-	if res := callMcpTool(t, ep, tok, "pachat_browser_webmcp_list", map[string]any{"tabKey": "other-group:tab-9"}); !res.IsError {
+	// 6. chatbot_browser_webmcp_list, chatbot_browser_webmcp_call, chatbot_browser_release scoping & proxying.
+	if res := callMcpTool(t, ep, tok, "chatbot_browser_webmcp_list", map[string]any{"tabKey": "other-group:tab-9"}); !res.IsError {
 		t.Fatalf("expected cross-scope webmcp_list rejection, got %+v", res)
 	}
-	wmListRes := callMcpTool(t, ep, tok, "pachat_browser_webmcp_list", map[string]any{"tabKey": "grp-1:tab-1"})
+	wmListRes := callMcpTool(t, ep, tok, "chatbot_browser_webmcp_list", map[string]any{"tabKey": "grp-1:tab-1"})
 	if wmListRes.IsError || !strings.Contains(wmListRes.Content[0].Text, "search_docs") {
 		t.Fatalf("unexpected webmcp_list result: %+v", wmListRes)
 	}
 
-	if res := callMcpTool(t, ep, tok, "pachat_browser_webmcp_call", map[string]any{"tabKey": "other-group:tab-9", "name": "search_docs"}); !res.IsError {
+	if res := callMcpTool(t, ep, tok, "chatbot_browser_webmcp_call", map[string]any{"tabKey": "other-group:tab-9", "name": "search_docs"}); !res.IsError {
 		t.Fatalf("expected cross-scope webmcp_call rejection, got %+v", res)
 	}
-	wmCallRes := callMcpTool(t, ep, tok, "pachat_browser_webmcp_call", map[string]any{
+	wmCallRes := callMcpTool(t, ep, tok, "chatbot_browser_webmcp_call", map[string]any{
 		"tabKey":    "grp-1:tab-1",
 		"name":      "search_docs",
 		"timeoutMs": 5000,
@@ -636,10 +636,10 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 		t.Fatalf("unexpected proxied webmcp_call body: %+v", gotWMCall)
 	}
 
-	if res := callMcpTool(t, ep, tok, "pachat_browser_release", map[string]any{"tabKey": "other-group:tab-9"}); !res.IsError {
+	if res := callMcpTool(t, ep, tok, "chatbot_browser_release", map[string]any{"tabKey": "other-group:tab-9"}); !res.IsError {
 		t.Fatalf("expected cross-scope release rejection, got %+v", res)
 	}
-	relRes := callMcpTool(t, ep, tok, "pachat_browser_release", map[string]any{"tabKey": "grp-1:tab-1"})
+	relRes := callMcpTool(t, ep, tok, "chatbot_browser_release", map[string]any{"tabKey": "grp-1:tab-1"})
 	if relRes.IsError {
 		t.Fatalf("unexpected release result: %+v", relRes)
 	}
@@ -652,7 +652,7 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 
 	// 7. Action without tabKey in an empty scope returns clear error.
 	_, tokEmpty := mcpSrv.IssueScope(SidebarMcpScope{ScopeID: "grp-empty", AgentID: "agent-1", AgentName: "Claude", AllowBrowser: true})
-	noTabRes := callMcpTool(t, ep, tokEmpty, "pachat_browser_action", map[string]any{"kind": "snapshot"})
+	noTabRes := callMcpTool(t, ep, tokEmpty, "chatbot_browser_action", map[string]any{"kind": "snapshot"})
 	if !noTabRes.IsError || !strings.Contains(noTabRes.Content[0].Text, "NO_TAB_IN_SCOPE") {
 		t.Fatalf("expected NO_TAB_IN_SCOPE error, got %+v", noTabRes)
 	}
@@ -691,27 +691,27 @@ func TestSidebarMcpServerNilClientAndAskOptions(t *testing.T) {
 	if err := json.Unmarshal(body, &listResp); err != nil {
 		t.Fatalf("unmarshal tools/list: %v", err)
 	}
-	if len(listResp.Result.Tools) != 1 || listResp.Result.Tools[0].Name != "pachat_ask_options" {
-		t.Fatalf("tools/list with nil client = %+v, want only pachat_ask_options", listResp.Result.Tools)
+	if len(listResp.Result.Tools) != 1 || listResp.Result.Tools[0].Name != "chatbot_ask_options" {
+		t.Fatalf("tools/list with nil client = %+v, want only chatbot_ask_options", listResp.Result.Tools)
 	}
 	if listResp.Result.Tools[0].Description == "" || listResp.Result.Tools[0].InputSchema == nil {
-		t.Fatalf("pachat_ask_options missing description or inputSchema: %+v", listResp.Result.Tools[0])
+		t.Fatalf("chatbot_ask_options missing description or inputSchema: %+v", listResp.Result.Tools[0])
 	}
 
 	// Browser tools must return isError=true when client is nil.
-	openRes := callMcpTool(t, ep, tok, "pachat_browser_open_tab", map[string]any{
+	openRes := callMcpTool(t, ep, tok, "chatbot_browser_open_tab", map[string]any{
 		"url": "https://example.test",
 	})
 	if !openRes.IsError || !strings.Contains(openRes.Content[0].Text, "BROWSER_UNAVAILABLE") {
-		t.Fatalf("expected BROWSER_UNAVAILABLE for pachat_browser_open_tab with nil client, got %+v", openRes)
+		t.Fatalf("expected BROWSER_UNAVAILABLE for chatbot_browser_open_tab with nil client, got %+v", openRes)
 	}
-	listTabsRes := callMcpTool(t, ep, tok, "pachat_browser_list_tabs", map[string]any{})
+	listTabsRes := callMcpTool(t, ep, tok, "chatbot_browser_list_tabs", map[string]any{})
 	if !listTabsRes.IsError || !strings.Contains(listTabsRes.Content[0].Text, "BROWSER_UNAVAILABLE") {
-		t.Fatalf("expected BROWSER_UNAVAILABLE for pachat_browser_list_tabs with nil client, got %+v", listTabsRes)
+		t.Fatalf("expected BROWSER_UNAVAILABLE for chatbot_browser_list_tabs with nil client, got %+v", listTabsRes)
 	}
 
 	// Single-question shorthand succeeds (including omitted option ids and optional metadata).
-	singleRes := callMcpTool(t, ep, tok, "pachat_ask_options", map[string]any{
+	singleRes := callMcpTool(t, ep, tok, "chatbot_ask_options", map[string]any{
 		"question":      "Which framework should we use?",
 		"selectionMode": "single",
 		"allowCustom":   true,
@@ -721,18 +721,18 @@ func TestSidebarMcpServerNilClientAndAskOptions(t *testing.T) {
 		},
 	})
 	if singleRes.IsError || len(singleRes.Content) != 1 {
-		t.Fatalf("single-question pachat_ask_options failed: %+v", singleRes)
+		t.Fatalf("single-question chatbot_ask_options failed: %+v", singleRes)
 	}
 	var decodedSingle askOptionsToolResult
 	if err := json.Unmarshal([]byte(singleRes.Content[0].Text), &decodedSingle); err != nil {
-		t.Fatalf("unmarshal single pachat_ask_options result: %v (%s)", err, singleRes.Content[0].Text)
+		t.Fatalf("unmarshal single chatbot_ask_options result: %v (%s)", err, singleRes.Content[0].Text)
 	}
 	if !decodedSingle.OK || decodedSingle.Status != "presented_to_user" || decodedSingle.QuestionCount != 1 || decodedSingle.Instruction != askOptionsPresentedInstruction {
-		t.Fatalf("unexpected single pachat_ask_options result: %+v", decodedSingle)
+		t.Fatalf("unexpected single chatbot_ask_options result: %+v", decodedSingle)
 	}
 
 	// Multi-question array succeeds and reports exact questionCount.
-	multiRes := callMcpTool(t, ep, tok, "pachat_ask_options", map[string]any{
+	multiRes := callMcpTool(t, ep, tok, "chatbot_ask_options", map[string]any{
 		"questions": []map[string]any{
 			{
 				"id":            "q-deploy",
@@ -758,14 +758,14 @@ func TestSidebarMcpServerNilClientAndAskOptions(t *testing.T) {
 		},
 	})
 	if multiRes.IsError || len(multiRes.Content) != 1 {
-		t.Fatalf("multi-question pachat_ask_options failed: %+v", multiRes)
+		t.Fatalf("multi-question chatbot_ask_options failed: %+v", multiRes)
 	}
 	var decodedMulti askOptionsToolResult
 	if err := json.Unmarshal([]byte(multiRes.Content[0].Text), &decodedMulti); err != nil {
-		t.Fatalf("unmarshal multi pachat_ask_options result: %v (%s)", err, multiRes.Content[0].Text)
+		t.Fatalf("unmarshal multi chatbot_ask_options result: %v (%s)", err, multiRes.Content[0].Text)
 	}
 	if !decodedMulti.OK || decodedMulti.Status != "presented_to_user" || decodedMulti.QuestionCount != 2 || decodedMulti.Instruction != askOptionsPresentedInstruction {
-		t.Fatalf("unexpected multi pachat_ask_options result: %+v", decodedMulti)
+		t.Fatalf("unexpected multi chatbot_ask_options result: %+v", decodedMulti)
 	}
 
 	// Invalid payloads must return isError=true with INVALID_ARGS.
@@ -846,7 +846,7 @@ func TestSidebarMcpServerNilClientAndAskOptions(t *testing.T) {
 	}
 
 	for _, tc := range invalidCases {
-		res := callMcpTool(t, ep, tok, "pachat_ask_options", tc.args)
+		res := callMcpTool(t, ep, tok, "chatbot_ask_options", tc.args)
 		if !res.IsError || len(res.Content) == 0 || !strings.Contains(res.Content[0].Text, "INVALID_ARGS") {
 			t.Fatalf("case %q: expected INVALID_ARGS with isError=true, got %+v", tc.name, res)
 		}
@@ -887,7 +887,7 @@ func TestMergeSidebarBrowserMcpConfigAndCodexCompatibility(t *testing.T) {
 		t.Fatalf("missing %s server in %s", SidebarBrowserMcpServerName, string(emptyMerged))
 	}
 	if srv.Type != "http" || srv.URL != endpoint || srv.Headers["Authorization"] != "Bearer "+token {
-		t.Fatalf("unexpected pachat_browser server entry: %+v", srv)
+		t.Fatalf("unexpected chatbot_browser server entry: %+v", srv)
 	}
 
 	// 2. Preserves existing servers and extra top-level keys.
@@ -908,10 +908,10 @@ func TestMergeSidebarBrowserMcpConfigAndCodexCompatibility(t *testing.T) {
 		t.Fatalf("existing github server was lost: %s", string(merged))
 	}
 	if _, ok := servers[SidebarBrowserMcpServerName]; !ok {
-		t.Fatalf("pachat_browser server missing: %s", string(merged))
+		t.Fatalf("chatbot_browser server missing: %s", string(merged))
 	}
 
-	// 3. Invalid JSON falls back gracefully to valid pachat_browser config while returning warning error.
+	// 3. Invalid JSON falls back gracefully to valid chatbot_browser config while returning warning error.
 	fallback, warnErr := MergeSidebarBrowserMcpConfig(json.RawMessage(`{not-valid-json`), endpoint, token)
 	if warnErr == nil {
 		t.Fatal("expected warning error for invalid existing JSON")
@@ -956,7 +956,7 @@ func TestMergeSidebarBrowserMcpConfigAndCodexCompatibility(t *testing.T) {
 	// Fake codex exits immediately so Execute may return a handshake error after writing config.toml;
 	// what must NOT fail is ensureCodexMcpConfig / renderCodexMcpServersBlock.
 	if execErr != nil && strings.Contains(execErr.Error(), "apply codex mcp_config") {
-		t.Fatalf("Codex rejected merged pachat_browser MCP config: %v", execErr)
+		t.Fatalf("Codex rejected merged chatbot_browser MCP config: %v", execErr)
 	}
 	tomlBytes, err := os.ReadFile(filepath.Join(codexHome, "config.toml"))
 	if err != nil {
@@ -964,7 +964,7 @@ func TestMergeSidebarBrowserMcpConfigAndCodexCompatibility(t *testing.T) {
 	}
 	tomlText := string(tomlBytes)
 	for _, want := range []string{
-		"[mcp_servers.pachat_browser]",
+		"[mcp_servers.chatbot_browser]",
 		`url = "` + endpoint + `"`,
 		`experimental_use_rmcp_client = true`,
 		`http_headers = { Authorization = "Bearer ` + token + `" }`,
@@ -1201,7 +1201,7 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 	})
 
 	// 1. Before SetGatewayClient, schedule tools are not listed and return SCHEDULE_UNAVAILABLE.
-	unavailRes := callMcpTool(t, ep, tok, "pachat_schedule_list", map[string]any{})
+	unavailRes := callMcpTool(t, ep, tok, "chatbot_schedule_list", map[string]any{})
 	if !unavailRes.IsError || !strings.Contains(unavailRes.Content[0].Text, "SCHEDULE_UNAVAILABLE") {
 		t.Fatalf("expected SCHEDULE_UNAVAILABLE without gatewayClient, got %+v", unavailRes)
 	}
@@ -1239,11 +1239,11 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 
 	groupTools := listToolsForToken(tok)
 	wantGroupTools := []string{
-		"pachat_ask_options",
-		"pachat_schedule_list",
-		"pachat_schedule_create",
-		"pachat_schedule_update",
-		"pachat_schedule_delete",
+		"chatbot_ask_options",
+		"chatbot_schedule_list",
+		"chatbot_schedule_create",
+		"chatbot_schedule_update",
+		"chatbot_schedule_delete",
 	}
 	if len(groupTools) != len(wantGroupTools) {
 		t.Fatalf("group tools/list = %v, want %v", groupTools, wantGroupTools)
@@ -1259,16 +1259,16 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 	}
 
 	globalTools := listToolsForToken(tokGlobal)
-	if len(globalTools) != 1 || globalTools[0] != "pachat_ask_options" {
-		t.Fatalf("global scope tools/list = %v, want only [pachat_ask_options]", globalTools)
+	if len(globalTools) != 1 || globalTools[0] != "chatbot_ask_options" {
+		t.Fatalf("global scope tools/list = %v, want only [chatbot_ask_options]", globalTools)
 	}
 
 	// 3. Global scope calls to any schedule tool are rejected before touching gateway.
 	for _, toolName := range []string{
-		"pachat_schedule_list",
-		"pachat_schedule_create",
-		"pachat_schedule_update",
-		"pachat_schedule_delete",
+		"chatbot_schedule_list",
+		"chatbot_schedule_create",
+		"chatbot_schedule_update",
+		"chatbot_schedule_delete",
 	} {
 		res := callMcpTool(t, ep, tokGlobal, toolName, map[string]any{"jobId": "job-1"})
 		if !res.IsError || !strings.Contains(res.Content[0].Text, "INVALID_SCOPE") {
@@ -1282,10 +1282,10 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 		t.Fatalf("global scope schedule calls must never hit gateway, got %d hits", hitsAfterGlobal)
 	}
 
-	// 4. pachat_schedule_list returns only grp-1 jobs (cross-group isolation).
-	listRes := callMcpTool(t, ep, tok, "pachat_schedule_list", map[string]any{})
+	// 4. chatbot_schedule_list returns only grp-1 jobs (cross-group isolation).
+	listRes := callMcpTool(t, ep, tok, "chatbot_schedule_list", map[string]any{})
 	if listRes.IsError || len(listRes.Content) != 1 {
-		t.Fatalf("pachat_schedule_list failed: %+v", listRes)
+		t.Fatalf("chatbot_schedule_list failed: %+v", listRes)
 	}
 	var listPayload protocol.ListGroupSchedulesResponse
 	if err := json.Unmarshal([]byte(listRes.Content[0].Text), &listPayload); err != nil {
@@ -1295,8 +1295,8 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 		t.Fatalf("unexpected schedule list result: %+v", listPayload)
 	}
 
-	// 5. pachat_schedule_create enforces scope.ScopeID & scope.AgentID, defaults timezone=Asia/Shanghai & enabled=true.
-	createRes := callMcpTool(t, ep, tok, "pachat_schedule_create", map[string]any{
+	// 5. chatbot_schedule_create enforces scope.ScopeID & scope.AgentID, defaults timezone=Asia/Shanghai & enabled=true.
+	createRes := callMcpTool(t, ep, tok, "chatbot_schedule_create", map[string]any{
 		"name":         "Weekday CI Check",
 		"prompt":       "Check CI health and post summary",
 		"scheduleType": "cron",
@@ -1305,7 +1305,7 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 		"agentId":      "agent-hijack",
 	})
 	if createRes.IsError || len(createRes.Content) != 1 {
-		t.Fatalf("pachat_schedule_create failed: %+v", createRes)
+		t.Fatalf("chatbot_schedule_create failed: %+v", createRes)
 	}
 	var createdJob protocol.ScheduledJob
 	if err := json.Unmarshal([]byte(createRes.Content[0].Text), &createdJob); err != nil {
@@ -1329,7 +1329,7 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 	mu.Lock()
 	hitsBeforeBad := gatewayHits
 	mu.Unlock()
-	badCreate := callMcpTool(t, ep, tok, "pachat_schedule_create", map[string]any{
+	badCreate := callMcpTool(t, ep, tok, "chatbot_schedule_create", map[string]any{
 		"name":         "Missing Cron",
 		"prompt":       "Hello",
 		"scheduleType": "cron",
@@ -1344,15 +1344,15 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 6. pachat_schedule_update pauses/edits job within scope.ScopeID and ignores agentId spoofing.
-	updateRes := callMcpTool(t, ep, tok, "pachat_schedule_update", map[string]any{
+	// 6. chatbot_schedule_update pauses/edits job within scope.ScopeID and ignores agentId spoofing.
+	updateRes := callMcpTool(t, ep, tok, "chatbot_schedule_update", map[string]any{
 		"jobId":   "job-created-1",
 		"name":    "Weekday CI Check (Paused)",
 		"enabled": false,
 		"agentId": "agent-hijack",
 	})
 	if updateRes.IsError || len(updateRes.Content) != 1 {
-		t.Fatalf("pachat_schedule_update failed: %+v", updateRes)
+		t.Fatalf("chatbot_schedule_update failed: %+v", updateRes)
 	}
 	var updatedJob protocol.ScheduledJob
 	if err := json.Unmarshal([]byte(updateRes.Content[0].Text), &updatedJob); err != nil {
@@ -1372,12 +1372,12 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 	}
 	mu.Unlock()
 
-	// 7. pachat_schedule_delete deletes job in scope.ScopeID.
-	delRes := callMcpTool(t, ep, tok, "pachat_schedule_delete", map[string]any{
+	// 7. chatbot_schedule_delete deletes job in scope.ScopeID.
+	delRes := callMcpTool(t, ep, tok, "chatbot_schedule_delete", map[string]any{
 		"jobId": "job-created-1",
 	})
 	if delRes.IsError || !strings.Contains(delRes.Content[0].Text, `"deleted":true`) {
-		t.Fatalf("pachat_schedule_delete failed: %+v", delRes)
+		t.Fatalf("chatbot_schedule_delete failed: %+v", delRes)
 	}
 	mu.Lock()
 	if lastDeleteGroup != "grp-1" || lastDeleteJobID != "job-created-1" {
@@ -1401,7 +1401,7 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 		forceStatus, forceReason, forceMsg = tc.status, tc.reason, tc.msg
 		mu.Unlock()
 
-		errRes := callMcpTool(t, ep, tok, "pachat_schedule_create", map[string]any{
+		errRes := callMcpTool(t, ep, tok, "chatbot_schedule_create", map[string]any{
 			"name":         "Bad Cron Job",
 			"prompt":       "Run check",
 			"scheduleType": "cron",

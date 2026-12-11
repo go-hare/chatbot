@@ -438,19 +438,19 @@ func TestAuthRegisterLoginAndPassword(t *testing.T) {
 	svc := logic.New(dao.NewMemoryStore())
 
 	// Seeded users can authenticate by email or username
-	acctEmail, err := svc.AuthenticateUser(ctx, "LIN@PACHAT.LOCAL", "password123")
+	acctEmail, err := svc.AuthenticateUser(ctx, "LIN@CHATBOT.LOCAL", "password123")
 	if err != nil || acctEmail.UserID != "user-self" || acctEmail.Username != "linshen" {
 		t.Fatalf("seeded email login failed: acct=%+v err=%v", acctEmail, err)
 	}
 	acctUser, err := svc.AuthenticateUser(ctx, " zhouyun ", "password123")
-	if err != nil || acctUser.UserID != "user-zhou" || acctUser.Email != "zhou@pachat.local" {
+	if err != nil || acctUser.UserID != "user-zhou" || acctUser.Email != "zhou@chatbot.local" {
 		t.Fatalf("seeded username login failed: acct=%+v err=%v", acctUser, err)
 	}
 	// Wrong password & unknown user -> 401
-	if _, err := svc.AuthenticateUser(ctx, "lin@pachat.local", "wrongpass"); errno.Code(err) != http.StatusUnauthorized {
+	if _, err := svc.AuthenticateUser(ctx, "lin@chatbot.local", "wrongpass"); errno.Code(err) != http.StatusUnauthorized {
 		t.Fatalf("wrong password should return 401, got %v", err)
 	}
-	if _, err := svc.AuthenticateUser(ctx, "nobody@pachat.local", "password123"); errno.Code(err) != http.StatusUnauthorized {
+	if _, err := svc.AuthenticateUser(ctx, "nobody@chatbot.local", "password123"); errno.Code(err) != http.StatusUnauthorized {
 		t.Fatalf("missing user should return 401, got %v", err)
 	}
 

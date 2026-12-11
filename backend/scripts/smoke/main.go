@@ -486,17 +486,17 @@ func (p probe) check() (string, error) {
 			IssuePrefix string `json:"issuePrefix"`
 		} `json:"workspaces"`
 	}
-	body, loginHdr, err := p.request("POST", "/api/v1/auth/login", `{"identifier":"lin@pachat.local","password":"password123"}`, "", "", 200, 200)
+	body, loginHdr, err := p.request("POST", "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "", 200, 200)
 	if err != nil {
 		return "", err
 	}
 	setCookie := loginHdr.Get("Set-Cookie")
-	if !strings.Contains(setCookie, "pachat_session=") || !strings.Contains(strings.ToLower(setCookie), "httponly") {
-		return "", fmt.Errorf("login 未签发 HttpOnly pachat_session Cookie: %q", setCookie)
+	if !strings.Contains(setCookie, "chatbot_session=") || !strings.Contains(strings.ToLower(setCookie), "httponly") {
+		return "", fmt.Errorf("login 未签发 HttpOnly chatbot_session Cookie: %q", setCookie)
 	}
 	var selfSession authSessionResp
 	if err := json.Unmarshal(body.Data, &selfSession); err != nil || selfSession.Token == "" || selfSession.Account.UserID != "user-self" || len(selfSession.Workspaces) != 3 {
-		return "", fmt.Errorf("login (lin@pachat.local) 期望 3 个工作空间: %s", body.Data)
+		return "", fmt.Errorf("login (lin@chatbot.local) 期望 3 个工作空间: %s", body.Data)
 	}
 	wsKinds := map[string]string{}
 	wsPrefixes := map[string]string{}
@@ -511,7 +511,7 @@ func (p probe) check() (string, error) {
 	}
 
 	// Verify /api/v1/auth/me works via HttpOnly Cookie
-	meBody, _, err := p.requestWithCookie("GET", "/api/v1/auth/me", "", "pachat_session="+selfSession.Token, "", 200, 200)
+	meBody, _, err := p.requestWithCookie("GET", "/api/v1/auth/me", "", "chatbot_session="+selfSession.Token, "", 200, 200)
 	if err != nil {
 		return "", err
 	}

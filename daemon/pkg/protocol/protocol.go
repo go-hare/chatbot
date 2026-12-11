@@ -2,7 +2,7 @@ package protocol
 
 import "encoding/json"
 
-// WebSocket event types exchanged between pachat-daemon and the gateway.
+// WebSocket event types exchanged between chatbot-daemon and the gateway.
 const (
 	EventDaemonHeartbeat     = "daemon:heartbeat"
 	EventDaemonHeartbeatAck  = "daemon:heartbeat_ack"
@@ -218,7 +218,7 @@ type SyncAgentSkillsRequest struct {
 	Skills []SkillEntry `json:"skills"`
 }
 
-// AuthUser mirrors gateway dto.HumanSender fields used by `pachat-daemon login`.
+// AuthUser mirrors gateway dto.HumanSender fields used by `chatbot-daemon login`.
 type AuthUser struct {
 	Kind string `json:"kind"`
 	ID   string `json:"id"`

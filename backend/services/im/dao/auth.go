@@ -75,7 +75,7 @@ func seededCredentials() ([]model.UserCredential, error) {
 			{
 				UserID:       "user-self",
 				Username:     "linshen",
-				Email:        "lin@pachat.local",
+				Email:        "lin@chatbot.local",
 				PasswordHash: hSelf,
 				CreatedAt:    created,
 				UpdatedAt:    created,
@@ -83,7 +83,7 @@ func seededCredentials() ([]model.UserCredential, error) {
 			{
 				UserID:       "user-zhou",
 				Username:     "zhouyun",
-				Email:        "zhou@pachat.local",
+				Email:        "zhou@chatbot.local",
 				PasswordHash: hZhou,
 				CreatedAt:    created,
 				UpdatedAt:    created,

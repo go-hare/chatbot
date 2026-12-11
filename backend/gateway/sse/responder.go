@@ -159,7 +159,7 @@ func selectOnlineAgent(group dto.ChatGroup, prompt string, dh *daemonws.Hub) (*d
 }
 
 func offlineReplyText(agentName string) string {
-	return fmt.Sprintf("「%s」当前未连接本地 Daemon（离线），无法执行回复。请先在终端运行 `pachat-daemon start` 接入本机 CLI 后重试。", agentName)
+	return fmt.Sprintf("「%s」当前未连接本地 Daemon（离线），无法执行回复。请先在终端运行 `chatbot-daemon start` 接入本机 CLI 后重试。", agentName)
 }
 
 func toTaskAttachments(atts []dto.MessageAttachment) []daemonws.TaskAttachment {

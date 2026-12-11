@@ -209,8 +209,8 @@ func buildSeedDataset() seedDataset {
 	}
 	wsDefault := model.Workspace{
 		ID:          "ws-default",
-		Name:        "Pachat 产品团队",
-		Slug:        "pachat-product",
+		Name:        "ChatBot",
+		Slug:        "chatbot-product",
 		Description: "多 Agent 即时协作、任务编排与产品研发默认工作空间",
 		IssuePrefix: "TASK",
 		CreatedAt:   "2026-12-01T09:00:00Z",
@@ -503,7 +503,7 @@ func buildSeedDataset() seedDataset {
 		ID:                 "grp-arch",
 		WorkspaceID:        wsDefault.ID,
 		Name:               "产品设计与架构评审",
-		Topic:              "多 Agent 群聊边界、流式事件协议与 Pachat 极简设计规范",
+		Topic:              "多 Agent 群聊边界、流式事件协议与 ChatBot 极简设计规范",
 		Category:           "研发架构",
 		UnreadCount:        1,
 		LastSeq:            5,
@@ -734,7 +734,7 @@ func buildSeedDataset() seedDataset {
 			Attachments: []model.MessageAttachment{
 				{
 					ID:       "att-design-spec",
-					Name:     "pachat-tokens-v1.json",
+					Name:     "chatbot-tokens-v1.json",
 					MimeType: "application/json",
 					Size:     4280,
 					URL:      "data:application/json;charset=utf-8,%7B%22surface%22%3A%22%23f5f5f7%22%7D",
@@ -997,7 +997,7 @@ func buildSeedDataset() seedDataset {
 		{
 			ID:         "kb-arch-1",
 			GroupID:    grpArch.ID,
-			Name:       "pachat-tokens-v1.json",
+			Name:       "chatbot-tokens-v1.json",
 			Bytes:      4301,
 			MimeType:   "application/json",
 			UploadedBy: sSelf,
