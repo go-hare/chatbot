@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite';
 import { nxReadySignal } from '@nx/vite/plugins/nx-ready-signal.plugin';
 
 export default defineConfig(() => ({
+  base: process.env.VITE_BASE_PATH || '/',
   root: import.meta.dirname,
   cacheDir: '../../node_modules/.vite/apps/web',
   server: {

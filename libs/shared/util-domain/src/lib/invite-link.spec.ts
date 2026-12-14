@@ -130,6 +130,43 @@ describe('invite-link domain helpers', () => {
       });
     });
 
+    it('parses /app-prefixed HTTP/HTTPS and relative URLs identically to root routes', () => {
+      expect(
+        parseInviteLink('https://bot.550max.com/app/join/INV-AB12CD')
+      ).toEqual({
+        kind: 'workspace-invite',
+        code: 'INV-AB12CD',
+      });
+      expect(
+        parseInviteLink('https://bot.550max.com/app/invite/grp-77aa88')
+      ).toEqual({
+        kind: 'group-invite',
+        code: 'GRP-77AA88',
+      });
+      expect(
+        parseInviteLink('https://bot.550max.com/app/c/u-ls8x2k')
+      ).toEqual({
+        kind: 'card',
+        cardCode: 'u-ls8x2k',
+      });
+      expect(parseInviteLink('/app/join/inv-445566')).toEqual({
+        kind: 'workspace-invite',
+        code: 'INV-445566',
+      });
+      expect(parseInviteLink('/app/invite/GRP-667788')).toEqual({
+        kind: 'group-invite',
+        code: 'GRP-667788',
+      });
+      expect(parseInviteLink('/app/c/ag-cl9x')).toEqual({
+        kind: 'card',
+        cardCode: 'ag-cl9x',
+      });
+      expect(
+        parseInviteLink('https://bot.550max.com/app/app/join/INV-AB12CD')
+      ).toBeNull();
+      expect(parseInviteLink('chatbot://app/join/INV-AB12CD')).toBeNull();
+    });
+
     it('parses raw invite and card codes with proper casing rules', () => {
       expect(parseInviteLink('  inv-ab12cd  ')).toEqual({
         kind: 'workspace-invite',

@@ -288,16 +288,21 @@ function parseFromStructuredUrl(parsed: ParsedUrlParts): InviteIntent | null {
     .split('/')
     .map((segment) => segment.trim())
     .filter((segment) => segment.length > 0);
-  const allSegments = hostSegment
+  const rawSegments = hostSegment
     ? [hostSegment, ...pathSegments]
     : pathSegments;
 
-  for (const segment of allSegments) {
+  for (const segment of rawSegments) {
     const decodedSegment = safeDecodeURIComponent(segment).trim();
     if (decodedSegment === '.' || decodedSegment === '..') {
       return null;
     }
   }
+
+  const allSegments =
+    isHttp && rawSegments[0]?.toLowerCase() === 'app' && rawSegments.length >= 2
+      ? rawSegments.slice(1)
+      : rawSegments;
 
   const first = allSegments[0]?.toLowerCase() ?? '';
   const second = allSegments[1];

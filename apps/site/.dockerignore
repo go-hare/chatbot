@@ -1,0 +1,15 @@
+.next
+node_modules
+.source
+*.log
+*.tsbuildinfo
+.DS_Store
+.env*.local
+coverage
+out
+build
+**/*.spec.ts
+**/*.spec.tsx
+**/*.test.ts
+**/*.test.tsx
+vitest.config.*

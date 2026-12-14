@@ -17,6 +17,10 @@ export const gatewayApiBaseUrl = (
   process.env.NEXT_PUBLIC_CHATBOT_API_URL ||
   'http://127.0.0.1:7900'
 ).replace(/\/+$/, '');
+export const macDownloadUrl = (
+  process.env.NEXT_PUBLIC_MAC_DOWNLOAD_URL ||
+  '/releases/ChatBot-0.0.2-darwin-arm64.dmg'
+).trim();
 
 const getImageUrl = createGetUrl(docsImageRoute);
 
