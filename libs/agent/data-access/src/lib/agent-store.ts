@@ -92,14 +92,36 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
   },
 
   upsertAgent(agent: AgentSender) {
-    set((state) => ({
-      availableAgents: state.availableAgents.some((a) => a.id === agent.id)
-        ? state.availableAgents.map((item) =>
-            item.id === agent.id ? agent : item
-          )
-        : [...state.availableAgents, agent],
-    }));
-    domainEventBus.emit({ type: 'agent.updated', agent });
+    let nextAgent = agent;
+    set((state) => {
+      const existing = state.availableAgents.find((a) => a.id === agent.id);
+      if (existing && agent.mcpConfigRedacted) {
+        nextAgent = {
+          ...agent,
+          ...(agent.workdir === undefined && existing.workdir !== undefined
+            ? { workdir: existing.workdir }
+            : {}),
+          ...(agent.runtimeId === undefined && existing.runtimeId !== undefined
+            ? { runtimeId: existing.runtimeId }
+            : {}),
+          ...(agent.customArgs === undefined && existing.customArgs !== undefined
+            ? { customArgs: existing.customArgs }
+            : {}),
+          ...(agent.mcpConfigJson === undefined &&
+          existing.mcpConfigJson !== undefined
+            ? { mcpConfigJson: existing.mcpConfigJson }
+            : {}),
+        };
+      }
+      return {
+        availableAgents: existing
+          ? state.availableAgents.map((item) =>
+              item.id === agent.id ? nextAgent : item
+            )
+          : [...state.availableAgents, nextAgent],
+      };
+    });
+    domainEventBus.emit({ type: 'agent.updated', agent: nextAgent });
   },
 
   async updateAgentWakeMode(agentId: string, mode: WakeMode) {

@@ -421,6 +421,8 @@ func redactAgentForBroadcast(ag dto.AgentSender) dto.AgentSender {
 	ag.MCPConfigJSON = ""
 	ag.MCPConfigRedacted = true
 	ag.CustomArgs = nil
+	ag.Workdir = ""
+	ag.RuntimeID = ""
 	ag.Skills = filterEnabledDTOSkills(ag.Skills)
 	ag.RuntimeSkills = filterEnabledDTOSkills(ag.RuntimeSkills)
 	return ag
@@ -442,8 +444,13 @@ func (h *Handler) publishAgentUpdated(ag dto.AgentSender, extraWS ...string) {
 	h.hub.PublishMany(targets, "agent.updated", map[string]any{"type": "agent.updated", "agent": redacted})
 }
 
-func (h *Handler) hydrateAgentWorkdir(ctx context.Context, ag *dto.AgentSender) {
+func (h *Handler) hydrateAgentWorkdir(ctx context.Context, ag *dto.AgentSender, viewerUserID string) {
 	if h == nil || ag == nil || strings.TrimSpace(ag.ID) == "" {
+		return
+	}
+	if strings.TrimSpace(ag.OwnerID) != "" && strings.TrimSpace(viewerUserID) != strings.TrimSpace(ag.OwnerID) {
+		ag.Workdir = ""
+		ag.RuntimeID = ""
 		return
 	}
 	dir, err := h.getAgentWorkdirStore().GetWorkdirByAgentID(ctx, ag.ID)
@@ -455,6 +462,7 @@ func (h *Handler) hydrateAgentWorkdir(ctx context.Context, ag *dto.AgentSender) 
 }
 
 func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
+	uid := strings.TrimSpace(actorID(c))
 	resp, err := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: scopedWorkspaceID(c)})
 	if err != nil {
 		response.Reply(c, nil, err)
@@ -462,22 +470,28 @@ func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
 	}
 	agents := resp.GetAgents()
 	out := make([]dto.AgentSender, len(agents))
-	agentIDs := make([]string, 0, len(agents))
+	ownAgentIDs := make([]string, 0, len(agents))
 	for i, a := range agents {
 		ag := dto.FromAgent(a)
 		h.applyLivePresenceToAgent(&ag)
-		out[i] = ag
-		if ag.ID != "" {
-			agentIDs = append(agentIDs, ag.ID)
+		isOwner := uid != "" && strings.TrimSpace(ag.OwnerID) == uid
+		if !isOwner {
+			ag.Workdir = ""
+			ag.RuntimeID = ""
+		} else if ag.ID != "" {
+			ownAgentIDs = append(ownAgentIDs, ag.ID)
 		}
+		out[i] = ag
 	}
-	if len(agentIDs) > 0 {
-		workdirs, wErr := h.getAgentWorkdirStore().GetWorkdirsByAgentIDs(ctx, agentIDs)
+	if len(ownAgentIDs) > 0 {
+		workdirs, wErr := h.getAgentWorkdirStore().GetWorkdirsByAgentIDs(ctx, ownAgentIDs)
 		if wErr != nil {
-			slog.Warn("批量加载 Agent 执行目录失败", "count", len(agentIDs), "error", wErr)
+			slog.Warn("批量加载 Agent 执行目录失败", "count", len(ownAgentIDs), "error", wErr)
 		} else if len(workdirs) > 0 {
 			for i := range out {
-				out[i].Workdir = workdirs[out[i].ID]
+				if uid != "" && strings.TrimSpace(out[i].OwnerID) == uid {
+					out[i].Workdir = workdirs[out[i].ID]
+				}
 			}
 		}
 	}
@@ -496,7 +510,7 @@ func (h *Handler) MountAgentToWorkspace(ctx context.Context, c *app.RequestConte
 		return
 	}
 	ag := dto.FromAgent(resp)
-	h.hydrateAgentWorkdir(ctx, &ag)
+	h.hydrateAgentWorkdir(ctx, &ag, actorID(c))
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -514,7 +528,7 @@ func (h *Handler) UnmountAgentFromWorkspace(ctx context.Context, c *app.RequestC
 		return
 	}
 	ag := dto.FromAgent(resp)
-	h.hydrateAgentWorkdir(ctx, &ag)
+	h.hydrateAgentWorkdir(ctx, &ag, actorID(c))
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -547,7 +561,7 @@ func (h *Handler) UpdateAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	ag := dto.FromAgent(resp)
-	h.hydrateAgentWorkdir(ctx, &ag)
+	h.hydrateAgentWorkdir(ctx, &ag, actorID(c))
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -650,7 +664,7 @@ func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) 
 		}
 		ag.Workdir = cleanedWorkdir
 	} else {
-		h.hydrateAgentWorkdir(ctx, &ag)
+		h.hydrateAgentWorkdir(ctx, &ag, uid)
 	}
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
@@ -729,7 +743,7 @@ func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext
 		}
 		h.scheduler.SyncAgentCheckinBaseline(ctx, owner, ag.ID, wakeKind)
 	}
-	h.hydrateAgentWorkdir(ctx, &ag)
+	h.hydrateAgentWorkdir(ctx, &ag, actorID(c))
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)

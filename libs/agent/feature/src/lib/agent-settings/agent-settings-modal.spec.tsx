@@ -863,4 +863,30 @@ describe('AgentSettingsModal', () => {
       );
     });
   });
+
+  it('hides agent workdir and runtimeId when viewed by a non-owner user', () => {
+    const foreignAgent: AgentSender = {
+      ...CLAUDE_AGENT,
+      ownerId: 'human-other',
+      runtimeId: 'daemon-other-pc:claude',
+      workdir: '/Users/other/secret-project',
+    };
+    useAgentStore.setState({ availableAgents: [foreignAgent] });
+
+    render(
+      <AgentSettingsModal
+        isOpen
+        onOpenChange={vi.fn()}
+        agent={foreignAgent}
+        groupCount={1}
+        currentUserId="human-self"
+        onOpenWakeModal={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByTestId('agent-main-workdir')).toBeNull();
+    expect(screen.queryByText('daemon-other-pc:claude')).toBeNull();
+    expect(screen.queryByText('/Users/other/secret-project')).toBeNull();
+    expect(screen.queryByRole('button', { name: '更改目录' })).toBeNull();
+  });
 });

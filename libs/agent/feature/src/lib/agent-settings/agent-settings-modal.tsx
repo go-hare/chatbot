@@ -101,6 +101,10 @@ export function AgentSettingsModal({
   const platformMeta = resolvedAgent
     ? resolveAgentPlatformMeta(resolvedAgent)
     : null;
+  const isOwnAgent =
+    !resolvedAgent?.ownerId ||
+    !currentUserId ||
+    resolvedAgent.ownerId === currentUserId;
 
   useEffect(() => {
     wakeTestSeqRef.current += 1;
@@ -360,7 +364,7 @@ export function AgentSettingsModal({
                         <div className="mt-0.5 truncate text-ui-base font-semibold text-ink">
                           {platformMeta.localizedName}
                         </div>
-                        {resolvedAgent.runtimeId ? (
+                        {isOwnAgent && resolvedAgent.runtimeId ? (
                           <div
                             title={resolvedAgent.runtimeId}
                             className="mt-0.5 truncate font-mono text-[11px] text-ink-muted"
@@ -385,6 +389,7 @@ export function AgentSettingsModal({
                       }}
                     />
 
+                    {isOwnAgent ? (
                     <div className="bg-transparent">
                       <div className="flex items-center gap-3.5 px-4 py-3.5">
                         <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-surface-subtle text-ink">
@@ -530,6 +535,7 @@ export function AgentSettingsModal({
                         </div>
                       ) : null}
                     </div>
+                    ) : null}
 
                     <AgentSkillsRow
                       agent={resolvedAgent}

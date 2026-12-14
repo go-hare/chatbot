@@ -245,6 +245,21 @@ func TestAgentWorkdirPersistenceAndThreeLevelCascade(t *testing.T) {
 		t.Fatalf("GET after PATCH config update = (%q, %v), want (/tmp/agent-repo-v2, true)", gotDir, ok)
 	}
 
+	// Non-owner workspace teammate MUST NOT see owner's agent workdir or runtimeId in GET /api/v1/agents.
+	code, zhouAgentsEnv := doReq(http.MethodGet, "/api/v1/agents", "", zhouLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("non-owner GET /api/v1/agents failed: %d", code)
+	}
+	var zhouAgents []dto.AgentSender
+	_ = json.Unmarshal(zhouAgentsEnv.Data, &zhouAgents)
+	for _, ag := range zhouAgents {
+		if ag.ID == createdAgent.ID {
+			if ag.Workdir != "" || ag.RuntimeID != "" {
+				t.Fatalf("non-owner leaked agent workdir/runtimeId: workdir=%q runtimeId=%q", ag.Workdir, ag.RuntimeID)
+			}
+		}
+	}
+
 	// 7. Level 2 (agent.workdir): Owner message in a regular group without issue.workdir forwards agent.workdir.
 	createGrpBody := `{"name":"Agent Workdir Group","memberIds":["user-self","user-zhou","` + createdAgent.ID + `"]}`
 	code, grpEnv := doReq(http.MethodPost, "/api/v1/groups", createGrpBody, selfLogin.Token, "ws-default")
