@@ -798,4 +798,69 @@ describe('AgentSettingsModal', () => {
         .availableAgents.find((a) => a.id === 'agent-claude')?.workdir
     ).toBeUndefined();
   });
+
+  it('displays and edits agent workdir directly on the main AgentSettingsModal panel', async () => {
+    const agentWithWorkdir: AgentSender = {
+      ...CLAUDE_AGENT,
+      runtimeId: 'daemon-win-pc:claude',
+      workdir: 'D:\\work\\go\\magicclaw-mofang',
+    };
+    useAgentStore.setState({
+      availableAgents: [agentWithWorkdir],
+      updateAgentConfig: vi.fn().mockImplementation(async (agentId, patch) => {
+        const nextWorkdir =
+          patch.workdir && patch.workdir.trim().length > 0
+            ? patch.workdir.trim()
+            : undefined;
+        const updated: AgentSender = {
+          ...agentWithWorkdir,
+          workdir: nextWorkdir,
+        };
+        useAgentStore.setState({ availableAgents: [updated] });
+        return updated;
+      }),
+    });
+
+    const { pickWorkdirMock } = installDesktopBridge({
+      workdir: '/Users/demo/default-workspace',
+      pickWorkdir: async () => ({
+        canceled: false,
+        workdir: 'D:\\work\\go\\next-project',
+      }),
+    });
+
+    render(
+      <AgentSettingsModal
+        isOpen
+        onOpenChange={vi.fn()}
+        agent={agentWithWorkdir}
+        groupCount={1}
+        onOpenWakeModal={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('daemon-win-pc:claude')).toBeInTheDocument();
+    expect(screen.getByTestId('agent-main-workdir')).toHaveTextContent(
+      'D:\\work\\go\\magicclaw-mofang'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '更改目录' }));
+    const input = screen.getByLabelText('Agent 执行目录');
+    expect(input).toHaveValue('D:\\work\\go\\magicclaw-mofang');
+
+    fireEvent.click(screen.getByRole('button', { name: '选择目录' }));
+    await waitFor(() => {
+      expect(pickWorkdirMock).toHaveBeenCalledWith(
+        'D:\\work\\go\\magicclaw-mofang'
+      );
+      expect(input).toHaveValue('D:\\work\\go\\next-project');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '保存' }));
+    await waitFor(() => {
+      expect(screen.getByTestId('agent-main-workdir')).toHaveTextContent(
+        'D:\\work\\go\\next-project'
+      );
+    });
+  });
 });

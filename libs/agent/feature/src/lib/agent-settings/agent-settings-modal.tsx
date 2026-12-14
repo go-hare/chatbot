@@ -1,12 +1,21 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
+import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   resolveAgentPlatformMeta,
   resolveAgentWakeMode,
   type AgentSender,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, Modal, cn } from '@chatbot/shared-ui';
-import { Archive, ChevronRight, IdCard, Loader2, RefreshCw } from 'lucide-react';
+import {
+  Archive,
+  ChevronRight,
+  FolderOpen,
+  IdCard,
+  Loader2,
+  RefreshCw,
+  X,
+} from 'lucide-react';
 import { AgentAllSettingsView } from './agent-all-settings-view';
 import { AgentSkillsRow } from './agent-skills-row';
 import { AgentSkillsView } from './agent-skills-view';
@@ -49,9 +58,20 @@ export function AgentSettingsModal({
   const [archiveConfirmOpen, setArchiveConfirmOpen] = useState(false);
   const [archiving, setArchiving] = useState(false);
   const [archiveError, setArchiveError] = useState<string | null>(null);
+  const [workdirEditing, setWorkdirEditing] = useState(false);
+  const [workdirDraft, setWorkdirDraft] = useState('');
+  const [workdirSaving, setWorkdirSaving] = useState(false);
+  const [workdirPicking, setWorkdirPicking] = useState(false);
+  const [workdirError, setWorkdirError] = useState<string | null>(null);
+  const [defaultDaemonWorkdir, setDefaultDaemonWorkdir] = useState<string | null>(
+    null
+  );
   const wakeTestSeqRef = useRef(0);
   const isOpenRef = useRef(isOpen);
   isOpenRef.current = isOpen;
+
+  const desktopBridge = getDesktopBridge();
+  const canPickWorkdir = Boolean(desktopBridge?.daemon?.pickWorkdir);
 
   const resolvedAgent = useMemo(() => {
     if (!agent) {
@@ -89,12 +109,101 @@ export function AgentSettingsModal({
     setArchiveConfirmOpen(false);
     setArchiving(false);
     setArchiveError(null);
+    setWorkdirEditing(false);
+    setWorkdirDraft(agent?.workdir ?? '');
+    setWorkdirSaving(false);
+    setWorkdirPicking(false);
+    setWorkdirError(null);
   }, [isOpen, agent?.id]);
+
+  useEffect(() => {
+    if (!workdirEditing) {
+      setWorkdirDraft(resolvedAgent?.workdir ?? '');
+    }
+  }, [resolvedAgent?.workdir, workdirEditing]);
+
+  useEffect(() => {
+    if (!isOpen || !desktopBridge?.daemon?.getStatus) {
+      setDefaultDaemonWorkdir(null);
+      return;
+    }
+    let cancelled = false;
+    desktopBridge.daemon
+      .getStatus()
+      .then((daemonStatus) => {
+        if (cancelled) {
+          return;
+        }
+        const trimmed = daemonStatus?.workdir?.trim();
+        setDefaultDaemonWorkdir(trimmed ? trimmed : null);
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setDefaultDaemonWorkdir(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, desktopBridge]);
 
   useEffect(() => {
     wakeTestSeqRef.current += 1;
     setWakeTestState({ kind: 'idle' });
   }, [resolvedAgent?.wakeState, wakeMode?.kind]);
+
+  const handlePickWorkdir = async () => {
+    if (!desktopBridge?.daemon?.pickWorkdir || workdirPicking) {
+      return;
+    }
+    setWorkdirPicking(true);
+    setWorkdirError(null);
+    try {
+      const result = await desktopBridge.daemon.pickWorkdir(
+        workdirDraft.trim() || defaultDaemonWorkdir || undefined
+      );
+      if (result.canceled) {
+        return;
+      }
+      if (result.error) {
+        setWorkdirError(result.error);
+        return;
+      }
+      if (result.workdir) {
+        setWorkdirDraft(result.workdir);
+      }
+    } catch (err) {
+      setWorkdirError(
+        err instanceof Error && err.message
+          ? err.message
+          : '选择执行目录失败，请重试'
+      );
+    } finally {
+      setWorkdirPicking(false);
+    }
+  };
+
+  const handleSaveWorkdir = async () => {
+    if (!resolvedAgent || workdirSaving) {
+      return;
+    }
+    setWorkdirSaving(true);
+    setWorkdirError(null);
+    try {
+      await updateAgentConfig(resolvedAgent.id, {
+        workdir: workdirDraft.trim(),
+      });
+      setWorkdirEditing(false);
+    } catch (err) {
+      setWorkdirError(
+        err instanceof Error && err.message
+          ? err.message
+          : '保存执行目录失败，请稍后重试'
+      );
+    } finally {
+      setWorkdirSaving(false);
+    }
+  };
 
   const handleConfirmArchive = async () => {
     if (!resolvedAgent || archiving) {
@@ -251,6 +360,14 @@ export function AgentSettingsModal({
                         <div className="mt-0.5 truncate text-ui-base font-semibold text-ink">
                           {platformMeta.localizedName}
                         </div>
+                        {resolvedAgent.runtimeId ? (
+                          <div
+                            title={resolvedAgent.runtimeId}
+                            className="mt-0.5 truncate font-mono text-[11px] text-ink-muted"
+                          >
+                            {resolvedAgent.runtimeId}
+                          </div>
+                        ) : null}
                       </div>
                       <span className="inline-flex shrink-0 items-center rounded-full bg-surface-subtle px-2.5 py-1 text-2xs font-medium text-ink-muted">
                         由运行时绑定
@@ -267,6 +384,152 @@ export function AgentSettingsModal({
                         void handleTestWake();
                       }}
                     />
+
+                    <div className="bg-transparent">
+                      <div className="flex items-center gap-3.5 px-4 py-3.5">
+                        <span className="flex h-[34px] w-[34px] shrink-0 items-center justify-center rounded-full bg-surface-subtle text-ink">
+                          <FolderOpen className="h-[18px] w-[18px]" />
+                        </span>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-ui-lg font-bold text-ink">
+                            执行目录
+                          </div>
+                          <div
+                            data-testid="agent-main-workdir"
+                            title={
+                              resolvedAgent.workdir?.trim() ||
+                              defaultDaemonWorkdir ||
+                              '跟随本机 Daemon 默认工作目录'
+                            }
+                            className={cn(
+                              'mt-0.5 truncate text-ui text-ink-muted',
+                              resolvedAgent.workdir?.trim()
+                                ? 'font-mono text-ui-xs text-ink-secondary'
+                                : ''
+                            )}
+                          >
+                            {resolvedAgent.workdir?.trim()
+                              ? resolvedAgent.workdir.trim()
+                              : defaultDaemonWorkdir
+                                ? `默认：${defaultDaemonWorkdir}`
+                                : '跟随本机 Daemon 默认工作目录'}
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setWorkdirError(null);
+                            if (workdirEditing) {
+                              setWorkdirEditing(false);
+                              setWorkdirDraft(resolvedAgent.workdir ?? '');
+                            } else {
+                              setWorkdirDraft(resolvedAgent.workdir ?? '');
+                              setWorkdirEditing(true);
+                            }
+                          }}
+                          className="shrink-0 cursor-pointer rounded-full bg-surface-subtle px-3 py-1 text-ui-xs font-semibold text-ink transition-colors hover:bg-surface-hover"
+                        >
+                          {workdirEditing ? '收起' : '更改目录'}
+                        </button>
+                      </div>
+
+                      {workdirEditing ? (
+                        <div className="border-t border-line/70 bg-surface-subtle/50 px-4 py-3">
+                          <div className="flex items-center gap-2">
+                            <div className="relative min-w-0 flex-1">
+                              <input
+                                type="text"
+                                aria-label="Agent 执行目录"
+                                value={workdirDraft}
+                                onChange={(event) => {
+                                  setWorkdirDraft(event.target.value);
+                                  if (workdirError) {
+                                    setWorkdirError(null);
+                                  }
+                                }}
+                                placeholder={
+                                  defaultDaemonWorkdir
+                                    ? `默认：${defaultDaemonWorkdir}`
+                                    : '留空则使用本机 Daemon 默认工作目录'
+                                }
+                                className={cn(
+                                  'ui-input h-8.5 w-full pl-2.5 font-mono text-ui-xs placeholder:font-sans placeholder:text-ink-subtle',
+                                  workdirDraft ? 'pr-7' : 'pr-2.5'
+                                )}
+                              />
+                              {workdirDraft ? (
+                                <button
+                                  type="button"
+                                  aria-label="清空执行目录"
+                                  onClick={() => {
+                                    setWorkdirDraft('');
+                                    setWorkdirError(null);
+                                  }}
+                                  className="absolute top-1/2 right-1.5 inline-flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                                >
+                                  <X className="h-3 w-3" aria-hidden="true" />
+                                </button>
+                              ) : null}
+                            </div>
+                            {canPickWorkdir ? (
+                              <button
+                                type="button"
+                                disabled={workdirPicking || workdirSaving}
+                                onClick={() => {
+                                  void handlePickWorkdir();
+                                }}
+                                className="ui-btn-secondary inline-flex h-8.5 shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-control px-2.5 text-ui-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                              >
+                                <FolderOpen
+                                  className="h-3.5 w-3.5 shrink-0"
+                                  aria-hidden="true"
+                                />
+                                <span>
+                                  {workdirPicking ? '选择中…' : '选择目录'}
+                                </span>
+                              </button>
+                            ) : null}
+                          </div>
+
+                          {workdirError ? (
+                            <p
+                              role="alert"
+                              className="mt-1.5 text-ui-xs font-medium text-danger"
+                            >
+                              {workdirError}
+                            </p>
+                          ) : null}
+
+                          <div className="mt-2.5 flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={workdirSaving}
+                              onClick={() => {
+                                void handleSaveWorkdir();
+                              }}
+                              className="inline-flex cursor-pointer items-center gap-1 rounded-full bg-surface-inverse px-3.5 py-1 text-ui-xs font-semibold text-white transition-opacity hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+                            >
+                              {workdirSaving ? (
+                                <Loader2 className="h-3 w-3 animate-spin" />
+                              ) : null}
+                              <span>{workdirSaving ? '保存中…' : '保存'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={workdirSaving}
+                              onClick={() => {
+                                setWorkdirEditing(false);
+                                setWorkdirDraft(resolvedAgent.workdir ?? '');
+                                setWorkdirError(null);
+                              }}
+                              className="cursor-pointer rounded-full px-3 py-1 text-ui-xs font-medium text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      ) : null}
+                    </div>
 
                     <AgentSkillsRow
                       agent={resolvedAgent}

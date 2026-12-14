@@ -359,3 +359,108 @@ func TestAgentWorkdirPersistenceAndThreeLevelCascade(t *testing.T) {
 		t.Fatalf("owner turn after clearing agent workdir: isOwner=%v workdir=%q, want (true, '')", defaultTask.IsOwnerTurn, defaultTask.Workdir)
 	}
 }
+
+func TestMultiMachineDaemonRegisterDoesNotHijackPinnedWorkdirAgent(t *testing.T) {
+	addr, _, daemonHub := startGatewayForDaemonTest(t)
+	base := "http://" + addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	type apiEnv struct {
+		Code int             `json:"code"`
+		Data json.RawMessage `json:"data"`
+	}
+	doReq := func(method, path, body, token, wsID string) (int, apiEnv) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequest(method, base+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if wsID != "" {
+			req.Header.Set("X-Workspace-ID", wsID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var env apiEnv
+		_ = json.Unmarshal(raw, &env)
+		return resp.StatusCode, env
+	}
+
+	code, loginEnv := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login failed: %d", code)
+	}
+	var selfLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(loginEnv.Data, &selfLogin)
+
+	// 1. Windows daemon registers & connects online.
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"daemon-win-pc","agents":[{"platform":"claude","name":"Claude Win"}]}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("windows daemon register failed: %d", code)
+	}
+	winWS, wsStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=daemon-win-pc&runtimeIds=daemon-win-pc:claude&token="+selfLogin.Token, "")
+	if wsStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("windows ws upgrade failed: %d", wsStatus)
+	}
+	defer winWS.Close()
+
+	// 2. Create a Windows-bound custom Claude agent with a Windows workdir.
+	code, createEnv := doReq(http.MethodPost, "/api/v1/agents", `{
+		"name":"Win Repo Agent",
+		"platform":"claude",
+		"runtimeId":"daemon-win-pc:claude",
+		"workdir":"D:\\work\\go\\magicclaw-mofang"
+	}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("create windows agent failed: %d", code)
+	}
+	var winAgent dto.AgentSender
+	_ = json.Unmarshal(createEnv.Data, &winAgent)
+
+	// 3. Mac daemon registers the same platform ("claude") and connects online.
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"daemon-mac-mbp","agents":[{"platform":"claude","name":"Claude Mac"}]}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("mac daemon register failed: %d", code)
+	}
+	macWS, macStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=daemon-mac-mbp&runtimeIds=daemon-mac-mbp:claude&token="+selfLogin.Token, "")
+	if macStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("mac ws upgrade failed: %d", macStatus)
+	}
+	defer macWS.Close()
+
+	// 4. The Windows agent MUST remain bound to daemon-win-pc:claude (never hijacked to Mac!).
+	gotRT, online := daemonHub.OnlineRuntimeForAgent(winAgent.ID)
+	if !online || gotRT != "daemon-win-pc:claude" {
+		t.Fatalf("OnlineRuntimeForAgent(winAgent) = (%q, %v), want (daemon-win-pc:claude, true)", gotRT, online)
+	}
+
+	// 5. Even if Windows disconnects temporarily, Mac re-registering MUST NOT hijack a workdir-pinned Windows agent.
+	_ = winWS.Close()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, on := daemonHub.OnlineRuntimeForAgent(winAgent.ID); !on {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"daemon-mac-mbp","agents":[{"platform":"claude","name":"Claude Mac"}]}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("mac daemon re-register failed: %d", code)
+	}
+	if rtAfter, onAfter := daemonHub.OnlineRuntimeForAgent(winAgent.ID); onAfter || rtAfter == "daemon-mac-mbp:claude" {
+		t.Fatalf("workdir-pinned offline Windows agent was hijacked by Mac: (%q, %v)", rtAfter, onAfter)
+	}
+}

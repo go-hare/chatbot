@@ -1137,10 +1137,19 @@ func (s *PostgresStore) RegisterDaemonAgent(ctx context.Context, in RegisterDaem
 			wakeState = "online"
 		}
 		var existing agentRow
-		err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
-			Where("owner_id = ? AND LOWER(platform) = LOWER(?)", in.OwnerID, in.Platform).
-			Order("sort_order ASC, created_at ASC, id ASC").
-			First(&existing).Error
+		err := gorm.ErrRecordNotFound
+		if rt := strings.TrimSpace(in.RuntimeID); rt != "" {
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("owner_id = ? AND runtime_id = ?", in.OwnerID, rt).
+				Order("sort_order ASC, created_at ASC, id ASC").
+				First(&existing).Error
+		}
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("owner_id = ? AND LOWER(platform) = LOWER(?)", in.OwnerID, in.Platform).
+				Order("sort_order ASC, created_at ASC, id ASC").
+				First(&existing).Error
+		}
 		if err == nil {
 			existing.RuntimeID = in.RuntimeID
 			existing.WakeState = wakeState

@@ -167,15 +167,27 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 	}
 	if h.daemonHub != nil && h.client != nil {
 		if listResp, listErr := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: "all"}); listErr == nil {
+			extraAgentIDs := make([]string, 0, len(listResp.GetAgents()))
+			for _, a := range listResp.GetAgents() {
+				if a != nil && a.OwnerId == uid && !primaryBound[a.Id] {
+					extraAgentIDs = append(extraAgentIDs, a.Id)
+				}
+			}
+			extraWorkdirs, _ := h.getAgentWorkdirStore().GetWorkdirsByAgentIDs(ctx, extraAgentIDs)
 			for _, a := range listResp.GetAgents() {
 				if a == nil || a.OwnerId != uid || primaryBound[a.Id] {
 					continue
 				}
+				rt := strings.TrimSpace(a.RuntimeId)
 				matchedRuntime := ""
-				if rt := strings.TrimSpace(a.RuntimeId); rt != "" && runtimeSet[rt] {
+				if rt != "" && runtimeSet[rt] {
 					matchedRuntime = rt
-				} else if rt, ok := platformRuntime[strings.ToLower(strings.TrimSpace(a.Platform))]; ok {
-					matchedRuntime = rt
+				} else if fallbackRT, ok := platformRuntime[strings.ToLower(strings.TrimSpace(a.Platform))]; ok {
+					_, alreadyOnline := h.daemonHub.OnlineRuntimeForAgent(a.Id)
+					hasPinnedWorkdir := rt != "" && strings.TrimSpace(extraWorkdirs[a.Id]) != ""
+					if !alreadyOnline && !hasPinnedWorkdir {
+						matchedRuntime = fallbackRT
+					}
 				}
 				if matchedRuntime == "" {
 					continue

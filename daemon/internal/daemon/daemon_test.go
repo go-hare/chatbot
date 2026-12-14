@@ -19,6 +19,7 @@ import (
 
 	"chatbot/daemon/pkg/agent"
 	"chatbot/daemon/pkg/protocol"
+	"chatbot/daemon/pkg/taskfailure"
 	"github.com/gorilla/websocket"
 )
 
@@ -2613,6 +2614,23 @@ func TestDaemonTaskWorkdirSelectionAndIsolation(t *testing.T) {
 	}
 	if !strings.Contains(logs, "task_cwd="+wantGuestSandbox) {
 		t.Fatalf("expected taskLog to record non-owner sandbox task_cwd=%s, logs:\n%s", wantGuestSandbox, logs)
+	}
+}
+
+func TestResolveOwnerTaskWorkdirRejectsCrossOSPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		_, reason, msg := resolveOwnerTaskWorkdir("/Users/demo/project")
+		if reason != string(taskfailure.ReasonLocalDirectoryMissing) || !strings.Contains(msg, "POSIX 路径") {
+			t.Fatalf("expected POSIX path rejection on windows, got reason=%q msg=%q", reason, msg)
+		}
+		return
+	}
+	_, reason, msg := resolveOwnerTaskWorkdir(`D:\work\go\magicclaw-mofang`)
+	if reason != string(taskfailure.ReasonLocalDirectoryMissing) {
+		t.Fatalf("reason = %q, want %q", reason, taskfailure.ReasonLocalDirectoryMissing)
+	}
+	if !strings.Contains(msg, "Windows 路径") || strings.Contains(msg, `/D:\work`) {
+		t.Fatalf("expected clear Windows-path mismatch error without leading slash, got %q", msg)
 	}
 }
 

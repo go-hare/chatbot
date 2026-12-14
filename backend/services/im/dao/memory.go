@@ -2517,6 +2517,23 @@ func (s *MemoryStore) RegisterDaemonAgent(_ context.Context, in RegisterDaemonAg
 	if wakeState == "" {
 		wakeState = "online"
 	}
+	if rt := strings.TrimSpace(in.RuntimeID); rt != "" {
+		for _, id := range s.allAgentOrder {
+			ag, ok := s.agents[id]
+			if !ok {
+				continue
+			}
+			if ag.OwnerID == in.OwnerID && strings.TrimSpace(ag.RuntimeID) == rt {
+				ag.RuntimeID = in.RuntimeID
+				ag.WakeState = wakeState
+				if in.HasSkills {
+					ag.RuntimeSkills = slices.Clone(in.RuntimeSkills)
+				}
+				s.agents[id] = ag
+				return cloneAgent(ag), nil
+			}
+		}
+	}
 	for _, id := range s.allAgentOrder {
 		ag, ok := s.agents[id]
 		if !ok {

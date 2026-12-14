@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1457,7 +1458,26 @@ func (d *Daemon) waitInFlight(timeout time.Duration) {
 	}
 }
 
+func isWindowsDrivePath(p string) bool {
+	if len(p) < 2 {
+		return false
+	}
+	drive := p[0]
+	isLetter := (drive >= 'A' && drive <= 'Z') || (drive >= 'a' && drive <= 'z')
+	if !isLetter || p[1] != ':' {
+		return false
+	}
+	return len(p) == 2 || p[2] == '\\' || p[2] == '/'
+}
+
 func resolveOwnerTaskWorkdir(rawWorkdir string) (string, string, string) {
+	if runtime.GOOS != "windows" && isWindowsDrivePath(rawWorkdir) {
+		return "", string(taskfailure.ReasonLocalDirectoryMissing), fmt.Sprintf("任务执行目录 %q 为 Windows 路径，但当前在线运行时运行在 %s 上，请确认该 Agent 绑定的设备或在 Agent 设置中修改执行目录", rawWorkdir, runtime.GOOS)
+	}
+	if runtime.GOOS == "windows" && strings.HasPrefix(rawWorkdir, "/") && !strings.HasPrefix(rawWorkdir, "//") {
+		return "", string(taskfailure.ReasonLocalDirectoryMissing), fmt.Sprintf("任务执行目录 %q 为 POSIX 路径，无法在 Windows 运行时上访问，请确认该 Agent 绑定的设备或在 Agent 设置中修改执行目录", rawWorkdir)
+	}
+
 	expanded := rawWorkdir
 	if rawWorkdir == "~" || strings.HasPrefix(rawWorkdir, "~/") || strings.HasPrefix(rawWorkdir, `~\`) {
 		home, err := os.UserHomeDir()
