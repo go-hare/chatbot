@@ -240,13 +240,14 @@ export default function HomePage() {
 
           {/* Chunky Rounded-Full CTA Row */}
           <div className="mt-7 flex flex-wrap items-center justify-center gap-3">
-            <Link
-              href="#download"
+            <a
+              href={macDownloadUrl}
+              download
               className="cb-cta-shadow inline-flex h-[50px] items-center gap-2 rounded-full bg-[var(--cb-surface-inverse)] px-7 text-[14.5px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
             >
               <Download className="h-4 w-4" />
               <span>下载 macOS 版</span>
-            </Link>
+            </a>
             <a
               href={webAppBaseUrl}
               className="cb-cta-shadow inline-flex h-[50px] items-center gap-2 rounded-full bg-[var(--cb-surface-inverse)] px-7 text-[14.5px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
@@ -1024,6 +1025,7 @@ export default function HomePage() {
               <div className="mt-7 flex flex-wrap items-center gap-3">
                 <a
                   href={macDownloadUrl}
+                  download
                   className="cb-cta-shadow inline-flex items-center gap-2 rounded-full bg-[var(--cb-surface-inverse)] px-5 py-2.5 text-[13.5px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
                 >
                   <Download className="h-4 w-4" />

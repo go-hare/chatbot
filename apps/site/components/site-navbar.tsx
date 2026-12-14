@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Download } from 'lucide-react';
 import { ChatbotLogo } from '@/components/chatbot-logo';
 import { ThemeToggle } from '@/components/theme-toggle';
-import { appName } from '@/lib/shared';
+import { appName, macDownloadUrl } from '@/lib/shared';
 
 const NAV_ITEMS = [
   { label: '首页', href: '/' },
@@ -73,13 +73,14 @@ export function SiteNavbar() {
             文档
           </Link>
           <ThemeToggle />
-          <Link
-            href="/#download"
+          <a
+            href={macDownloadUrl}
+            download
             className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cb-surface-inverse)] px-4 py-2 text-[13px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
           >
             <Download className="h-3.5 w-3.5" />
             <span>下载桌面端</span>
-          </Link>
+          </a>
         </div>
       </div>
     </header>
