@@ -3,11 +3,14 @@ package cluster
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"hash/fnv"
 	"log/slog"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -18,6 +21,12 @@ const (
 	SignalTaskAvailable           = "task_available"
 	SignalTaskCancel              = "task_cancel"
 	SignalTaskSupplementAvailable = "task_supplement_available"
+	SignalTaskFinished            = "task_finished"
+
+	defaultStreamShards   = 4
+	defaultStreamMaxLen   = 4096
+	defaultPublishBufSize = 2048
+	defaultDedupRingSize  = 512
 )
 
 // RedisConfig holds optional Redis cluster settings loaded from environment.
@@ -60,7 +69,7 @@ func NewRedisClient(ctx context.Context, cfg RedisConfig) (*redis.Client, error)
 		Password:     cfg.Password,
 		DB:           cfg.DB,
 		DialTimeout:  3 * time.Second,
-		ReadTimeout:  3 * time.Second,
+		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 3 * time.Second,
 	})
 	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -74,6 +83,7 @@ func NewRedisClient(ctx context.Context, cfg RedisConfig) (*redis.Client, error)
 
 // SSERelayMessage carries an SSE broadcast across gateway nodes.
 type SSERelayMessage struct {
+	EventID       string          `json:"eventId,omitempty"`
 	NodeID        string          `json:"nodeId"`
 	Topics        []string        `json:"topics"`
 	IncludeGlobal bool            `json:"includeGlobal"`
@@ -81,8 +91,9 @@ type SSERelayMessage struct {
 	Data          json.RawMessage `json:"data"`
 }
 
-// DaemonSignal carries a daemon wakeup/cancel/supplement hint across gateway nodes.
+// DaemonSignal carries a daemon wakeup/cancel/supplement/finish hint across gateway nodes.
 type DaemonSignal struct {
+	EventID      string `json:"eventId,omitempty"`
 	NodeID       string `json:"nodeId"`
 	Kind         string `json:"kind"`
 	RuntimeID    string `json:"runtimeId"`
@@ -90,7 +101,7 @@ type DaemonSignal struct {
 	SupplementID string `json:"supplementId,omitempty"`
 }
 
-// Relay abstracts cross-node pub/sub for SSE events and daemon control signals.
+// Relay abstracts cross-node streaming pub/sub for SSE events and daemon control signals.
 type Relay interface {
 	NodeID() string
 	PublishSSE(topics []string, includeGlobal bool, eventType string, data []byte)
@@ -99,41 +110,139 @@ type Relay interface {
 	Close() error
 }
 
+// dedupRing bounds per-node event ID deduplication to fixed memory.
+type dedupRing struct {
+	mu    sync.Mutex
+	ring  []string
+	seen  map[string]struct{}
+	index int
+}
+
+func newDedupRing(size int) *dedupRing {
+	if size <= 0 {
+		size = defaultDedupRingSize
+	}
+	return &dedupRing{
+		ring: make([]string, size),
+		seen: make(map[string]struct{}, size),
+	}
+}
+
+func (d *dedupRing) MarkSeen(id string) bool {
+	if id == "" {
+		return false
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if _, ok := d.seen[id]; ok {
+		return true
+	}
+	if old := d.ring[d.index]; old != "" {
+		delete(d.seen, old)
+	}
+	d.ring[d.index] = id
+	d.seen[id] = struct{}{}
+	d.index = (d.index + 1) % len(d.ring)
+	return false
+}
+
+func shardIndex(key string, shards int) int {
+	if shards <= 1 {
+		return 0
+	}
+	h := fnv.New32a()
+	_, _ = h.Write([]byte(key))
+	return int(h.Sum32() % uint32(shards))
+}
+
+type streamPublishItem struct {
+	stream  string
+	payload []byte
+}
+
 // ============================================================================
-// Redis Pub/Sub Relay
+// Sharded Redis Streams Relay (dedicated read/write clients + async publish)
 // ============================================================================
 
 type RedisRelay struct {
-	client        *redis.Client
+	writeClient   *redis.Client
+	readClient    *redis.Client
+	ownsReadCli   bool
 	nodeID        string
-	sseChannel    string
-	daemonChannel string
+	sseStreams    []string
+	daemonStreams []string
+	dedup         *dedupRing
+	pubCh         chan streamPublishItem
+
+	PublishedTotal atomic.Int64
+	DroppedTotal   atomic.Int64
+	DeliveredTotal atomic.Int64
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	closed bool
 }
 
-func NewRedisRelay(client *redis.Client, keyPrefix string) *RedisRelay {
+func NewRedisRelay(writeClient *redis.Client, keyPrefix string) *RedisRelay {
 	prefix := strings.TrimSpace(keyPrefix)
 	if prefix == "" {
 		prefix = "chatbot"
 	}
+	sseStreams := make([]string, defaultStreamShards)
+	daemonStreams := make([]string, defaultStreamShards)
+	for i := 0; i < defaultStreamShards; i++ {
+		sseStreams[i] = fmt.Sprintf("%s:stream:sse:%d", prefix, i)
+		daemonStreams[i] = fmt.Sprintf("%s:stream:daemon:%d", prefix, i)
+	}
+
+	var readCli *redis.Client
+	ownsRead := false
+	if writeClient != nil {
+		opt := writeClient.Options()
+		readCli = redis.NewClient(&redis.Options{
+			Addr:         opt.Addr,
+			Password:     opt.Password,
+			DB:           opt.DB,
+			DialTimeout:  3 * time.Second,
+			ReadTimeout:  10 * time.Second,
+			WriteTimeout: 3 * time.Second,
+		})
+		ownsRead = true
+	}
+
 	return &RedisRelay{
-		client:        client,
+		writeClient:   writeClient,
+		readClient:    readCli,
+		ownsReadCli:   ownsRead,
 		nodeID:        "node-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
-		sseChannel:    prefix + ":relay:sse",
-		daemonChannel: prefix + ":relay:daemon",
+		sseStreams:    sseStreams,
+		daemonStreams: daemonStreams,
+		dedup:         newDedupRing(defaultDedupRingSize),
+		pubCh:         make(chan streamPublishItem, defaultPublishBufSize),
 	}
 }
 
 func (r *RedisRelay) NodeID() string { return r.nodeID }
 
-func (r *RedisRelay) PublishSSE(topics []string, includeGlobal bool, eventType string, data []byte) {
-	if r == nil || r.client == nil || len(topics) == 0 {
+func (r *RedisRelay) enqueuePublish(stream string, payload []byte) {
+	if r == nil || r.writeClient == nil {
 		return
 	}
+	select {
+	case r.pubCh <- streamPublishItem{stream: stream, payload: payload}:
+	default:
+		r.DroppedTotal.Add(1)
+		slog.Warn("redis stream relay publish queue full; dropping frame", "stream", stream)
+	}
+}
+
+func (r *RedisRelay) PublishSSE(topics []string, includeGlobal bool, eventType string, data []byte) {
+	if r == nil || r.writeClient == nil || len(topics) == 0 {
+		return
+	}
+	evID := uuid.NewString()
 	raw, err := json.Marshal(SSERelayMessage{
+		EventID:       evID,
 		NodeID:        r.nodeID,
 		Topics:        topics,
 		IncludeGlobal: includeGlobal,
@@ -143,31 +252,32 @@ func (r *RedisRelay) PublishSSE(topics []string, includeGlobal bool, eventType s
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := r.client.Publish(ctx, r.sseChannel, raw).Err(); err != nil {
-		slog.Warn("redis sse relay publish failed", "event_type", eventType, "error", err)
-	}
+	stream := r.sseStreams[shardIndex(topics[0], len(r.sseStreams))]
+	r.enqueuePublish(stream, raw)
 }
 
 func (r *RedisRelay) PublishDaemonSignal(sig DaemonSignal) {
-	if r == nil || r.client == nil || strings.TrimSpace(sig.RuntimeID) == "" {
+	if r == nil || r.writeClient == nil || (strings.TrimSpace(sig.RuntimeID) == "" && strings.TrimSpace(sig.TaskID) == "") {
 		return
 	}
 	sig.NodeID = r.nodeID
+	if sig.EventID == "" {
+		sig.EventID = uuid.NewString()
+	}
 	raw, err := json.Marshal(sig)
 	if err != nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	if err := r.client.Publish(ctx, r.daemonChannel, raw).Err(); err != nil {
-		slog.Warn("redis daemon relay publish failed", "kind", sig.Kind, "runtime_id", sig.RuntimeID, "error", err)
+	shardKey := sig.RuntimeID
+	if shardKey == "" {
+		shardKey = sig.TaskID
 	}
+	stream := r.daemonStreams[shardIndex(shardKey, len(r.daemonStreams))]
+	r.enqueuePublish(stream, raw)
 }
 
 func (r *RedisRelay) Start(ctx context.Context, onSSE func(SSERelayMessage), onDaemon func(DaemonSignal)) {
-	if r == nil || r.client == nil {
+	if r == nil || r.writeClient == nil || r.readClient == nil {
 		return
 	}
 	runCtx, cancel := context.WithCancel(ctx)
@@ -180,59 +290,111 @@ func (r *RedisRelay) Start(ctx context.Context, onSSE func(SSERelayMessage), onD
 	r.cancel = cancel
 	r.mu.Unlock()
 
+	// Async non-blocking writer goroutine (prevents Redis latency from blocking HTTP handlers).
+	go func() {
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case item := <-r.pubCh:
+				pubCtx, pubCancel := context.WithTimeout(runCtx, 2*time.Second)
+				err := r.writeClient.XAdd(pubCtx, &redis.XAddArgs{
+					Stream: item.stream,
+					MaxLen: defaultStreamMaxLen,
+					Approx: true,
+					Values: map[string]any{"p": item.payload},
+				}).Err()
+				pubCancel()
+				if err != nil {
+					slog.Warn("redis stream xadd failed", "stream", item.stream, "error", err)
+				} else {
+					r.PublishedTotal.Add(1)
+				}
+			}
+		}
+	}()
+
+	// Dedicated sharded XREAD consumer loop preserving per-stream cursors across transient blips.
 	go func() {
 		defer cancel()
+		allStreams := make([]string, 0, len(r.sseStreams)+len(r.daemonStreams))
+		allStreams = append(allStreams, r.sseStreams...)
+		allStreams = append(allStreams, r.daemonStreams...)
+
+		isDaemonStream := make(map[string]bool, len(r.daemonStreams))
+		for _, s := range r.daemonStreams {
+			isDaemonStream[s] = true
+		}
+
+		cursors := make(map[string]string, len(allStreams))
+		for _, s := range allStreams {
+			cursors[s] = "$"
+		}
+
 		for {
 			if runCtx.Err() != nil {
 				return
 			}
-			pubsub := r.client.Subscribe(runCtx, r.sseChannel, r.daemonChannel)
-			ch := pubsub.Channel()
-			for {
+			args := make([]string, 0, len(allStreams)*2)
+			args = append(args, allStreams...)
+			for _, s := range allStreams {
+				args = append(args, cursors[s])
+			}
+			res, err := r.readClient.XRead(runCtx, &redis.XReadArgs{
+				Streams: args,
+				Count:   64,
+				Block:   2 * time.Second,
+			}).Result()
+			if err != nil {
+				if err == redis.Nil || runCtx.Err() != nil {
+					continue
+				}
+				slog.Warn("redis stream xread error; retrying", "error", err)
+				timer := time.NewTimer(time.Second)
 				select {
 				case <-runCtx.Done():
-					_ = pubsub.Close()
+					timer.Stop()
 					return
-				case msg, ok := <-ch:
-					if !ok {
-						_ = pubsub.Close()
-						goto reconnect
+				case <-timer.C:
+				}
+				continue
+			}
+
+			for _, st := range res {
+				for _, msg := range st.Messages {
+					cursors[st.Stream] = msg.ID
+					rawPayload, ok := msg.Values["p"].(string)
+					if !ok || rawPayload == "" {
+						continue
 					}
-					switch msg.Channel {
-					case r.sseChannel:
-						if onSSE == nil {
-							continue
-						}
-						var ev SSERelayMessage
-						if err := json.Unmarshal([]byte(msg.Payload), &ev); err != nil {
-							continue
-						}
-						if ev.NodeID == r.nodeID {
-							continue
-						}
-						onSSE(ev)
-					case r.daemonChannel:
+					if isDaemonStream[st.Stream] {
 						if onDaemon == nil {
 							continue
 						}
 						var sig DaemonSignal
-						if err := json.Unmarshal([]byte(msg.Payload), &sig); err != nil {
+						if err := json.Unmarshal([]byte(rawPayload), &sig); err != nil {
 							continue
 						}
-						if sig.NodeID == r.nodeID {
+						if sig.NodeID == r.nodeID || r.dedup.MarkSeen(sig.EventID) {
 							continue
 						}
+						r.DeliveredTotal.Add(1)
 						onDaemon(sig)
+					} else {
+						if onSSE == nil {
+							continue
+						}
+						var ev SSERelayMessage
+						if err := json.Unmarshal([]byte(rawPayload), &ev); err != nil {
+							continue
+						}
+						if ev.NodeID == r.nodeID || r.dedup.MarkSeen(ev.EventID) {
+							continue
+						}
+						r.DeliveredTotal.Add(1)
+						onSSE(ev)
 					}
 				}
-			}
-		reconnect:
-			timer := time.NewTimer(time.Second)
-			select {
-			case <-runCtx.Done():
-				timer.Stop()
-				return
-			case <-timer.C:
 			}
 		}
 	}()
@@ -248,6 +410,9 @@ func (r *RedisRelay) Close() error {
 	r.mu.Unlock()
 	if cancel != nil {
 		cancel()
+	}
+	if r.ownsReadCli && r.readClient != nil {
+		return r.readClient.Close()
 	}
 	return nil
 }
@@ -274,6 +439,7 @@ func (b *InMemoryRelayBus) NewNode(nodeID string) *InMemoryRelayNode {
 	n := &InMemoryRelayNode{
 		bus:    b,
 		nodeID: nodeID,
+		dedup:  newDedupRing(defaultDedupRingSize),
 	}
 	b.mu.Lock()
 	b.nodes[nodeID] = n
@@ -284,6 +450,7 @@ func (b *InMemoryRelayBus) NewNode(nodeID string) *InMemoryRelayNode {
 type InMemoryRelayNode struct {
 	bus      *InMemoryRelayBus
 	nodeID   string
+	dedup    *dedupRing
 	mu       sync.RWMutex
 	onSSE    func(SSERelayMessage)
 	onDaemon func(DaemonSignal)
@@ -300,6 +467,7 @@ func (n *InMemoryRelayNode) Start(_ context.Context, onSSE func(SSERelayMessage)
 
 func (n *InMemoryRelayNode) PublishSSE(topics []string, includeGlobal bool, eventType string, data []byte) {
 	msg := SSERelayMessage{
+		EventID:       uuid.NewString(),
 		NodeID:        n.nodeID,
 		Topics:        append([]string(nil), topics...),
 		IncludeGlobal: includeGlobal,
@@ -315,6 +483,9 @@ func (n *InMemoryRelayNode) PublishSSE(topics []string, includeGlobal bool, even
 	}
 	n.bus.mu.RUnlock()
 	for _, peer := range peers {
+		if peer.dedup.MarkSeen(msg.EventID) {
+			continue
+		}
 		peer.mu.RLock()
 		fn := peer.onSSE
 		peer.mu.RUnlock()
@@ -326,6 +497,9 @@ func (n *InMemoryRelayNode) PublishSSE(topics []string, includeGlobal bool, even
 
 func (n *InMemoryRelayNode) PublishDaemonSignal(sig DaemonSignal) {
 	sig.NodeID = n.nodeID
+	if sig.EventID == "" {
+		sig.EventID = uuid.NewString()
+	}
 	n.bus.mu.RLock()
 	peers := make([]*InMemoryRelayNode, 0, len(n.bus.nodes))
 	for id, peer := range n.bus.nodes {
@@ -335,6 +509,9 @@ func (n *InMemoryRelayNode) PublishDaemonSignal(sig DaemonSignal) {
 	}
 	n.bus.mu.RUnlock()
 	for _, peer := range peers {
+		if peer.dedup.MarkSeen(sig.EventID) {
+			continue
+		}
 		peer.mu.RLock()
 		fn := peer.onDaemon
 		peer.mu.RUnlock()

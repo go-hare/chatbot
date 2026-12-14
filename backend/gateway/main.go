@@ -132,6 +132,11 @@ func run() error {
 			return fmt.Errorf("初始化 Daemon Token 表失败: %w", dtokErr)
 		}
 		handler.SetDaemonTokenStore(pgDaemonTokenStore)
+		pgDaemonRuntimeStore, drtErr := imdao.NewPostgresDaemonRuntimeStore(schedDB.GORM())
+		if drtErr != nil {
+			return fmt.Errorf("初始化 Daemon Runtime 绑定表失败: %w", drtErr)
+		}
+		handler.SetDaemonRuntimeStore(pgDaemonRuntimeStore)
 	} else {
 		slog.Warn("网关未配置 DATABASE_DSN，邀请链接、好友关系、任务与 Agent 执行目录存储正运行在隔离的内存回退模式，无法与远程 IM 进程共享状态")
 	}
@@ -156,8 +161,9 @@ func run() error {
 		hub.SetRelay(relay)
 		daemonHub.SetRelay(relay)
 		daemonHub.SetLivenessStore(liveness)
+		handler.SetRateLimitBackend(cluster.NewRedisRateLimitBackend(redisClient, redisCfg.KeyPrefix))
 		clusterRelay = relay
-		slog.Info("网关已启用 Redis 集群中继与 Runtime Liveness", "redis_addr", redisCfg.Addr, "node_id", relay.NodeID())
+		slog.Info("网关已启用 Redis Streams 集群中继、Runtime Liveness 与分布式限流", "redis_addr", redisCfg.Addr, "node_id", relay.NodeID())
 	} else {
 		slog.Info("网关运行在单节点模式（未设置 REDIS_ADDR）")
 	}

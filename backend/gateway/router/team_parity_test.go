@@ -296,3 +296,282 @@ func TestMultiNodeClusterRelaySSEAndDaemonLiveness(t *testing.T) {
 		t.Fatalf("expected ListOnlineRuntimesForUser to include cluster runtime, got %+v", list)
 	}
 }
+
+func TestTeamParitySecurityAndMultiNodeStatelessHardening(t *testing.T) {
+	imCli := &localIMClient{srv: imsvc.New(logic.New(imdao.NewMemoryStore()))}
+	secret := []byte("team-parity-hardening-secret-012345")
+
+	// Shared cluster stores (Postgres + Redis equivalents)
+	taskStore := imdao.NewMemoryDaemonTaskStore()
+	tokenStore := imdao.NewMemoryDaemonTokenStore()
+	runtimeStore := imdao.NewMemoryDaemonRuntimeStore()
+	liveness := cluster.NewMemoryLivenessStore()
+	bus := cluster.NewInMemoryRelayBus()
+
+	relayA := bus.NewNode("gw-a")
+	relayB := bus.NewNode("gw-b")
+	defer relayA.Close()
+	defer relayB.Close()
+
+	makeNode := func(relay cluster.Relay) (*imhandler.Handler, *server.Hertz, func()) {
+		evHub := sse.NewEventHub()
+		evHub.SetRelay(relay)
+		resp := sse.NewAgentResponder(imCli, evHub)
+		h := imhandler.New(imCli, evHub, resp, secret)
+		h.SetDaemonTaskStore(taskStore)
+		h.SetDaemonTokenStore(tokenStore)
+		h.SetDaemonRuntimeStore(runtimeStore)
+		h.DaemonHub().SetRelay(relay)
+		h.DaemonHub().SetLivenessStore(liveness)
+		relay.Start(context.Background(), func(ev cluster.SSERelayMessage) {
+			evHub.DeliverRemote(ev.Topics, ev.IncludeGlobal, ev.EventType, ev.Data)
+		}, func(sig cluster.DaemonSignal) {
+			h.DaemonHub().HandleRemoteSignal(sig)
+		})
+		srv := server.New()
+		router.Register(srv, h, secret)
+		cleanup := func() {
+			resp.Shutdown()
+			h.DaemonHub().Close()
+			evHub.Close()
+		}
+		return h, srv, cleanup
+	}
+
+	hA, srvA, cleanA := makeNode(relayA)
+	defer cleanA()
+	hB, srvB, cleanB := makeNode(relayB)
+	defer cleanB()
+
+	doReq := func(srv *server.Hertz, method, path, body, bearer string) (int, map[string]any, string) {
+		t.Helper()
+		var opts []ut.Header
+		opts = append(opts, ut.Header{Key: "Content-Type", Value: "application/json"})
+		if bearer != "" {
+			opts = append(opts, ut.Header{Key: "Authorization", Value: "Bearer " + bearer})
+		}
+		var bodyReader *ut.Body
+		if body != "" {
+			bodyReader = &ut.Body{Body: strings.NewReader(body), Len: len(body)}
+		}
+		w := ut.PerformRequest(srv.Engine, method, path, bodyReader, opts...)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out, w.Body.String()
+	}
+
+	// 1. Login and mint workspace-scoped mdt_ token
+	code, loginResp, _ := doReq(srvA, http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "")
+	if code != http.StatusOK {
+		t.Fatalf("login failed: %d %+v", code, loginResp)
+	}
+	userJWT := loginResp["data"].(map[string]any)["token"].(string)
+
+	code, mintResp, _ := doReq(srvA, http.MethodPost, "/api/v1/daemon/tokens", `{"daemonId":"node-a-box","workspaceId":"ws-default","name":"Node A Box"}`, userJWT)
+	if code != http.StatusOK {
+		t.Fatalf("create daemon token failed: %d %+v", code, mintResp)
+	}
+	mdt := mintResp["data"].(map[string]any)["plainToken"].(string)
+
+	// 2. Register daemon ONLY on Node A; mark alive in shared liveness store
+	code, regResp, _ := doReq(srvA, http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"node-a-box","bootId":"boot-a-1","capabilities":["task_supplement"],"agents":[{"platform":"claude","name":"Claude Cluster"}]}`, mdt)
+	if code != http.StatusOK {
+		t.Fatalf("register on Node A failed: %d %+v", code, regResp)
+	}
+	runtimesArr := regResp["data"].(map[string]any)["runtimes"].([]any)
+	agentID := runtimesArr[0].(map[string]any)["agentId"].(string)
+	if err := liveness.MarkAlive(context.Background(), cluster.RuntimeLiveness{
+		RuntimeID: "node-a-box:claude",
+		OwnerID:   "user-self",
+		DaemonID:  "node-a-box",
+		BootID:    "boot-a-1",
+		NodeID:    "gw-a",
+	}, 45*time.Second); err != nil {
+		t.Fatalf("MarkAlive failed: %v", err)
+	}
+
+	// P0-5: Node B (never saw register or WS!) resolves agent online via DaemonRuntimeStore + LivenessStore!
+	rtOnB, onlineOnB := hB.DaemonHub().OnlineRuntimeForAgent(agentID)
+	if !onlineOnB || rtOnB != "node-a-box:claude" {
+		t.Fatalf("Node B OnlineRuntimeForAgent(%s) = (%q, %v), want (node-a-box:claude, true)", agentID, rtOnB, onlineOnB)
+	}
+
+	// Configure secret CustomEnv & MCPConfigJSON on agentID via user JWT
+	code, _, _ = doReq(srvA, http.MethodPatch, "/api/v1/agents/"+agentID+"/config", `{"mcpConfigJson":"{\"mcpServers\":{\"secretSrv\":{\"command\":\"node\"}}}"}`, userJWT)
+	if code != http.StatusOK {
+		t.Fatalf("update agent mcpConfigJson failed: %d", code)
+	}
+	code, _, _ = doReq(srvA, http.MethodPut, "/api/v1/agents/"+agentID+"/env", `{"env":{"OPENAI_API_KEY":"sk-super-secret-env-999"}}`, userJWT)
+	if code != http.StatusOK {
+		t.Fatalf("update agent env failed: %d", code)
+	}
+
+	// P0-2: Enqueue a task in ws-other AND a task in ws-default; workspace-scoped mdt_ must ONLY claim ws-default!
+	hA.DaemonHub().EnqueueTask(&daemonws.ActiveTask{
+		Task: daemonws.DaemonTask{
+			TaskID:      "task-other-ws",
+			RuntimeID:   "node-a-box:claude",
+			AgentID:     agentID,
+			Platform:    "claude",
+			WorkspaceID: "ws-other",
+			GroupID:     "grp-other",
+			MessageID:   "msg-other-ws",
+			Prompt:      "other ws",
+		},
+		OwnerUserID: "user-self",
+		ActorID:     "user-self",
+		IsOwnerTurn: true,
+	})
+
+	shellDefault, shellErr := imCli.CreateStreamingMessage(context.Background(), &im.CreateStreamingMessageRequest{
+		WorkspaceId: "ws-default",
+		GroupId:     "grp-arch",
+		SenderId:    agentID,
+	})
+	if shellErr != nil || shellDefault == nil {
+		t.Fatalf("CreateStreamingMessage failed: %v", shellErr)
+	}
+	hA.DaemonHub().EnqueueTask(&daemonws.ActiveTask{
+		Task: daemonws.DaemonTask{
+			TaskID:      "task-multi-node-1",
+			RuntimeID:   "node-a-box:claude",
+			AgentID:     agentID,
+			Platform:    "claude",
+			WorkspaceID: "ws-default",
+			GroupID:     "grp-arch",
+			MessageID:   shellDefault.Id,
+			Prompt:      "cross node test",
+			IsOwnerTurn: true,
+			AgentConfig: daemonws.TaskAgentConfig{
+				CustomEnv:     map[string]string{"OPENAI_API_KEY": "sk-super-secret-env-999"},
+				MCPConfigJSON: `{"mcpServers":{"secretSrv":{"command":"node"}}}`,
+			},
+		},
+		OwnerUserID: "user-self",
+		ActorID:     "user-self",
+		IsOwnerTurn: true,
+		EventTopics: []string{"ws-default"},
+	})
+
+	// P0-3: Verify DB task_payload_json stripped plaintext CustomEnv & MCPConfigJSON!
+	recBeforeClaim, exists, _ := taskStore.GetTask(context.Background(), "task-multi-node-1")
+	if !exists {
+		t.Fatal("expected task-multi-node-1 persisted in DB")
+	}
+	if strings.Contains(recBeforeClaim.TaskPayloadJSON, "sk-super-secret-env-999") || strings.Contains(recBeforeClaim.TaskPayloadJSON, "secretSrv") {
+		t.Fatalf("P0-3 VIOLATION: plaintext secrets persisted in task_payload_json: %s", recBeforeClaim.TaskPayloadJSON)
+	}
+
+	// Claim on Node B using ws-default scoped mdt_ -> skips ws-other, claims task-multi-node-1, re-hydrates secrets!
+	code, claimResp, _ := doReq(srvB, http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"node-a-box:claude"}`, mdt)
+	if code != http.StatusOK {
+		t.Fatalf("cross-node claim on Node B failed: %d %+v", code, claimResp)
+	}
+	claimed := claimResp["data"].(map[string]any)["task"].(map[string]any)
+	if claimed["taskId"] != "task-multi-node-1" {
+		t.Fatalf("workspace-scoped mdt_ claimed wrong task: %+v", claimed)
+	}
+	agentCfg := claimed["agentConfig"].(map[string]any)
+	envMap, _ := agentCfg["customEnv"].(map[string]any)
+	if envMap["OPENAI_API_KEY"] != "sk-super-secret-env-999" {
+		t.Fatalf("expected live re-hydrated CustomEnv on owner claim, got %+v", envMap)
+	}
+	if !strings.Contains(agentCfg["mcpConfigJson"].(string), "secretSrv") {
+		t.Fatalf("expected live re-hydrated MCPConfigJSON on owner claim, got %q", agentCfg["mcpConfigJson"])
+	}
+	mtt := claimed["taskToken"].(string)
+
+	// Verify DB state is `dispatched`, then `/start` transitions to `running`!
+	recDispatched, _, _ := taskStore.GetTask(context.Background(), "task-multi-node-1")
+	if recDispatched.Status != imdao.DaemonTaskStatusDispatched {
+		t.Fatalf("status after claim = %q, want dispatched", recDispatched.Status)
+	}
+	code, _, _ = doReq(srvB, http.MethodPost, "/api/v1/daemon/tasks/task-multi-node-1/start", `{"sessionId":"sess-1"}`, mtt)
+	if code != http.StatusOK {
+		t.Fatalf("start failed: %d", code)
+	}
+	recRunning, _, _ := taskStore.GetTask(context.Background(), "task-multi-node-1")
+	if recRunning.Status != imdao.DaemonTaskStatusRunning {
+		t.Fatalf("status after /start = %q, want running", recRunning.Status)
+	}
+
+	// P0-1: Both `mtt_` and `mdt_` MUST be forbidden on POST /supplements!
+	code, _, _ = doReq(srvB, http.MethodPost, "/api/v1/daemon/tasks/task-multi-node-1/supplements", `{"prompt":"injected"}`, mtt)
+	if code != http.StatusForbidden {
+		t.Fatalf("P0-1 VIOLATION: mtt_ on POST /supplements = %d, want 403", code)
+	}
+	code, _, _ = doReq(srvB, http.MethodPost, "/api/v1/daemon/tasks/task-multi-node-1/supplements", `{"prompt":"injected"}`, mdt)
+	if code != http.StatusForbidden {
+		t.Fatalf("P0-1 VIOLATION: mdt_ on POST /supplements = %d, want 403", code)
+	}
+
+	// P1-9: `mdt_` is allowed to reach GET /api/v1/uploads/* (returns 404 for nonexistent file, NOT 403!)
+	code, _, _ = doReq(srvA, http.MethodGet, "/api/v1/uploads/nonexistent/file.txt", "", mdt)
+	if code == http.StatusForbidden || code == http.StatusUnauthorized {
+		t.Fatalf("P1-9 VIOLATION: mdt_ blocked on GET /api/v1/uploads/* with %d", code)
+	}
+
+	// P0-5: Chunk 1 on Node A, Chunk 2 on Node B -> atomic DB merge preserves BOTH chunks!
+	code, _, _ = doReq(srvA, http.MethodPost, "/api/v1/daemon/tasks/task-multi-node-1/events", `{"events":[{"seq":1,"type":"text","content":"第一部分-"}]}`, mtt)
+	if code != http.StatusOK {
+		t.Fatalf("Node A /events failed: %d", code)
+	}
+	code, _, _ = doReq(srvB, http.MethodPost, "/api/v1/daemon/tasks/task-multi-node-1/events", `{"events":[{"seq":2,"type":"text","content":"第二部分"}]}`, mtt)
+	if code != http.StatusOK {
+		t.Fatalf("Node B /events failed: %d", code)
+	}
+	recMerged, _, _ := taskStore.GetTask(context.Background(), "task-multi-node-1")
+	if recMerged.TextBuf != "第一部分-第二部分" {
+		t.Fatalf("cross-node atomic progress merge lost chunk: got %q, want %q", recMerged.TextBuf, "第一部分-第二部分")
+	}
+
+	// P0-5 + P1-8: Node A cancels the task running on Node B; daemon then calls /complete -> MUST settle as `cancelled` (not `succeeded`) AND evict Node B's h.running!
+	if _, ok := hA.DaemonHub().CancelGroupTaskByActor("grp-arch", "user-self"); !ok {
+		t.Fatal("Node A CancelGroupTaskByActor failed to cancel Node B's task")
+	}
+	recCancelling, _, _ := taskStore.GetTask(context.Background(), "task-multi-node-1")
+	if recCancelling.Status != imdao.DaemonTaskStatusCancelling || recCancelling.CancelledByID != "user-self" {
+		t.Fatalf("expected cancelling by user-self, got status=%q by=%q", recCancelling.Status, recCancelling.CancelledByID)
+	}
+	// Daemon finishes late and hits /complete on Node A -> must converge to cancelled & preserve merged text!
+	code, compResp, _ := doReq(srvA, http.MethodPost, "/api/v1/daemon/tasks/task-multi-node-1/complete", `{"output":"stale"}`, mtt)
+	if code != http.StatusOK {
+		t.Fatalf("late /complete on cancelling task failed: %d %+v", code, compResp)
+	}
+	recFinal, _, _ := taskStore.GetTask(context.Background(), "task-multi-node-1")
+	if recFinal.Status != imdao.DaemonTaskStatusCancelled {
+		t.Fatalf("P1-8 VIOLATION: /complete on cancelling task settled as %q, want cancelled", recFinal.Status)
+	}
+	if recFinal.TaskPayloadJSON != "" {
+		t.Fatalf("expected task_payload_json cleared on terminal state, got %q", recFinal.TaskPayloadJSON)
+	}
+	// Verify SignalTaskFinished evicted Node B's h.running!
+	evictDeadline := time.Now().Add(time.Second)
+	for time.Now().Before(evictDeadline) {
+		if _, stillRunning := hB.DaemonHub().GetRunningTask("task-multi-node-1"); !stillRunning {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, stillRunning := hB.DaemonHub().GetRunningTask("task-multi-node-1"); stillRunning {
+		t.Fatal("P0-5 VIOLATION: Node B h.running was not evicted after Node A finished task")
+	}
+
+	// Deregister endpoint marks runtime offline in DB + LivenessStore immediately
+	code, deregResp, _ := doReq(srvA, http.MethodPost, "/api/v1/daemon/deregister", `{"daemonId":"node-a-box","runtimeIds":["node-a-box:claude"]}`, mdt)
+	if code != http.StatusOK {
+		t.Fatalf("POST /api/v1/daemon/deregister failed: %d %+v", code, deregResp)
+	}
+	if _, alive, _ := liveness.IsAlive(context.Background(), "node-a-box:claude"); alive {
+		t.Fatal("expected runtime liveness removed after /deregister")
+	}
+	if recRT, ok, _ := runtimeStore.GetRuntimeByID(context.Background(), "node-a-box:claude"); !ok || recRT.Status != "offline" {
+		t.Fatalf("expected runtime status=offline in DB after /deregister, got %+v", recRT)
+	}
+
+	// Prometheus /metrics endpoint
+	code, _, rawMetrics := doReq(srvA, http.MethodGet, "/metrics", "", "")
+	if code != http.StatusOK || !strings.Contains(rawMetrics, "chatbot_daemon_claims_total") {
+		t.Fatalf("GET /metrics failed: code=%d body=%q", code, rawMetrics)
+	}
+}

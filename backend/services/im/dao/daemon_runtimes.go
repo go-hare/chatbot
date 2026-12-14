@@ -1,0 +1,377 @@
+package dao
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
+)
+
+const pgDaemonRuntimesMigrationLockID int64 = 70421008
+
+const runtimeHeartbeatDBFlushInterval = 60 * time.Second
+
+const daemonRuntimesDDL = `
+CREATE TABLE IF NOT EXISTS daemon_runtime_bindings (
+    runtime_id TEXT PRIMARY KEY,
+    owner_user_id TEXT NOT NULL,
+    daemon_id TEXT NOT NULL DEFAULT '',
+    agent_id TEXT NOT NULL DEFAULT '',
+    platform TEXT NOT NULL DEFAULT '',
+    boot_id TEXT NOT NULL DEFAULT '',
+    capabilities_json TEXT NOT NULL DEFAULT '[]',
+    status TEXT NOT NULL DEFAULT 'online',
+    last_seen_at TIMESTAMPTZ NOT NULL,
+    updated_at TIMESTAMPTZ NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_daemon_runtime_bindings_owner
+    ON daemon_runtime_bindings (owner_user_id);
+CREATE INDEX IF NOT EXISTS idx_daemon_runtime_bindings_agent
+    ON daemon_runtime_bindings (agent_id);
+`
+
+// DaemonRuntimeRecord is the cluster-authoritative binding between runtime_id,
+// owner_user_id, daemon_id, agent_id, boot_id, and capabilities so any gateway node
+// can route, authorize, cancel, or supplement tasks without node-local split-brain.
+type DaemonRuntimeRecord struct {
+	RuntimeID        string    `gorm:"column:runtime_id;primaryKey"`
+	OwnerUserID      string    `gorm:"column:owner_user_id"`
+	DaemonID         string    `gorm:"column:daemon_id"`
+	AgentID          string    `gorm:"column:agent_id"`
+	Platform         string    `gorm:"column:platform"`
+	BootID           string    `gorm:"column:boot_id"`
+	CapabilitiesJSON string    `gorm:"column:capabilities_json"`
+	Status           string    `gorm:"column:status"`
+	LastSeenAt       time.Time `gorm:"column:last_seen_at"`
+	UpdatedAt        time.Time `gorm:"column:updated_at"`
+}
+
+func (DaemonRuntimeRecord) TableName() string { return "daemon_runtime_bindings" }
+
+func (r DaemonRuntimeRecord) HasCapability(cap string) bool {
+	cap = strings.TrimSpace(cap)
+	if cap == "" || strings.TrimSpace(r.CapabilitiesJSON) == "" {
+		return false
+	}
+	var caps []string
+	if err := json.Unmarshal([]byte(r.CapabilitiesJSON), &caps); err != nil {
+		return false
+	}
+	for _, c := range caps {
+		if strings.TrimSpace(c) == cap {
+			return true
+		}
+	}
+	return false
+}
+
+// DaemonRuntimeStore persists cluster-wide runtime metadata and throttled DB heartbeats.
+type DaemonRuntimeStore interface {
+	UpsertRuntimeBinding(ctx context.Context, rec DaemonRuntimeRecord) error
+	GetRuntimeByID(ctx context.Context, runtimeID string) (DaemonRuntimeRecord, bool, error)
+	GetRuntimeByAgentID(ctx context.Context, agentID string) (DaemonRuntimeRecord, bool, error)
+	ListRuntimesByOwner(ctx context.Context, ownerUserID string) ([]DaemonRuntimeRecord, error)
+	TouchRuntimeHeartbeat(ctx context.Context, runtimeIDs []string, bootID string) error
+	MarkRuntimesOffline(ctx context.Context, ownerUserID string, runtimeIDs []string) error
+}
+
+var (
+	_ DaemonRuntimeStore = (*PostgresDaemonRuntimeStore)(nil)
+	_ DaemonRuntimeStore = (*MemoryDaemonRuntimeStore)(nil)
+)
+
+// ============================================================================
+// PostgreSQL DaemonRuntimeStore
+// ============================================================================
+
+type PostgresDaemonRuntimeStore struct {
+	db        *gorm.DB
+	nowFunc   func() time.Time
+	flushMu   sync.Mutex
+	lastFlush map[string]time.Time
+}
+
+func NewPostgresDaemonRuntimeStore(db *gorm.DB) (*PostgresDaemonRuntimeStore, error) {
+	if db == nil {
+		return nil, errors.New("postgres db is nil")
+	}
+	s := &PostgresDaemonRuntimeStore{
+		db:        db,
+		lastFlush: make(map[string]time.Time),
+	}
+	if err := s.migrate(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *PostgresDaemonRuntimeStore) now() time.Time {
+	if s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *PostgresDaemonRuntimeStore) migrate() error {
+	return s.db.Transaction(func(tx *gorm.DB) error {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", pgDaemonRuntimesMigrationLockID).Error; err != nil {
+			return fmt.Errorf("acquire daemon_runtime_bindings migration lock: %w", err)
+		}
+		if err := tx.Exec(daemonRuntimesDDL).Error; err != nil {
+			return fmt.Errorf("migrate daemon_runtime_bindings: %w", err)
+		}
+		return nil
+	})
+}
+
+func (s *PostgresDaemonRuntimeStore) UpsertRuntimeBinding(ctx context.Context, rec DaemonRuntimeRecord) error {
+	rec.RuntimeID = strings.TrimSpace(rec.RuntimeID)
+	if rec.RuntimeID == "" {
+		return errors.New("runtime_id is required")
+	}
+	if strings.TrimSpace(rec.CapabilitiesJSON) == "" {
+		rec.CapabilitiesJSON = "[]"
+	}
+	if strings.TrimSpace(rec.Status) == "" {
+		rec.Status = "online"
+	}
+	now := s.now()
+	rec.LastSeenAt = now
+	rec.UpdatedAt = now
+	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+		Columns: []clause.Column{{Name: "runtime_id"}},
+		DoUpdates: clause.AssignmentColumns([]string{
+			"owner_user_id", "daemon_id", "agent_id", "platform", "boot_id",
+			"capabilities_json", "status", "last_seen_at", "updated_at",
+		}),
+	}).Create(&rec).Error
+}
+
+func (s *PostgresDaemonRuntimeStore) GetRuntimeByID(ctx context.Context, runtimeID string) (DaemonRuntimeRecord, bool, error) {
+	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID == "" {
+		return DaemonRuntimeRecord{}, false, nil
+	}
+	var rec DaemonRuntimeRecord
+	err := s.db.WithContext(ctx).Where("runtime_id = ?", runtimeID).First(&rec).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return DaemonRuntimeRecord{}, false, nil
+	}
+	if err != nil {
+		return DaemonRuntimeRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+func (s *PostgresDaemonRuntimeStore) GetRuntimeByAgentID(ctx context.Context, agentID string) (DaemonRuntimeRecord, bool, error) {
+	agentID = strings.TrimSpace(agentID)
+	if agentID == "" {
+		return DaemonRuntimeRecord{}, false, nil
+	}
+	var rec DaemonRuntimeRecord
+	err := s.db.WithContext(ctx).
+		Where("agent_id = ?", agentID).
+		Order("updated_at DESC").
+		First(&rec).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return DaemonRuntimeRecord{}, false, nil
+	}
+	if err != nil {
+		return DaemonRuntimeRecord{}, false, err
+	}
+	return rec, true, nil
+}
+
+func (s *PostgresDaemonRuntimeStore) ListRuntimesByOwner(ctx context.Context, ownerUserID string) ([]DaemonRuntimeRecord, error) {
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	if ownerUserID == "" {
+		return nil, nil
+	}
+	var rows []DaemonRuntimeRecord
+	if err := s.db.WithContext(ctx).
+		Where("owner_user_id = ?", ownerUserID).
+		Order("runtime_id ASC").
+		Find(&rows).Error; err != nil {
+		return nil, err
+	}
+	return rows, nil
+}
+
+// TouchRuntimeHeartbeat throttles DB last_seen_at writes to once per 60s per runtime
+// (matching team's runtimeHeartbeatDBFlushInterval) while Redis serves the hot path.
+func (s *PostgresDaemonRuntimeStore) TouchRuntimeHeartbeat(ctx context.Context, runtimeIDs []string, bootID string) error {
+	now := s.now()
+	var due []string
+	s.flushMu.Lock()
+	for _, raw := range runtimeIDs {
+		rt := strings.TrimSpace(raw)
+		if rt == "" {
+			continue
+		}
+		if last, ok := s.lastFlush[rt]; !ok || now.Sub(last) >= runtimeHeartbeatDBFlushInterval {
+			s.lastFlush[rt] = now
+			due = append(due, rt)
+		}
+	}
+	s.flushMu.Unlock()
+	if len(due) == 0 {
+		return nil
+	}
+	updates := map[string]any{
+		"status":       "online",
+		"last_seen_at": now,
+		"updated_at":   now,
+	}
+	if b := strings.TrimSpace(bootID); b != "" {
+		updates["boot_id"] = b
+	}
+	return s.db.WithContext(ctx).
+		Model(&DaemonRuntimeRecord{}).
+		Where("runtime_id IN ?", due).
+		Updates(updates).Error
+}
+
+func (s *PostgresDaemonRuntimeStore) MarkRuntimesOffline(ctx context.Context, ownerUserID string, runtimeIDs []string) error {
+	unique := dedupeNonEmptyIDs(runtimeIDs...)
+	if len(unique) == 0 {
+		return nil
+	}
+	now := s.now()
+	s.flushMu.Lock()
+	for _, rt := range unique {
+		delete(s.lastFlush, rt)
+	}
+	s.flushMu.Unlock()
+	q := s.db.WithContext(ctx).
+		Model(&DaemonRuntimeRecord{}).
+		Where("runtime_id IN ?", unique)
+	if owner := strings.TrimSpace(ownerUserID); owner != "" {
+		q = q.Where("owner_user_id = ?", owner)
+	}
+	return q.Updates(map[string]any{
+		"status":     "offline",
+		"updated_at": now,
+	}).Error
+}
+
+// ============================================================================
+// In-Memory DaemonRuntimeStore
+// ============================================================================
+
+type MemoryDaemonRuntimeStore struct {
+	mu      sync.RWMutex
+	byRT    map[string]DaemonRuntimeRecord
+	nowFunc func() time.Time
+}
+
+func NewMemoryDaemonRuntimeStore() *MemoryDaemonRuntimeStore {
+	return &MemoryDaemonRuntimeStore{
+		byRT: make(map[string]DaemonRuntimeRecord),
+	}
+}
+
+func (s *MemoryDaemonRuntimeStore) now() time.Time {
+	if s.nowFunc != nil {
+		return s.nowFunc().UTC()
+	}
+	return time.Now().UTC()
+}
+
+func (s *MemoryDaemonRuntimeStore) UpsertRuntimeBinding(_ context.Context, rec DaemonRuntimeRecord) error {
+	rec.RuntimeID = strings.TrimSpace(rec.RuntimeID)
+	if rec.RuntimeID == "" {
+		return errors.New("runtime_id is required")
+	}
+	if strings.TrimSpace(rec.CapabilitiesJSON) == "" {
+		rec.CapabilitiesJSON = "[]"
+	}
+	if strings.TrimSpace(rec.Status) == "" {
+		rec.Status = "online"
+	}
+	now := s.now()
+	rec.LastSeenAt = now
+	rec.UpdatedAt = now
+	s.mu.Lock()
+	s.byRT[rec.RuntimeID] = rec
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *MemoryDaemonRuntimeStore) GetRuntimeByID(_ context.Context, runtimeID string) (DaemonRuntimeRecord, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	rec, ok := s.byRT[strings.TrimSpace(runtimeID)]
+	return rec, ok, nil
+}
+
+func (s *MemoryDaemonRuntimeStore) GetRuntimeByAgentID(_ context.Context, agentID string) (DaemonRuntimeRecord, bool, error) {
+	agentID = strings.TrimSpace(agentID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var best DaemonRuntimeRecord
+	found := false
+	for _, rec := range s.byRT {
+		if rec.AgentID == agentID && (!found || rec.UpdatedAt.After(best.UpdatedAt)) {
+			best = rec
+			found = true
+		}
+	}
+	return best, found, nil
+}
+
+func (s *MemoryDaemonRuntimeStore) ListRuntimesByOwner(_ context.Context, ownerUserID string) ([]DaemonRuntimeRecord, error) {
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	var out []DaemonRuntimeRecord
+	for _, rec := range s.byRT {
+		if rec.OwnerUserID == ownerUserID {
+			out = append(out, rec)
+		}
+	}
+	return out, nil
+}
+
+func (s *MemoryDaemonRuntimeStore) TouchRuntimeHeartbeat(_ context.Context, runtimeIDs []string, bootID string) error {
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, raw := range runtimeIDs {
+		rt := strings.TrimSpace(raw)
+		if rec, ok := s.byRT[rt]; ok {
+			rec.Status = "online"
+			rec.LastSeenAt = now
+			rec.UpdatedAt = now
+			if b := strings.TrimSpace(bootID); b != "" {
+				rec.BootID = b
+			}
+			s.byRT[rt] = rec
+		}
+	}
+	return nil
+}
+
+func (s *MemoryDaemonRuntimeStore) MarkRuntimesOffline(_ context.Context, ownerUserID string, runtimeIDs []string) error {
+	now := s.now()
+	ownerUserID = strings.TrimSpace(ownerUserID)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for _, raw := range runtimeIDs {
+		rt := strings.TrimSpace(raw)
+		if rec, ok := s.byRT[rt]; ok {
+			if ownerUserID != "" && rec.OwnerUserID != ownerUserID {
+				continue
+			}
+			rec.Status = "offline"
+			rec.UpdatedAt = now
+			s.byRT[rt] = rec
+		}
+	}
+	return nil
+}

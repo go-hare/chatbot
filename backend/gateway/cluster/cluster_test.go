@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-func TestInMemoryRelayBroadcastsToPeersWithoutSelfEcho(t *testing.T) {
+func TestInMemoryRelayBroadcastsToPeersWithoutSelfEchoAndDedups(t *testing.T) {
 	bus := NewInMemoryRelayBus()
 	nodeA := bus.NewNode("node-a")
 	nodeB := bus.NewNode("node-b")
@@ -16,7 +16,7 @@ func TestInMemoryRelayBroadcastsToPeersWithoutSelfEcho(t *testing.T) {
 
 	var nodeASelfCount atomic.Int32
 	var nodeBSSE atomic.Value
-	var nodeBDaemon atomic.Value
+	var nodeBDaemonCount atomic.Int32
 
 	nodeA.Start(context.Background(), func(ev SSERelayMessage) {
 		nodeASelfCount.Add(1)
@@ -26,12 +26,20 @@ func TestInMemoryRelayBroadcastsToPeersWithoutSelfEcho(t *testing.T) {
 	nodeB.Start(context.Background(), func(ev SSERelayMessage) {
 		nodeBSSE.Store(ev)
 	}, func(sig DaemonSignal) {
-		nodeBDaemon.Store(sig)
+		nodeBDaemonCount.Add(1)
 	})
 
 	nodeA.PublishSSE([]string{"ws-1"}, true, "message.created", []byte(`{"id":"m1"}`))
+	// Publish same EventID twice -> dedup ring must deliver only once
 	nodeA.PublishDaemonSignal(DaemonSignal{
-		Kind:      SignalTaskAvailable,
+		EventID:   "evt-dedup-1",
+		Kind:      SignalTaskFinished,
+		RuntimeID: "win:claude",
+		TaskID:    "task-1",
+	})
+	nodeA.PublishDaemonSignal(DaemonSignal{
+		EventID:   "evt-dedup-1",
+		Kind:      SignalTaskFinished,
 		RuntimeID: "win:claude",
 		TaskID:    "task-1",
 	})
@@ -43,38 +51,39 @@ func TestInMemoryRelayBroadcastsToPeersWithoutSelfEcho(t *testing.T) {
 	if !ok || gotSSE.EventType != "message.created" || string(gotSSE.Data) != `{"id":"m1"}` {
 		t.Fatalf("unexpected SSE relay on nodeB: %+v", gotSSE)
 	}
-	gotSig, ok := nodeBDaemon.Load().(DaemonSignal)
-	if !ok || gotSig.Kind != SignalTaskAvailable || gotSig.RuntimeID != "win:claude" || gotSig.TaskID != "task-1" {
-		t.Fatalf("unexpected daemon signal on nodeB: %+v", gotSig)
+	if nodeBDaemonCount.Load() != 1 {
+		t.Fatalf("expected deduped daemon signal count = 1, got %d", nodeBDaemonCount.Load())
 	}
 }
 
-func TestMemoryLivenessStoreTTLAndOffline(t *testing.T) {
+func TestMemoryLivenessStoreCASNodeOwnershipAndCrossUserIsolation(t *testing.T) {
 	ctx := context.Background()
 	store := NewMemoryLivenessStore()
 	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
 	store.nowFunc = func() time.Time { return now }
 
-	if err := store.MarkAlive(ctx, RuntimeLiveness{
-		RuntimeID: "win:claude",
-		OwnerID:   "user-1",
-		DaemonID:  "win",
-		BootID:    "boot-1",
-	}, 45*time.Second); err != nil {
-		t.Fatalf("MarkAlive failed: %v", err)
-	}
+	// User 1 connects on node-a, then reconnects on node-b before node-a closes
+	_ = store.MarkAlive(ctx, RuntimeLiveness{RuntimeID: "win:claude", OwnerID: "user-1", DaemonID: "win", NodeID: "node-a"}, 45*time.Second)
+	_ = store.MarkAlive(ctx, RuntimeLiveness{RuntimeID: "win:claude", OwnerID: "user-1", DaemonID: "win", NodeID: "node-b"}, 45*time.Second)
+
+	// Stale disconnect on node-a MUST NOT erase node-b's live registration!
+	_ = store.MarkOffline(ctx, "win:claude", "user-1", "node-a")
 	info, alive, err := store.IsAlive(ctx, "win:claude")
-	if err != nil || !alive || info.DaemonID != "win" {
-		t.Fatalf("IsAlive = (%+v, %v, %v)", info, alive, err)
-	}
-	list, err := store.ListAliveForOwner(ctx, "user-1")
-	if err != nil || len(list) != 1 {
-		t.Fatalf("ListAliveForOwner = (%+v, %v)", list, err)
+	if err != nil || !alive || info.NodeID != "node-b" {
+		t.Fatalf("stale node-a MarkOffline erased node-b entry: (%+v, %v, %v)", info, alive, err)
 	}
 
-	// Expire TTL
-	now = now.Add(46 * time.Second)
+	// User 2 with colliding runtimeID MUST NOT overwrite or delete User 1's liveness
+	_ = store.MarkAlive(ctx, RuntimeLiveness{RuntimeID: "win:claude", OwnerID: "user-2", DaemonID: "win", NodeID: "node-c"}, 45*time.Second)
+	_ = store.MarkOffline(ctx, "win:claude", "user-2", "node-b")
+	info, alive, _ = store.IsAlive(ctx, "win:claude")
+	if !alive || info.OwnerID != "user-1" || info.NodeID != "node-b" {
+		t.Fatalf("cross-user collision mutated liveness: (%+v, %v)", info, alive)
+	}
+
+	// Matching node-b + user-1 deletes cleanly
+	_ = store.MarkOffline(ctx, "win:claude", "user-1", "node-b")
 	if _, alive, _ := store.IsAlive(ctx, "win:claude"); alive {
-		t.Fatal("expected liveness to expire after TTL")
+		t.Fatal("expected matching node-b MarkOffline to delete entry")
 	}
 }

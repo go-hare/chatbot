@@ -212,6 +212,15 @@ func (d *Daemon) Close() error {
 func (d *Daemon) Run(ctx context.Context) error {
 	defer func() {
 		d.waitInFlight(15 * time.Second)
+		if d.client != nil {
+			if rts := d.runtimeIDs(); len(rts) > 0 {
+				deregCtx, deregCancel := context.WithTimeout(context.Background(), 3*time.Second)
+				if err := d.client.Deregister(deregCtx, d.daemonID(), rts); err != nil {
+					d.logger.Debug("daemon deregister failed on shutdown", "error", err)
+				}
+				deregCancel()
+			}
+		}
 		if d.warmPool != nil {
 			d.warmPool.Close()
 		}
@@ -892,10 +901,31 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		return
 	}
 
+	// Accumulate outputs and token usage across the primary turn and any mid-flight supplement turns.
+	combinedOutputs := make([]string, 0, 4)
+	if trimmed := strings.TrimSpace(res.Output); trimmed != "" {
+		combinedOutputs = append(combinedOutputs, trimmed)
+	}
+	totalUsage := make(map[string]protocol.TokenUsageEntry)
+	mergeUsage := func(src map[string]agent.TokenUsage) {
+		for model, u := range src {
+			cur := totalUsage[model]
+			cur.InputTokens += u.InputTokens
+			cur.OutputTokens += u.OutputTokens
+			cur.CacheReadTokens += u.CacheReadTokens
+			cur.CacheWriteTokens += u.CacheWriteTokens
+			totalUsage[model] = cur
+		}
+	}
+	mergeUsage(res.Usage)
+
 	// Drain any mid-flight supplements appended while the primary turn was running
 	// (up to 3 bounded follow-up turns on the same CLI session).
+	// Always perform at least one ClaimTaskSupplements check on round 0 so supplements
+	// persisted while the WS connection was briefly dropped are never missed.
 	for round := 0; round < 3 && !handle.cancelled.Load() && !wdFired && res.Status == "completed"; round++ {
-		if !handle.hasPendingSupplement.Swap(false) {
+		hadSignal := handle.hasPendingSupplement.Swap(false)
+		if round > 0 && !hadSignal {
 			break
 		}
 		supCtx, supCancel := context.WithTimeout(taskCtx, 5*time.Second)
@@ -924,8 +954,22 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		nextRes, nextObs, nextWD, nextErr := runTurn(sb.String(), followOpts)
 		if nextErr != nil {
 			taskLog.Warn("supplement follow-up turn failed to start", "error", nextErr)
+			warnNote := fmt.Sprintf("> ⚠️ 补充指令启动失败：%v", nextErr)
+			combinedOutputs = append(combinedOutputs, warnNote)
+			_ = taskClient.PostTaskEvents(taskCtx, task.TaskID, []protocol.TaskEvent{{
+				Type:    protocol.TaskEventText,
+				Content: "\n\n" + warnNote,
+			}})
 			break
 		}
+		if trimmed := strings.TrimSpace(nextRes.Output); trimmed != "" {
+			combinedOutputs = append(combinedOutputs, trimmed)
+		}
+		mergeUsage(nextRes.Usage)
+		if nextRes.SessionID == "" {
+			nextRes.SessionID = res.SessionID
+		}
+		nextRes.ResumeRejected = res.ResumeRejected || nextRes.ResumeRejected
 		res = nextRes
 		observer = nextObs
 		wdFired = nextWD
@@ -982,22 +1026,14 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	fallbackText := sanitizeText(redact.Text(fallbackTextBuf.String()))
 	textMu.Unlock()
 
-	finalOutput := sanitizeText(redact.Text(res.Output))
+	finalOutput := sanitizeText(redact.Text(strings.Join(combinedOutputs, "\n\n")))
 	if finalOutput == "" {
 		finalOutput = fallbackText
 	}
 
 	var usage map[string]protocol.TokenUsageEntry
-	if len(res.Usage) > 0 {
-		usage = make(map[string]protocol.TokenUsageEntry, len(res.Usage))
-		for model, u := range res.Usage {
-			usage[model] = protocol.TokenUsageEntry{
-				InputTokens:      u.InputTokens,
-				OutputTokens:     u.OutputTokens,
-				CacheReadTokens:  u.CacheReadTokens,
-				CacheWriteTokens: u.CacheWriteTokens,
-			}
-		}
+	if len(totalUsage) > 0 {
+		usage = totalUsage
 	}
 
 	completeCtx, cancel := context.WithTimeout(context.Background(), 150*time.Second)

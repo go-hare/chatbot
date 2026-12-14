@@ -26,7 +26,7 @@ type RuntimeLiveness struct {
 // LivenessStore tracks which daemon runtimes are currently online across all gateway nodes.
 type LivenessStore interface {
 	MarkAlive(ctx context.Context, info RuntimeLiveness, ttl time.Duration) error
-	MarkOffline(ctx context.Context, runtimeID, ownerID string) error
+	MarkOffline(ctx context.Context, runtimeID, ownerID, nodeID string) error
 	IsAlive(ctx context.Context, runtimeID string) (RuntimeLiveness, bool, error)
 	ListAliveForOwner(ctx context.Context, ownerID string) ([]RuntimeLiveness, error)
 }
@@ -35,6 +35,46 @@ var (
 	_ LivenessStore = (*RedisLivenessStore)(nil)
 	_ LivenessStore = (*MemoryLivenessStore)(nil)
 )
+
+// casMarkAliveScript prevents a different user from clobbering another owner's live runtime key.
+var casMarkAliveScript = redis.NewScript(`
+local cur = redis.call("GET", KEYS[1])
+if cur then
+  local ok, obj = pcall(cjson.decode, cur)
+  if ok and obj and obj.ownerId and obj.ownerId ~= "" and ARGV[2] ~= "" and obj.ownerId ~= ARGV[2] then
+    return 0
+  end
+end
+redis.call("SET", KEYS[1], ARGV[1], "PX", tonumber(ARGV[3]))
+if ARGV[2] ~= "" then
+  redis.call("SADD", KEYS[2], ARGV[4])
+  redis.call("PEXPIRE", KEYS[2], tonumber(ARGV[3]) * 2)
+end
+return 1
+`)
+
+// casMarkOfflineScript only deletes the runtime key when ownerId and (if supplied) nodeId match,
+// preventing a stale TCP disconnect on Node A from erasing a live reconnect on Node B.
+var casMarkOfflineScript = redis.NewScript(`
+local cur = redis.call("GET", KEYS[1])
+if not cur then
+  return 0
+end
+local ok, obj = pcall(cjson.decode, cur)
+if ok and obj then
+  if ARGV[1] ~= "" and obj.ownerId and obj.ownerId ~= "" and obj.ownerId ~= ARGV[1] then
+    return 0
+  end
+  if ARGV[2] ~= "" and obj.nodeId and obj.nodeId ~= "" and obj.nodeId ~= ARGV[2] then
+    return 0
+  end
+end
+redis.call("DEL", KEYS[1])
+if ARGV[1] ~= "" then
+  redis.call("SREM", KEYS[2], ARGV[3])
+end
+return 1
+`)
 
 // ============================================================================
 // Redis LivenessStore
@@ -83,32 +123,35 @@ func (s *RedisLivenessStore) MarkAlive(ctx context.Context, info RuntimeLiveness
 	if err != nil {
 		return err
 	}
-	pipe := s.client.Pipeline()
-	pipe.Set(ctx, s.rtKey(info.RuntimeID), raw, ttl)
-	if info.OwnerID != "" {
-		pipe.SAdd(ctx, s.ownerKey(info.OwnerID), info.RuntimeID)
-		pipe.Expire(ctx, s.ownerKey(info.OwnerID), ttl*2)
-	}
-	_, err = pipe.Exec(ctx)
-	return err
+	return casMarkAliveScript.Run(
+		ctx,
+		s.client,
+		[]string{s.rtKey(info.RuntimeID), s.ownerKey(info.OwnerID)},
+		string(raw),
+		info.OwnerID,
+		ttl.Milliseconds(),
+		info.RuntimeID,
+	).Err()
 }
 
-func (s *RedisLivenessStore) MarkOffline(ctx context.Context, runtimeID, ownerID string) error {
+func (s *RedisLivenessStore) MarkOffline(ctx context.Context, runtimeID, ownerID, nodeID string) error {
 	if s == nil || s.client == nil {
 		return nil
 	}
 	runtimeID = strings.TrimSpace(runtimeID)
 	ownerID = strings.TrimSpace(ownerID)
+	nodeID = strings.TrimSpace(nodeID)
 	if runtimeID == "" {
 		return nil
 	}
-	pipe := s.client.Pipeline()
-	pipe.Del(ctx, s.rtKey(runtimeID))
-	if ownerID != "" {
-		pipe.SRem(ctx, s.ownerKey(ownerID), runtimeID)
-	}
-	_, err := pipe.Exec(ctx)
-	return err
+	return casMarkOfflineScript.Run(
+		ctx,
+		s.client,
+		[]string{s.rtKey(runtimeID), s.ownerKey(ownerID)},
+		ownerID,
+		nodeID,
+		runtimeID,
+	).Err()
 }
 
 func (s *RedisLivenessStore) IsAlive(ctx context.Context, runtimeID string) (RuntimeLiveness, bool, error) {
@@ -168,6 +211,10 @@ func (s *RedisLivenessStore) ListAliveForOwner(ctx context.Context, ownerID stri
 		if err := json.Unmarshal([]byte(str), &info); err != nil {
 			continue
 		}
+		if info.OwnerID != "" && info.OwnerID != ownerID {
+			stale = append(stale, ids[i])
+			continue
+		}
 		alive = append(alive, info)
 	}
 	if len(stale) > 0 {
@@ -216,18 +263,36 @@ func (s *MemoryLivenessStore) MarkAlive(_ context.Context, info RuntimeLiveness,
 	now := s.now()
 	info.UpdatedAt = now
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if cur, ok := s.entries[info.RuntimeID]; ok && cur.expiresAt.After(now) {
+		if cur.info.OwnerID != "" && info.OwnerID != "" && cur.info.OwnerID != info.OwnerID {
+			return nil
+		}
+	}
 	s.entries[info.RuntimeID] = memLivenessEntry{
 		info:      info,
 		expiresAt: now.Add(ttl),
 	}
-	s.mu.Unlock()
 	return nil
 }
 
-func (s *MemoryLivenessStore) MarkOffline(_ context.Context, runtimeID, _ string) error {
+func (s *MemoryLivenessStore) MarkOffline(_ context.Context, runtimeID, ownerID, nodeID string) error {
+	runtimeID = strings.TrimSpace(runtimeID)
+	ownerID = strings.TrimSpace(ownerID)
+	nodeID = strings.TrimSpace(nodeID)
 	s.mu.Lock()
-	delete(s.entries, strings.TrimSpace(runtimeID))
-	s.mu.Unlock()
+	defer s.mu.Unlock()
+	cur, ok := s.entries[runtimeID]
+	if !ok {
+		return nil
+	}
+	if ownerID != "" && cur.info.OwnerID != "" && cur.info.OwnerID != ownerID {
+		return nil
+	}
+	if nodeID != "" && cur.info.NodeID != "" && cur.info.NodeID != nodeID {
+		return nil
+	}
+	delete(s.entries, runtimeID)
 	return nil
 }
 

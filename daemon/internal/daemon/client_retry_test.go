@@ -81,3 +81,52 @@ func TestClientWithTokenAndClaimTaskSupplements(t *testing.T) {
 		t.Fatalf("base client token mutated: %q", baseCli.Token())
 	}
 }
+
+func TestDoJSONWithRetryRetriesPerAttemptHTTPClientTimeout(t *testing.T) {
+	var attempts atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n := attempts.Add(1)
+		if n == 1 {
+			time.Sleep(120 * time.Millisecond)
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"code":200,"data":{"completed":true}}`))
+	}))
+	defer srv.Close()
+
+	cli := NewClient(srv.URL, "mtt_test")
+	cli.http.Timeout = 40 * time.Millisecond
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	schedule := []time.Duration{5 * time.Millisecond, 5 * time.Millisecond}
+	var out map[string]any
+	if err := cli.doJSONWithRetry(ctx, http.MethodPost, "/api/v1/daemon/tasks/t1/complete", map[string]any{"output": "ok"}, &out, schedule); err != nil {
+		t.Fatalf("P1-6 regression: expected per-attempt http.Client.Timeout to retry and succeed, got %v", err)
+	}
+	if got := attempts.Load(); got != 2 {
+		t.Fatalf("expected 2 attempts after first attempt timeout, got %d", got)
+	}
+}
+
+func TestClientDeregister(t *testing.T) {
+	var gotPath, gotMethod string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotPath = r.URL.Path
+		gotMethod = r.Method
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"data":{"deregistered":true}}`))
+	}))
+	defer srv.Close()
+
+	cli := NewClient(srv.URL, "mdt_test")
+	if err := cli.Deregister(context.Background(), "mac-1", []string{"mac-1:claude"}); err != nil {
+		t.Fatalf("Deregister failed: %v", err)
+	}
+	if gotMethod != http.MethodPost || gotPath != "/api/v1/daemon/deregister" {
+		t.Fatalf("unexpected deregister request: %s %s", gotMethod, gotPath)
+	}
+}

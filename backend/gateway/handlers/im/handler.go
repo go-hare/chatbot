@@ -9,6 +9,7 @@ import (
 	"sync"
 	"time"
 
+	"chatbot/backend/gateway/cluster"
 	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/gateway/scheduler"
@@ -31,6 +32,8 @@ type IssueWorkdirStore = imdao.IssueWorkdirStore
 type AgentWorkdirStore = imdao.AgentWorkdirStore
 type DaemonTaskStore = imdao.DaemonTaskStore
 type DaemonTokenStore = imdao.DaemonTokenStore
+type DaemonRuntimeStore = imdao.DaemonRuntimeStore
+type RateLimitBackend = cluster.RateLimitBackend
 
 type Handler struct {
 	client                 imservice.Client
@@ -50,6 +53,9 @@ type Handler struct {
 	daemonTaskStore        DaemonTaskStore
 	daemonTokenMu          sync.Mutex
 	daemonTokenStore       DaemonTokenStore
+	daemonRuntimeMu        sync.Mutex
+	daemonRuntimeStore     DaemonRuntimeStore
+	rateLimitBackend       RateLimitBackend
 	jwtSecret              []byte
 	uploadsDir             string
 }
@@ -89,6 +95,11 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 		dh.SetOnRunningCancel(h.handleDaemonRunningCancel)
 		dh.SetQueuedTaskLoader(h.loadQueuedDaemonTasks)
 		dh.SetPersistedTaskClaimer(h.claimPersistedDaemonTask)
+		dh.SetDBTaskClaimer(h.claimNextDBDaemonTask)
+		dh.SetDBRuntimeResolver(h.resolveDBRuntime)
+		dh.SetDBRuntimeHeartbeat(h.touchDBRuntimeHeartbeat)
+		dh.SetDBGroupCanceller(h.cancelDBGroupTasks)
+		dh.SetDBActiveTaskFinder(h.findDBActiveTaskByGroupAgent)
 		dh.SetTaskTokenMinter(h.mintDaemonTaskToken)
 		dh.SetOnDisconnect(h.handleDaemonDisconnect)
 		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
@@ -272,6 +283,43 @@ func (h *Handler) getDaemonTokenStore() DaemonTokenStore {
 		h.daemonTokenStore = imdao.NewMemoryDaemonTokenStore()
 	}
 	return h.daemonTokenStore
+}
+
+func (h *Handler) SetDaemonRuntimeStore(s DaemonRuntimeStore) {
+	if h == nil {
+		return
+	}
+	h.daemonRuntimeMu.Lock()
+	h.daemonRuntimeStore = s
+	h.daemonRuntimeMu.Unlock()
+}
+
+func (h *Handler) getDaemonRuntimeStore() DaemonRuntimeStore {
+	h.daemonRuntimeMu.Lock()
+	defer h.daemonRuntimeMu.Unlock()
+	if h.daemonRuntimeStore == nil {
+		h.daemonRuntimeStore = imdao.NewMemoryDaemonRuntimeStore()
+	}
+	return h.daemonRuntimeStore
+}
+
+func (h *Handler) SetRateLimitBackend(b RateLimitBackend) {
+	if h == nil {
+		return
+	}
+	h.rateLimitBackend = b
+}
+
+func (h *Handler) GetRateLimitBackend() RateLimitBackend {
+	if h == nil {
+		return nil
+	}
+	return h.rateLimitBackend
+}
+
+func (h *Handler) GetMetrics(_ context.Context, c *app.RequestContext) {
+	c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	c.String(http.StatusOK, daemonws.DefaultMetrics.RenderPrometheus())
 }
 
 func (h *Handler) getAgentWorkdirStore() AgentWorkdirStore {

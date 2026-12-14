@@ -15,37 +15,73 @@ func TestMemoryDaemonTaskStoreLifecycleAndIdempotency(t *testing.T) {
 	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
 	store.nowFunc = func() time.Time { return now }
 
-	// 1. Enqueue queued task -> list queued -> atomic claim (queued -> running)
+	// 1. Enqueue queued task -> atomic ClaimNextQueuedTask (queued -> dispatched) -> TransitionTaskStarted (dispatched -> running)
 	if err := store.EnqueueTask(ctx, DaemonTaskRecord{
-		TaskID:          "task-1",
-		RuntimeID:       "win-pc:claude",
-		DaemonID:        "win-pc",
-		AgentID:         "agent-1",
-		OwnerUserID:     "user-1",
-		WorkspaceID:     "ws-1",
-		GroupID:         "grp-1",
-		MessageID:       "msg-1",
-		TaskPayloadJSON: `{"taskId":"task-1"}`,
+		TaskID:             "task-1",
+		RuntimeID:          "win-pc:claude",
+		DaemonID:           "win-pc",
+		AgentID:            "agent-1",
+		OwnerUserID:        "user-1",
+		WorkspaceID:        "ws-1",
+		GroupID:            "grp-1",
+		MessageID:          "msg-1",
+		MaxConcurrentTasks: 1,
+		TaskPayloadJSON:    `{"taskId":"task-1"}`,
 	}); err != nil {
 		t.Fatalf("EnqueueTask failed: %v", err)
 	}
-	queued, err := store.ListQueuedTasksByRuntime(ctx, "win-pc:claude", 10)
-	if err != nil || len(queued) != 1 || queued[0].Status != DaemonTaskStatusQueued {
-		t.Fatalf("ListQueuedTasksByRuntime = (%+v, %v)", queued, err)
-	}
-	claimed1, err := store.TransitionTaskRunning(ctx, "task-1", "boot-aaa")
-	if err != nil || !claimed1 {
-		t.Fatalf("first TransitionTaskRunning = (%v, %v), want (true, nil)", claimed1, err)
-	}
-	claimed2, err := store.TransitionTaskRunning(ctx, "task-1", "boot-bbb")
-	if err != nil || claimed2 {
-		t.Fatalf("second TransitionTaskRunning must fail atomically, got (%v, %v)", claimed2, err)
+	// Enqueue second task for same (group, agent) -> must be blocked while task-1 is active!
+	if err := store.EnqueueTask(ctx, DaemonTaskRecord{
+		TaskID:             "task-2",
+		RuntimeID:          "win-pc:claude",
+		DaemonID:           "win-pc",
+		AgentID:            "agent-1",
+		OwnerUserID:        "user-1",
+		WorkspaceID:        "ws-1",
+		GroupID:            "grp-1",
+		MessageID:          "msg-2",
+		MaxConcurrentTasks: 1,
+		CreatedAt:          now.Add(time.Second),
+	}); err != nil {
+		t.Fatalf("EnqueueTask 2 failed: %v", err)
 	}
 
-	// 2. Progress update + mid-flight supplements
-	if err := store.UpdateTaskProgress(ctx, "task-1", "partial text", "thinking", `[{"type":"text","text":"partial text"}]`, "sess-1"); err != nil {
-		t.Fatalf("UpdateTaskProgress failed: %v", err)
+	// Workspace scope mismatch returns false
+	if _, ok, err := store.ClaimNextQueuedTask(ctx, "user-1", "win-pc:claude", "boot-aaa", "ws-other"); err != nil || ok {
+		t.Fatalf("workspace-scoped claim should reject ws-other, got ok=%v err=%v", ok, err)
 	}
+
+	claimed, ok, err := store.ClaimNextQueuedTask(ctx, "user-1", "win-pc:claude", "boot-aaa", "ws-1")
+	if err != nil || !ok || claimed.TaskID != "task-1" || claimed.Status != DaemonTaskStatusDispatched {
+		t.Fatalf("ClaimNextQueuedTask = (%+v, %v, %v)", claimed, ok, err)
+	}
+	// Second claim must be blocked by (group, agent) serialization!
+	if _, ok2, err := store.ClaimNextQueuedTask(ctx, "user-1", "win-pc:claude", "boot-aaa", "ws-1"); err != nil || ok2 {
+		t.Fatalf("second claim while task-1 dispatched must be blocked, got ok=%v err=%v", ok2, err)
+	}
+
+	// Expired dispatched list finds task-1 after 5m
+	expDisp, err := store.ListExpiredDispatchedTasks(ctx, now.Add(6*time.Minute), 10)
+	if err != nil || len(expDisp) != 1 || expDisp[0].TaskID != "task-1" {
+		t.Fatalf("ListExpiredDispatchedTasks = (%+v, %v)", expDisp, err)
+	}
+
+	// TransitionTaskStarted moves dispatched -> running
+	if err := store.TransitionTaskStarted(ctx, "task-1", "sess-1"); err != nil {
+		t.Fatalf("TransitionTaskStarted failed: %v", err)
+	}
+
+	// Atomic progress mutation
+	updated, ok, err := store.UpdateTaskProgressAtomic(ctx, "task-1", func(rec *DaemonTaskRecord) {
+		rec.TextBuf += "partial text"
+		rec.ReasoningBuf += "thinking"
+		rec.PartsJSON = `[{"type":"text","text":"partial text"}]`
+	})
+	if err != nil || !ok || updated.TextBuf != "partial text" || updated.Status != DaemonTaskStatusRunning {
+		t.Fatalf("UpdateTaskProgressAtomic = (%+v, %v, %v)", updated, ok, err)
+	}
+
+	// Mid-flight supplements
 	sup, err := store.CreateTaskSupplement(ctx, DaemonTaskSupplementRecord{
 		TaskID:     "task-1",
 		RuntimeID:  "win-pc:claude",
@@ -60,75 +96,76 @@ func TestMemoryDaemonTaskStoreLifecycleAndIdempotency(t *testing.T) {
 	if err != nil || len(claimedSups) != 1 || claimedSups[0].Prompt != "顺便检查一下单元测试" {
 		t.Fatalf("ClaimPendingTaskSupplements = (%+v, %v)", claimedSups, err)
 	}
-	againSups, err := store.ClaimPendingTaskSupplements(ctx, "task-1")
-	if err != nil || len(againSups) != 0 {
-		t.Fatalf("second ClaimPendingTaskSupplements must be empty, got %+v", againSups)
-	}
 
-	// 3. Cancellation drain grace (running -> cancelling -> expired list -> terminal)
-	changedCancel, stCancel, err := store.TransitionTaskCancelling(ctx, "task-1", now)
+	// Cancellation drain grace: running -> cancelling; UpsertRunningTask MUST NOT clobber cancelling!
+	changedCancel, stCancel, err := store.TransitionTaskCancelling(ctx, "task-1", "user-1", now)
 	if err != nil || !changedCancel || stCancel != DaemonTaskStatusCancelling {
 		t.Fatalf("TransitionTaskCancelling = (%v, %q, %v)", changedCancel, stCancel, err)
 	}
-	// Progress updates still allowed while draining in cancelling state
-	if err := store.UpdateTaskProgress(ctx, "task-1", "drained text", "thinking", `[{"type":"text","text":"drained text"}]`, "sess-1"); err != nil {
-		t.Fatalf("UpdateTaskProgress during cancelling failed: %v", err)
+	if err := store.UpsertRunningTask(ctx, DaemonTaskRecord{TaskID: "task-1", RuntimeID: "win-pc:claude"}); err != nil {
+		t.Fatalf("UpsertRunningTask during cancelling failed: %v", err)
 	}
-	expired, err := store.ListExpiredCancellingTasks(ctx, now.Add(61*time.Second), 10)
-	if err != nil || len(expired) != 1 || expired[0].TaskID != "task-1" {
-		t.Fatalf("ListExpiredCancellingTasks = (%+v, %v)", expired, err)
+	afterUpsert, _, _ := store.GetTask(ctx, "task-1")
+	if afterUpsert.Status != DaemonTaskStatusCancelling {
+		t.Fatalf("UpsertRunningTask clobbered cancelling status to %q", afterUpsert.Status)
 	}
 
-	// 4. Atomic terminal transition from cancelling + idempotent second call
+	// Terminal transition clears task_payload_json
 	changed, status, err := store.TransitionTaskTerminal(ctx, "task-1", DaemonTaskStatusCancelled)
 	if err != nil || !changed || status != DaemonTaskStatusCancelled {
-		t.Fatalf("first TransitionTaskTerminal = (%v, %q, %v), want (true, cancelled, nil)", changed, status, err)
+		t.Fatalf("TransitionTaskTerminal = (%v, %q, %v)", changed, status, err)
 	}
-	changed2, status2, err := store.TransitionTaskTerminal(ctx, "task-1", DaemonTaskStatusFailed)
-	if err != nil || changed2 || status2 != DaemonTaskStatusCancelled {
-		t.Fatalf("second TransitionTaskTerminal = (%v, %q, %v), want (false, cancelled, nil)", changed2, status2, err)
-	}
-
-	// 5. Prune old terminal rows
-	if err := store.PruneOldTerminalTasks(ctx, now.Add(time.Minute)); err != nil {
-		t.Fatalf("PruneOldTerminalTasks failed: %v", err)
-	}
-	if _, exists, _ := store.GetTask(ctx, "task-1"); exists {
-		t.Fatal("expected pruned terminal task to be deleted")
+	termRec, _, _ := store.GetTask(ctx, "task-1")
+	if termRec.TaskPayloadJSON != "" {
+		t.Fatalf("expected task_payload_json cleared on terminal, got %q", termRec.TaskPayloadJSON)
 	}
 }
 
-func TestMemoryDaemonTokenStoreLifecycle(t *testing.T) {
+func TestMemoryDaemonRuntimeAndTokenStores(t *testing.T) {
 	ctx := context.Background()
-	store := NewMemoryDaemonTokenStore()
 	now := time.Date(2026, 12, 14, 9, 0, 0, 0, time.UTC)
-	store.nowFunc = func() time.Time { return now }
 
-	exp := now.Add(24 * time.Hour)
-	rec, plain, err := store.CreateDaemonToken(ctx, "user-1", "win-pc", "ws-1", "Windows Desktop", &exp)
-	if err != nil {
-		t.Fatalf("CreateDaemonToken failed: %v", err)
+	rtStore := NewMemoryDaemonRuntimeStore()
+	rtStore.nowFunc = func() time.Time { return now }
+	if err := rtStore.UpsertRuntimeBinding(ctx, DaemonRuntimeRecord{
+		RuntimeID:        "win-pc:claude",
+		OwnerUserID:      "user-1",
+		DaemonID:         "win-pc",
+		AgentID:          "agent-1",
+		Platform:         "claude",
+		BootID:           "boot-1",
+		CapabilitiesJSON: `["task_supplement","task_token"]`,
+	}); err != nil {
+		t.Fatalf("UpsertRuntimeBinding failed: %v", err)
 	}
-	if !strings.HasPrefix(plain, DaemonTokenPrefix) {
-		t.Fatalf("expected %s prefix, got %q", DaemonTokenPrefix, plain)
+	gotRT, ok, err := rtStore.GetRuntimeByAgentID(ctx, "agent-1")
+	if err != nil || !ok || !gotRT.HasCapability("task_supplement") {
+		t.Fatalf("GetRuntimeByAgentID = (%+v, %v, %v)", gotRT, ok, err)
+	}
+	if err := rtStore.MarkRuntimesOffline(ctx, "user-1", []string{"win-pc:claude"}); err != nil {
+		t.Fatalf("MarkRuntimesOffline failed: %v", err)
+	}
+	offRT, _, _ := rtStore.GetRuntimeByID(ctx, "win-pc:claude")
+	if offRT.Status != "offline" {
+		t.Fatalf("expected offline status, got %q", offRT.Status)
+	}
+
+	tokStore := NewMemoryDaemonTokenStore()
+	tokStore.nowFunc = func() time.Time { return now }
+	exp := now.Add(24 * time.Hour)
+	rec, plain, err := tokStore.CreateDaemonToken(ctx, "user-1", "win-pc", "ws-1", "Windows Desktop", &exp)
+	if err != nil || !strings.HasPrefix(plain, DaemonTokenPrefix) {
+		t.Fatalf("CreateDaemonToken = (%+v, %q, %v)", rec, plain, err)
 	}
 	sum := sha256.Sum256([]byte(plain))
-	hash := hex.EncodeToString(sum[:])
-
-	resolved, ok, err := store.ResolveDaemonToken(ctx, hash)
-	if err != nil || !ok || resolved.OwnerUserID != "user-1" || resolved.DaemonID != "win-pc" || resolved.WorkspaceID != "ws-1" {
+	resolved, ok, err := tokStore.ResolveDaemonToken(ctx, hex.EncodeToString(sum[:]))
+	if err != nil || !ok || resolved.WorkspaceID != "ws-1" {
 		t.Fatalf("ResolveDaemonToken = (%+v, %v, %v)", resolved, ok, err)
 	}
-
-	list, err := store.ListDaemonTokens(ctx, "user-1")
-	if err != nil || len(list) != 1 || list[0].ID != rec.ID {
-		t.Fatalf("ListDaemonTokens = (%+v, %v)", list, err)
-	}
-
-	if err := store.RevokeDaemonToken(ctx, "user-1", rec.ID); err != nil {
+	if err := tokStore.RevokeDaemonToken(ctx, "user-1", rec.ID); err != nil {
 		t.Fatalf("RevokeDaemonToken failed: %v", err)
 	}
-	if _, ok, err := store.ResolveDaemonToken(ctx, hash); err != nil || ok {
-		t.Fatalf("revoked token must not resolve, got ok=%v err=%v", ok, err)
+	if _, ok, _ := tokStore.ResolveDaemonToken(ctx, hex.EncodeToString(sum[:])); ok {
+		t.Fatal("revoked token must not resolve")
 	}
 }

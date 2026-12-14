@@ -103,6 +103,15 @@ func (c *Client) Register(ctx context.Context, req protocol.RegisterRequest) (*p
 	return &out, nil
 }
 
+// Deregister calls POST /api/v1/daemon/deregister during clean shutdown so the gateway
+// immediately marks runtimes offline in Postgres and Redis.
+func (c *Client) Deregister(ctx context.Context, daemonID string, runtimeIDs []string) error {
+	return c.doJSON(ctx, http.MethodPost, "/api/v1/daemon/deregister", protocol.DeregisterRequest{
+		DaemonID:   strings.TrimSpace(daemonID),
+		RuntimeIDs: runtimeIDs,
+	}, nil)
+}
+
 // ClaimTask calls POST /api/v1/daemon/tasks/claim (HTTP fallback for WS RPC).
 func (c *Client) ClaimTask(ctx context.Context, runtimeID string) (*protocol.DaemonTask, error) {
 	var out protocol.ClaimTaskResponse
@@ -148,11 +157,13 @@ var defaultTerminalRetrySchedule = []time.Duration{
 	64 * time.Second,
 }
 
-func isTransientTerminalError(err error) bool {
+func isTransientTerminalError(ctx context.Context, err error) bool {
 	if err == nil {
 		return false
 	}
-	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+	// Stop retrying only when the caller's overall context (e.g. 150s budget) is done,
+	// NOT when a single attempt hits http.Client.Timeout (which wraps context.DeadlineExceeded).
+	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
 	var apiErr *APIError
@@ -167,7 +178,7 @@ func isTransientTerminalError(err error) bool {
 
 func (c *Client) doJSONWithRetry(ctx context.Context, method, path string, reqBody, respOut any, schedule []time.Duration) error {
 	err := c.doJSON(ctx, method, path, reqBody, respOut)
-	if err == nil || !isTransientTerminalError(err) {
+	if err == nil || !isTransientTerminalError(ctx, err) {
 		return err
 	}
 	for _, wait := range schedule {
@@ -179,7 +190,7 @@ func (c *Client) doJSONWithRetry(ctx context.Context, method, path string, reqBo
 		case <-timer.C:
 		}
 		err = c.doJSON(ctx, method, path, reqBody, respOut)
-		if err == nil || !isTransientTerminalError(err) {
+		if err == nil || !isTransientTerminalError(ctx, err) {
 			return err
 		}
 	}

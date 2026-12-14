@@ -361,14 +361,14 @@ func TestGroupPolishPerUserPrefsRecallPreviewAndDissolveCleanup(t *testing.T) {
 	}
 
 	// Drain any earlier auto-triggered task from step 2 before starting step 3's explicit @Claude task.
+	daemonHub.CancelGroupTask(groupID)
 	for {
 		if stale, ok := daemonHub.ClaimNextTask("user-self", "macbook-polish:claude"); ok && stale != nil {
-			daemonHub.FinishTask(stale.TaskID)
+			_, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+stale.TaskID+"/complete", `{"output":"drained"}`, selfLogin.Token, "ws-default")
 			continue
 		}
 		break
 	}
-	daemonHub.CancelGroupTask(groupID)
 
 	// Send a message mentioning @Claude so an active daemon task runs for groupID.
 	code, trigEnv := doReq(http.MethodPost, "/api/v1/groups/"+groupID+"/messages", `{"text":"@Claude 启动长任务等待解散取消","opKey":"dissolve-task-1"}`, selfLogin.Token, "ws-default")

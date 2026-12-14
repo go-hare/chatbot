@@ -78,6 +78,7 @@ type ClaimSupplementsResponse struct {
 type RPCRequestPayload struct {
 	RequestID string          `json:"requestId"`
 	Method    string          `json:"method"`
+	TimeoutMs int             `json:"timeoutMs,omitempty"`
 	Body      json.RawMessage `json:"body"`
 }
 
@@ -118,6 +119,12 @@ type RegisterRequest struct {
 	Version      string               `json:"version,omitempty"`
 	Capabilities []string             `json:"capabilities,omitempty"`
 	Agents       []RegisterAgentEntry `json:"agents"`
+}
+
+// DeregisterRequest is posted to POST /api/v1/daemon/deregister during graceful daemon shutdown.
+type DeregisterRequest struct {
+	DaemonID   string   `json:"daemonId,omitempty"`
+	RuntimeIDs []string `json:"runtimeIds,omitempty"`
 }
 
 // RegisteredRuntime maps a locally probed platform to server-assigned runtime and agent IDs.

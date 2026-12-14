@@ -17,12 +17,12 @@ import (
 )
 
 const (
-	TaskTokenPrefix      = "mtt_"
-	defaultTaskTokenTTL  = 4 * time.Hour
-	AuthKindUser         = "user"
-	AuthKindPAT          = "pat"
-	AuthKindDaemon       = "daemon"
-	AuthKindTask         = "task"
+	TaskTokenPrefix     = "mtt_"
+	defaultTaskTokenTTL = 4 * time.Hour
+	AuthKindUser        = "user"
+	AuthKindPAT         = "pat"
+	AuthKindDaemon      = "daemon"
+	AuthKindTask        = "task"
 )
 
 // TaskTokenClaims encodes a short-lived per-task credential strictly bound to
@@ -146,6 +146,15 @@ func requestDaemonTokenDaemonID(c *app.RequestContext) string {
 	return ""
 }
 
+func requestDaemonTokenWorkspaceID(c *app.RequestContext) string {
+	if v, ok := c.Get("daemon_token_workspace_id"); ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
 func requestTaskTokenTaskID(c *app.RequestContext) string {
 	if v, ok := c.Get("task_token_task_id"); ok {
 		if s, ok := v.(string); ok {
@@ -155,8 +164,9 @@ func requestTaskTokenTaskID(c *app.RequestContext) string {
 	return ""
 }
 
-// checkDaemonBinding enforces that an `mdt_` daemon token can only act for its bound daemonId / runtime prefix.
-func (h *Handler) checkDaemonBinding(c *app.RequestContext, daemonID, runtimeID string) error {
+// checkDaemonBinding enforces that an `mdt_` daemon token can only act for its bound
+// daemonId / runtime prefix and (when configured) its bound workspaceId.
+func (h *Handler) checkDaemonBinding(c *app.RequestContext, daemonID, runtimeID, wsID string) error {
 	if requestAuthKind(c) != AuthKindDaemon {
 		return nil
 	}
@@ -169,6 +179,11 @@ func (h *Handler) checkDaemonBinding(c *app.RequestContext, daemonID, runtimeID 
 	}
 	if rt := strings.TrimSpace(runtimeID); rt != "" && rt != boundDaemonID && !strings.HasPrefix(rt, boundDaemonID+":") {
 		return errno.New(http.StatusForbidden, "FORBIDDEN", "Daemon Token 与目标 runtimeId 不匹配")
+	}
+	if boundWS := requestDaemonTokenWorkspaceID(c); boundWS != "" {
+		if targetWS := strings.TrimSpace(wsID); targetWS != "" && targetWS != boundWS {
+			return errno.New(http.StatusForbidden, "FORBIDDEN", "Daemon Token 与目标工作空间不匹配")
+		}
 	}
 	return nil
 }

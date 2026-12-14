@@ -91,18 +91,36 @@ func sha256Hex(raw string) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func isDaemonControlRoute(path string) bool {
+func isDaemonControlRoute(method, path string) bool {
 	if path == "/api/v1/daemon/ws" {
 		return true
 	}
+	if method == http.MethodGet && strings.HasPrefix(path, "/api/v1/uploads/") {
+		return true
+	}
 	if strings.HasPrefix(path, "/api/v1/daemon/") && !strings.HasPrefix(path, "/api/v1/daemon/tokens") {
+		if strings.HasSuffix(path, "/supplements") {
+			return false
+		}
 		return true
 	}
 	return false
 }
 
-func isDaemonTaskRoute(path string) bool {
-	return strings.HasPrefix(path, "/api/v1/daemon/tasks/") && path != "/api/v1/daemon/tasks/claim"
+func isDaemonTaskRoute(method, path string) bool {
+	if method == http.MethodGet && strings.HasPrefix(path, "/api/v1/uploads/") {
+		return true
+	}
+	if !strings.HasPrefix(path, "/api/v1/daemon/tasks/") || path == "/api/v1/daemon/tasks/claim" {
+		return false
+	}
+	// Explicitly restrict mtt_ to task execution callbacks only; never allow appending supplements.
+	for _, suffix := range []string{"/start", "/events", "/complete", "/fail", "/supplements/claim"} {
+		if strings.HasSuffix(path, suffix) {
+			return true
+		}
+	}
+	return false
 }
 
 // gatewayAuthMiddleware resolves credentials in order:
@@ -141,6 +159,7 @@ func gatewayAuthMiddleware(
 		}
 
 		reqPath := string(c.Request.URI().Path())
+		reqMethod := string(c.Method())
 		var uid string
 		switch {
 		case strings.HasPrefix(rawToken, "pat_"):
@@ -166,7 +185,7 @@ func gatewayAuthMiddleware(
 			c.Set("auth_kind", imhandler.AuthKindPAT)
 
 		case strings.HasPrefix(rawToken, "mdt_"):
-			if !isDaemonControlRoute(reqPath) {
+			if !isDaemonControlRoute(reqMethod, reqPath) {
 				response.Abort(c, errno.New(http.StatusForbidden, "FORBIDDEN", "Daemon Token 仅限访问 Daemon 控制面接口"))
 				return
 			}
@@ -195,7 +214,7 @@ func gatewayAuthMiddleware(
 			c.Set("daemon_token_workspace_id", resolved.WorkspaceID)
 
 		case strings.HasPrefix(rawToken, imhandler.TaskTokenPrefix):
-			if !isDaemonTaskRoute(reqPath) {
+			if !isDaemonTaskRoute(reqMethod, reqPath) {
 				response.Abort(c, errno.New(http.StatusForbidden, "FORBIDDEN", "Task Token 仅限访问所属任务接口"))
 				return
 			}
@@ -239,15 +258,19 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	h.NoHijackConnPool = true
 	h.Use(corsMiddleware())
 
-	inviteRateLimit := rateLimitMiddleware(newIPRateLimiter(inviteRateLimitPerMinFromEnv(), time.Minute))
+	rlBackend := handler.GetRateLimitBackend()
+	inviteRateLimit := rateLimitMiddleware(newScopedIPRateLimiter("invite", inviteRateLimitPerMinFromEnv(), time.Minute, rlBackend))
+	authRateLimit := rateLimitMiddleware(newScopedIPRateLimiter("auth", authRateLimitPerMinFromEnv(), time.Minute, rlBackend))
+	daemonRegisterRateLimit := rateLimitMiddleware(newScopedIPRateLimiter("daemon_reg", daemonRateLimitPerMinFromEnv(), time.Minute, rlBackend))
 
-	// Public routes
+	// Public routes & operational metrics
+	h.GET("/metrics", handler.GetMetrics)
 	h.GET("/api/v1/ping", handler.Ping)
 	h.GET("/api/v1/app/version", handler.GetAppVersion)
 	h.GET("/api/v1/invites/:code", inviteRateLimit, handler.PreviewInvite)
 	h.GET("/api/v1/cards/:code", inviteRateLimit, handler.PreviewCard)
-	h.POST("/api/v1/auth/register", handler.Register)
-	h.POST("/api/v1/auth/login", handler.Login)
+	h.POST("/api/v1/auth/register", authRateLimit, handler.Register)
+	h.POST("/api/v1/auth/login", authRateLimit, handler.Login)
 	h.POST("/api/v1/auth/logout", handler.Logout)
 
 	// SSE real-time stream (supports Bearer header, chatbot_session cookie, or ?token=<token>)
@@ -353,7 +376,8 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.POST("/daemon/tokens", handler.CreateDaemonToken)
 	api.DELETE("/daemon/tokens/:id", handler.RevokeDaemonToken)
 	api.GET("/daemon/status", handler.GetDaemonStatus)
-	api.POST("/daemon/register", handler.RegisterDaemon)
+	api.POST("/daemon/register", daemonRegisterRateLimit, handler.RegisterDaemon)
+	api.POST("/daemon/deregister", handler.DeregisterDaemon)
 	api.POST("/daemon/tasks/claim", handler.ClaimDaemonTask)
 	api.POST("/daemon/tasks/:id/start", handler.StartDaemonTask)
 	api.POST("/daemon/tasks/:id/events", handler.PushDaemonTaskEvents)

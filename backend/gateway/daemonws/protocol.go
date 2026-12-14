@@ -48,6 +48,7 @@ type RPCRequestPayload struct {
 	RequestID string          `json:"requestId"`
 	Method    string          `json:"method"`
 	Body      json.RawMessage `json:"body"`
+	TimeoutMs int             `json:"timeoutMs,omitempty"`
 }
 
 type RPCResponsePayload struct {
