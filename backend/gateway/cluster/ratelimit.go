@@ -23,11 +23,11 @@ return {current, ttl}
 `)
 
 type RedisRateLimitBackend struct {
-	client    *redis.Client
+	client    redis.UniversalClient
 	keyPrefix string
 }
 
-func NewRedisRateLimitBackend(client *redis.Client, keyPrefix string) *RedisRateLimitBackend {
+func NewRedisRateLimitBackend(client redis.UniversalClient, keyPrefix string) *RedisRateLimitBackend {
 	prefix := strings.TrimSpace(keyPrefix)
 	if prefix == "" {
 		prefix = "chatbot"

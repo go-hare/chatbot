@@ -18,6 +18,7 @@ import (
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/gateway/scheduler"
 	"chatbot/backend/gateway/sse"
+	"chatbot/backend/gateway/storage"
 	"chatbot/backend/kitex_gen/im/imservice"
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/pkg/request"
@@ -61,8 +62,10 @@ type Handler struct {
 	daemonRuntimeStore     DaemonRuntimeStore
 	rateLimitBackend       RateLimitBackend
 	clusterRelay           cluster.Relay
+	tokenCache             cluster.TokenCache
 	jwtSecret              []byte
 	uploadsDir             string
+	uploadBlobStore        storage.BlobStore
 }
 
 func New(client imservice.Client, hub *sse.EventHub, responder *sse.AgentResponder, jwtSecret []byte) *Handler {
@@ -101,6 +104,7 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 		dh.SetQueuedTaskLoader(h.loadQueuedDaemonTasks)
 		dh.SetPersistedTaskClaimer(h.claimPersistedDaemonTask)
 		dh.SetDBTaskClaimer(h.claimNextDBDaemonTask)
+		dh.SetDBBatchTaskClaimer(h.claimBatchDBDaemonTasks)
 		dh.SetDBRuntimeResolver(h.resolveDBRuntime)
 		dh.SetDBRuntimeHeartbeat(h.touchDBRuntimeHeartbeat)
 		dh.SetDBGroupCanceller(h.cancelDBGroupTasks)
@@ -153,6 +157,13 @@ func (h *Handler) SetUploadsDir(dir string) {
 		return
 	}
 	h.uploadsDir = strings.TrimSpace(dir)
+}
+
+func (h *Handler) SetUploadBlobStore(store storage.BlobStore) {
+	if h == nil {
+		return
+	}
+	h.uploadBlobStore = store
 }
 
 func (h *Handler) DaemonHub() *daemonws.Hub {
@@ -332,6 +343,13 @@ func (h *Handler) SetClusterRelay(r cluster.Relay) {
 	h.clusterRelay = r
 }
 
+func (h *Handler) SetTokenCache(tc cluster.TokenCache) {
+	if h == nil {
+		return
+	}
+	h.tokenCache = tc
+}
+
 func isMetricsRequestAuthorized(c *app.RequestContext) (int, bool) {
 	expectedToken := strings.TrimSpace(os.Getenv("METRICS_AUTH_TOKEN"))
 	if expectedToken != "" {
@@ -387,6 +405,13 @@ func (h *Handler) GetMetrics(_ context.Context, c *app.RequestContext) {
 		fmt.Fprintf(&sb, "# HELP chatbot_relay_published_total Total cluster relay events published to Redis Streams.\n# TYPE chatbot_relay_published_total counter\nchatbot_relay_published_total %d\n", rr.PublishedTotal.Load())
 		fmt.Fprintf(&sb, "# HELP chatbot_relay_dropped_total Total cluster relay events dropped due to full publish queue.\n# TYPE chatbot_relay_dropped_total counter\nchatbot_relay_dropped_total %d\n", rr.DroppedTotal.Load())
 		fmt.Fprintf(&sb, "# HELP chatbot_relay_delivered_total Total cluster relay events delivered from peer nodes.\n# TYPE chatbot_relay_delivered_total counter\nchatbot_relay_delivered_total %d\n", rr.DeliveredTotal.Load())
+		fmt.Fprintf(&sb, "# HELP chatbot_relay_stream_trims_total Total Redis Stream entries trimmed by retention loop.\n# TYPE chatbot_relay_stream_trims_total counter\nchatbot_relay_stream_trims_total %d\n", rr.StreamTrimsTotal.Load())
+	}
+	if h.tokenCache != nil {
+		hits, misses, inv := h.tokenCache.Stats()
+		fmt.Fprintf(&sb, "# HELP chatbot_auth_token_cache_hits_total Total PAT/Daemon token cache hits.\n# TYPE chatbot_auth_token_cache_hits_total counter\nchatbot_auth_token_cache_hits_total %d\n", hits)
+		fmt.Fprintf(&sb, "# HELP chatbot_auth_token_cache_misses_total Total PAT/Daemon token cache misses.\n# TYPE chatbot_auth_token_cache_misses_total counter\nchatbot_auth_token_cache_misses_total %d\n", misses)
+		fmt.Fprintf(&sb, "# HELP chatbot_auth_token_cache_invalidations_total Total PAT/Daemon token cache invalidations.\n# TYPE chatbot_auth_token_cache_invalidations_total counter\nchatbot_auth_token_cache_invalidations_total %d\n", inv)
 	}
 	c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	c.String(http.StatusOK, sb.String())

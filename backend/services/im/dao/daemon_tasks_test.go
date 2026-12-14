@@ -60,8 +60,13 @@ func TestMemoryDaemonTaskStoreLifecycleAndIdempotency(t *testing.T) {
 		t.Fatalf("second claim while task-1 dispatched must be blocked, got ok=%v err=%v", ok2, err)
 	}
 
-	// Expired dispatched list finds task-1 after 5m
-	expDisp, err := store.ListExpiredDispatchedTasks(ctx, now.Add(6*time.Minute), 10)
+	// While prepare_lease (45s) is active, task-1 MUST NOT be expired by ListExpiredDispatchedTasks
+	if expActive, err := store.ListExpiredDispatchedTasks(ctx, now.Add(6*time.Minute), 10); err != nil || len(expActive) != 0 {
+		t.Fatalf("active prepare_lease should shield dispatched task from expiry, got (%+v, %v)", expActive, err)
+	}
+	// Advancing clock past 45s lease and 5m dispatch window exposes task-1 as expired
+	now = now.Add(6 * time.Minute)
+	expDisp, err := store.ListExpiredDispatchedTasks(ctx, now.Add(-5*time.Minute), 10)
 	if err != nil || len(expDisp) != 1 || expDisp[0].TaskID != "task-1" {
 		t.Fatalf("ListExpiredDispatchedTasks = (%+v, %v)", expDisp, err)
 	}

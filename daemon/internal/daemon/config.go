@@ -45,6 +45,7 @@ type Config struct {
 	DaemonID           string
 	Workdir            string
 	SessionsPath       string
+	TerminalReportDir  string
 	Agents             []string
 	DaemonVersion      string
 	MaxConcurrency     int

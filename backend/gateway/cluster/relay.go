@@ -23,22 +23,31 @@ const (
 	SignalTaskSupplementAvailable = "task_supplement_available"
 	SignalTaskFinished            = "task_finished"
 
-	defaultStreamShards   = 4
-	defaultStreamMaxLen   = 4096
-	defaultPublishBufSize = 2048
-	defaultDedupRingSize  = 512
+	defaultStreamShards        = 4
+	defaultStreamMaxLen        = 4096
+	defaultPublishBufSize      = 2048
+	defaultDedupRingSize       = 2048
+	defaultRelayReplayGrace    = 5 * time.Minute
+	defaultRelayTrimHorizon    = 10 * time.Minute
+	defaultRelayStreamTTL      = 15 * time.Minute
+	defaultRelayMaintainPeriod = 1 * time.Minute
 )
 
-// RedisConfig holds optional Redis cluster settings loaded from environment.
+// RedisConfig holds optional Redis cluster/sentinel/standalone settings loaded from environment.
 type RedisConfig struct {
-	Addr      string
-	Password  string
-	DB        int
-	KeyPrefix string
+	Addr        string
+	Addrs       []string
+	URL         string
+	Password    string
+	DB          int
+	KeyPrefix   string
+	ClusterMode bool
+	MasterName  string
 }
 
-// LoadRedisConfigFromEnv reads REDIS_ADDR, REDIS_PASSWORD, REDIS_DB, REDIS_KEY_PREFIX.
-// If REDIS_ADDR is empty, cluster mode stays disabled (single-node mode).
+// LoadRedisConfigFromEnv reads REDIS_URL / REDIS_ADDR, REDIS_PASSWORD, REDIS_DB,
+// REDIS_KEY_PREFIX, REDIS_CLUSTER_MODE, and REDIS_MASTER_NAME.
+// If both REDIS_URL and REDIS_ADDR are empty, cluster mode stays disabled (single-node mode).
 func LoadRedisConfigFromEnv() RedisConfig {
 	db := 0
 	if raw := strings.TrimSpace(os.Getenv("REDIS_DB")); raw != "" {
@@ -50,28 +59,100 @@ func LoadRedisConfigFromEnv() RedisConfig {
 	if prefix == "" {
 		prefix = "chatbot"
 	}
+	rawAddr := strings.TrimSpace(os.Getenv("REDIS_ADDR"))
+	var addrs []string
+	for _, part := range strings.Split(rawAddr, ",") {
+		if p := strings.TrimSpace(part); p != "" {
+			addrs = append(addrs, p)
+		}
+	}
+	clusterMode := strings.EqualFold(strings.TrimSpace(os.Getenv("REDIS_CLUSTER_MODE")), "true") ||
+		strings.TrimSpace(os.Getenv("REDIS_CLUSTER_MODE")) == "1"
 	return RedisConfig{
-		Addr:      strings.TrimSpace(os.Getenv("REDIS_ADDR")),
-		Password:  os.Getenv("REDIS_PASSWORD"),
-		DB:        db,
-		KeyPrefix: prefix,
+		Addr:        rawAddr,
+		Addrs:       addrs,
+		URL:         strings.TrimSpace(os.Getenv("REDIS_URL")),
+		Password:    os.Getenv("REDIS_PASSWORD"),
+		DB:          db,
+		KeyPrefix:   prefix,
+		ClusterMode: clusterMode,
+		MasterName:  strings.TrimSpace(os.Getenv("REDIS_MASTER_NAME")),
 	}
 }
 
 func (c RedisConfig) Enabled() bool {
-	return strings.TrimSpace(c.Addr) != ""
+	return strings.TrimSpace(c.URL) != "" || len(c.Addrs) > 0 || strings.TrimSpace(c.Addr) != ""
 }
 
-// NewRedisClient creates and pings a go-redis client for cluster relay & liveness.
-func NewRedisClient(ctx context.Context, cfg RedisConfig) (*redis.Client, error) {
-	cli := redis.NewClient(&redis.Options{
-		Addr:         cfg.Addr,
+// BuildUniversalOptions builds go-redis UniversalOptions supporting standalone, Sentinel, and Redis Cluster.
+func BuildUniversalOptions(cfg RedisConfig) (*redis.UniversalOptions, error) {
+	if rawURL := strings.TrimSpace(cfg.URL); rawURL != "" {
+		parsed, err := redis.ParseURL(rawURL)
+		if err != nil {
+			return nil, fmt.Errorf("parse REDIS_URL: %w", err)
+		}
+		addrs := []string{parsed.Addr}
+		if len(cfg.Addrs) > 1 {
+			addrs = cfg.Addrs
+		}
+		db := parsed.DB
+		if cfg.ClusterMode {
+			db = 0
+		}
+		pass := parsed.Password
+		if cfg.Password != "" {
+			pass = cfg.Password
+		}
+		return &redis.UniversalOptions{
+			Addrs:        addrs,
+			Username:     parsed.Username,
+			Password:     pass,
+			DB:           db,
+			TLSConfig:    parsed.TLSConfig,
+			MasterName:   cfg.MasterName,
+			DialTimeout:  3 * time.Second,
+			ReadTimeout:  5 * time.Second,
+			WriteTimeout: 3 * time.Second,
+		}, nil
+	}
+	addrs := cfg.Addrs
+	if len(addrs) == 0 && strings.TrimSpace(cfg.Addr) != "" {
+		for _, part := range strings.Split(cfg.Addr, ",") {
+			if p := strings.TrimSpace(part); p != "" {
+				addrs = append(addrs, p)
+			}
+		}
+	}
+	if len(addrs) == 0 {
+		return nil, fmt.Errorf("redis address is empty")
+	}
+	db := cfg.DB
+	if cfg.ClusterMode {
+		db = 0
+	}
+	return &redis.UniversalOptions{
+		Addrs:        addrs,
 		Password:     cfg.Password,
-		DB:           cfg.DB,
+		DB:           db,
+		MasterName:   cfg.MasterName,
 		DialTimeout:  3 * time.Second,
 		ReadTimeout:  5 * time.Second,
 		WriteTimeout: 3 * time.Second,
-	})
+	}, nil
+}
+
+// NewRedisClient creates and pings a go-redis UniversalClient (standalone, Sentinel, or Cluster).
+func NewRedisClient(ctx context.Context, cfg RedisConfig) (redis.UniversalClient, error) {
+	opts, err := BuildUniversalOptions(cfg)
+	if err != nil {
+		return nil, err
+	}
+	var cli redis.UniversalClient
+	if cfg.ClusterMode && opts.MasterName == "" {
+		cli = redis.NewClusterClient(opts.Cluster())
+	} else {
+		cli = redis.NewUniversalClient(opts)
+	}
 	pingCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if err := cli.Ping(pingCtx).Err(); err != nil {
@@ -168,25 +249,47 @@ type streamPublishItem struct {
 // ============================================================================
 
 type RedisRelay struct {
-	writeClient   *redis.Client
-	readClient    *redis.Client
+	writeClient   redis.UniversalClient
+	readClient    redis.UniversalClient
 	ownsReadCli   bool
 	nodeID        string
 	sseStreams    []string
 	daemonStreams []string
 	dedup         *dedupRing
 	pubCh         chan streamPublishItem
+	replayGrace   time.Duration
+	trimHorizon   time.Duration
+	streamTTL     time.Duration
+	maintainEvery time.Duration
 
-	PublishedTotal atomic.Int64
-	DroppedTotal   atomic.Int64
-	DeliveredTotal atomic.Int64
+	PublishedTotal   atomic.Int64
+	DroppedTotal     atomic.Int64
+	DeliveredTotal   atomic.Int64
+	StreamTrimsTotal atomic.Int64
 
 	mu     sync.Mutex
 	cancel context.CancelFunc
 	closed bool
 }
 
-func NewRedisRelay(writeClient *redis.Client, keyPrefix string) *RedisRelay {
+func relayReplayGraceFromEnv() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("REALTIME_RELAY_REPLAY_GRACE")); raw != "" {
+		if d, err := time.ParseDuration(raw); err == nil && d >= 0 && d <= time.Hour {
+			return d
+		}
+	}
+	return defaultRelayReplayGrace
+}
+
+func StreamMinID(now time.Time, grace time.Duration) string {
+	ms := now.UTC().Add(-grace).UnixMilli()
+	if ms < 0 {
+		ms = 0
+	}
+	return fmt.Sprintf("%d-0", ms)
+}
+
+func NewRedisRelay(writeClient redis.UniversalClient, keyPrefix string) *RedisRelay {
 	prefix := strings.TrimSpace(keyPrefix)
 	if prefix == "" {
 		prefix = "chatbot"
@@ -198,19 +301,31 @@ func NewRedisRelay(writeClient *redis.Client, keyPrefix string) *RedisRelay {
 		daemonStreams[i] = fmt.Sprintf("%s:stream:daemon:%d", prefix, i)
 	}
 
-	var readCli *redis.Client
+	readCli := writeClient
 	ownsRead := false
-	if writeClient != nil {
-		opt := writeClient.Options()
+	if sc, ok := writeClient.(*redis.Client); ok && sc != nil {
+		opt := sc.Options()
 		readCli = redis.NewClient(&redis.Options{
 			Addr:         opt.Addr,
+			Username:     opt.Username,
 			Password:     opt.Password,
 			DB:           opt.DB,
+			TLSConfig:    opt.TLSConfig,
 			DialTimeout:  3 * time.Second,
 			ReadTimeout:  10 * time.Second,
 			WriteTimeout: 3 * time.Second,
 		})
 		ownsRead = true
+	}
+
+	replayGrace := relayReplayGraceFromEnv()
+	trimHorizon := replayGrace * 2
+	if trimHorizon < defaultRelayTrimHorizon {
+		trimHorizon = defaultRelayTrimHorizon
+	}
+	streamTTL := trimHorizon + replayGrace
+	if streamTTL < defaultRelayStreamTTL {
+		streamTTL = defaultRelayStreamTTL
 	}
 
 	return &RedisRelay{
@@ -222,6 +337,10 @@ func NewRedisRelay(writeClient *redis.Client, keyPrefix string) *RedisRelay {
 		daemonStreams: daemonStreams,
 		dedup:         newDedupRing(defaultDedupRingSize),
 		pubCh:         make(chan streamPublishItem, defaultPublishBufSize),
+		replayGrace:   replayGrace,
+		trimHorizon:   trimHorizon,
+		streamTTL:     streamTTL,
+		maintainEvery: defaultRelayMaintainPeriod,
 	}
 }
 
@@ -317,96 +436,116 @@ func (r *RedisRelay) Start(ctx context.Context, onSSE func(SSERelayMessage), onD
 		}
 	}()
 
-	// Dedicated sharded XREAD consumer loop preserving per-stream cursors across transient blips.
-	go func() {
-		defer cancel()
-		allStreams := make([]string, 0, len(r.sseStreams)+len(r.daemonStreams))
-		allStreams = append(allStreams, r.sseStreams...)
-		allStreams = append(allStreams, r.daemonStreams...)
+	// Per-shard XREAD consumers (Redis Cluster-safe: 1 key per XREAD avoids CROSSSLOT)
+	// starting at StreamMinID(now, ReplayGrace) so restarts never miss recent signals.
+	allStreams := make([]string, 0, len(r.sseStreams)+len(r.daemonStreams))
+	allStreams = append(allStreams, r.sseStreams...)
+	allStreams = append(allStreams, r.daemonStreams...)
 
-		isDaemonStream := make(map[string]bool, len(r.daemonStreams))
-		for _, s := range r.daemonStreams {
-			isDaemonStream[s] = true
-		}
+	isDaemonStream := make(map[string]bool, len(r.daemonStreams))
+	for _, s := range r.daemonStreams {
+		isDaemonStream[s] = true
+	}
 
-		// Initialize concrete stream IDs at startup (XREVRANGE last ID, or "0-0" if stream doesn't exist yet)
-		// so we never poll with "$" and drop first entries on idle shards between XREAD cycles.
-		cursors := make(map[string]string, len(allStreams))
-		for _, s := range allStreams {
-			initCtx, initCancel := context.WithTimeout(runCtx, 2*time.Second)
-			tail, tailErr := r.readClient.XRevRangeN(initCtx, s, "+", "-", 1).Result()
-			initCancel()
-			if tailErr == nil && len(tail) > 0 && tail[0].ID != "" {
-				cursors[s] = tail[0].ID
-			} else {
-				cursors[s] = "0-0"
-			}
-		}
-
-		for {
-			if runCtx.Err() != nil {
-				return
-			}
-			args := make([]string, 0, len(allStreams)*2)
-			args = append(args, allStreams...)
-			for _, s := range allStreams {
-				args = append(args, cursors[s])
-			}
-			res, err := r.readClient.XRead(runCtx, &redis.XReadArgs{
-				Streams: args,
-				Count:   64,
-				Block:   2 * time.Second,
-			}).Result()
-			if err != nil {
-				if err == redis.Nil || runCtx.Err() != nil {
-					continue
-				}
-				slog.Warn("redis stream xread error; retrying", "error", err)
-				timer := time.NewTimer(time.Second)
-				select {
-				case <-runCtx.Done():
-					timer.Stop()
+	startCursor := StreamMinID(time.Now().UTC(), r.replayGrace)
+	for _, streamName := range allStreams {
+		stName := streamName
+		daemonShard := isDaemonStream[stName]
+		go func() {
+			cursor := startCursor
+			for {
+				if runCtx.Err() != nil {
 					return
-				case <-timer.C:
 				}
-				continue
-			}
-
-			for _, st := range res {
-				for _, msg := range st.Messages {
-					cursors[st.Stream] = msg.ID
-					rawPayload, ok := msg.Values["p"].(string)
-					if !ok || rawPayload == "" {
+				res, err := r.readClient.XRead(runCtx, &redis.XReadArgs{
+					Streams: []string{stName, cursor},
+					Count:   128,
+					Block:   2 * time.Second,
+				}).Result()
+				if err != nil {
+					if err == redis.Nil || runCtx.Err() != nil {
 						continue
 					}
-					if isDaemonStream[st.Stream] {
-						if onDaemon == nil {
+					slog.Warn("redis stream xread error; retrying", "stream", stName, "error", err)
+					timer := time.NewTimer(time.Second)
+					select {
+					case <-runCtx.Done():
+						timer.Stop()
+						return
+					case <-timer.C:
+					}
+					continue
+				}
+				for _, st := range res {
+					for _, msg := range st.Messages {
+						cursor = msg.ID
+						rawPayload, ok := msg.Values["p"].(string)
+						if !ok || rawPayload == "" {
 							continue
 						}
-						var sig DaemonSignal
-						if err := json.Unmarshal([]byte(rawPayload), &sig); err != nil {
-							continue
+						if daemonShard {
+							if onDaemon == nil {
+								continue
+							}
+							var sig DaemonSignal
+							if err := json.Unmarshal([]byte(rawPayload), &sig); err != nil {
+								continue
+							}
+							if sig.NodeID == r.nodeID || r.dedup.MarkSeen(sig.EventID) {
+								continue
+							}
+							r.DeliveredTotal.Add(1)
+							onDaemon(sig)
+						} else {
+							if onSSE == nil {
+								continue
+							}
+							var ev SSERelayMessage
+							if err := json.Unmarshal([]byte(rawPayload), &ev); err != nil {
+								continue
+							}
+							if ev.NodeID == r.nodeID || r.dedup.MarkSeen(ev.EventID) {
+								continue
+							}
+							r.DeliveredTotal.Add(1)
+							onSSE(ev)
 						}
-						if sig.NodeID == r.nodeID || r.dedup.MarkSeen(sig.EventID) {
-							continue
-						}
-						r.DeliveredTotal.Add(1)
-						onDaemon(sig)
-					} else {
-						if onSSE == nil {
-							continue
-						}
-						var ev SSERelayMessage
-						if err := json.Unmarshal([]byte(rawPayload), &ev); err != nil {
-							continue
-						}
-						if ev.NodeID == r.nodeID || r.dedup.MarkSeen(ev.EventID) {
-							continue
-						}
-						r.DeliveredTotal.Add(1)
-						onSSE(ev)
 					}
 				}
+			}
+		}()
+	}
+
+	// Periodic stream retention loop: trims entries older than TrimHorizon and ensures bounded TTL.
+	go func() {
+		maintain := func() {
+			minID := StreamMinID(time.Now().UTC(), r.trimHorizon)
+			for _, stName := range allStreams {
+				if runCtx.Err() != nil {
+					return
+				}
+				mCtx, mCancel := context.WithTimeout(runCtx, 2*time.Second)
+				exists, exErr := r.writeClient.Exists(mCtx, stName).Result()
+				if exErr == nil && exists > 0 {
+					if trimmed, tErr := r.writeClient.XTrimMinIDApprox(mCtx, stName, minID, 256).Result(); tErr == nil && trimmed > 0 {
+						r.StreamTrimsTotal.Add(trimmed)
+					}
+					if pttl, pErr := r.writeClient.PTTL(mCtx, stName).Result(); pErr == nil && (pttl < 0 || pttl < r.streamTTL/2) {
+						_ = r.writeClient.PExpire(mCtx, stName, r.streamTTL).Err()
+					}
+				}
+				mCancel()
+			}
+		}
+		maintain()
+		ticker := time.NewTicker(r.maintainEvery)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-runCtx.Done():
+				return
+			case <-ticker.C:
+				maintain()
 			}
 		}
 	}()

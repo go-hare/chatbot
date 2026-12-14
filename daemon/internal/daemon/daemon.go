@@ -74,9 +74,17 @@ type Daemon struct {
 	warmPool       *agent.WarmSessionPool
 	wsRPC          *wsRPCClient
 
-	slots      chan int
-	pollWakeup chan struct{}
-	sessions   *SessionStore
+	slots                chan int
+	pollWakeup           chan struct{}
+	sessions             *SessionStore
+	terminalReports      *pendingTerminalReportStore
+	terminalReplayWake   chan struct{}
+	terminalDeliveryMu   sync.Mutex
+	terminalDelivering   map[string]struct{}
+	heldMu               sync.RWMutex
+	heldTasks            map[string]struct{}
+	claimRecoveryPending atomic.Bool
+	prepareLeaseInterval time.Duration
 
 	mu             sync.RWMutex
 	runtimes       map[string]runtimeBinding // runtimeID -> binding
@@ -155,28 +163,42 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 	sessions := NewSessionStore(cfg.SessionsPath, logger)
 	sessions.Load()
 
+	reportBaseDir := strings.TrimSpace(cfg.TerminalReportDir)
+	if reportBaseDir == "" && strings.TrimSpace(cfg.SessionsPath) != "" {
+		reportBaseDir = filepath.Dir(cfg.SessionsPath)
+	}
+	terminalReports, repErr := newPendingTerminalReportStore(reportBaseDir, cfg.ServerURL, cfg.DaemonID)
+	if repErr != nil {
+		logger.Warn("persistent terminal report queue disabled", "error", repErr)
+	}
+
 	bootBytes := make([]byte, 8)
 	_, _ = rand.Read(bootBytes)
 	bootID := "boot-" + hex.EncodeToString(bootBytes)
 
 	return &Daemon{
-		cfg:            cfg,
-		bootID:         bootID,
-		client:         client,
-		sidebarBrowser: sidebarBrowser,
-		sidebarMcp:     sidebarMcp,
-		logger:         logger,
-		warmPool:       agent.NewWarmSessionPool(agent.WarmSessionPoolConfig{Logger: logger}),
-		wsRPC:          newWSRPCClient(wsRPCResponseGrace),
-		slots:          slots,
-		pollWakeup:     make(chan struct{}, 1),
-		sessions:       sessions,
-		runtimes:       make(map[string]runtimeBinding),
-		activeTasks:    make(map[string]*activeTaskHandle),
-		codexHomes:     make(map[string]string),
-		probeFn:        ProbeAgents,
-		scanSkillsFn:   ScanLocalSkills,
-		backendFactory: agent.ResolveBackend,
+		cfg:                  cfg,
+		bootID:               bootID,
+		client:               client,
+		sidebarBrowser:       sidebarBrowser,
+		sidebarMcp:           sidebarMcp,
+		logger:               logger,
+		warmPool:             agent.NewWarmSessionPool(agent.WarmSessionPoolConfig{Logger: logger}),
+		wsRPC:                newWSRPCClient(wsRPCResponseGrace),
+		slots:                slots,
+		pollWakeup:           make(chan struct{}, 1),
+		sessions:             sessions,
+		terminalReports:      terminalReports,
+		terminalReplayWake:   make(chan struct{}, 1),
+		terminalDelivering:   make(map[string]struct{}),
+		heldTasks:            make(map[string]struct{}),
+		prepareLeaseInterval: 15 * time.Second,
+		runtimes:             make(map[string]runtimeBinding),
+		activeTasks:          make(map[string]*activeTaskHandle),
+		codexHomes:           make(map[string]string),
+		probeFn:              ProbeAgents,
+		scanSkillsFn:         ScanLocalSkills,
+		backendFactory:       agent.ResolveBackend,
 	}, nil
 }
 
@@ -227,9 +249,19 @@ func (d *Daemon) Run(ctx context.Context) error {
 		_ = d.Close()
 	}()
 
+	// Replay persisted terminal reports BEFORE registering the new bootID so the gateway's
+	// new-boot orphan recovery cannot prematurely fail completed tasks from the previous run.
+	d.replayPendingTerminalReportsOnce(ctx)
+
 	if err := d.registerAndSyncSkills(ctx); err != nil {
 		return err
 	}
+
+	replayDone := make(chan struct{})
+	go func() {
+		defer close(replayDone)
+		d.terminalReportReplayLoop(ctx)
+	}()
 
 	wsDone := make(chan struct{})
 	go func() {
@@ -239,6 +271,7 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	d.pollLoop(ctx)
 	<-wsDone
+	<-replayDone
 	return nil
 }
 
@@ -269,15 +302,28 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 		})
 	}
 
+	var pendingTermIDs []string
+	if d.terminalReports != nil {
+		if reports, rErr := d.terminalReports.list(); rErr == nil && len(reports) > 0 {
+			pendingTermIDs = make([]string, 0, len(reports))
+			for _, rep := range reports {
+				if tid := strings.TrimSpace(rep.TaskID); tid != "" {
+					pendingTermIDs = append(pendingTermIDs, tid)
+				}
+			}
+		}
+	}
+
 	hostname, _ := os.Hostname()
 	daemonID := d.daemonID()
 	resp, err := d.client.Register(ctx, protocol.RegisterRequest{
-		DaemonID:     daemonID,
-		BootID:       d.bootID,
-		Hostname:     hostname,
-		Version:      d.cfg.DaemonVersion,
-		Capabilities: []string{"task_supplement", "task_token", "cancel_grace"},
-		Agents:       entries,
+		DaemonID:               daemonID,
+		BootID:                 d.bootID,
+		Hostname:               hostname,
+		Version:                d.cfg.DaemonVersion,
+		Capabilities:           []string{"task_supplement", "task_token", "cancel_grace", "batch_claim", "prepare_lease", "session_pin"},
+		PendingTerminalTaskIDs: pendingTermIDs,
+		Agents:                 entries,
 	})
 	if err != nil {
 		return fmt.Errorf("register daemon: %w", err)
@@ -456,12 +502,17 @@ func (d *Daemon) claimAndDispatch(ctx context.Context) error {
 		if used >= len(leases) {
 			break
 		}
+		t := task
+		if !d.holdTask(t.TaskID) {
+			d.logger.Debug("skipping duplicate delivery for already-held task", "task_id", t.TaskID)
+			continue
+		}
 		lease := leases[used]
 		used++
-		t := task
 		d.inFlightWG.Add(1)
 		go func() {
 			defer d.inFlightWG.Done()
+			defer d.releaseHeldTask(t.TaskID)
 			defer lease.release()
 			d.executeTask(ctx, t)
 		}()
@@ -476,50 +527,69 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, max
 	if maxTasks <= 0 || len(runtimeIDs) == 0 {
 		return nil, nil
 	}
-	var claimed []protocol.DaemonTask
-	for _, rt := range runtimeIDs {
-		for len(claimed) < maxTasks {
-			task, err := d.claimOneTaskWSFirst(ctx, rt)
-			if err != nil {
-				if len(claimed) > 0 {
-					return claimed, nil
-				}
-				return nil, err
-			}
-			if task == nil {
-				break
-			}
-			claimed = append(claimed, *task)
+	req := protocol.ClaimTaskRequest{
+		RuntimeID:  runtimeIDs[0],
+		RuntimeIDs: runtimeIDs,
+		MaxTasks:   maxTasks,
+	}
+	// Always report currently held task IDs (in-flight + on-disk terminal outbox) so server
+	// Phase B stale-lease reclaim never duplicates an active or pending-outbox task.
+	if held, ok := d.claimRecoveryHeldTaskIDs(); ok {
+		if len(held) > 0 {
+			req.HeldTaskIDs = held
 		}
-		if len(claimed) >= maxTasks {
-			break
+		if d.claimRecoveryPending.Load() {
+			req.HeldTaskIDs = held
+			req.RecoverUndelivered = true
 		}
 	}
-	return claimed, nil
-}
-
-func (d *Daemon) claimOneTaskWSFirst(ctx context.Context, runtimeID string) (*protocol.DaemonTask, error) {
-	req := protocol.ClaimTaskRequest{RuntimeID: runtimeID}
 
 	if d.wsRPC.connected() {
 		var resp protocol.ClaimTaskResponse
 		status, err := d.wsRPC.Call(ctx, "tasks.claim", 8*time.Second, req, &resp)
 		if err == nil {
-			return resp.Task, nil
+			var claimed []protocol.DaemonTask
+			if len(resp.Tasks) > 0 {
+				claimed = resp.Tasks
+			} else if resp.Task != nil {
+				claimed = []protocol.DaemonTask{*resp.Task}
+			}
+			// Only clear recovery flag when batch was not saturated (so remaining undelivered
+			// tasks are recovered on the next immediate claim without waiting 45s).
+			if req.RecoverUndelivered && len(claimed) < maxTasks {
+				d.finishClaimRecovery()
+			}
+			return claimed, nil
 		}
 		// Never HTTP-fallback after a sent frame lost its connection, to avoid double-claiming.
+		// Mark claim recovery pending so the next claim sends held_task_ids for instant server recovery.
 		if errors.Is(err, errWSRPCUncertain) {
+			if ctx.Err() == nil {
+				d.markClaimRecoveryPending()
+			}
 			return nil, err
 		}
 		if status >= 400 && status < 500 && status != 404 {
 			return nil, err
 		}
-		d.logger.Debug("ws tasks.claim unavailable; falling back to HTTP", "runtime_id", runtimeID, "status", status, "error", err)
+		d.logger.Debug("ws tasks.claim unavailable; falling back to HTTP", "runtimes", len(runtimeIDs), "status", status, "error", err)
 	}
 
 	claimCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	return d.client.ClaimTask(claimCtx, runtimeID)
+	tasks, err := d.client.ClaimTasksBatch(claimCtx, req)
+	if err != nil {
+		var apiErr *APIError
+		isClient4xx := errors.As(err, &apiErr) && apiErr.Status >= 400 && apiErr.Status < 500 && apiErr.Status != 408 && apiErr.Status != 429
+		if ctx.Err() == nil && !isClient4xx {
+			d.markClaimRecoveryPending()
+		}
+		return nil, err
+	}
+	if req.RecoverUndelivered && len(tasks) < maxTasks {
+		d.finishClaimRecovery()
+	}
+	return tasks, nil
 }
 
 func (d *Daemon) registerActiveTask(taskID string, cancel context.CancelFunc) *activeTaskHandle {
@@ -596,6 +666,45 @@ func (d *Daemon) deleteSessionID(runtimeID, sessionKey string) {
 	}
 }
 
+func (d *Daemon) startTaskPrepareLeaseExtender(parentCtx context.Context, taskClient *Client, taskID string) func() {
+	interval := d.prepareLeaseInterval
+	if interval <= 0 {
+		interval = 15 * time.Second
+	}
+	leaseCtx, cancel := context.WithCancel(parentCtx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-leaseCtx.Done():
+				return
+			case <-ticker.C:
+				reqCtx, reqCancel := context.WithTimeout(leaseCtx, 10*time.Second)
+				err := taskClient.ExtendTaskPrepareLease(reqCtx, taskID)
+				reqCancel()
+				if isAPIStatusError(err, 401) && taskClient != d.client && d.client != nil {
+					fbCtx, fbCancel := context.WithTimeout(leaseCtx, 10*time.Second)
+					err = d.client.ExtendTaskPrepareLease(fbCtx, taskID)
+					fbCancel()
+				}
+				if err != nil && leaseCtx.Err() == nil {
+					d.logger.Debug("prepare lease extend failed", "task_id", taskID, "error", err)
+				}
+			}
+		}
+	}()
+	var stopOnce sync.Once
+	return func() {
+		stopOnce.Do(func() {
+			cancel()
+			<-done
+		})
+	}
+}
+
 func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask) {
 	startedAt := time.Now()
 	taskLog := d.logger.With("task_id", task.TaskID, "runtime_id", task.RuntimeID, "platform", task.Platform)
@@ -609,28 +718,8 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 
 	taskClient := d.client.WithToken(task.TaskToken)
 	priorSessionID := d.getSavedSessionID(task.RuntimeID, task.SessionKey)
-	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)
-	startErr := taskClient.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
-		SessionID: priorSessionID,
-	})
-	startCancel()
-	if startErr != nil {
-		if isAPIStatusError(startErr, 404) {
-			taskLog.Info("task already cancelled or expired before start; skipping execution")
-			return
-		}
-		if isAPIStatusError(startErr, 401) && taskClient != d.client && d.client != nil {
-			retryCtx, retryCancel := context.WithTimeout(taskCtx, 10*time.Second)
-			if fallbackErr := d.client.StartTask(retryCtx, task.TaskID, protocol.TaskStartRequest{
-				SessionID: priorSessionID,
-			}); fallbackErr != nil {
-				taskLog.Warn("failed reporting task start with fallback client", "error", fallbackErr)
-			}
-			retryCancel()
-		} else {
-			taskLog.Warn("failed reporting task start", "error", startErr)
-		}
-	}
+	stopPrepareLease := d.startTaskPrepareLeaseExtender(taskCtx, taskClient, task.TaskID)
+	defer stopPrepareLease()
 
 	d.mu.RLock()
 	binding, hasBinding := d.runtimes[task.RuntimeID]
@@ -849,6 +938,64 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		AskOptionsEnabled:     askOptionsEnabled,
 		ScheduleToolsEnabled:  scheduleToolsEnabled,
 	})
+
+	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)
+	startErr := taskClient.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
+		SessionID: priorSessionID,
+	})
+	startCancel()
+	if startErr != nil && isAPIStatusError(startErr, 401) && taskClient != d.client && d.client != nil {
+		retryCtx, retryCancel := context.WithTimeout(taskCtx, 10*time.Second)
+		startErr = d.client.StartTask(retryCtx, task.TaskID, protocol.TaskStartRequest{
+			SessionID: priorSessionID,
+		})
+		retryCancel()
+	}
+	if startErr != nil {
+		if isAPIStatusError(startErr, 404) {
+			stopPrepareLease()
+			taskLog.Info("task already cancelled or expired before start; skipping execution")
+			return
+		}
+		// Keep prepare lease alive (stopped via defer on executeTask exit) while DB may still be dispatched.
+		taskLog.Warn("failed reporting task start", "error", startErr)
+	} else {
+		stopPrepareLease()
+	}
+
+	var (
+		pinnedSessionMu sync.Mutex
+		pinnedSessionID string
+	)
+	pinSessionEarly := func(sid string) {
+		sid = strings.TrimSpace(sid)
+		if sid == "" {
+			return
+		}
+		pinnedSessionMu.Lock()
+		if pinnedSessionID == sid {
+			pinnedSessionMu.Unlock()
+			return
+		}
+		pinnedSessionID = sid
+		pinnedSessionMu.Unlock()
+
+		d.saveSessionID(task.RuntimeID, task.SessionKey, sid)
+		go func(sessionToPin string) {
+			pinCtx, pinCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer pinCancel()
+			if err := taskClient.PinTaskSession(pinCtx, task.TaskID, sessionToPin); err != nil {
+				if isAPIStatusError(err, 401) && taskClient != d.client && d.client != nil {
+					fbCtx, fbCancel := context.WithTimeout(context.Background(), 5*time.Second)
+					_ = d.client.PinTaskSession(fbCtx, task.TaskID, sessionToPin)
+					fbCancel()
+				} else {
+					taskLog.Debug("early PinTaskSession failed", "session_id", sessionToPin, "error", err)
+				}
+			}
+		}(sid)
+	}
+
 	var reasoningBuf strings.Builder
 	var fallbackTextBuf strings.Builder
 	var textMu sync.Mutex
@@ -875,7 +1022,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		drainDone := make(chan struct{})
 		go func() {
 			defer close(drainDone)
-			d.drainTaskMessages(taskClient, task.TaskID, sess.Messages, obs, &lastActivityAt, &inFlightTools, &textMu, &reasoningBuf, &fallbackTextBuf, taskLog)
+			d.drainTaskMessages(taskClient, task.TaskID, sess.Messages, obs, &lastActivityAt, &inFlightTools, &textMu, &reasoningBuf, &fallbackTextBuf, pinSessionEarly, taskLog)
 		}()
 
 		var turnRes agent.Result
@@ -1053,24 +1200,17 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		usage = totalUsage
 	}
 
-	completeCtx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
-	defer cancel()
 	compReq := protocol.TaskCompleteRequest{
 		Output:    finalOutput,
 		Reasoning: reasoning,
 		SessionID: res.SessionID,
 		Usage:     usage,
 	}
-	if err := taskClient.CompleteTask(completeCtx, task.TaskID, compReq); err != nil {
-		if isAPIStatusError(err, 401) && taskClient != d.client && d.client != nil {
-			taskLog.Warn("task token expired before complete; retrying with daemon client")
-			if fbErr := d.client.CompleteTask(completeCtx, task.TaskID, compReq); fbErr != nil {
-				taskLog.Error("failed reporting task completion with fallback client", "error", fbErr)
-			}
-		} else {
-			taskLog.Error("failed reporting task completion", "error", err)
-		}
-	}
+	d.submitTerminalReport(taskClient, pendingTerminalReport{
+		TaskID:   task.TaskID,
+		Kind:     terminalReportKindComplete,
+		Complete: &compReq,
+	})
 }
 
 func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool, sessionID string, elapsed time.Duration) {
@@ -1081,8 +1221,6 @@ func (d *Daemon) reportFailWithClient(cli *Client, taskID, errMsg, failureReason
 	if cli == nil {
 		cli = d.client
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
-	defer cancel()
 	msg := sanitizeText(redact.Text(errMsg))
 	if msg == "" && failureReason != "" {
 		msg = failureReason
@@ -1091,16 +1229,11 @@ func (d *Daemon) reportFailWithClient(cli *Client, taskID, errMsg, failureReason
 		Error:     msg,
 		Cancelled: cancelled,
 	}
-	if err := cli.FailTask(ctx, taskID, failReq); err != nil {
-		if isAPIStatusError(err, 401) && cli != d.client && d.client != nil {
-			d.logger.Warn("task token expired before fail report; retrying with daemon client", "task_id", taskID)
-			if fbErr := d.client.FailTask(ctx, taskID, failReq); fbErr != nil {
-				d.logger.Error("failed reporting task failure with fallback client", "task_id", taskID, "cancelled", cancelled, "error", fbErr)
-			}
-		} else {
-			d.logger.Error("failed reporting task failure", "task_id", taskID, "cancelled", cancelled, "error", err)
-		}
-	}
+	d.submitTerminalReport(cli, pendingTerminalReport{
+		TaskID: taskID,
+		Kind:   terminalReportKindFail,
+		Fail:   &failReq,
+	})
 }
 
 func (d *Daemon) drainTaskMessages(
@@ -1113,6 +1246,7 @@ func (d *Daemon) drainTaskMessages(
 	textMu *sync.Mutex,
 	reasoningBuf *strings.Builder,
 	fallbackTextBuf *strings.Builder,
+	onSessionID func(sessionID string),
 	taskLog *slog.Logger,
 ) {
 	var (
@@ -1208,6 +1342,9 @@ func (d *Daemon) drainTaskMessages(
 
 	for msg := range messages {
 		lastActivityAt.Store(int64(awakeclock.Now()))
+		if onSessionID != nil && strings.TrimSpace(msg.SessionID) != "" {
+			onSessionID(msg.SessionID)
+		}
 		switch msg.Type {
 		case agent.MessageThinking:
 			if msg.Content != "" {

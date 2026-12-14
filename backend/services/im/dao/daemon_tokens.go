@@ -64,6 +64,7 @@ type DaemonTokenStore interface {
 	ResolveDaemonToken(ctx context.Context, tokenHash string) (DaemonTokenRecord, bool, error)
 	ListDaemonTokens(ctx context.Context, ownerUserID string) ([]DaemonTokenRecord, error)
 	RevokeDaemonToken(ctx context.Context, ownerUserID, tokenID string) error
+	RevokeDaemonTokenReturningHash(ctx context.Context, ownerUserID, tokenID string) (string, error)
 }
 
 var (
@@ -197,18 +198,24 @@ func (s *PostgresDaemonTokenStore) ListDaemonTokens(ctx context.Context, ownerUs
 }
 
 func (s *PostgresDaemonTokenStore) RevokeDaemonToken(ctx context.Context, ownerUserID, tokenID string) error {
+	_, err := s.RevokeDaemonTokenReturningHash(ctx, ownerUserID, tokenID)
+	return err
+}
+
+func (s *PostgresDaemonTokenStore) RevokeDaemonTokenReturningHash(ctx context.Context, ownerUserID, tokenID string) (string, error) {
 	now := s.now()
-	res := s.db.WithContext(ctx).
-		Model(&DaemonTokenRecord{}).
-		Where("id = ? AND owner_user_id = ? AND revoked_at IS NULL", strings.TrimSpace(tokenID), strings.TrimSpace(ownerUserID)).
-		Update("revoked_at", now)
+	var revokedHash string
+	res := s.db.WithContext(ctx).Raw(
+		"UPDATE daemon_tokens SET revoked_at = ? WHERE id = ? AND owner_user_id = ? AND revoked_at IS NULL RETURNING token_hash",
+		now, strings.TrimSpace(tokenID), strings.TrimSpace(ownerUserID),
+	).Scan(&revokedHash)
 	if res.Error != nil {
-		return res.Error
+		return "", res.Error
 	}
 	if res.RowsAffected == 0 {
-		return gorm.ErrRecordNotFound
+		return "", gorm.ErrRecordNotFound
 	}
-	return nil
+	return revokedHash, nil
 }
 
 // ============================================================================
@@ -305,16 +312,21 @@ func (s *MemoryDaemonTokenStore) ListDaemonTokens(_ context.Context, ownerUserID
 	return out, nil
 }
 
-func (s *MemoryDaemonTokenStore) RevokeDaemonToken(_ context.Context, ownerUserID, tokenID string) error {
+func (s *MemoryDaemonTokenStore) RevokeDaemonToken(ctx context.Context, ownerUserID, tokenID string) error {
+	_, err := s.RevokeDaemonTokenReturningHash(ctx, ownerUserID, tokenID)
+	return err
+}
+
+func (s *MemoryDaemonTokenStore) RevokeDaemonTokenReturningHash(_ context.Context, ownerUserID, tokenID string) (string, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := strings.TrimSpace(tokenID)
 	rec, ok := s.byID[id]
 	if !ok || rec.OwnerUserID != strings.TrimSpace(ownerUserID) || rec.RevokedAt != nil {
-		return gorm.ErrRecordNotFound
+		return "", gorm.ErrRecordNotFound
 	}
 	now := s.now()
 	rec.RevokedAt = &now
 	s.byID[id] = rec
-	return nil
+	return rec.TokenHash, nil
 }

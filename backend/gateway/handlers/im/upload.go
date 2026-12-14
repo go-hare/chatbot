@@ -26,6 +26,7 @@ const (
 	maxUploadBytes         = 20 << 20 // 20 MiB
 	defaultUploadsDir      = ".data/uploads"
 	uploadMetaFileName     = ".meta.json"
+	uploadBlobMetaFileName = "_meta.json"
 	maxUploadFilenameRunes = 120
 )
 
@@ -182,8 +183,58 @@ func (h *Handler) UploadFile(ctx context.Context, c *app.RequestContext) {
 	}
 	mimeType := detectUploadMIME(head, safeName)
 
-	uploadsRoot := h.resolveUploadsDir()
 	id := "upl-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+
+	if h.uploadBlobStore != nil {
+		var buf bytes.Buffer
+		buf.Write(head)
+		remainingLimit := int64(maxUploadBytes) - int64(len(head)) + 1
+		if _, copyErr := io.Copy(&buf, io.LimitReader(src, remainingLimit)); copyErr != nil {
+			response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "读取上传文件失败"))
+			return
+		}
+		data := buf.Bytes()
+		totalSize := int64(len(data))
+		if totalSize > maxUploadBytes {
+			response.Reply(c, nil, errno.New(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "上传文件大小不能超过 20MB"))
+			return
+		}
+		meta := uploadMeta{
+			ID:          id,
+			Name:        displayName,
+			SafeName:    safeName,
+			MimeType:    mimeType,
+			Size:        totalSize,
+			UploaderID:  actorID(c),
+			WorkspaceID: uploadWS,
+		}
+		metaBytes, err := json.Marshal(meta)
+		if err != nil {
+			response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "序列化上传元数据失败"))
+			return
+		}
+		blobKey := id + "/" + safeName
+		metaKey := id + "/" + uploadBlobMetaFileName
+		if err := h.uploadBlobStore.Put(ctx, blobKey, mimeType, data); err != nil {
+			response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "保存上传文件到对象存储失败"))
+			return
+		}
+		if err := h.uploadBlobStore.Put(ctx, metaKey, "application/json", metaBytes); err != nil {
+			_ = h.uploadBlobStore.Delete(ctx, blobKey)
+			response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "写入上传元数据到对象存储失败"))
+			return
+		}
+		response.Success(c, uploadResponse{
+			ID:       id,
+			Name:     displayName,
+			MimeType: mimeType,
+			Size:     totalSize,
+			URL:      fmt.Sprintf("/api/v1/uploads/%s/%s", id, url.PathEscape(safeName)),
+		})
+		return
+	}
+
+	uploadsRoot := h.resolveUploadsDir()
 	itemDir := filepath.Join(uploadsRoot, id)
 	if err := os.MkdirAll(itemDir, 0o755); err != nil {
 		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "创建上传目录失败"))
@@ -264,6 +315,46 @@ func (h *Handler) GetUpload(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 
+	if h.uploadBlobStore != nil {
+		mimeType := ""
+		displayName := filename
+		var meta uploadMeta
+		rawMeta, foundMeta, metaErr := h.uploadBlobStore.Get(ctx, id+"/"+uploadBlobMetaFileName)
+		if metaErr != nil {
+			response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "从对象存储读取元数据失败"))
+			return
+		}
+		if !foundMeta {
+			response.Reply(c, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "文件不存在"))
+			return
+		}
+		if err := json.Unmarshal(rawMeta, &meta); err != nil {
+			response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "解析对象存储元数据失败"))
+			return
+		}
+		if strings.TrimSpace(meta.MimeType) != "" {
+			mimeType = strings.TrimSpace(meta.MimeType)
+		}
+		if strings.TrimSpace(meta.Name) != "" {
+			displayName = strings.TrimSpace(meta.Name)
+		}
+		if err := h.authorizeUploadRead(ctx, c, meta); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		data, found, getErr := h.uploadBlobStore.Get(ctx, id+"/"+filename)
+		if getErr != nil {
+			response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "从对象存储读取文件失败"))
+			return
+		}
+		if !found {
+			response.Reply(c, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "文件不存在"))
+			return
+		}
+		h.writeUploadResponse(c, filename, displayName, mimeType, data)
+		return
+	}
+
 	uploadsRoot, err := filepath.Abs(h.resolveUploadsDir())
 	if err != nil {
 		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "解析上传目录失败"))
@@ -304,16 +395,28 @@ func (h *Handler) GetUpload(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 
+	if err := h.authorizeUploadRead(ctx, c, meta); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+
+	data, err := os.ReadFile(targetPath)
+	if err != nil {
+		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "读取文件内容失败"))
+		return
+	}
+	h.writeUploadResponse(c, filename, displayName, mimeType, data)
+}
+
+func (h *Handler) authorizeUploadRead(ctx context.Context, c *app.RequestContext, meta uploadMeta) error {
 	uid := actorID(c)
 	if requestAuthKind(c) == AuthKindTask {
-		response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "Task Token 无权访问上传文件"))
-		return
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "Task Token 无权访问上传文件")
 	}
 	if requestAuthKind(c) == AuthKindDaemon {
 		if boundWS := requestDaemonTokenWorkspaceID(c); boundWS != "" {
 			if strings.TrimSpace(meta.WorkspaceID) != boundWS {
-				response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "Daemon Token 仅限访问所属工作空间的上传文件"))
-				return
+				return errno.New(http.StatusForbidden, "FORBIDDEN", "Daemon Token 仅限访问所属工作空间的上传文件")
 			}
 		}
 	}
@@ -323,22 +426,18 @@ func (h *Handler) GetUpload(ctx context.Context, c *app.RequestContext) {
 		if wsID := strings.TrimSpace(meta.WorkspaceID); wsID != "" && h.client != nil {
 			ok, wsErr := h.isCallerInWorkspace(ctx, wsID)
 			if wsErr != nil {
-				response.Reply(c, nil, wsErr)
-				return
+				return wsErr
 			}
 			allowed = ok
 		}
 		if !allowed {
-			response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该上传文件"))
-			return
+			return errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该上传文件")
 		}
 	}
+	return nil
+}
 
-	data, err := os.ReadFile(targetPath)
-	if err != nil {
-		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "读取文件内容失败"))
-		return
-	}
+func (h *Handler) writeUploadResponse(c *app.RequestContext, filename, displayName, mimeType string, data []byte) {
 	if mimeType == "" {
 		head := data
 		if len(head) > 512 {
@@ -383,7 +482,7 @@ func isValidUploadFilename(name string) bool {
 }
 
 func checkSingleFilenameSegment(name string) bool {
-	if name == "" || name == "." || name == ".." || name == uploadMetaFileName {
+	if name == "" || name == "." || name == ".." || name == uploadMetaFileName || name == uploadBlobMetaFileName {
 		return false
 	}
 	if strings.Contains(name, "..") || strings.ContainsAny(name, "/\\\x00") {
@@ -435,7 +534,7 @@ func sanitizeUploadFilename(raw string) string {
 	}
 	s = strings.TrimLeft(s, ". ")
 	s = strings.TrimRight(s, " ")
-	if s == "" || s == "." || s == ".." || s == uploadMetaFileName {
+	if s == "" || s == "." || s == ".." || s == uploadMetaFileName || s == uploadBlobMetaFileName {
 		return "upload.bin"
 	}
 	runes := []rune(s)

@@ -113,12 +113,13 @@ type RegisterAgentEntry struct {
 
 // RegisterRequest is posted to POST /api/v1/daemon/register.
 type RegisterRequest struct {
-	DaemonID     string               `json:"daemonId"`
-	BootID       string               `json:"bootId,omitempty"`
-	Hostname     string               `json:"hostname,omitempty"`
-	Version      string               `json:"version,omitempty"`
-	Capabilities []string             `json:"capabilities,omitempty"`
-	Agents       []RegisterAgentEntry `json:"agents"`
+	DaemonID               string               `json:"daemonId"`
+	BootID                 string               `json:"bootId,omitempty"`
+	Hostname               string               `json:"hostname,omitempty"`
+	Version                string               `json:"version,omitempty"`
+	Capabilities           []string             `json:"capabilities,omitempty"`
+	PendingTerminalTaskIDs []string             `json:"pendingTerminalTaskIds,omitempty"`
+	Agents                 []RegisterAgentEntry `json:"agents"`
 }
 
 // DeregisterRequest is posted to POST /api/v1/daemon/deregister during graceful daemon shutdown.
@@ -218,18 +219,29 @@ type TaskEvent struct {
 }
 
 // ClaimTaskRequest is sent via WS RPC ("tasks.claim") or POST /api/v1/daemon/tasks/claim.
+// Supports both legacy single runtimeId and batch runtimeIds + held_task_ids recovery.
 type ClaimTaskRequest struct {
-	RuntimeID string `json:"runtimeId"`
+	RuntimeID          string   `json:"runtimeId,omitempty"`
+	RuntimeIDs         []string `json:"runtimeIds,omitempty"`
+	MaxTasks           int      `json:"maxTasks,omitempty"`
+	HeldTaskIDs        []string `json:"heldTaskIds,omitempty"`
+	RecoverUndelivered bool     `json:"recoverUndelivered,omitempty"`
 }
 
-// ClaimTaskResponse carries a single claimed task (or null when queue is empty).
+// ClaimTaskResponse carries claimed tasks (Task for legacy single-claim callers, Tasks for batch).
 type ClaimTaskResponse struct {
-	Task *DaemonTask `json:"task"`
+	Task  *DaemonTask  `json:"task"`
+	Tasks []DaemonTask `json:"tasks,omitempty"`
 }
 
 // TaskStartRequest is posted to POST /api/v1/daemon/tasks/:id/start.
 type TaskStartRequest struct {
 	SessionID string `json:"sessionId,omitempty"`
+}
+
+// PinTaskSessionRequest is posted to POST /api/v1/daemon/tasks/:id/session.
+type PinTaskSessionRequest struct {
+	SessionID string `json:"sessionId"`
 }
 
 // TaskEventsRequest is posted to POST /api/v1/daemon/tasks/:id/events.

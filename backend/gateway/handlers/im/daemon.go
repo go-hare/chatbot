@@ -55,12 +55,13 @@ type registerDaemonAgentItem struct {
 }
 
 type registerDaemonBody struct {
-	DaemonID     string                    `json:"daemonId"`
-	BootID       string                    `json:"bootId"`
-	Hostname     string                    `json:"hostname"`
-	Version      string                    `json:"version"`
-	Capabilities []string                  `json:"capabilities"`
-	Agents       []registerDaemonAgentItem `json:"agents"`
+	DaemonID               string                    `json:"daemonId"`
+	BootID                 string                    `json:"bootId"`
+	Hostname               string                    `json:"hostname"`
+	Version                string                    `json:"version"`
+	Capabilities           []string                  `json:"capabilities"`
+	PendingTerminalTaskIDs []string                  `json:"pendingTerminalTaskIds"`
+	Agents                 []registerDaemonAgentItem `json:"agents"`
 }
 
 type registeredDaemonRuntime struct {
@@ -253,7 +254,7 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 		}
 	}
 	if bootID != "" && len(registeredRuntimeIDs) > 0 {
-		h.recoverOrphanedTasksForNewBoot(ctx, uid, registeredRuntimeIDs, bootID)
+		h.recoverOrphanedTasksForNewBoot(ctx, uid, registeredRuntimeIDs, bootID, body.PendingTerminalTaskIDs)
 	}
 	response.Success(c, registerDaemonResp{
 		DaemonID: daemonID,
@@ -400,7 +401,11 @@ func (h *Handler) DaemonWebSocket(_ context.Context, c *app.RequestContext) {
 }
 
 type claimDaemonTaskBody struct {
-	RuntimeID string `json:"runtimeId"`
+	RuntimeID          string   `json:"runtimeId"`
+	RuntimeIDs         []string `json:"runtimeIds"`
+	MaxTasks           int      `json:"maxTasks"`
+	HeldTaskIDs        []string `json:"heldTaskIds"`
+	RecoverUndelivered bool     `json:"recoverUndelivered"`
 }
 
 func (h *Handler) ClaimDaemonTask(ctx context.Context, c *app.RequestContext) {
@@ -409,20 +414,163 @@ func (h *Handler) ClaimDaemonTask(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	rt := strings.TrimSpace(body.RuntimeID)
-	if rt == "" {
-		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "runtimeId 不能为空"))
+	if len(body.HeldTaskIDs) > imdao.MaxHeldTaskIDs {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "heldTaskIds 数量不能超过 4096"))
 		return
 	}
-	if err := h.checkDaemonBinding(c, "", rt, ""); err != nil {
+	runtimeIDs := make([]string, 0, len(body.RuntimeIDs)+1)
+	seen := make(map[string]struct{}, len(body.RuntimeIDs)+1)
+	for _, rawRT := range body.RuntimeIDs {
+		if rt := strings.TrimSpace(rawRT); rt != "" {
+			if _, dup := seen[rt]; !dup {
+				seen[rt] = struct{}{}
+				runtimeIDs = append(runtimeIDs, rt)
+			}
+		}
+	}
+	if rt := strings.TrimSpace(body.RuntimeID); rt != "" {
+		if _, dup := seen[rt]; !dup {
+			seen[rt] = struct{}{}
+			runtimeIDs = append(runtimeIDs, rt)
+		}
+	}
+	if len(runtimeIDs) == 0 {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "runtimeId 或 runtimeIds 不能为空"))
+		return
+	}
+	for _, rt := range runtimeIDs {
+		if err := h.checkDaemonBinding(c, "", rt, ""); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+	}
+	maxTasks := body.MaxTasks
+	if maxTasks <= 0 {
+		if len(body.RuntimeIDs) > 0 || body.RecoverUndelivered {
+			maxTasks = len(runtimeIDs)
+		} else {
+			maxTasks = 1
+		}
+	}
+	if maxTasks > imdao.MaxBatchClaimTasks {
+		maxTasks = imdao.MaxBatchClaimTasks
+	}
+	var tasks []*daemonws.DaemonTask
+	if h.daemonHub != nil {
+		tasks = h.daemonHub.ClaimTasksBatchContext(ctx, actorID(c), runtimeIDs, requestDaemonTokenWorkspaceID(c), maxTasks, body.HeldTaskIDs, body.RecoverUndelivered)
+	}
+	var first *daemonws.DaemonTask
+	if len(tasks) > 0 {
+		first = tasks[0]
+	}
+	response.Success(c, map[string]any{
+		"task":  first,
+		"tasks": tasks,
+	})
+}
+
+func (h *Handler) ExtendDaemonTaskPrepareLease(ctx context.Context, c *app.RequestContext) {
+	taskID := strings.TrimSpace(c.Param("id"))
+	if err := h.checkTaskTokenScope(c, taskID); err != nil {
 		response.Reply(c, nil, err)
 		return
 	}
-	var task *daemonws.DaemonTask
-	if h.daemonHub != nil {
-		task, _ = h.daemonHub.ClaimNextTaskWithScope(actorID(c), rt, requestDaemonTokenWorkspaceID(c))
+	active, err := h.requireOwnedRunningTask(ctx, taskID, actorID(c))
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
 	}
-	response.Success(c, map[string]any{"task": task})
+	if err := h.checkDaemonBinding(c, "", active.Task.RuntimeID, active.Task.WorkspaceID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	extended, leaseErr := h.getDaemonTaskStore().ExtendTaskPrepareLease(ctx, taskID, active.Task.RuntimeID, imdao.DefaultTaskPrepareLease)
+	if leaseErr != nil {
+		slog.Warn("延长 Daemon 任务 prepare_lease 失败", "task_id", taskID, "error", leaseErr)
+		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL", "延长任务准备租约失败"))
+		return
+	}
+	response.Success(c, map[string]any{
+		"extended":     extended,
+		"taskId":       taskID,
+		"leaseSeconds": int(imdao.DefaultTaskPrepareLease.Seconds()),
+	})
+}
+
+type pinDaemonTaskSessionBody struct {
+	SessionID string `json:"sessionId"`
+}
+
+func (h *Handler) PinDaemonTaskSession(ctx context.Context, c *app.RequestContext) {
+	var body pinDaemonTaskSessionBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	sessionID := strings.TrimSpace(body.SessionID)
+	if sessionID == "" {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "sessionId 不能为空"))
+		return
+	}
+	taskID := strings.TrimSpace(c.Param("id"))
+	if err := h.checkTaskTokenScope(c, taskID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	uid := actorID(c)
+	active, runtimeID, workspaceID, err := h.resolveOwnedTaskForSessionPin(ctx, taskID, uid)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	if err := h.checkDaemonBinding(c, "", runtimeID, workspaceID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	if active != nil {
+		active.Mu.Lock()
+		active.SessionID = sessionID
+		active.Mu.Unlock()
+	}
+	if pinErr := h.getDaemonTaskStore().PinTaskSession(ctx, taskID, sessionID); pinErr != nil {
+		slog.Warn("持久化 Daemon 任务 session_id 失败", "task_id", taskID, "error", pinErr)
+		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL", "记录任务会话失败"))
+		return
+	}
+	response.Success(c, map[string]any{
+		"pinned":    true,
+		"taskId":    taskID,
+		"sessionId": sessionID,
+	})
+}
+
+func (h *Handler) resolveOwnedTaskForSessionPin(ctx context.Context, taskID, uid string) (*daemonws.ActiveTask, string, string, error) {
+	if h.daemonHub == nil || taskID == "" {
+		return nil, "", "", errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+	}
+	if active, ok := h.daemonHub.GetRunningTask(taskID); ok {
+		if active.OwnerUserID != "" && active.OwnerUserID != uid {
+			return nil, "", "", errno.New(http.StatusForbidden, "FORBIDDEN", "无权操作其他用户的 Daemon 任务")
+		}
+		h.daemonHub.TouchRunningTask(taskID)
+		return active, active.Task.RuntimeID, active.Task.WorkspaceID, nil
+	}
+	rec, exists, err := h.getDaemonTaskStore().GetTask(ctx, taskID)
+	if err != nil || !exists {
+		return nil, "", "", errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+	}
+	if rec.OwnerUserID != "" && rec.OwnerUserID != uid {
+		return nil, "", "", errno.New(http.StatusForbidden, "FORBIDDEN", "无权操作其他用户的 Daemon 任务")
+	}
+	if imdao.IsActiveDaemonTaskStatus(rec.Status) {
+		active := h.daemonHub.RehydrateRunningTask(activeTaskFromRecord(rec))
+		h.daemonHub.TouchRunningTask(taskID)
+		return active, rec.RuntimeID, rec.WorkspaceID, nil
+	}
+	if rec.Status == imdao.DaemonTaskStatusCancelled {
+		return nil, rec.RuntimeID, rec.WorkspaceID, nil
+	}
+	return nil, "", "", errno.New(http.StatusConflict, "CONFLICT", "任务已进入终态，无法写入会话 ID")
 }
 
 type startDaemonTaskBody struct {
@@ -1218,23 +1366,7 @@ func buildDaemonTaskRecord(active *daemonws.ActiveTask, status string) imdao.Dae
 	}
 }
 
-func (h *Handler) claimNextDBDaemonTask(parentCtx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (*daemonws.ActiveTask, bool) {
-	if h == nil || strings.TrimSpace(runtimeID) == "" {
-		return nil, false
-	}
-	if parentCtx == nil {
-		parentCtx = context.Background()
-	}
-	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
-	defer cancel()
-	rec, ok, err := h.getDaemonTaskStore().ClaimNextQueuedTask(ctx, ownerUserID, runtimeID, bootID, workspaceScope)
-	if err != nil {
-		slog.Warn("数据库原子领取 Daemon 排队任务失败", "runtime_id", runtimeID, "error", err)
-		return nil, false
-	}
-	if !ok {
-		return nil, false
-	}
+func (h *Handler) hydrateClaimedDBTask(ctx context.Context, rec imdao.DaemonTaskRecord) *daemonws.ActiveTask {
 	active := activeTaskFromRecord(rec)
 	active.Started = false
 	if active.IsOwnerTurn && h.client != nil && strings.TrimSpace(active.Task.AgentID) != "" {
@@ -1261,7 +1393,59 @@ func (h *Handler) claimNextDBDaemonTask(parentCtx context.Context, ownerUserID, 
 		active.Task.AgentConfig.CustomEnv = nil
 		active.Task.AgentConfig.MCPConfigJSON = "{}"
 	}
-	return active, true
+	return active
+}
+
+func (h *Handler) claimNextDBDaemonTask(parentCtx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (*daemonws.ActiveTask, bool) {
+	if h == nil || strings.TrimSpace(runtimeID) == "" {
+		return nil, false
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 5*time.Second)
+	defer cancel()
+	rec, ok, err := h.getDaemonTaskStore().ClaimNextQueuedTask(ctx, ownerUserID, runtimeID, bootID, workspaceScope)
+	if err != nil {
+		slog.Warn("数据库原子领取 Daemon 排队任务失败", "runtime_id", runtimeID, "error", err)
+		return nil, false
+	}
+	if !ok {
+		return nil, false
+	}
+	return h.hydrateClaimedDBTask(ctx, rec), true
+}
+
+func (h *Handler) claimBatchDBDaemonTasks(
+	parentCtx context.Context,
+	ownerUserID string,
+	runtimeIDs []string,
+	bootID, workspaceScope string,
+	maxTasks int,
+	heldTaskIDs []string,
+	includeRecovery bool,
+) []*daemonws.ActiveTask {
+	if h == nil || len(runtimeIDs) == 0 {
+		return nil
+	}
+	if parentCtx == nil {
+		parentCtx = context.Background()
+	}
+	ctx, cancel := context.WithTimeout(parentCtx, 8*time.Second)
+	defer cancel()
+	rows, err := h.getDaemonTaskStore().ClaimTasksForRuntimes(ctx, ownerUserID, runtimeIDs, bootID, workspaceScope, maxTasks, heldTaskIDs, includeRecovery)
+	if err != nil {
+		slog.Warn("数据库批量领取 Daemon 任务失败", "runtime_count", len(runtimeIDs), "error", err)
+		return nil
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	out := make([]*daemonws.ActiveTask, 0, len(rows))
+	for _, rec := range rows {
+		out = append(out, h.hydrateClaimedDBTask(ctx, rec))
+	}
+	return out
 }
 
 func (h *Handler) resolveDBRuntime(agentID, runtimeID string) (daemonws.DBRuntimeInfo, bool) {
@@ -1500,20 +1684,32 @@ func (h *Handler) persistRunningTask(ctx context.Context, active *daemonws.Activ
 	}
 }
 
-func (h *Handler) recoverOrphanedTasksForNewBoot(ctx context.Context, uid string, runtimeIDs []string, newBootID string) {
+func (h *Handler) recoverOrphanedTasksForNewBoot(ctx context.Context, uid string, runtimeIDs []string, newBootID string, pendingTerminalTaskIDs []string) {
 	if h == nil || len(runtimeIDs) == 0 || strings.TrimSpace(newBootID) == "" {
 		return
+	}
+	skipTerminal := make(map[string]struct{}, len(pendingTerminalTaskIDs))
+	for _, tid := range pendingTerminalTaskIDs {
+		if trimmed := strings.TrimSpace(tid); trimmed != "" {
+			skipTerminal[trimmed] = struct{}{}
+		}
 	}
 	recovered := make(map[string]*daemonws.ActiveTask)
 	if h.daemonHub != nil {
 		for _, active := range h.daemonHub.EvictRunningTasksForOldBoot(runtimeIDs, newBootID) {
 			if active != nil && active.Task.TaskID != "" {
+				if _, awaitingReplay := skipTerminal[active.Task.TaskID]; awaitingReplay {
+					continue
+				}
 				recovered[active.Task.TaskID] = active
 			}
 		}
 	}
 	if rows, err := h.getDaemonTaskStore().ListRunningTasksByRuntimes(ctx, runtimeIDs); err == nil {
 		for _, rec := range rows {
+			if _, awaitingReplay := skipTerminal[rec.TaskID]; awaitingReplay {
+				continue
+			}
 			if rec.OwnerUserID != "" && uid != "" && rec.OwnerUserID != uid {
 				continue
 			}

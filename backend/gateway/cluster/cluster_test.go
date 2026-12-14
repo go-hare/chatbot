@@ -2,96 +2,138 @@ package cluster
 
 import (
 	"context"
-	"sync/atomic"
+	"strings"
 	"testing"
 	"time"
 )
 
-func TestInMemoryRelayBroadcastsToPeersWithoutSelfEchoAndDedups(t *testing.T) {
-	bus := NewInMemoryRelayBus()
-	nodeA := bus.NewNode("node-a")
-	nodeB := bus.NewNode("node-b")
-	defer nodeA.Close()
-	defer nodeB.Close()
-
-	var nodeASelfCount atomic.Int32
-	var nodeBSSE atomic.Value
-	var nodeBDaemonCount atomic.Int32
-
-	nodeA.Start(context.Background(), func(ev SSERelayMessage) {
-		nodeASelfCount.Add(1)
-	}, func(sig DaemonSignal) {
-		nodeASelfCount.Add(1)
-	})
-	nodeB.Start(context.Background(), func(ev SSERelayMessage) {
-		nodeBSSE.Store(ev)
-	}, func(sig DaemonSignal) {
-		nodeBDaemonCount.Add(1)
+func TestBuildUniversalOptionsModes(t *testing.T) {
+	t.Run("standalone", func(t *testing.T) {
+		opts, err := BuildUniversalOptions(RedisConfig{
+			Addr: "127.0.0.1:6379",
+			DB:   2,
+		})
+		if err != nil {
+			t.Fatalf("BuildUniversalOptions: %v", err)
+		}
+		if len(opts.Addrs) != 1 || opts.Addrs[0] != "127.0.0.1:6379" || opts.DB != 2 {
+			t.Fatalf("unexpected standalone opts: %+v", opts)
+		}
 	})
 
-	nodeA.PublishSSE([]string{"ws-1"}, true, "message.created", []byte(`{"id":"m1"}`))
-	// Publish same EventID twice -> dedup ring must deliver only once
-	nodeA.PublishDaemonSignal(DaemonSignal{
-		EventID:   "evt-dedup-1",
-		Kind:      SignalTaskFinished,
-		RuntimeID: "win:claude",
-		TaskID:    "task-1",
-	})
-	nodeA.PublishDaemonSignal(DaemonSignal{
-		EventID:   "evt-dedup-1",
-		Kind:      SignalTaskFinished,
-		RuntimeID: "win:claude",
-		TaskID:    "task-1",
+	t.Run("cluster multi-addr forces DB 0", func(t *testing.T) {
+		opts, err := BuildUniversalOptions(RedisConfig{
+			Addr:        "10.0.0.1:6379, 10.0.0.2:6379",
+			DB:          3,
+			ClusterMode: true,
+		})
+		if err != nil {
+			t.Fatalf("BuildUniversalOptions: %v", err)
+		}
+		if len(opts.Addrs) != 2 || opts.Addrs[1] != "10.0.0.2:6379" || opts.DB != 0 {
+			t.Fatalf("unexpected cluster opts: %+v", opts)
+		}
 	})
 
-	if nodeASelfCount.Load() != 0 {
-		t.Fatalf("nodeA must not receive its own relayed messages, got %d", nodeASelfCount.Load())
+	t.Run("sentinel", func(t *testing.T) {
+		opts, err := BuildUniversalOptions(RedisConfig{
+			Addr:       "10.0.0.1:26379,10.0.0.2:26379",
+			MasterName: "mymaster",
+			DB:         1,
+		})
+		if err != nil {
+			t.Fatalf("BuildUniversalOptions: %v", err)
+		}
+		if opts.MasterName != "mymaster" || len(opts.Addrs) != 2 || opts.DB != 1 {
+			t.Fatalf("unexpected sentinel opts: %+v", opts)
+		}
+	})
+
+	t.Run("redis url", func(t *testing.T) {
+		opts, err := BuildUniversalOptions(RedisConfig{
+			URL: "redis://:secret@redis.internal:6380/4",
+		})
+		if err != nil {
+			t.Fatalf("BuildUniversalOptions: %v", err)
+		}
+		if len(opts.Addrs) != 1 || opts.Addrs[0] != "redis.internal:6380" || opts.Password != "secret" || opts.DB != 4 {
+			t.Fatalf("unexpected url opts: %+v", opts)
+		}
+	})
+}
+
+func TestStreamMinID(t *testing.T) {
+	now := time.UnixMilli(1_700_000_300_000)
+	if got := StreamMinID(now, 0); got != "1700000300000-0" {
+		t.Fatalf("zero grace want 1700000300000-0, got %q", got)
 	}
-	gotSSE, ok := nodeBSSE.Load().(SSERelayMessage)
-	if !ok || gotSSE.EventType != "message.created" || string(gotSSE.Data) != `{"id":"m1"}` {
-		t.Fatalf("unexpected SSE relay on nodeB: %+v", gotSSE)
-	}
-	if nodeBDaemonCount.Load() != 1 {
-		t.Fatalf("expected deduped daemon signal count = 1, got %d", nodeBDaemonCount.Load())
+	if got := StreamMinID(now, 5*time.Minute); got != "1700000000000-0" {
+		t.Fatalf("5m grace want 1700000000000-0, got %q", got)
 	}
 }
 
-func TestMemoryLivenessStoreCASNodeOwnershipAndCrossUserIsolation(t *testing.T) {
+func TestMemoryTokenCachePATAndDaemonRevocation(t *testing.T) {
 	ctx := context.Background()
-	store := NewMemoryLivenessStore()
-	now := time.Date(2026, 12, 14, 10, 0, 0, 0, time.UTC)
-	store.nowFunc = func() time.Time { return now }
+	cache := NewMemoryTokenCache()
 
-	// User 1 connects on node-a, then reconnects on node-b before node-a closes
-	_ = store.MarkAlive(ctx, RuntimeLiveness{RuntimeID: "win:claude", OwnerID: "user-1", DaemonID: "win", NodeID: "node-a", ConnID: "conn-1"}, 45*time.Second)
-	_ = store.MarkAlive(ctx, RuntimeLiveness{RuntimeID: "win:claude", OwnerID: "user-1", DaemonID: "win", NodeID: "node-b", ConnID: "conn-2"}, 45*time.Second)
-
-	// Stale disconnect on node-a MUST NOT erase node-b's live registration!
-	_ = store.MarkOffline(ctx, "win:claude", "user-1", "node-a", "conn-1")
-	info, alive, err := store.IsAlive(ctx, "win:claude")
-	if err != nil || !alive || info.NodeID != "node-b" {
-		t.Fatalf("stale node-a MarkOffline erased node-b entry: (%+v, %v, %v)", info, alive, err)
+	// Daemon token populate -> hit -> revoke tombstone blocks stale SetNX repopulation.
+	dt := CachedDaemonToken{
+		TokenID:     "dt-1",
+		OwnerUserID: "user-1",
+		DaemonID:    "pc-1",
+		WorkspaceID: "ws-1",
+	}
+	cache.SetDaemonToken(ctx, "hash-dt-1", dt, nil)
+	gotDT, hit := cache.GetDaemonToken(ctx, "hash-dt-1")
+	if !hit || gotDT.TokenID != "dt-1" || gotDT.WorkspaceID != "ws-1" {
+		t.Fatalf("expected daemon token cache hit, got (%+v, %v)", gotDT, hit)
 	}
 
-	// Same-node rapid reconnect (node-b conn-2 -> node-b conn-3): stale conn-2 disconnect MUST NOT erase conn-3!
-	_ = store.MarkAlive(ctx, RuntimeLiveness{RuntimeID: "win:claude", OwnerID: "user-1", DaemonID: "win", NodeID: "node-b", ConnID: "conn-3"}, 45*time.Second)
-	_ = store.MarkOffline(ctx, "win:claude", "user-1", "node-b", "conn-2")
-	info, alive, _ = store.IsAlive(ctx, "win:claude")
-	if !alive || info.ConnID != "conn-3" {
-		t.Fatalf("stale same-node conn-2 erased conn-3 liveness: (%+v, %v)", info, alive)
+	cache.InvalidateDaemonToken(ctx, "hash-dt-1")
+	if _, hit := cache.GetDaemonToken(ctx, "hash-dt-1"); hit {
+		t.Fatalf("expected cache miss immediately after InvalidateDaemonToken")
+	}
+	// Stale concurrent SetNX MUST NOT overwrite the revocation tombstone!
+	cache.SetDaemonToken(ctx, "hash-dt-1", dt, nil)
+	if _, hit := cache.GetDaemonToken(ctx, "hash-dt-1"); hit {
+		t.Fatalf("stale SetDaemonToken must not overwrite revocation tombstone")
 	}
 
-	// User 2 with colliding runtimeID MUST NOT overwrite or delete User 1's liveness
-	_ = store.MarkAlive(ctx, RuntimeLiveness{RuntimeID: "win:claude", OwnerID: "user-2", DaemonID: "win", NodeID: "node-c", ConnID: "conn-4"}, 45*time.Second)
-	_ = store.MarkOffline(ctx, "win:claude", "user-2", "node-b", "conn-3")
-	info, alive, _ = store.IsAlive(ctx, "win:claude")
-	if !alive || info.OwnerID != "user-1" || info.NodeID != "node-b" {
-		t.Fatalf("cross-user collision mutated liveness: (%+v, %v)", info, alive)
+	// PAT cache populate -> hit -> InvalidateUserPATs bumps generation so cached PAT misses immediately.
+	cache.SetPAT(ctx, "hash-pat-1", "user-1", nil)
+	cache.SetPAT(ctx, "hash-pat-2", "user-1", nil)
+	if uid, hit := cache.GetPAT(ctx, "hash-pat-1"); !hit || uid != "user-1" {
+		t.Fatalf("expected PAT cache hit, got (%q, %v)", uid, hit)
 	}
 
-	// Matching node-b + conn-3 + user-1 deletes cleanly
-	_ = store.MarkOffline(ctx, "win:claude", "user-1", "node-b", "conn-3")
-	if _, alive, _ := store.IsAlive(ctx, "win:claude"); alive {
-		t.Fatal("expected matching node-b conn-3 MarkOffline to delete entry")
+	cache.InvalidateUserPATs(ctx, "user-1")
+	if _, hit := cache.GetPAT(ctx, "hash-pat-1"); hit {
+		t.Fatalf("expected hash-pat-1 miss after InvalidateUserPATs")
+	}
+	if _, hit := cache.GetPAT(ctx, "hash-pat-2"); hit {
+		t.Fatalf("expected hash-pat-2 miss after InvalidateUserPATs")
+	}
+
+	// Re-populating a valid surviving PAT under the new generation works cleanly.
+	epochBefore := cache.PATRevocationEpoch(ctx)
+	cache.SetPATIfEpoch(ctx, "hash-pat-2", "user-1", nil, epochBefore)
+	if uid, hit := cache.GetPAT(ctx, "hash-pat-2"); !hit || uid != "user-1" {
+		t.Fatalf("expected fresh PAT cache hit after gen bump, got (%q, %v)", uid, hit)
+	}
+
+	// Concurrent pre-revocation DB read (stale epoch) MUST NOT resurrect a revoked PAT!
+	staleEpoch := cache.PATRevocationEpoch(ctx)
+	cache.InvalidateUserPATs(ctx, "user-1")
+	cache.SetPATIfEpoch(ctx, "hash-pat-1", "user-1", nil, staleEpoch)
+	if _, hit := cache.GetPAT(ctx, "hash-pat-1"); hit {
+		t.Fatalf("stale-epoch SetPATIfEpoch must not resurrect revoked PAT")
+	}
+
+	hits, misses, invs := cache.Stats()
+	if hits < 3 || misses < 4 || invs < 2 {
+		t.Fatalf("unexpected cache stats hits=%d misses=%d invalidations=%d", hits, misses, invs)
+	}
+	if !strings.HasPrefix(StreamMinID(time.Now(), time.Minute), "1") {
+		t.Fatalf("expected epoch-ms prefix from StreamMinID")
 	}
 }

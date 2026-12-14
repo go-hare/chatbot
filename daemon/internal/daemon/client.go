@@ -114,11 +114,40 @@ func (c *Client) Deregister(ctx context.Context, daemonID string, runtimeIDs []s
 
 // ClaimTask calls POST /api/v1/daemon/tasks/claim (HTTP fallback for WS RPC).
 func (c *Client) ClaimTask(ctx context.Context, runtimeID string) (*protocol.DaemonTask, error) {
-	var out protocol.ClaimTaskResponse
-	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/daemon/tasks/claim", protocol.ClaimTaskRequest{RuntimeID: runtimeID}, &out); err != nil {
+	tasks, err := c.ClaimTasksBatch(ctx, protocol.ClaimTaskRequest{RuntimeID: runtimeID, RuntimeIDs: []string{runtimeID}, MaxTasks: 1})
+	if err != nil || len(tasks) == 0 {
 		return nil, err
 	}
-	return out.Task, nil
+	t := tasks[0]
+	return &t, nil
+}
+
+// ClaimTasksBatch calls POST /api/v1/daemon/tasks/claim with batch runtimeIds and optional held_task_ids recovery.
+func (c *Client) ClaimTasksBatch(ctx context.Context, req protocol.ClaimTaskRequest) ([]protocol.DaemonTask, error) {
+	var out protocol.ClaimTaskResponse
+	if err := c.doJSON(ctx, http.MethodPost, "/api/v1/daemon/tasks/claim", req, &out); err != nil {
+		return nil, err
+	}
+	if len(out.Tasks) > 0 {
+		return out.Tasks, nil
+	}
+	if out.Task != nil {
+		return []protocol.DaemonTask{*out.Task}, nil
+	}
+	return nil, nil
+}
+
+// ExtendTaskPrepareLease calls POST /api/v1/daemon/tasks/:id/prepare-lease while staging
+// workdir/attachments/KB before StartTask.
+func (c *Client) ExtendTaskPrepareLease(ctx context.Context, taskID string) error {
+	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/prepare-lease", url.PathEscape(taskID))
+	return c.doJSON(ctx, http.MethodPost, path, map[string]any{}, nil)
+}
+
+// PinTaskSession calls POST /api/v1/daemon/tasks/:id/session as soon as the CLI emits a session ID.
+func (c *Client) PinTaskSession(ctx context.Context, taskID, sessionID string) error {
+	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/session", url.PathEscape(taskID))
+	return c.doJSON(ctx, http.MethodPost, path, protocol.PinTaskSessionRequest{SessionID: sessionID}, nil)
 }
 
 // StartTask calls POST /api/v1/daemon/tasks/:id/start with short transient retry.
@@ -200,6 +229,20 @@ func (c *Client) doJSONWithRetry(ctx context.Context, method, path string, reqBo
 		}
 	}
 	return err
+}
+
+// SendCompleteTaskOnce performs a single POST /api/v1/daemon/tasks/:id/complete attempt
+// (used by the disk-backed terminal report replay loop which owns outer backoff).
+func (c *Client) SendCompleteTaskOnce(ctx context.Context, taskID string, req protocol.TaskCompleteRequest) error {
+	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/complete", url.PathEscape(taskID))
+	return c.doJSON(ctx, http.MethodPost, path, req, nil)
+}
+
+// SendFailTaskOnce performs a single POST /api/v1/daemon/tasks/:id/fail attempt
+// (used by the disk-backed terminal report replay loop which owns outer backoff).
+func (c *Client) SendFailTaskOnce(ctx context.Context, taskID string, req protocol.TaskFailRequest) error {
+	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/fail", url.PathEscape(taskID))
+	return c.doJSON(ctx, http.MethodPost, path, req, nil)
 }
 
 // CompleteTask calls POST /api/v1/daemon/tasks/:id/complete with bounded

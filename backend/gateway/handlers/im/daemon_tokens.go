@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"chatbot/backend/gateway/cluster"
 	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/pkg/response"
@@ -101,12 +102,30 @@ func (h *Handler) ResolveDaemonToken(ctx context.Context, tokenHash string) (Res
 	if h == nil {
 		return ResolvedDaemonToken{}, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "无效的 Daemon Token")
 	}
+	if h.tokenCache != nil {
+		if cached, hit := h.tokenCache.GetDaemonToken(ctx, tokenHash); hit {
+			return ResolvedDaemonToken{
+				TokenID:     cached.TokenID,
+				OwnerUserID: cached.OwnerUserID,
+				DaemonID:    cached.DaemonID,
+				WorkspaceID: cached.WorkspaceID,
+			}, nil
+		}
+	}
 	rec, ok, err := h.getDaemonTokenStore().ResolveDaemonToken(ctx, tokenHash)
 	if err != nil {
 		return ResolvedDaemonToken{}, errno.New(http.StatusInternalServerError, "INTERNAL", "校验 Daemon Token 失败")
 	}
 	if !ok {
 		return ResolvedDaemonToken{}, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "Daemon Token 无效或已吊销")
+	}
+	if h.tokenCache != nil {
+		h.tokenCache.SetDaemonToken(ctx, tokenHash, cluster.CachedDaemonToken{
+			TokenID:     rec.ID,
+			OwnerUserID: rec.OwnerUserID,
+			DaemonID:    rec.DaemonID,
+			WorkspaceID: rec.WorkspaceID,
+		}, rec.ExpiresAt)
 	}
 	return ResolvedDaemonToken{
 		TokenID:     rec.ID,
@@ -312,7 +331,8 @@ func (h *Handler) RevokeDaemonToken(ctx context.Context, c *app.RequestContext) 
 		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "tokenId 不能为空"))
 		return
 	}
-	err := h.getDaemonTokenStore().RevokeDaemonToken(ctx, actorID(c), tokenID)
+	uid := actorID(c)
+	revokedHash, err := h.getDaemonTokenStore().RevokeDaemonTokenReturningHash(ctx, uid, tokenID)
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		response.Reply(c, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "Daemon Token 不存在或已吊销"))
 		return
@@ -320,6 +340,9 @@ func (h *Handler) RevokeDaemonToken(ctx context.Context, c *app.RequestContext) 
 	if err != nil {
 		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL", "吊销 Daemon Token 失败"))
 		return
+	}
+	if h.tokenCache != nil && revokedHash != "" {
+		h.tokenCache.InvalidateDaemonToken(ctx, revokedHash)
 	}
 	response.Success(c, map[string]any{"revoked": true, "id": tokenID})
 }

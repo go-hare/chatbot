@@ -182,8 +182,9 @@ func (d *Daemon) runWSConnection(ctx context.Context) (time.Duration, error) {
 		errCh <- d.readWSMessages(conn)
 	}()
 
-	// Trigger an immediate claim sweep upon (re)connect.
+	// Trigger an immediate claim sweep and pending terminal report replay upon (re)connect.
 	signalPollerWakeup(d.pollWakeup)
+	d.signalTerminalReportReplay()
 
 	defer func() {
 		_ = conn.Close()

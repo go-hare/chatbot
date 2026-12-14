@@ -39,7 +39,7 @@ const (
 	pongWait                  = 60 * time.Second
 	pingPeriod                = 25 * time.Second
 	defaultRunningOrphanGrace = 3 * time.Hour
-	maxReadBytes              = 64 * 1024
+	maxReadBytes              = 512 * 1024
 	sendBufferSize            = 32
 	maxInFlightRPCPerClient   = 8
 )
@@ -194,6 +194,7 @@ type Hub struct {
 	loadQueuedTasks       func(runtimeID string) []*ActiveTask
 	claimPersistedTask    func(taskID, bootID string) bool
 	dbTaskClaimer         func(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (*ActiveTask, bool)
+	dbBatchTaskClaimer    func(ctx context.Context, ownerUserID string, runtimeIDs []string, bootID, workspaceScope string, maxTasks int, heldTaskIDs []string, includeRecovery bool) []*ActiveTask
 	dbRuntimeResolver     func(agentID, runtimeID string) (DBRuntimeInfo, bool)
 	dbRuntimeHeartbeat    func(runtimeIDs []string, bootID string)
 	dbGroupCanceller      func(groupID, agentID, cancelledByID string) ([]string, []CancelRelayTarget)
@@ -540,6 +541,15 @@ func (h *Hub) SetDBTaskClaimer(fn func(ctx context.Context, ownerUserID, runtime
 	}
 	h.cbMu.Lock()
 	h.dbTaskClaimer = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetDBBatchTaskClaimer(fn func(ctx context.Context, ownerUserID string, runtimeIDs []string, bootID, workspaceScope string, maxTasks int, heldTaskIDs []string, includeRecovery bool) []*ActiveTask) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.dbBatchTaskClaimer = fn
 	h.cbMu.Unlock()
 }
 
@@ -2016,6 +2026,165 @@ func (h *Hub) ClaimNextTaskWithScopeContext(ctx context.Context, userID, runtime
 	return &taskCopy, true
 }
 
+// ClaimTasksBatchContext atomically recovers undelivered/expired dispatched tasks and claims
+// up to maxTasks queued tasks across runtimeIDs owned by userID.
+func (h *Hub) ClaimTasksBatchContext(
+	ctx context.Context,
+	userID string,
+	runtimeIDs []string,
+	workspaceScope string,
+	maxTasks int,
+	heldTaskIDs []string,
+	includeRecovery bool,
+) []*DaemonTask {
+	if h == nil {
+		return nil
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	userID = strings.TrimSpace(userID)
+	workspaceScope = strings.TrimSpace(workspaceScope)
+	if userID == "" || len(runtimeIDs) == 0 {
+		return nil
+	}
+	if maxTasks <= 0 {
+		maxTasks = 1
+	}
+	if maxTasks > 32 {
+		maxTasks = 32
+	}
+
+	h.cbMu.RLock()
+	batchClaimer := h.dbBatchTaskClaimer
+	resolver := h.dbRuntimeResolver
+	tokenMinter := h.mintTaskToken
+	h.cbMu.RUnlock()
+
+	ownedRuntimes := make([]string, 0, len(runtimeIDs))
+	seenRT := make(map[string]struct{}, len(runtimeIDs))
+	bootID := ""
+	for _, rawRT := range runtimeIDs {
+		rt := strings.TrimSpace(rawRT)
+		if rt == "" {
+			continue
+		}
+		if _, dup := seenRT[rt]; dup {
+			continue
+		}
+		seenRT[rt] = struct{}{}
+
+		h.mu.RLock()
+		owner := h.runtimeOwner[rt]
+		rtBoot := strings.TrimSpace(h.runtimeBoot[rt])
+		h.mu.RUnlock()
+		if (owner != userID || rtBoot == "") && resolver != nil {
+			if info, found := resolver("", rt); found {
+				if owner == "" && strings.TrimSpace(info.OwnerUserID) == userID {
+					owner = userID
+					h.mu.Lock()
+					h.runtimeOwner[rt] = userID
+					h.mu.Unlock()
+				}
+				if rtBoot == "" && strings.TrimSpace(info.BootID) != "" {
+					rtBoot = strings.TrimSpace(info.BootID)
+					h.mu.Lock()
+					if h.runtimeBoot[rt] == "" {
+						h.runtimeBoot[rt] = rtBoot
+					}
+					h.mu.Unlock()
+				}
+			}
+		}
+		if owner != userID {
+			continue
+		}
+		ownedRuntimes = append(ownedRuntimes, rt)
+		if bootID == "" && rtBoot != "" {
+			bootID = rtBoot
+		}
+	}
+	if len(ownedRuntimes) == 0 {
+		return nil
+	}
+
+	// Fallback for unit-test hubs without DB batch claimer wired.
+	if batchClaimer == nil {
+		var out []*DaemonTask
+		for _, rt := range ownedRuntimes {
+			for len(out) < maxTasks {
+				task, ok := h.ClaimNextTaskWithScopeContext(ctx, userID, rt, workspaceScope)
+				if !ok || task == nil {
+					break
+				}
+				out = append(out, task)
+			}
+			if len(out) >= maxTasks {
+				break
+			}
+		}
+		return out
+	}
+
+	DefaultMetrics.ClaimsTotal.Add(1)
+	actives := batchClaimer(ctx, userID, ownedRuntimes, bootID, workspaceScope, maxTasks, heldTaskIDs, includeRecovery)
+	if len(actives) == 0 {
+		return nil
+	}
+
+	out := make([]*DaemonTask, 0, len(actives))
+	for _, active := range actives {
+		if active == nil || strings.TrimSpace(active.Task.TaskID) == "" {
+			continue
+		}
+		DefaultMetrics.ClaimHitsTotal.Add(1)
+		// Preserve local OnTerminal waiter & clean up local pending entry if present.
+		h.mu.Lock()
+		if waiter, ok := h.termWaiters[active.Task.TaskID]; ok {
+			if active.OnTerminal == nil && waiter != nil && waiter.OnTerminal != nil {
+				active.OnTerminal = waiter.OnTerminal
+			}
+			delete(h.termWaiters, active.Task.TaskID)
+		}
+		if q := h.pending[active.Task.RuntimeID]; len(q) > 0 {
+			for i, item := range q {
+				if item != nil && item.Task.TaskID == active.Task.TaskID {
+					if active.OnTerminal == nil && item.OnTerminal != nil {
+						active.OnTerminal = item.OnTerminal
+					}
+					if len(q) == 1 {
+						delete(h.pending, active.Task.RuntimeID)
+					} else {
+						next := make([]*ActiveTask, 0, len(q)-1)
+						next = append(next, q[:i]...)
+						next = append(next, q[i+1:]...)
+						h.pending[active.Task.RuntimeID] = next
+					}
+					break
+				}
+			}
+		}
+		if bootID != "" {
+			active.Mu.Lock()
+			if strings.TrimSpace(active.BootID) == "" {
+				active.BootID = bootID
+			}
+			active.Mu.Unlock()
+		}
+		h.running[active.Task.TaskID] = active
+		taskCopy := cloneDaemonTask(active.Task)
+		h.mu.Unlock()
+
+		if tokenMinter != nil {
+			if tok := strings.TrimSpace(tokenMinter(active)); tok != "" {
+				taskCopy.TaskToken = tok
+			}
+		}
+		out = append(out, &taskCopy)
+	}
+	return out
+}
+
 type cancelledTaskEntry struct {
 	taskID           string
 	runtimeID        string
@@ -2468,7 +2637,11 @@ func (c *Conn) handleHeartbeat(raw json.RawMessage) {
 }
 
 type rpcClaimBody struct {
-	RuntimeID string `json:"runtimeId"`
+	RuntimeID          string   `json:"runtimeId"`
+	RuntimeIDs         []string `json:"runtimeIds"`
+	MaxTasks           int      `json:"maxTasks"`
+	HeldTaskIDs        []string `json:"heldTaskIds"`
+	RecoverUndelivered bool     `json:"recoverUndelivered"`
 }
 
 func (c *Conn) handleRPCRequest(raw json.RawMessage) {
@@ -2509,17 +2682,52 @@ func (c *Conn) handleRPCRequest(raw json.RawMessage) {
 				c.sendRPCResponse(req.RequestID, http.StatusBadRequest, nil, "invalid request body")
 				return
 			}
-			rt := strings.TrimSpace(body.RuntimeID)
-			if rt == "" {
-				c.sendRPCResponse(req.RequestID, http.StatusBadRequest, nil, "runtimeId is required")
+			if len(body.HeldTaskIDs) > 4096 {
+				c.sendRPCResponse(req.RequestID, http.StatusBadRequest, nil, "heldTaskIds exceeds maximum of 4096")
 				return
 			}
-			if !c.allowsRuntime(rt) {
-				c.sendRPCResponse(req.RequestID, http.StatusForbidden, nil, "unauthorized runtime")
+			runtimeIDs := make([]string, 0, len(body.RuntimeIDs)+1)
+			seen := make(map[string]struct{}, len(body.RuntimeIDs)+1)
+			for _, rawRT := range body.RuntimeIDs {
+				if rt := strings.TrimSpace(rawRT); rt != "" {
+					if _, dup := seen[rt]; !dup {
+						seen[rt] = struct{}{}
+						runtimeIDs = append(runtimeIDs, rt)
+					}
+				}
+			}
+			if rt := strings.TrimSpace(body.RuntimeID); rt != "" {
+				if _, dup := seen[rt]; !dup {
+					seen[rt] = struct{}{}
+					runtimeIDs = append(runtimeIDs, rt)
+				}
+			}
+			if len(runtimeIDs) == 0 {
+				c.sendRPCResponse(req.RequestID, http.StatusBadRequest, nil, "runtimeId or runtimeIds is required")
 				return
+			}
+			for _, rt := range runtimeIDs {
+				if !c.allowsRuntime(rt) {
+					c.sendRPCResponse(req.RequestID, http.StatusForbidden, nil, "unauthorized runtime")
+					return
+				}
+			}
+			maxTasks := body.MaxTasks
+			if maxTasks <= 0 {
+				if len(body.RuntimeIDs) > 0 || body.RecoverUndelivered {
+					maxTasks = len(runtimeIDs)
+					if maxTasks < 1 {
+						maxTasks = 1
+					}
+				} else {
+					maxTasks = 1
+				}
+			}
+			if maxTasks > 32 {
+				maxTasks = 32
 			}
 			// Run claim synchronously under rpcCtx so semaphore stays bounded and timeout cancels DB claim.
-			task, _ := c.hub.ClaimNextTaskWithScopeContext(rpcCtx, c.userID, rt, c.workspaceScope)
+			tasks := c.hub.ClaimTasksBatchContext(rpcCtx, c.userID, runtimeIDs, c.workspaceScope, maxTasks, body.HeldTaskIDs, body.RecoverUndelivered)
 			if rpcCtx.Err() != nil {
 				if c.ctx.Err() == nil {
 					DefaultMetrics.RPCTimeoutsTotal.Add(1)
@@ -2527,7 +2735,14 @@ func (c *Conn) handleRPCRequest(raw json.RawMessage) {
 				}
 				return
 			}
-			c.sendRPCResponse(req.RequestID, http.StatusOK, map[string]any{"task": task}, "")
+			var first *DaemonTask
+			if len(tasks) > 0 {
+				first = tasks[0]
+			}
+			c.sendRPCResponse(req.RequestID, http.StatusOK, map[string]any{
+				"task":  first,
+				"tasks": tasks,
+			}, "")
 		default:
 			c.sendRPCResponse(req.RequestID, http.StatusNotFound, nil, "unknown rpc method: "+req.Method)
 		}

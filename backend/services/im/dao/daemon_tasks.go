@@ -27,6 +27,11 @@ const (
 
 	DaemonSupplementStatusPending = "pending"
 	DaemonSupplementStatusClaimed = "claimed"
+
+	DefaultTaskPrepareLease = 45 * time.Second
+	DispatchDeliveryWindow  = 10 * time.Minute
+	MaxBatchClaimTasks      = 32
+	MaxHeldTaskIDs          = 4096
 )
 
 const daemonTasksDDL = `
@@ -56,7 +61,9 @@ CREATE TABLE IF NOT EXISTS daemon_running_tasks (
     session_id TEXT NOT NULL DEFAULT '',
     handoff_depth INTEGER NOT NULL DEFAULT 0,
     cancelled_by_id TEXT NOT NULL DEFAULT '',
+    first_dispatched_at TIMESTAMPTZ,
     dispatched_at TIMESTAMPTZ,
+    prepare_lease_expires_at TIMESTAMPTZ,
     cancel_requested_at TIMESTAMPTZ,
     last_activity_at TIMESTAMPTZ NOT NULL,
     created_at TIMESTAMPTZ NOT NULL,
@@ -65,7 +72,9 @@ CREATE TABLE IF NOT EXISTS daemon_running_tasks (
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS task_payload_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS max_concurrent_tasks INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS cancelled_by_id TEXT NOT NULL DEFAULT '';
+ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS first_dispatched_at TIMESTAMPTZ;
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS dispatched_at TIMESTAMPTZ;
+ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS prepare_lease_expires_at TIMESTAMPTZ;
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS cancel_requested_at TIMESTAMPTZ;
 CREATE INDEX IF NOT EXISTS idx_daemon_running_tasks_runtime_status
     ON daemon_running_tasks (runtime_id, status, created_at);
@@ -77,6 +86,8 @@ CREATE INDEX IF NOT EXISTS idx_daemon_running_tasks_cancelling
     ON daemon_running_tasks (status, cancel_requested_at);
 CREATE INDEX IF NOT EXISTS idx_daemon_running_tasks_dispatched
     ON daemon_running_tasks (status, dispatched_at);
+CREATE INDEX IF NOT EXISTS idx_daemon_running_tasks_prepare_lease
+    ON daemon_running_tasks (runtime_id, status, prepare_lease_expires_at);
 
 CREATE TABLE IF NOT EXISTS daemon_task_supplements (
     id TEXT PRIMARY KEY,
@@ -125,7 +136,9 @@ type DaemonTaskRecord struct {
 	SessionID             string     `gorm:"column:session_id"`
 	HandoffDepth          int        `gorm:"column:handoff_depth"`
 	CancelledByID         string     `gorm:"column:cancelled_by_id"`
+	FirstDispatchedAt     *time.Time `gorm:"column:first_dispatched_at"`
 	DispatchedAt          *time.Time `gorm:"column:dispatched_at"`
+	PrepareLeaseExpiresAt *time.Time `gorm:"column:prepare_lease_expires_at"`
 	CancelRequestedAt     *time.Time `gorm:"column:cancel_requested_at"`
 	LastActivityAt        time.Time  `gorm:"column:last_activity_at"`
 	CreatedAt             time.Time  `gorm:"column:created_at"`
@@ -177,6 +190,9 @@ type DaemonTaskStore interface {
 	EnqueueTask(ctx context.Context, rec DaemonTaskRecord) error
 	UpsertRunningTask(ctx context.Context, rec DaemonTaskRecord) error
 	ClaimNextQueuedTask(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (DaemonTaskRecord, bool, error)
+	ClaimTasksForRuntimes(ctx context.Context, ownerUserID string, runtimeIDs []string, bootID, workspaceScope string, maxTasks int, heldTaskIDs []string, includeRecovery bool) ([]DaemonTaskRecord, error)
+	ExtendTaskPrepareLease(ctx context.Context, taskID, runtimeID string, lease time.Duration) (bool, error)
+	PinTaskSession(ctx context.Context, taskID, sessionID string) error
 	TransitionTaskRunning(ctx context.Context, taskID, bootID string) (claimed bool, err error)
 	TransitionTaskStarted(ctx context.Context, taskID, sessionID string) error
 	GetTask(ctx context.Context, taskID string) (DaemonTaskRecord, bool, error)
@@ -301,25 +317,200 @@ func (s *PostgresDaemonTaskStore) UpsertRunningTask(ctx context.Context, rec Dae
 }
 
 // ClaimNextQueuedTask atomically claims the oldest eligible queued task for runtimeID.
-// It scans up to 25 candidate task IDs without holding bulk row locks (so parallel slots
-// on the same runtime are never starved), then for each candidate acquires a per-agent
-// transaction-scoped advisory lock (`pg_advisory_xact_lock`) + single-row `FOR UPDATE SKIP LOCKED`
-// to eliminate READ COMMITTED serialization races on (group_id, agent_id) and max_concurrent_tasks.
 func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (DaemonTaskRecord, bool, error) {
+	rows, err := s.ClaimTasksForRuntimes(ctx, ownerUserID, []string{runtimeID}, bootID, workspaceScope, 1, nil, false)
+	if err != nil || len(rows) == 0 {
+		return DaemonTaskRecord{}, false, err
+	}
+	return rows[0], true, nil
+}
+
+func normalizeClaimBatchParams(runtimeIDs []string, maxTasks int, heldTaskIDs []string) ([]string, int, map[string]struct{}, []string) {
+	runtimes := dedupeNonEmptyIDs(runtimeIDs...)
+	if maxTasks <= 0 {
+		maxTasks = 1
+	}
+	if maxTasks > MaxBatchClaimTasks {
+		maxTasks = MaxBatchClaimTasks
+	}
+	heldUnique := dedupeNonEmptyIDs(heldTaskIDs...)
+	if len(heldUnique) > MaxHeldTaskIDs {
+		heldUnique = heldUnique[:MaxHeldTaskIDs]
+	}
+	heldSet := make(map[string]struct{}, len(heldUnique))
+	for _, id := range heldUnique {
+		heldSet[id] = struct{}{}
+	}
+	return runtimes, maxTasks, heldSet, heldUnique
+}
+
+// ClaimTasksForRuntimes atomically recovers undelivered/expired dispatched tasks and claims
+// up to maxTasks eligible queued tasks across runtimeIDs.
+//
+// Phase A (when includeRecovery is true): immediately re-delivers `dispatched` tasks on
+// runtimeIDs that are NOT in heldTaskIDs and still within DispatchDeliveryWindow (10m).
+// Phase B: reclaims `dispatched` tasks whose prepare_lease_expires_at has elapsed (< now)
+// and are still within DispatchDeliveryWindow.
+// Phase C: claims new `queued` tasks using per-agent pg_advisory_xact_lock + single-row
+// FOR UPDATE SKIP LOCKED, initializing first_dispatched_at and a 45s prepare_lease_expires_at.
+func (s *PostgresDaemonTaskStore) ClaimTasksForRuntimes(
+	ctx context.Context,
+	ownerUserID string,
+	runtimeIDs []string,
+	bootID, workspaceScope string,
+	maxTasks int,
+	heldTaskIDs []string,
+	includeRecovery bool,
+) ([]DaemonTaskRecord, error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
-	runtimeID = strings.TrimSpace(runtimeID)
 	bootID = strings.TrimSpace(bootID)
 	workspaceScope = strings.TrimSpace(workspaceScope)
-	if runtimeID == "" {
-		return DaemonTaskRecord{}, false, nil
+	runtimes, limit, heldSet, heldList := normalizeClaimBatchParams(runtimeIDs, maxTasks, heldTaskIDs)
+	if len(runtimes) == 0 {
+		return nil, nil
 	}
 
+	now := s.now()
+	leaseUntil := now.Add(DefaultTaskPrepareLease)
+	deliveryCutoff := now.Add(-DispatchDeliveryWindow)
+	out := make([]DaemonTaskRecord, 0, limit)
+	returned := make(map[string]struct{}, limit)
+
+	reclaimDispatched := func(requireExpiredLease bool) error {
+		if len(out) >= limit {
+			return nil
+		}
+		q := s.db.WithContext(ctx).
+			Model(&DaemonTaskRecord{}).
+			Select("task_id").
+			Where("runtime_id IN ? AND status = ?", runtimes, DaemonTaskStatusDispatched).
+			Where("COALESCE(first_dispatched_at, dispatched_at, updated_at) >= ?", deliveryCutoff)
+		if requireExpiredLease {
+			q = q.Where("prepare_lease_expires_at IS NOT NULL AND prepare_lease_expires_at < ?", now)
+		}
+		if ownerUserID != "" {
+			q = q.Where("(owner_user_id = '' OR owner_user_id = ?)", ownerUserID)
+		}
+		if workspaceScope != "" {
+			q = q.Where("workspace_id = ?", workspaceScope)
+		}
+		if len(heldList) > 0 {
+			q = q.Where("task_id NOT IN ?", heldList)
+		}
+		var refs []DaemonTaskRecord
+		if err := q.Order("dispatched_at ASC NULLS FIRST").Limit(limit - len(out) + 8).Find(&refs).Error; err != nil {
+			return err
+		}
+		for _, ref := range refs {
+			if len(out) >= limit {
+				break
+			}
+			if ctx.Err() != nil {
+				return ctx.Err()
+			}
+			if _, dup := returned[ref.TaskID]; dup {
+				continue
+			}
+			if _, held := heldSet[ref.TaskID]; held {
+				continue
+			}
+			var rec DaemonTaskRecord
+			var ok bool
+			err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+				lockRes := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+					Where("task_id = ? AND status = ?", ref.TaskID, DaemonTaskStatusDispatched).
+					Limit(1).
+					Find(&rec)
+				if lockRes.Error != nil {
+					return lockRes.Error
+				}
+				if lockRes.RowsAffected == 0 || rec.TaskID == "" {
+					return nil
+				}
+				if ownerUserID != "" && rec.OwnerUserID != "" && rec.OwnerUserID != ownerUserID {
+					return nil
+				}
+				if workspaceScope != "" && rec.WorkspaceID != workspaceScope {
+					return nil
+				}
+				if requireExpiredLease && (rec.PrepareLeaseExpiresAt == nil || !rec.PrepareLeaseExpiresAt.Before(now)) {
+					return nil
+				}
+				firstAt := now
+				if rec.FirstDispatchedAt != nil {
+					firstAt = *rec.FirstDispatchedAt
+				} else if rec.DispatchedAt != nil {
+					firstAt = *rec.DispatchedAt
+				}
+				if firstAt.Before(deliveryCutoff) {
+					return nil
+				}
+				updates := map[string]any{
+					"first_dispatched_at":      firstAt,
+					"dispatched_at":            now,
+					"prepare_lease_expires_at": leaseUntil,
+					"last_activity_at":         now,
+					"updated_at":               now,
+				}
+				if bootID != "" {
+					updates["boot_id"] = bootID
+				}
+				res := tx.Model(&DaemonTaskRecord{}).
+					Where("task_id = ? AND status = ?", rec.TaskID, DaemonTaskStatusDispatched).
+					Updates(updates)
+				if res.Error != nil {
+					return res.Error
+				}
+				if res.RowsAffected == 0 {
+					return nil
+				}
+				rec.FirstDispatchedAt = &firstAt
+				rec.DispatchedAt = &now
+				rec.PrepareLeaseExpiresAt = &leaseUntil
+				rec.LastActivityAt = now
+				rec.UpdatedAt = now
+				if bootID != "" {
+					rec.BootID = bootID
+				}
+				ok = true
+				return nil
+			})
+			if err != nil {
+				return err
+			}
+			if ok {
+				returned[rec.TaskID] = struct{}{}
+				out = append(out, rec)
+			}
+		}
+		return nil
+	}
+
+	// Phase A: instant recovery for undelivered dispatched tasks when daemon reports held_task_ids.
+	if includeRecovery {
+		if err := reclaimDispatched(false); err != nil {
+			return out, err
+		}
+	}
+	// Phase B: reclaim dispatched tasks whose prepare lease expired without /start.
+	if err := reclaimDispatched(true); err != nil {
+		return out, err
+	}
+	if len(out) >= limit {
+		return out, nil
+	}
+
+	// Phase C: claim new queued tasks across runtimeIDs.
+	scanLimit := 25
+	if limit*4 > scanLimit {
+		scanLimit = limit * 4
+	}
 	q := s.db.WithContext(ctx).
 		Model(&DaemonTaskRecord{}).
 		Select("task_id", "agent_id", "group_id").
-		Where("runtime_id = ? AND status = ?", runtimeID, DaemonTaskStatusQueued).
+		Where("runtime_id IN ? AND status = ?", runtimes, DaemonTaskStatusQueued).
 		Order("created_at ASC").
-		Limit(25)
+		Limit(scanLimit)
 	if ownerUserID != "" {
 		q = q.Where("(owner_user_id = '' OR owner_user_id = ?)", ownerUserID)
 	}
@@ -328,18 +519,16 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 	}
 	var candRefs []DaemonTaskRecord
 	if err := q.Find(&candRefs).Error; err != nil {
-		return DaemonTaskRecord{}, false, err
-	}
-	if len(candRefs) == 0 {
-		return DaemonTaskRecord{}, false, nil
+		return out, err
 	}
 
 	activeStatuses := []string{DaemonTaskStatusDispatched, DaemonTaskStatusRunning, DaemonTaskStatusCancelling}
-	now := s.now()
-
 	for _, ref := range candRefs {
+		if len(out) >= limit {
+			break
+		}
 		if ctx.Err() != nil {
-			return DaemonTaskRecord{}, false, ctx.Err()
+			return out, ctx.Err()
 		}
 		var claimed DaemonTaskRecord
 		var ok bool
@@ -389,10 +578,12 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 				}
 			}
 			updates := map[string]any{
-				"status":           DaemonTaskStatusDispatched,
-				"dispatched_at":    now,
-				"last_activity_at": now,
-				"updated_at":       now,
+				"status":                   DaemonTaskStatusDispatched,
+				"first_dispatched_at":      now,
+				"dispatched_at":            now,
+				"prepare_lease_expires_at": leaseUntil,
+				"last_activity_at":         now,
+				"updated_at":               now,
 			}
 			if bootID != "" {
 				updates["boot_id"] = bootID
@@ -407,7 +598,9 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 				return nil
 			}
 			cand.Status = DaemonTaskStatusDispatched
+			cand.FirstDispatchedAt = &now
 			cand.DispatchedAt = &now
+			cand.PrepareLeaseExpiresAt = &leaseUntil
 			cand.LastActivityAt = now
 			cand.UpdatedAt = now
 			if bootID != "" {
@@ -418,13 +611,60 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 			return nil
 		})
 		if err != nil {
-			return DaemonTaskRecord{}, false, err
+			return out, err
 		}
 		if ok {
-			return claimed, true, nil
+			out = append(out, claimed)
 		}
 	}
-	return DaemonTaskRecord{}, false, nil
+	return out, nil
+}
+
+func (s *PostgresDaemonTaskStore) ExtendTaskPrepareLease(ctx context.Context, taskID, runtimeID string, lease time.Duration) (bool, error) {
+	taskID = strings.TrimSpace(taskID)
+	runtimeID = strings.TrimSpace(runtimeID)
+	if taskID == "" {
+		return false, nil
+	}
+	if lease <= 0 {
+		lease = DefaultTaskPrepareLease
+	}
+	now := s.now()
+	q := s.db.WithContext(ctx).
+		Model(&DaemonTaskRecord{}).
+		Where("task_id = ? AND status = ?", taskID, DaemonTaskStatusDispatched)
+	if runtimeID != "" {
+		q = q.Where("runtime_id = ?", runtimeID)
+	}
+	res := q.Updates(map[string]any{
+		"prepare_lease_expires_at": now.Add(lease),
+		"last_activity_at":         now,
+		"updated_at":               now,
+	})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+func (s *PostgresDaemonTaskStore) PinTaskSession(ctx context.Context, taskID, sessionID string) error {
+	taskID = strings.TrimSpace(taskID)
+	sessionID = strings.TrimSpace(sessionID)
+	if taskID == "" || sessionID == "" {
+		return nil
+	}
+	now := s.now()
+	return s.db.WithContext(ctx).
+		Model(&DaemonTaskRecord{}).
+		Where("task_id = ? AND (status IN ? OR (status = ? AND session_id = ''))",
+			taskID,
+			[]string{DaemonTaskStatusDispatched, DaemonTaskStatusRunning, DaemonTaskStatusCancelling},
+			DaemonTaskStatusCancelled,
+		).
+		Updates(map[string]any{
+			"session_id": sessionID,
+			"updated_at": now,
+		}).Error
 }
 
 func (s *PostgresDaemonTaskStore) TransitionTaskRunning(ctx context.Context, taskID, bootID string) (bool, error) {
@@ -433,11 +673,14 @@ func (s *PostgresDaemonTaskStore) TransitionTaskRunning(ctx context.Context, tas
 		return false, nil
 	}
 	now := s.now()
+	leaseUntil := now.Add(DefaultTaskPrepareLease)
 	updates := map[string]any{
-		"status":           DaemonTaskStatusDispatched,
-		"dispatched_at":    now,
-		"last_activity_at": now,
-		"updated_at":       now,
+		"status":                   DaemonTaskStatusDispatched,
+		"first_dispatched_at":      now,
+		"dispatched_at":            now,
+		"prepare_lease_expires_at": leaseUntil,
+		"last_activity_at":         now,
+		"updated_at":               now,
 	}
 	if b := strings.TrimSpace(bootID); b != "" {
 		updates["boot_id"] = b
@@ -459,9 +702,10 @@ func (s *PostgresDaemonTaskStore) TransitionTaskStarted(ctx context.Context, tas
 	}
 	now := s.now()
 	updates := map[string]any{
-		"status":           DaemonTaskStatusRunning,
-		"last_activity_at": now,
-		"updated_at":       now,
+		"status":                   DaemonTaskStatusRunning,
+		"prepare_lease_expires_at": nil,
+		"last_activity_at":         now,
+		"updated_at":               now,
 	}
 	if sid := strings.TrimSpace(sessionID); sid != "" {
 		updates["session_id"] = sid
@@ -609,9 +853,10 @@ func (s *PostgresDaemonTaskStore) TransitionTaskTerminal(ctx context.Context, ta
 			DaemonTaskStatusQueued, DaemonTaskStatusDispatched, DaemonTaskStatusRunning, DaemonTaskStatusCancelling,
 		}).
 		Updates(map[string]any{
-			"status":            finalStatus,
-			"task_payload_json": "",
-			"updated_at":        now,
+			"status":                   finalStatus,
+			"task_payload_json":        "",
+			"prepare_lease_expires_at": nil,
+			"updated_at":               now,
 		})
 	if res.Error != nil {
 		return false, "", res.Error
@@ -751,10 +996,14 @@ func (s *PostgresDaemonTaskStore) ListExpiredDispatchedTasks(ctx context.Context
 	if limit <= 0 {
 		limit = 100
 	}
+	now := s.now()
 	var rows []DaemonTaskRecord
 	if err := s.db.WithContext(ctx).
-		Where("status = ? AND dispatched_at IS NOT NULL AND dispatched_at < ?", DaemonTaskStatusDispatched, olderThan.UTC()).
-		Order("dispatched_at ASC").
+		Where(
+			"status = ? AND COALESCE(first_dispatched_at, dispatched_at) IS NOT NULL AND COALESCE(first_dispatched_at, dispatched_at) < ? AND (prepare_lease_expires_at IS NULL OR prepare_lease_expires_at < ?)",
+			DaemonTaskStatusDispatched, olderThan.UTC(), now,
+		).
+		Order("COALESCE(first_dispatched_at, dispatched_at) ASC").
 		Limit(limit).
 		Find(&rows).Error; err != nil {
 		return nil, err
@@ -944,21 +1193,130 @@ func (s *MemoryDaemonTaskStore) UpsertRunningTask(_ context.Context, rec DaemonT
 	return nil
 }
 
-func (s *MemoryDaemonTaskStore) ClaimNextQueuedTask(_ context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (DaemonTaskRecord, bool, error) {
+func (s *MemoryDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (DaemonTaskRecord, bool, error) {
+	rows, err := s.ClaimTasksForRuntimes(ctx, ownerUserID, []string{runtimeID}, bootID, workspaceScope, 1, nil, false)
+	if err != nil || len(rows) == 0 {
+		return DaemonTaskRecord{}, false, err
+	}
+	return rows[0], true, nil
+}
+
+func (s *MemoryDaemonTaskStore) ClaimTasksForRuntimes(
+	_ context.Context,
+	ownerUserID string,
+	runtimeIDs []string,
+	bootID, workspaceScope string,
+	maxTasks int,
+	heldTaskIDs []string,
+	includeRecovery bool,
+) ([]DaemonTaskRecord, error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
-	runtimeID = strings.TrimSpace(runtimeID)
 	bootID = strings.TrimSpace(bootID)
 	workspaceScope = strings.TrimSpace(workspaceScope)
-	if runtimeID == "" {
-		return DaemonTaskRecord{}, false, nil
+	runtimes, limit, heldSet, _ := normalizeClaimBatchParams(runtimeIDs, maxTasks, heldTaskIDs)
+	if len(runtimes) == 0 {
+		return nil, nil
+	}
+	rtSet := make(map[string]struct{}, len(runtimes))
+	for _, rt := range runtimes {
+		rtSet[rt] = struct{}{}
 	}
 	now := s.now()
+	leaseUntil := now.Add(DefaultTaskPrepareLease)
+	deliveryCutoff := now.Add(-DispatchDeliveryWindow)
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	out := make([]DaemonTaskRecord, 0, limit)
+	returned := make(map[string]struct{}, limit)
+
+	reclaimDispatched := func(requireExpiredLease bool) {
+		if len(out) >= limit {
+			return
+		}
+		var cands []DaemonTaskRecord
+		for _, rec := range s.rows {
+			if rec.Status != DaemonTaskStatusDispatched {
+				continue
+			}
+			if _, ok := rtSet[rec.RuntimeID]; !ok {
+				continue
+			}
+			if _, dup := returned[rec.TaskID]; dup {
+				continue
+			}
+			if _, held := heldSet[rec.TaskID]; held {
+				continue
+			}
+			if ownerUserID != "" && rec.OwnerUserID != "" && rec.OwnerUserID != ownerUserID {
+				continue
+			}
+			if workspaceScope != "" && rec.WorkspaceID != workspaceScope {
+				continue
+			}
+			if requireExpiredLease && (rec.PrepareLeaseExpiresAt == nil || !rec.PrepareLeaseExpiresAt.Before(now)) {
+				continue
+			}
+			firstAt := rec.UpdatedAt
+			if rec.FirstDispatchedAt != nil {
+				firstAt = *rec.FirstDispatchedAt
+			} else if rec.DispatchedAt != nil {
+				firstAt = *rec.DispatchedAt
+			}
+			if firstAt.Before(deliveryCutoff) {
+				continue
+			}
+			cands = append(cands, rec)
+		}
+		sort.Slice(cands, func(i, j int) bool {
+			ti, tj := cands[i].UpdatedAt, cands[j].UpdatedAt
+			if cands[i].DispatchedAt != nil {
+				ti = *cands[i].DispatchedAt
+			}
+			if cands[j].DispatchedAt != nil {
+				tj = *cands[j].DispatchedAt
+			}
+			return ti.Before(tj)
+		})
+		for _, rec := range cands {
+			if len(out) >= limit {
+				break
+			}
+			firstAt := now
+			if rec.FirstDispatchedAt != nil {
+				firstAt = *rec.FirstDispatchedAt
+			} else if rec.DispatchedAt != nil {
+				firstAt = *rec.DispatchedAt
+			}
+			rec.FirstDispatchedAt = &firstAt
+			rec.DispatchedAt = &now
+			rec.PrepareLeaseExpiresAt = &leaseUntil
+			rec.LastActivityAt = now
+			rec.UpdatedAt = now
+			if bootID != "" {
+				rec.BootID = bootID
+			}
+			s.rows[rec.TaskID] = rec
+			returned[rec.TaskID] = struct{}{}
+			out = append(out, rec)
+		}
+	}
+
+	if includeRecovery {
+		reclaimDispatched(false)
+	}
+	reclaimDispatched(true)
+	if len(out) >= limit {
+		return out, nil
+	}
+
 	var candidates []DaemonTaskRecord
 	for _, rec := range s.rows {
-		if rec.RuntimeID != runtimeID || rec.Status != DaemonTaskStatusQueued {
+		if rec.Status != DaemonTaskStatusQueued {
+			continue
+		}
+		if _, ok := rtSet[rec.RuntimeID]; !ok {
 			continue
 		}
 		if ownerUserID != "" && rec.OwnerUserID != "" && rec.OwnerUserID != ownerUserID {
@@ -974,6 +1332,9 @@ func (s *MemoryDaemonTaskStore) ClaimNextQueuedTask(_ context.Context, ownerUser
 	})
 
 	for _, cand := range candidates {
+		if len(out) >= limit {
+			break
+		}
 		groupBusy := false
 		agentRunning := 0
 		for _, other := range s.rows {
@@ -995,16 +1356,65 @@ func (s *MemoryDaemonTaskStore) ClaimNextQueuedTask(_ context.Context, ownerUser
 			continue
 		}
 		cand.Status = DaemonTaskStatusDispatched
+		cand.FirstDispatchedAt = &now
 		cand.DispatchedAt = &now
+		cand.PrepareLeaseExpiresAt = &leaseUntil
 		cand.LastActivityAt = now
 		cand.UpdatedAt = now
 		if bootID != "" {
 			cand.BootID = bootID
 		}
 		s.rows[cand.TaskID] = cand
-		return cand, true, nil
+		out = append(out, cand)
 	}
-	return DaemonTaskRecord{}, false, nil
+	return out, nil
+}
+
+func (s *MemoryDaemonTaskStore) ExtendTaskPrepareLease(_ context.Context, taskID, runtimeID string, lease time.Duration) (bool, error) {
+	taskID = strings.TrimSpace(taskID)
+	runtimeID = strings.TrimSpace(runtimeID)
+	if taskID == "" {
+		return false, nil
+	}
+	if lease <= 0 {
+		lease = DefaultTaskPrepareLease
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.rows[taskID]
+	if !ok || rec.Status != DaemonTaskStatusDispatched {
+		return false, nil
+	}
+	if runtimeID != "" && rec.RuntimeID != runtimeID {
+		return false, nil
+	}
+	now := s.now()
+	exp := now.Add(lease)
+	rec.PrepareLeaseExpiresAt = &exp
+	rec.LastActivityAt = now
+	rec.UpdatedAt = now
+	s.rows[taskID] = rec
+	return true, nil
+}
+
+func (s *MemoryDaemonTaskStore) PinTaskSession(_ context.Context, taskID, sessionID string) error {
+	taskID = strings.TrimSpace(taskID)
+	sessionID = strings.TrimSpace(sessionID)
+	if taskID == "" || sessionID == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.rows[taskID]
+	if !ok {
+		return nil
+	}
+	if IsActiveDaemonTaskStatus(rec.Status) || (rec.Status == DaemonTaskStatusCancelled && rec.SessionID == "") {
+		rec.SessionID = sessionID
+		rec.UpdatedAt = s.now()
+		s.rows[taskID] = rec
+	}
+	return nil
 }
 
 func (s *MemoryDaemonTaskStore) TransitionTaskRunning(_ context.Context, taskID, bootID string) (bool, error) {
@@ -1016,8 +1426,11 @@ func (s *MemoryDaemonTaskStore) TransitionTaskRunning(_ context.Context, taskID,
 		return false, nil
 	}
 	now := s.now()
+	leaseUntil := now.Add(DefaultTaskPrepareLease)
 	rec.Status = DaemonTaskStatusDispatched
+	rec.FirstDispatchedAt = &now
 	rec.DispatchedAt = &now
+	rec.PrepareLeaseExpiresAt = &leaseUntil
 	if b := strings.TrimSpace(bootID); b != "" {
 		rec.BootID = b
 	}
@@ -1037,6 +1450,7 @@ func (s *MemoryDaemonTaskStore) TransitionTaskStarted(_ context.Context, taskID,
 	}
 	now := s.now()
 	rec.Status = DaemonTaskStatusRunning
+	rec.PrepareLeaseExpiresAt = nil
 	if sid := strings.TrimSpace(sessionID); sid != "" {
 		rec.SessionID = sid
 	}
@@ -1140,6 +1554,7 @@ func (s *MemoryDaemonTaskStore) TransitionTaskTerminal(_ context.Context, taskID
 	}
 	rec.Status = finalStatus
 	rec.TaskPayloadJSON = ""
+	rec.PrepareLeaseExpiresAt = nil
 	rec.UpdatedAt = s.now()
 	s.rows[id] = rec
 	return true, finalStatus, nil
@@ -1237,11 +1652,22 @@ func (s *MemoryDaemonTaskStore) ListExpiredDispatchedTasks(_ context.Context, ol
 		limit = 100
 	}
 	cutoff := olderThan.UTC()
+	now := s.now()
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	var out []DaemonTaskRecord
 	for _, rec := range s.rows {
-		if rec.Status == DaemonTaskStatusDispatched && rec.DispatchedAt != nil && rec.DispatchedAt.Before(cutoff) {
+		if rec.Status != DaemonTaskStatusDispatched {
+			continue
+		}
+		firstAt := rec.FirstDispatchedAt
+		if firstAt == nil {
+			firstAt = rec.DispatchedAt
+		}
+		if firstAt != nil && firstAt.Before(cutoff) {
+			if rec.PrepareLeaseExpiresAt != nil && !rec.PrepareLeaseExpiresAt.Before(now) {
+				continue
+			}
 			out = append(out, rec)
 			if len(out) >= limit {
 				break

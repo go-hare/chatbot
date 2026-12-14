@@ -49,6 +49,13 @@ func (h *Handler) signSessionToken(uid string) (string, error) {
 }
 
 func (h *Handler) ResolvePAT(ctx context.Context, tokenHash string) (string, error) {
+	var revEpoch int64
+	if h.tokenCache != nil {
+		if uid, hit := h.tokenCache.GetPAT(ctx, tokenHash); hit && uid != "" {
+			return uid, nil
+		}
+		revEpoch = h.tokenCache.PATRevocationEpoch(ctx)
+	}
 	if h.client == nil {
 		return "", errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token")
 	}
@@ -58,6 +65,9 @@ func (h *Handler) ResolvePAT(ctx context.Context, tokenHash string) (string, err
 	}
 	if acct == nil || strings.TrimSpace(acct.UserId) == "" {
 		return "", errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "无效或已吊销的访问令牌")
+	}
+	if h.tokenCache != nil {
+		h.tokenCache.SetPATIfEpoch(ctx, tokenHash, acct.UserId, nil, revEpoch)
 	}
 	return acct.UserId, nil
 }
@@ -226,6 +236,9 @@ func (h *Handler) RevokePersonalAccessToken(ctx context.Context, c *app.RequestC
 	if _, err := h.client.RevokePersonalAccessToken(ctx, c.Param("id")); err != nil {
 		response.Reply(c, nil, err)
 		return
+	}
+	if h.tokenCache != nil {
+		h.tokenCache.InvalidateUserPATs(ctx, actorID(c))
 	}
 	response.Success(c, map[string]any{"ok": true})
 }

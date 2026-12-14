@@ -112,7 +112,7 @@ func isDaemonTaskRoute(method, path string) bool {
 		return false
 	}
 	// Explicitly restrict mtt_ to task execution callbacks only; never allow uploads or appending supplements.
-	for _, suffix := range []string{"/start", "/events", "/complete", "/fail", "/supplements/claim"} {
+	for _, suffix := range []string{"/start", "/prepare-lease", "/session", "/events", "/complete", "/fail", "/supplements/claim"} {
 		if strings.HasSuffix(path, suffix) {
 			return true
 		}
@@ -380,7 +380,9 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.POST("/daemon/register", daemonRegisterRateLimit, handler.RegisterDaemon)
 	api.POST("/daemon/deregister", handler.DeregisterDaemon)
 	api.POST("/daemon/tasks/claim", handler.ClaimDaemonTask)
+	api.POST("/daemon/tasks/:id/prepare-lease", handler.ExtendDaemonTaskPrepareLease)
 	api.POST("/daemon/tasks/:id/start", handler.StartDaemonTask)
+	api.POST("/daemon/tasks/:id/session", handler.PinDaemonTaskSession)
 	api.POST("/daemon/tasks/:id/events", handler.PushDaemonTaskEvents)
 	api.POST("/daemon/tasks/:id/supplements", handler.AppendDaemonTaskSupplement)
 	api.POST("/daemon/tasks/:id/supplements/claim", handler.ClaimDaemonTaskSupplements)

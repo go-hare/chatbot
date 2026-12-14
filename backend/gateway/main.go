@@ -17,6 +17,7 @@ import (
 	"chatbot/backend/gateway/rpc"
 	"chatbot/backend/gateway/scheduler"
 	"chatbot/backend/gateway/sse"
+	"chatbot/backend/gateway/storage"
 	"chatbot/backend/pkg/boot"
 	applog "chatbot/backend/pkg/log"
 	imdao "chatbot/backend/services/im/dao"
@@ -180,6 +181,7 @@ func run() error {
 		daemonHub.SetRelay(relay)
 		daemonHub.SetLivenessStore(liveness)
 		handler.SetClusterRelay(relay)
+		handler.SetTokenCache(cluster.NewRedisTokenCache(redisClient, redisCfg.KeyPrefix))
 		handler.SetRateLimitBackend(cluster.NewRedisRateLimitBackend(redisClient, redisCfg.KeyPrefix))
 		redisPing = func(ctx context.Context) error {
 			return redisClient.Ping(ctx).Err()
@@ -188,6 +190,13 @@ func run() error {
 		slog.Info("网关已启用 Redis Streams 集群中继、Runtime Liveness 与分布式限流", "redis_addr", redisCfg.Addr, "node_id", relay.NodeID())
 	} else {
 		slog.Info("网关运行在单节点模式（未设置 REDIS_ADDR）")
+	}
+
+	if s3Store, s3Err := storage.NewS3BlobStoreFromEnv(); s3Err != nil {
+		return fmt.Errorf("初始化 S3 对象存储失败: %w", s3Err)
+	} else if s3Store != nil {
+		handler.SetUploadBlobStore(s3Store)
+		slog.Info("网关已启用 S3 兼容对象存储", "bucket", s3Store.Bucket(), "endpoint", s3Store.Endpoint())
 	}
 
 	router.Register(h, handler, c.JWTSecret)
