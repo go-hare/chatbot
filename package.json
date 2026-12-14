@@ -10,6 +10,7 @@
     "lint": "nx run-many -t lint",
     "test": "nx run-many -t test",
     "desktop:build": "nx build desktop",
+    "desktop:package": "node apps/desktop/scripts/package-release.mjs",
     "desktop:start": "nx build web && nx build desktop && node apps/desktop/scripts/launch-dev.mjs",
     "desktop:dev": "nx build desktop && CHATBOT_DESKTOP_URL=http://localhost:4200 node apps/desktop/scripts/launch-dev.mjs",
     "site:dev": "nx dev site",

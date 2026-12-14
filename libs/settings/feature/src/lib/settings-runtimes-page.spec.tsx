@@ -10,7 +10,10 @@ import type {
   SelectDaemonWorkdirResult,
 } from '@chatbot/shared-util-desktop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SettingsRuntimesPage } from './settings-runtimes-page';
+import {
+  buildRuntimeConnectCommands,
+  SettingsRuntimesPage,
+} from './settings-runtimes-page';
 
 function createDaemonStatus(
   overrides: Partial<ManagedDaemonStatus> = {}
@@ -36,6 +39,7 @@ function installDesktopDaemonBridge(
   initialStatus: ManagedDaemonStatus,
   options?: {
     readonly selectWorkdir?: () => Promise<SelectDaemonWorkdirResult>;
+    readonly backendOrigin?: string;
   }
 ) {
   let statusListener: ((status: ManagedDaemonStatus) => void) | null = null;
@@ -111,6 +115,9 @@ function installDesktopDaemonBridge(
       supportsDaemonManager: true,
       supportsTrafficLightInset: true,
       isFullscreen: false,
+      ...(options?.backendOrigin !== undefined
+        ? { backendOrigin: options.backendOrigin }
+        : {}),
     }),
     showNotification: vi.fn().mockResolvedValue(undefined),
     setBadgeCount: vi.fn().mockResolvedValue(undefined),
@@ -544,5 +551,67 @@ describe('SettingsRuntimesPage', () => {
     expect(screen.getByTestId('managed-daemon-workdir').textContent).toBe(
       '/Users/demo/ChatBotWorkspace'
     );
+  });
+
+  it('uses desktop capabilities.backendOrigin instead of ephemeral window.location.origin for connect commands and configureAndStart', async () => {
+    useSettingsStore.setState({
+      currentUser: {
+        kind: 'human',
+        id: 'user-self',
+        name: '林深',
+        isSelf: true,
+      },
+    });
+
+    vi.spyOn(
+      useSettingsStore.getState(),
+      'loadDaemonRuntimes'
+    ).mockResolvedValue([]);
+
+    vi.spyOn(
+      useSettingsStore.getState(),
+      'createPersonalAccessToken'
+    ).mockResolvedValue({
+      token: {
+        id: 'pat-prod-1',
+        userId: 'user-self',
+        name: 'desktop-daemon',
+        tokenPrefix: 'pat_prod_1',
+        createdAt: '2026-12-14T00:00:00.000Z',
+      },
+      plainToken: 'pat_prod_1_secret',
+    });
+
+    const { daemon } = installDesktopDaemonBridge(
+      createDaemonStatus({
+        state: 'not_configured',
+        configured: false,
+      }),
+      {
+        backendOrigin: 'https://bot.550max.com/',
+      }
+    );
+
+    expect(buildRuntimeConnectCommands('pat_cli_demo')).toBe(
+      'chatbot-daemon login --server https://bot.550max.com --token pat_cli_demo\nchatbot-daemon start'
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    await waitFor(() => {
+      expect(daemon.getStatus).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(
+      screen.getByRole('button', { name: /一键授权并启动本机 Daemon/ })
+    );
+
+    await waitFor(() => {
+      expect(daemon.configureAndStart).toHaveBeenCalledWith({
+        serverUrl: 'https://bot.550max.com',
+        token: 'pat_prod_1_secret',
+        ownerUserId: 'user-self',
+      });
+    });
   });
 });

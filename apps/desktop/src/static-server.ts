@@ -107,6 +107,30 @@ function buildProxyHeaders(
   return out;
 }
 
+function stripSecureCookieAttribute(cookie: string): string {
+  const parts = cookie.split(';');
+  if (parts.length <= 1) {
+    return cookie;
+  }
+  const filtered = parts.filter(
+    (part, index) => index === 0 || part.trim().toLowerCase() !== 'secure'
+  );
+  return filtered.join(';');
+}
+
+export function rewriteProxySetCookieHeaders(
+  setCookie: string | string[] | undefined,
+  upstreamProtocol: string
+): string | string[] | undefined {
+  if (setCookie === undefined || upstreamProtocol !== 'https:') {
+    return setCookie;
+  }
+  if (Array.isArray(setCookie)) {
+    return setCookie.map(stripSecureCookieAttribute);
+  }
+  return stripSecureCookieAttribute(setCookie);
+}
+
 function proxyHttpRequest(
   req: IncomingMessage,
   res: ServerResponse,
@@ -134,6 +158,13 @@ function proxyHttpRequest(
       const responseHeaders: Record<string, string | string[] | undefined> = {
         ...proxyRes.headers,
       };
+      const rewrittenSetCookie = rewriteProxySetCookieHeaders(
+        proxyRes.headers['set-cookie'],
+        upstream.protocol
+      );
+      if (rewrittenSetCookie !== undefined) {
+        responseHeaders['set-cookie'] = rewrittenSetCookie;
+      }
       const contentType = String(proxyRes.headers['content-type'] ?? '');
       if (contentType.includes('text/event-stream')) {
         responseHeaders['cache-control'] = 'no-cache';

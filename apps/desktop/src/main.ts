@@ -55,7 +55,11 @@ import {
 } from './static-server';
 import { TabControlLockManager } from './tab-control-lock';
 import { createDesktopTray, type DesktopTrayController } from './tray';
-import { createAppUpdater, type AppUpdaterController } from './updater';
+import {
+  createAppUpdater,
+  resolveUpdateEndpointUrl,
+  type AppUpdaterController,
+} from './updater';
 import {
   OPAQUE_SURFACE_COLOR,
   WcvZOrderController,
@@ -63,6 +67,39 @@ import {
 import { WEBVIEW_PARTITION, WebViewRegistry } from './webview-controller';
 import { WebViewDownloadRouter } from './webview-download-routing';
 import { isProtectedAutomationUrl } from './webview-upload-validation';
+
+declare const __CHATBOT_DEFAULT_BACKEND_ORIGIN__: string | undefined;
+
+const DEFAULT_BACKEND_ORIGIN = 'http://127.0.0.1:7900';
+
+function resolveBackendOrigin(): string {
+  const bakedOrigin =
+    typeof __CHATBOT_DEFAULT_BACKEND_ORIGIN__ === 'string'
+      ? __CHATBOT_DEFAULT_BACKEND_ORIGIN__.trim()
+      : '';
+  const candidate = (
+    process.env.CHATBOT_BACKEND_URL?.trim() ||
+    process.env.CHATBOT_API_ORIGIN?.trim() ||
+    bakedOrigin ||
+    DEFAULT_BACKEND_ORIGIN
+  ).replace(/\/+$/, '');
+  if (!isSafeExternalHttpUrl(candidate)) {
+    return DEFAULT_BACKEND_ORIGIN;
+  }
+  return candidate;
+}
+
+function normalizeUrlOrigin(rawUrl: string): string | null {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) {
+    return null;
+  }
+  try {
+    return new URL(trimmed).origin;
+  } catch {
+    return null;
+  }
+}
 
 function resolveDesktopPlatform(): DesktopPlatform {
   switch (process.platform) {
@@ -99,6 +136,7 @@ function buildCapabilities(isFullscreen: boolean): DesktopCapabilities {
     supportsDaemonManager: true,
     supportsTrafficLightInset: process.platform === 'darwin',
     isFullscreen,
+    backendOrigin: resolveBackendOrigin(),
   };
 }
 
@@ -1411,7 +1449,16 @@ function registerIpcHandlers(): void {
     IPC_CHANNELS.DAEMON_CONFIGURE_AND_START,
     (event, rawOptions: unknown) => {
       assertHubSender(event);
-      return daemonManager.configureAndStart(parseConfigureDaemonArg(rawOptions));
+      const parsed = parseConfigureDaemonArg(rawOptions);
+      const staticOrigin = staticServer
+        ? normalizeUrlOrigin(staticServer.url)
+        : null;
+      const requestedOrigin = normalizeUrlOrigin(parsed.serverUrl);
+      const normalizedOptions =
+        staticOrigin && requestedOrigin && requestedOrigin === staticOrigin
+          ? { ...parsed, serverUrl: resolveBackendOrigin() }
+          : parsed;
+      return daemonManager.configureAndStart(normalizedOptions);
     }
   );
 
@@ -1566,7 +1613,7 @@ async function resolveStartUrl(): Promise<{
 
   staticServer = await startLocalProxyServer({
     staticDir: resolveWebDistDir(),
-    backendOrigin: process.env.CHATBOT_BACKEND_URL,
+    backendOrigin: resolveBackendOrigin(),
   });
   return { url: staticServer.url, isDevMode: false };
 }
@@ -1589,6 +1636,7 @@ async function openOrRecreateMainWindow(): Promise<void> {
 async function bootstrap(): Promise<void> {
   appUpdater = createAppUpdater({
     fallbackVersion: app.getVersion(),
+    endpointUrl: resolveUpdateEndpointUrl(process.env, resolveBackendOrigin()),
     downloadsDir: path.join(app.getPath('userData'), 'updates'),
     openPathFn: (filePath) => shell.openPath(filePath),
     showItemInFolderFn: (filePath) => {

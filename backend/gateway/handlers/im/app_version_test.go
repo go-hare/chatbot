@@ -3,8 +3,10 @@ package im_test
 import (
 	"encoding/json"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	imhandler "chatbot/backend/gateway/handlers/im"
@@ -377,9 +379,9 @@ func TestAppVersionDefaultResourceManifestContract(t *testing.T) {
 	t.Setenv("CHATBOT_RELEASE_MANIFEST_PATH", manifestPath)
 
 	h := newTestAppVersionEngine(t)
-	w := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/app/version?platform=darwin&arch=arm64&currentVersion=0.0.1", nil)
-	if w.Code != http.StatusOK {
-		t.Fatalf("status = %d, body = %s", w.Code, w.Body.String())
+	wBase := ut.PerformRequest(h.Engine, http.MethodGet, "/api/v1/app/version?platform=darwin&arch=arm64", nil)
+	if wBase.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", wBase.Code, wBase.Body.String())
 	}
 
 	var raw struct {
@@ -387,7 +389,7 @@ func TestAppVersionDefaultResourceManifestContract(t *testing.T) {
 		Msg  string                 `json:"msg"`
 		Data map[string]interface{} `json:"data"`
 	}
-	if err := json.Unmarshal(w.Body.Bytes(), &raw); err != nil {
+	if err := json.Unmarshal(wBase.Body.Bytes(), &raw); err != nil {
 		t.Fatal(err)
 	}
 	requiredKeys := []string{
@@ -404,10 +406,49 @@ func TestAppVersionDefaultResourceManifestContract(t *testing.T) {
 	}
 	for _, k := range requiredKeys {
 		if _, ok := raw.Data[k]; !ok {
-			t.Fatalf("response data missing required contract field %q; body=%s", k, w.Body.String())
+			t.Fatalf("response data missing required contract field %q; body=%s", k, wBase.Body.String())
 		}
 	}
-	if raw.Data["version"] != "0.0.1" || raw.Data["hasUpdate"] != false || raw.Data["mandatory"] != false || raw.Data["downloadUrl"] != "" {
-		t.Fatalf("unexpected default release.json response data: %+v", raw.Data)
+
+	manifestVersion, ok := raw.Data["version"].(string)
+	if !ok || strings.TrimSpace(manifestVersion) == "" {
+		t.Fatalf("expected non-empty string version, got %#v", raw.Data["version"])
+	}
+	if imhandler.CompareSemver(manifestVersion, "0.0.0") <= 0 {
+		t.Fatalf("expected valid SemVer version > 0.0.0, got %q", manifestVersion)
+	}
+
+	wSame := ut.PerformRequest(
+		h.Engine,
+		http.MethodGet,
+		"/api/v1/app/version?platform=darwin&arch=arm64&currentVersion="+url.QueryEscape(manifestVersion),
+		nil,
+	)
+	if wSame.Code != http.StatusOK {
+		t.Fatalf("same-version status = %d, body = %s", wSame.Code, wSame.Body.String())
+	}
+	var envSame appVersionEnvelope
+	if err := json.Unmarshal(wSame.Body.Bytes(), &envSame); err != nil {
+		t.Fatal(err)
+	}
+	if envSame.Data.Version != manifestVersion || envSame.Data.HasUpdate {
+		t.Fatalf("querying with currentVersion=%q expected hasUpdate=false, got %+v", manifestVersion, envSame.Data)
+	}
+
+	wOlder := ut.PerformRequest(
+		h.Engine,
+		http.MethodGet,
+		"/api/v1/app/version?platform=darwin&arch=arm64&currentVersion=0.0.0",
+		nil,
+	)
+	if wOlder.Code != http.StatusOK {
+		t.Fatalf("older-version status = %d, body = %s", wOlder.Code, wOlder.Body.String())
+	}
+	var envOlder appVersionEnvelope
+	if err := json.Unmarshal(wOlder.Body.Bytes(), &envOlder); err != nil {
+		t.Fatal(err)
+	}
+	if envOlder.Data.Version != manifestVersion || !envOlder.Data.HasUpdate {
+		t.Fatalf("querying with currentVersion=0.0.0 expected hasUpdate=true, got %+v", envOlder.Data)
 	}
 }

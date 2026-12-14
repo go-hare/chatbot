@@ -14,6 +14,7 @@ export interface DesktopCapabilities {
   readonly supportsDaemonManager: boolean;
   readonly supportsTrafficLightInset: boolean;
   readonly isFullscreen?: boolean;
+  readonly backendOrigin?: string;
 }
 
 export interface DesktopWindowState {

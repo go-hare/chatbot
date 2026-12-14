@@ -72,7 +72,8 @@ export function resolveCurrentAppVersion(
 }
 
 export function resolveUpdateEndpointUrl(
-  env: NodeJS.ProcessEnv = process.env
+  env: NodeJS.ProcessEnv = process.env,
+  fallbackOrigin?: string
 ): string {
   const explicit = env.CHATBOT_UPDATE_URL?.trim();
   if (explicit) {
@@ -81,6 +82,7 @@ export function resolveUpdateEndpointUrl(
   const apiOrigin = (
     env.CHATBOT_API_ORIGIN?.trim() ||
     env.CHATBOT_BACKEND_URL?.trim() ||
+    fallbackOrigin?.trim() ||
     DEFAULT_API_ORIGIN
   ).replace(/\/+$/, '');
   return `${apiOrigin}/api/v1/app/version`;

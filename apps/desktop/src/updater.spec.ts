@@ -75,6 +75,21 @@ describe('updater helpers', () => {
     expect(resolveUpdateEndpointUrl({})).toBe(
       'http://127.0.0.1:7900/api/v1/app/version'
     );
+
+    expect(resolveUpdateEndpointUrl({}, 'https://bot.550max.com/')).toBe(
+      'https://bot.550max.com/api/v1/app/version'
+    );
+
+    expect(
+      resolveUpdateEndpointUrl(
+        { CHATBOT_BACKEND_URL: 'https://override.example.com/' },
+        'https://bot.550max.com'
+      )
+    ).toBe('https://override.example.com/api/v1/app/version');
+
+    expect(resolveUpdateEndpointUrl({}, '   ')).toBe(
+      'http://127.0.0.1:7900/api/v1/app/version'
+    );
   });
 
   it('sanitizes installer filenames and prevents path traversal', () => {

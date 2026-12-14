@@ -14,6 +14,8 @@ const appVersion =
   typeof desktopPkg.version === 'string' && desktopPkg.version.trim()
     ? desktopPkg.version.trim()
     : '0.0.1';
+const defaultBackendOrigin =
+  process.env.CHATBOT_DEFAULT_BACKEND_ORIGIN?.trim() || '';
 
 mkdirSync(distDir, { recursive: true });
 
@@ -34,12 +36,16 @@ await Promise.all([
     outfile: resolve(distDir, 'main.cjs'),
     define: {
       __CHATBOT_APP_VERSION__: JSON.stringify(appVersion),
+      __CHATBOT_DEFAULT_BACKEND_ORIGIN__: JSON.stringify(defaultBackendOrigin),
     },
   }),
   esbuild.build({
     ...sharedOptions,
     entryPoints: [resolve(appRoot, 'src/preload.ts')],
     outfile: resolve(distDir, 'preload.cjs'),
+    define: {
+      __CHATBOT_DEFAULT_BACKEND_ORIGIN__: JSON.stringify(defaultBackendOrigin),
+    },
   }),
   esbuild.build({
     ...sharedOptions,

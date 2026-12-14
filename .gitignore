@@ -57,3 +57,6 @@ backend/gateway/bin/
 backend/services/*/bin/
 backend/cmd/*/bin/
 daemon/bin/
+
+# Desktop & daemon release packaging outputs
+/release

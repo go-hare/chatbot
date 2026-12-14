@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import {
   getDesktopBridge,
+  isSafeExternalHttpUrl,
   type ManagedDaemonRunState,
   type ManagedDaemonStatus,
 } from '@chatbot/shared-util-desktop';
@@ -73,6 +74,15 @@ export function formatDaemonHostLabel(daemonId: string): string {
 }
 
 function resolveServerOrigin(): string {
+  const capabilities = getDesktopBridge().getCapabilities();
+  const desktopBackendOrigin = capabilities.backendOrigin?.trim();
+  if (
+    capabilities.isDesktop &&
+    desktopBackendOrigin &&
+    isSafeExternalHttpUrl(desktopBackendOrigin)
+  ) {
+    return desktopBackendOrigin.replace(/\/+$/, '');
+  }
   if (
     typeof window !== 'undefined' &&
     window.location?.origin &&

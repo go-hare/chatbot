@@ -1,18 +1,18 @@
 {
   "version": "0.0.2",
-  "publishedAt": "2026-12-11T07:30:00Z",
-  "notes": "• 极简模式替换为各平台官方矢量 Logo\n• 新增桌面端版本检查与顶栏更新提醒\n• 修复真人私聊已读回执与跨空间单聊同步",
+  "publishedAt": "2026-12-14T02:00:28.013Z",
+  "notes": "• 默认接入 https://bot.550max.com 并内置本机 chatbot-daemon 守护进程\n• 多 Agent 并发调度、做审配合/管家派活、非本人零信任沙箱与会话持久化\n• 支持桌面端版本检查、SHA-256 校验下载与一键安装更新",
   "mandatory": false,
   "minSupportedVersion": "0.0.1",
   "downloadUrl": "",
-  "releasePageUrl": "https://chatbot.local/releases/v0.0.2",
+  "releasePageUrl": "https://github.com/go-hare/chatbot/releases",
   "sha256": "",
   "size": 0,
   "assets": {
     "darwin-arm64": {
-      "downloadUrl": "",
-      "sha256": "",
-      "size": 0
+      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.2-darwin-arm64.dmg",
+      "sha256": "f821d417fdcb945bc40c1e70cefd02ddb886b5282de140ecf26b0783b7af356c",
+      "size": 146765786
     },
     "darwin-x64": {
       "downloadUrl": "",

@@ -1,37 +1,38 @@
-import type {
-  AppUpdateState,
-  ConfigureDaemonOptions,
-  DesktopBridge,
-  DesktopCapabilities,
-  DesktopDaemonBridge,
-  DesktopLocalFileResult,
-  DesktopNotificationPayload,
-  DesktopPlatform,
-  DesktopUpdaterBridge,
-  DesktopWebViewAgentActionRequest,
-  DesktopWebViewAgentActionResult,
-  DesktopWebViewAgentState,
-  DesktopWebViewAgentTabOpenedEvent,
-  DesktopWebViewBounds,
-  DesktopWebViewBridge,
-  DesktopWebViewCaptureResult,
-  DesktopWebViewContextMenuAction,
-  DesktopWebViewDeviceChooserEvent,
-  DesktopWebViewDeviceChooserResponse,
-  DesktopWebViewDialogRequest,
-  DesktopWebViewDialogResponse,
-  DesktopWebViewDownloadItemState,
-  DesktopWebViewDownloadResponse,
-  DesktopWebViewFindResult,
-  DesktopWebViewShortcutAction,
-  DesktopWebViewState,
-  DesktopWebViewUploadNotice,
-  DesktopWebViewWebMcpCallResult,
-  DesktopWebViewWebMcpListResult,
-  DesktopWindowState,
-  LocalAgentConsentResult,
-  ManagedDaemonStatus,
-  SelectDaemonWorkdirResult,
+import {
+  isSafeExternalHttpUrl,
+  type AppUpdateState,
+  type ConfigureDaemonOptions,
+  type DesktopBridge,
+  type DesktopCapabilities,
+  type DesktopDaemonBridge,
+  type DesktopLocalFileResult,
+  type DesktopNotificationPayload,
+  type DesktopPlatform,
+  type DesktopUpdaterBridge,
+  type DesktopWebViewAgentActionRequest,
+  type DesktopWebViewAgentActionResult,
+  type DesktopWebViewAgentState,
+  type DesktopWebViewAgentTabOpenedEvent,
+  type DesktopWebViewBounds,
+  type DesktopWebViewBridge,
+  type DesktopWebViewCaptureResult,
+  type DesktopWebViewContextMenuAction,
+  type DesktopWebViewDeviceChooserEvent,
+  type DesktopWebViewDeviceChooserResponse,
+  type DesktopWebViewDialogRequest,
+  type DesktopWebViewDialogResponse,
+  type DesktopWebViewDownloadItemState,
+  type DesktopWebViewDownloadResponse,
+  type DesktopWebViewFindResult,
+  type DesktopWebViewShortcutAction,
+  type DesktopWebViewState,
+  type DesktopWebViewUploadNotice,
+  type DesktopWebViewWebMcpCallResult,
+  type DesktopWebViewWebMcpListResult,
+  type DesktopWindowState,
+  type LocalAgentConsentResult,
+  type ManagedDaemonStatus,
+  type SelectDaemonWorkdirResult,
 } from '@chatbot/shared-util-desktop';
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC_CHANNELS } from './ipc-channels';
@@ -47,8 +48,38 @@ function resolveDesktopPlatform(platform: NodeJS.Platform): DesktopPlatform {
   }
 }
 
+declare const __CHATBOT_DEFAULT_BACKEND_ORIGIN__: string | undefined;
+
+function resolveInitialBackendOrigin(): string | undefined {
+  const raw =
+    typeof __CHATBOT_DEFAULT_BACKEND_ORIGIN__ === 'string'
+      ? __CHATBOT_DEFAULT_BACKEND_ORIGIN__.trim().replace(/\/+$/, '')
+      : '';
+  return raw && isSafeExternalHttpUrl(raw) ? raw : undefined;
+}
+
 const currentPlatform = resolveDesktopPlatform(process.platform);
 let isFullscreen = false;
+let backendOrigin: string | undefined = resolveInitialBackendOrigin();
+
+void ipcRenderer
+  .invoke(IPC_CHANNELS.GET_CAPABILITIES)
+  .then((caps: DesktopCapabilities | undefined) => {
+    if (!caps) {
+      return;
+    }
+    if (typeof caps.isFullscreen === 'boolean') {
+      isFullscreen = caps.isFullscreen;
+    }
+    if (
+      typeof caps.backendOrigin === 'string' &&
+      caps.backendOrigin.trim().length > 0 &&
+      isSafeExternalHttpUrl(caps.backendOrigin)
+    ) {
+      backendOrigin = caps.backendOrigin.trim().replace(/\/+$/, '');
+    }
+  })
+  .catch(() => undefined);
 
 ipcRenderer.on(
   IPC_CHANNELS.WINDOW_STATE_CHANGED,
@@ -341,6 +372,7 @@ const desktopBridge: DesktopBridge = {
       supportsDaemonManager: true,
       supportsTrafficLightInset: process.platform === 'darwin',
       isFullscreen,
+      ...(backendOrigin ? { backendOrigin } : {}),
     };
   },
 

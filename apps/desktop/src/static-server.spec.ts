@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  rewriteProxySetCookieHeaders,
   startLocalProxyServer,
   type LocalProxyServerHandle,
 } from './static-server';
@@ -282,5 +283,36 @@ describe('startLocalProxyServer', () => {
 
     expect(upgradedReply).toContain('101 Switching Protocols');
     expect(upgradedReply).toContain('echo:ping-daemon');
+  });
+});
+
+describe('rewriteProxySetCookieHeaders', () => {
+  it('strips Secure attributes case-insensitively for https upstream cookies while preserving cookie names and paths', () => {
+    const cookies = [
+      'chatbot_session=abc123; Path=/; HttpOnly; Secure; SameSite=Lax',
+      'secure_pref=1; Path=/secure; SECURE ; SameSite=Lax',
+      'csrf_token=xyz; Path=/; secure',
+    ];
+
+    expect(rewriteProxySetCookieHeaders(cookies, 'https:')).toEqual([
+      'chatbot_session=abc123; Path=/; HttpOnly; SameSite=Lax',
+      'secure_pref=1; Path=/secure; SameSite=Lax',
+      'csrf_token=xyz; Path=/',
+    ]);
+
+    expect(
+      rewriteProxySetCookieHeaders(
+        'chatbot_session=single; Path=/; Secure',
+        'https:'
+      )
+    ).toBe('chatbot_session=single; Path=/');
+  });
+
+  it('leaves Set-Cookie headers untouched for http upstream and handles undefined', () => {
+    const cookies = [
+      'chatbot_session=abc123; Path=/; HttpOnly; Secure; SameSite=Lax',
+    ];
+    expect(rewriteProxySetCookieHeaders(cookies, 'http:')).toBe(cookies);
+    expect(rewriteProxySetCookieHeaders(undefined, 'https:')).toBeUndefined();
   });
 });
