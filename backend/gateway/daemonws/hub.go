@@ -12,6 +12,7 @@ import (
 	"sync"
 	"time"
 
+	"chatbot/backend/gateway/cluster"
 	"chatbot/backend/gateway/dto"
 	"github.com/hertz-contrib/websocket"
 )
@@ -67,6 +68,7 @@ type ActiveTask struct {
 	ToolCalls             map[string]*dto.ContentPart
 	SessionID             string
 	Started               bool
+	CancelRequested       bool
 	Done                  bool
 	HandoffDepth          int // 0 for human-initiated turns; incremented on agent-to-agent handoffs
 	OnTerminal            func(status, messageID, errMsg string)
@@ -152,8 +154,9 @@ type Hub struct {
 	conns        map[*Conn]struct{}
 	byRuntime    map[string]map[*Conn]struct{}
 	agentRuntime map[string]runtimeBinding // agentID -> runtimeBinding
-	runtimeOwner map[string]string         // runtimeID -> ownerUserID
-	runtimeBoot  map[string]string         // runtimeID -> latest daemon process bootID
+	runtimeOwner map[string]string          // runtimeID -> ownerUserID
+	runtimeBoot  map[string]string          // runtimeID -> latest daemon process bootID
+	runtimeCaps  map[string]map[string]bool // runtimeID -> advertised capabilities
 
 	pending            map[string][]*ActiveTask // runtimeID -> FIFO queue
 	running            map[string]*ActiveTask   // taskID -> ActiveTask
@@ -161,12 +164,19 @@ type Hub struct {
 	orphanTimers       map[string]*time.Timer // runtimeID -> pending grace timer
 	orphanGen          map[string]uint64      // runtimeID -> monotonic timer generation
 
-	cbMu             sync.RWMutex
-	onTaskClaimed    func(active *ActiveTask)
-	onDisconnect     func(orphaned []*ActiveTask)
-	onPendingCancel  func(cancelled *ActiveTask)
-	onRuntimeOnline  func(ownerID, agentID, runtimeID string)
-	onRuntimeOffline func(ownerID, agentID, runtimeID string)
+	cbMu               sync.RWMutex
+	relay              cluster.Relay
+	liveness           cluster.LivenessStore
+	onTaskEnqueued     func(active *ActiveTask)
+	onTaskClaimed      func(active *ActiveTask)
+	onRunningCancel    func(active *ActiveTask)
+	loadQueuedTasks    func(runtimeID string) []*ActiveTask
+	claimPersistedTask func(taskID, bootID string) bool
+	mintTaskToken      func(active *ActiveTask) string
+	onDisconnect       func(orphaned []*ActiveTask)
+	onPendingCancel    func(cancelled *ActiveTask)
+	onRuntimeOnline    func(ownerID, agentID, runtimeID string)
+	onRuntimeOffline   func(ownerID, agentID, runtimeID string)
 }
 
 func NewHub() *Hub {
@@ -176,6 +186,7 @@ func NewHub() *Hub {
 		agentRuntime:       make(map[string]runtimeBinding),
 		runtimeOwner:       make(map[string]string),
 		runtimeBoot:        make(map[string]string),
+		runtimeCaps:        make(map[string]map[string]bool),
 		pending:            make(map[string][]*ActiveTask),
 		running:            make(map[string]*ActiveTask),
 		runningOrphanGrace: defaultRunningOrphanGrace,
@@ -207,6 +218,36 @@ func (h *Hub) RuntimeBootID(runtimeID string) string {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	return h.runtimeBoot[strings.TrimSpace(runtimeID)]
+}
+
+// SetRuntimeCapabilities records advertised daemon feature capabilities for runtimeID.
+func (h *Hub) SetRuntimeCapabilities(runtimeID string, caps []string) {
+	if h == nil {
+		return
+	}
+	runtimeID = strings.TrimSpace(runtimeID)
+	if runtimeID == "" {
+		return
+	}
+	set := make(map[string]bool, len(caps))
+	for _, c := range caps {
+		if trimmed := strings.TrimSpace(c); trimmed != "" {
+			set[trimmed] = true
+		}
+	}
+	h.mu.Lock()
+	h.runtimeCaps[runtimeID] = set
+	h.mu.Unlock()
+}
+
+// RuntimeSupports reports whether runtimeID advertised the given capability.
+func (h *Hub) RuntimeSupports(runtimeID, capability string) bool {
+	if h == nil {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.runtimeCaps[strings.TrimSpace(runtimeID)][strings.TrimSpace(capability)]
 }
 
 // RehydrateRunningTask restores a persisted running task into in-memory tracking
@@ -322,6 +363,10 @@ func (h *Hub) evictOrphanedRunningForRuntime(rt string, gen uint64) {
 			orphaned = append(orphaned, t)
 		}
 	}
+	if q := h.pending[rt]; len(q) > 0 {
+		orphaned = append(orphaned, q...)
+		delete(h.pending, rt)
+	}
 	h.mu.Unlock()
 
 	if len(orphaned) == 0 {
@@ -347,6 +392,33 @@ func (h *Hub) fireOrphanedTasks(orphaned []*ActiveTask) {
 }
 
 // SetOnDisconnect registers a callback invoked with orphaned tasks when a runtime loses its last WS connection.
+func (h *Hub) SetRelay(relay cluster.Relay) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.relay = relay
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetLivenessStore(store cluster.LivenessStore) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.liveness = store
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetOnTaskEnqueued(fn func(active *ActiveTask)) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.onTaskEnqueued = fn
+	h.cbMu.Unlock()
+}
+
 func (h *Hub) SetOnTaskClaimed(fn func(active *ActiveTask)) {
 	if h == nil {
 		return
@@ -354,6 +426,194 @@ func (h *Hub) SetOnTaskClaimed(fn func(active *ActiveTask)) {
 	h.cbMu.Lock()
 	h.onTaskClaimed = fn
 	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetOnRunningCancel(fn func(active *ActiveTask)) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.onRunningCancel = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetQueuedTaskLoader(fn func(runtimeID string) []*ActiveTask) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.loadQueuedTasks = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetPersistedTaskClaimer(fn func(taskID, bootID string) bool) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.claimPersistedTask = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetTaskTokenMinter(fn func(active *ActiveTask) string) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.mintTaskToken = fn
+	h.cbMu.Unlock()
+}
+
+// HandleRemoteSignal delivers a daemon wakeup/cancel/supplement signal relayed
+// from a peer gateway node to any matching local WebSocket connections.
+func (h *Hub) HandleRemoteSignal(sig cluster.DaemonSignal) {
+	if h == nil || strings.TrimSpace(sig.RuntimeID) == "" {
+		return
+	}
+	switch sig.Kind {
+	case cluster.SignalTaskAvailable:
+		if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
+			RuntimeID: sig.RuntimeID,
+			TaskID:    sig.TaskID,
+		}); err == nil {
+			h.sendToRuntime(sig.RuntimeID, frame)
+		}
+	case cluster.SignalTaskCancel:
+		if frame, err := marshalWSMessage(EventDaemonTaskCancel, TaskCancelPayload{
+			RuntimeID: sig.RuntimeID,
+			TaskID:    sig.TaskID,
+		}); err == nil {
+			h.sendToRuntime(sig.RuntimeID, frame)
+		}
+	case cluster.SignalTaskSupplementAvailable:
+		if frame, err := marshalWSMessage(EventDaemonTaskSupplementAvailable, TaskSupplementAvailablePayload{
+			RuntimeID:    sig.RuntimeID,
+			TaskID:       sig.TaskID,
+			SupplementID: sig.SupplementID,
+		}); err == nil {
+			h.sendToRuntime(sig.RuntimeID, frame)
+		}
+	}
+}
+
+// NotifyTaskSupplement wakes a running daemon (locally or via cluster relay)
+// that a mid-flight supplement instruction was appended to taskID.
+func (h *Hub) NotifyTaskSupplement(runtimeID, taskID, supplementID string) {
+	if h == nil || strings.TrimSpace(runtimeID) == "" || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	if frame, err := marshalWSMessage(EventDaemonTaskSupplementAvailable, TaskSupplementAvailablePayload{
+		RuntimeID:    runtimeID,
+		TaskID:       taskID,
+		SupplementID: supplementID,
+	}); err == nil {
+		h.sendToRuntime(runtimeID, frame)
+	}
+	h.cbMu.RLock()
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if relay != nil {
+		relay.PublishDaemonSignal(cluster.DaemonSignal{
+			Kind:         cluster.SignalTaskSupplementAvailable,
+			RuntimeID:    runtimeID,
+			TaskID:       taskID,
+			SupplementID: supplementID,
+		})
+	}
+}
+
+// FindRunningTaskByGroupAgent returns the active (non-cancelling, non-done) running
+// task for (groupID, agentID) if one exists locally.
+func (h *Hub) FindRunningTaskByGroupAgent(groupID, agentID string) (*ActiveTask, bool) {
+	if h == nil {
+		return nil, false
+	}
+	groupID = strings.TrimSpace(groupID)
+	agentID = strings.TrimSpace(agentID)
+	if groupID == "" || agentID == "" {
+		return nil, false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	for _, t := range h.running {
+		if t != nil && strings.TrimSpace(t.Task.GroupID) == groupID && strings.TrimSpace(t.Task.AgentID) == agentID {
+			t.Mu.Lock()
+			ok := !t.Done && !t.CancelRequested
+			t.Mu.Unlock()
+			if ok {
+				return t, true
+			}
+		}
+	}
+	return nil, false
+}
+
+func (h *Hub) isRuntimeAliveCluster(runtimeID string) bool {
+	if h == nil || strings.TrimSpace(runtimeID) == "" {
+		return false
+	}
+	h.mu.RLock()
+	localOnline := len(h.byRuntime[runtimeID]) > 0
+	h.mu.RUnlock()
+	if localOnline {
+		return true
+	}
+	h.cbMu.RLock()
+	liveness := h.liveness
+	h.cbMu.RUnlock()
+	if liveness == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	_, alive, err := liveness.IsAlive(ctx, runtimeID)
+	return err == nil && alive
+}
+
+func (h *Hub) markRuntimesAlive(userID, daemonID string, runtimeIDs []string) {
+	if h == nil || len(runtimeIDs) == 0 {
+		return
+	}
+	h.cbMu.RLock()
+	liveness := h.liveness
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if liveness == nil {
+		return
+	}
+	nodeID := ""
+	if relay != nil {
+		nodeID = relay.NodeID()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for _, rt := range runtimeIDs {
+		bootID := h.RuntimeBootID(rt)
+		_ = liveness.MarkAlive(ctx, cluster.RuntimeLiveness{
+			RuntimeID: rt,
+			OwnerID:   userID,
+			DaemonID:  daemonID,
+			BootID:    bootID,
+			NodeID:    nodeID,
+		}, cluster.DefaultLivenessTTL)
+	}
+}
+
+func (h *Hub) markRuntimesOffline(userID string, runtimeIDs []string) {
+	if h == nil || len(runtimeIDs) == 0 {
+		return
+	}
+	h.cbMu.RLock()
+	liveness := h.liveness
+	h.cbMu.RUnlock()
+	if liveness == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	for _, rt := range runtimeIDs {
+		_ = liveness.MarkOffline(ctx, rt, userID)
+	}
 }
 
 func (h *Hub) SetOnDisconnect(fn func(orphaned []*ActiveTask)) {
@@ -455,15 +715,16 @@ func (h *Hub) OnlineRuntimeForAgent(agentID string) (string, bool) {
 		return "", false
 	}
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 	binding, ok := h.agentRuntime[strings.TrimSpace(agentID)]
+	localOnline := ok && binding.RuntimeID != "" && len(h.byRuntime[binding.RuntimeID]) > 0
+	h.mu.RUnlock()
 	if !ok || binding.RuntimeID == "" {
 		return "", false
 	}
-	if len(h.byRuntime[binding.RuntimeID]) == 0 {
-		return "", false
+	if localOnline || h.isRuntimeAliveCluster(binding.RuntimeID) {
+		return binding.RuntimeID, true
 	}
-	return binding.RuntimeID, true
+	return "", false
 }
 
 // ListOnlineAgents returns all agents currently backed by at least one live daemon WS connection,
@@ -573,7 +834,6 @@ func (h *Hub) ListOnlineRuntimesForUser(userID string) []OnlineRuntimeInfo {
 	}
 
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 
 	type agentMeta struct {
 		agentID  string
@@ -593,6 +853,7 @@ func (h *Hub) ListOnlineRuntimesForUser(userID string) []OnlineRuntimeInfo {
 		}
 	}
 
+	seenRuntime := make(map[string]struct{}, len(h.byRuntime))
 	for rt, conns := range h.byRuntime {
 		if len(conns) == 0 {
 			continue
@@ -600,6 +861,7 @@ func (h *Hub) ListOnlineRuntimesForUser(userID string) []OnlineRuntimeInfo {
 		if h.runtimeOwner[rt] != userID {
 			continue
 		}
+		seenRuntime[rt] = struct{}{}
 		daemonID := ""
 		for c := range conns {
 			if c.daemonID != "" && (daemonID == "" || c.daemonID < daemonID) {
@@ -618,6 +880,36 @@ func (h *Hub) ListOnlineRuntimesForUser(userID string) []OnlineRuntimeInfo {
 			DaemonID:  daemonID,
 			Online:    true,
 		})
+	}
+	h.mu.RUnlock()
+
+	h.cbMu.RLock()
+	liveness := h.liveness
+	h.cbMu.RUnlock()
+	if liveness != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		clusterRuntimes, err := liveness.ListAliveForOwner(ctx, userID)
+		cancel()
+		if err == nil {
+			for _, cr := range clusterRuntimes {
+				if _, dup := seenRuntime[cr.RuntimeID]; dup {
+					continue
+				}
+				seenRuntime[cr.RuntimeID] = struct{}{}
+				meta := byRuntimeMeta[cr.RuntimeID]
+				platform := meta.platform
+				if platform == "" && cr.DaemonID != "" && strings.HasPrefix(cr.RuntimeID, cr.DaemonID+":") {
+					platform = strings.TrimPrefix(cr.RuntimeID, cr.DaemonID+":")
+				}
+				out = append(out, OnlineRuntimeInfo{
+					RuntimeID: cr.RuntimeID,
+					AgentID:   meta.agentID,
+					Platform:  platform,
+					DaemonID:  cr.DaemonID,
+					Online:    true,
+				})
+			}
+		}
 	}
 
 	slices.SortFunc(out, func(a, b OnlineRuntimeInfo) int {
@@ -713,6 +1005,29 @@ func (h *Hub) RegisterConn(userID, daemonID string, runtimeIDs []string, conn *w
 	}
 	h.mu.Unlock()
 
+	h.markRuntimesAlive(userID, daemonID, allowed)
+
+	// Wake newly connected daemon for any persisted queued tasks waiting in DB.
+	h.cbMu.RLock()
+	loader := h.loadQueuedTasks
+	h.cbMu.RUnlock()
+	if loader != nil && len(allowed) > 0 {
+		go func(runtimes []string) {
+			for _, rt := range runtimes {
+				queued := loader(rt)
+				if len(queued) == 0 {
+					continue
+				}
+				if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
+					RuntimeID: rt,
+					TaskID:    queued[0].Task.TaskID,
+				}); err == nil {
+					h.sendToRuntime(rt, frame)
+				}
+			}
+		}(append([]string(nil), allowed...))
+	}
+
 	if len(onlineNotices) > 0 {
 		h.cbMu.RLock()
 		cb := h.onRuntimeOnline
@@ -796,9 +1111,11 @@ func (h *Hub) unregister(c *Conn) {
 					})
 				}
 			}
-			if q := h.pending[rt]; len(q) > 0 {
-				orphaned = append(orphaned, q...)
-				delete(h.pending, rt)
+			if h.runningOrphanGrace <= 0 {
+				if q := h.pending[rt]; len(q) > 0 {
+					orphaned = append(orphaned, q...)
+					delete(h.pending, rt)
+				}
 			}
 		}
 		deferredRunning := 0
@@ -810,14 +1127,20 @@ func (h *Hub) unregister(c *Conn) {
 				}
 			}
 		} else {
-			runtimesWithRunning := make(map[string]struct{})
+			runtimesWithWork := make(map[string]struct{})
 			for _, t := range h.running {
 				if _, isOffline := offlineSet[t.Task.RuntimeID]; isOffline {
-					runtimesWithRunning[t.Task.RuntimeID] = struct{}{}
+					runtimesWithWork[t.Task.RuntimeID] = struct{}{}
 					deferredRunning++
 				}
 			}
-			for rt := range runtimesWithRunning {
+			for rt := range offlineSet {
+				if len(h.pending[rt]) > 0 {
+					runtimesWithWork[rt] = struct{}{}
+					deferredRunning += len(h.pending[rt])
+				}
+			}
+			for rt := range runtimesWithWork {
 				h.scheduleRunningOrphanLocked(rt, h.runningOrphanGrace)
 			}
 		}
@@ -831,6 +1154,10 @@ func (h *Hub) unregister(c *Conn) {
 		}
 	}
 	h.mu.Unlock()
+
+	if len(offlineRuntimes) > 0 {
+		h.markRuntimesOffline(c.userID, offlineRuntimes)
+	}
 
 	slog.Info("daemon websocket disconnected", "daemon_id", c.daemonID, "user_id", c.userID, "orphaned_tasks", len(orphaned))
 
@@ -883,34 +1210,15 @@ func (h *Hub) EnqueueTask(active *ActiveTask) {
 		active.ToolCalls = make(map[string]*dto.ContentPart)
 	}
 
-	h.mu.Lock()
-	h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
-	h.mu.Unlock()
-
-	frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
-		RuntimeID: active.Task.RuntimeID,
-		TaskID:    active.Task.TaskID,
-	})
-	if err != nil {
-		return
-	}
-	h.sendToRuntime(active.Task.RuntimeID, frame)
-}
-
-// EnqueueTaskIfOnline atomically checks runtime connectivity and enqueues active only when online.
-func (h *Hub) EnqueueTaskIfOnline(active *ActiveTask) bool {
-	if h == nil || active == nil || active.Task.RuntimeID == "" || active.Task.TaskID == "" {
-		return false
-	}
-	if active.ToolCalls == nil {
-		active.ToolCalls = make(map[string]*dto.ContentPart)
+	h.cbMu.RLock()
+	onEnqueued := h.onTaskEnqueued
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if onEnqueued != nil {
+		onEnqueued(active)
 	}
 
 	h.mu.Lock()
-	if len(h.byRuntime[active.Task.RuntimeID]) == 0 {
-		h.mu.Unlock()
-		return false
-	}
 	h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
 	h.mu.Unlock()
 
@@ -919,6 +1227,57 @@ func (h *Hub) EnqueueTaskIfOnline(active *ActiveTask) bool {
 		TaskID:    active.Task.TaskID,
 	}); err == nil {
 		h.sendToRuntime(active.Task.RuntimeID, frame)
+	}
+	if relay != nil {
+		relay.PublishDaemonSignal(cluster.DaemonSignal{
+			Kind:      cluster.SignalTaskAvailable,
+			RuntimeID: active.Task.RuntimeID,
+			TaskID:    active.Task.TaskID,
+		})
+	}
+}
+
+// EnqueueTaskIfOnline atomically checks runtime connectivity (local or cluster liveness)
+// and enqueues active only when online.
+func (h *Hub) EnqueueTaskIfOnline(active *ActiveTask) bool {
+	if h == nil || active == nil || active.Task.RuntimeID == "" || active.Task.TaskID == "" {
+		return false
+	}
+	if active.ToolCalls == nil {
+		active.ToolCalls = make(map[string]*dto.ContentPart)
+	}
+
+	h.mu.RLock()
+	localOnline := len(h.byRuntime[active.Task.RuntimeID]) > 0
+	h.mu.RUnlock()
+	if !localOnline && !h.isRuntimeAliveCluster(active.Task.RuntimeID) {
+		return false
+	}
+
+	h.cbMu.RLock()
+	onEnqueued := h.onTaskEnqueued
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if onEnqueued != nil {
+		onEnqueued(active)
+	}
+
+	h.mu.Lock()
+	h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
+	h.mu.Unlock()
+
+	if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
+		RuntimeID: active.Task.RuntimeID,
+		TaskID:    active.Task.TaskID,
+	}); err == nil {
+		h.sendToRuntime(active.Task.RuntimeID, frame)
+	}
+	if relay != nil {
+		relay.PublishDaemonSignal(cluster.DaemonSignal{
+			Kind:      cluster.SignalTaskAvailable,
+			RuntimeID: active.Task.RuntimeID,
+			TaskID:    active.Task.TaskID,
+		})
 	}
 	return true
 }
@@ -974,50 +1333,101 @@ func (h *Hub) ClaimNextTask(userID, runtimeID string) (*DaemonTask, bool) {
 		return nil, false
 	}
 
+	h.cbMu.RLock()
+	loader := h.loadQueuedTasks
+	persistedClaimer := h.claimPersistedTask
+	onClaimed := h.onTaskClaimed
+	tokenMinter := h.mintTaskToken
+	h.cbMu.RUnlock()
+
 	h.mu.Lock()
 	if h.runtimeOwner[runtimeID] != userID {
 		h.mu.Unlock()
 		return nil, false
 	}
+	bootID := strings.TrimSpace(h.runtimeBoot[runtimeID])
 	queue := h.pending[runtimeID]
-	if len(queue) == 0 {
-		h.mu.Unlock()
-		return nil, false
+	var active *ActiveTask
+	for len(queue) > 0 {
+		claimIdx := -1
+		for i, candidate := range queue {
+			if h.isTaskClaimableLocked(candidate) {
+				claimIdx = i
+				break
+			}
+		}
+		if claimIdx < 0 {
+			break
+		}
+		candidate := queue[claimIdx]
+		if len(queue) == 1 {
+			delete(h.pending, runtimeID)
+			queue = nil
+		} else {
+			next := make([]*ActiveTask, 0, len(queue)-1)
+			next = append(next, queue[:claimIdx]...)
+			next = append(next, queue[claimIdx+1:]...)
+			h.pending[runtimeID] = next
+			queue = next
+		}
+		if persistedClaimer != nil {
+			h.mu.Unlock()
+			claimed := persistedClaimer(candidate.Task.TaskID, bootID)
+			h.mu.Lock()
+			if !claimed {
+				queue = h.pending[runtimeID]
+				continue
+			}
+		}
+		active = candidate
+		break
 	}
-	claimIdx := -1
-	for i, candidate := range queue {
-		if h.isTaskClaimableLocked(candidate) {
-			claimIdx = i
+	h.mu.Unlock()
+
+	// Fallback: load persisted queued tasks from DB (e.g. after Gateway restart or cross-node enqueue).
+	if active == nil && loader != nil {
+		persisted := loader(runtimeID)
+		for _, candidate := range persisted {
+			if candidate == nil {
+				continue
+			}
+			if candidate.OwnerUserID != "" && candidate.OwnerUserID != userID {
+				continue
+			}
+			h.mu.RLock()
+			claimable := h.isTaskClaimableLocked(candidate)
+			h.mu.RUnlock()
+			if !claimable {
+				continue
+			}
+			if persistedClaimer != nil && !persistedClaimer(candidate.Task.TaskID, bootID) {
+				continue
+			}
+			active = candidate
 			break
 		}
 	}
-	if claimIdx < 0 {
-		h.mu.Unlock()
+	if active == nil {
 		return nil, false
 	}
-	active := queue[claimIdx]
-	if len(queue) == 1 {
-		delete(h.pending, runtimeID)
-	} else {
-		next := make([]*ActiveTask, 0, len(queue)-1)
-		next = append(next, queue[:claimIdx]...)
-		next = append(next, queue[claimIdx+1:]...)
-		h.pending[runtimeID] = next
-	}
-	if bootID := strings.TrimSpace(h.runtimeBoot[runtimeID]); bootID != "" {
+
+	if bootID != "" {
 		active.Mu.Lock()
 		if strings.TrimSpace(active.BootID) == "" {
 			active.BootID = bootID
 		}
 		active.Mu.Unlock()
 	}
+	h.mu.Lock()
 	h.running[active.Task.TaskID] = active
 	taskCopy := cloneDaemonTask(active.Task)
 	h.mu.Unlock()
 
-	h.cbMu.RLock()
-	onClaimed := h.onTaskClaimed
-	h.cbMu.RUnlock()
+	if tokenMinter != nil {
+		if tok := strings.TrimSpace(tokenMinter(active)); tok != "" {
+			taskCopy.TaskToken = tok
+		}
+	}
 	if onClaimed != nil {
 		onClaimed(active)
 	}
@@ -1028,15 +1438,20 @@ type cancelledTaskEntry struct {
 	taskID           string
 	runtimeID        string
 	cancelledPending *ActiveTask
+	cancelledRunning *ActiveTask
 }
 
 func (h *Hub) cancelMatchingLocked(match func(t *ActiveTask) bool) []cancelledTaskEntry {
 	var entries []cancelledTaskEntry
 	for taskID, active := range h.running {
 		if active != nil && match(active) {
+			active.Mu.Lock()
+			active.CancelRequested = true
+			active.Mu.Unlock()
 			entries = append(entries, cancelledTaskEntry{
-				taskID:    taskID,
-				runtimeID: active.Task.RuntimeID,
+				taskID:           taskID,
+				runtimeID:        active.Task.RuntimeID,
+				cancelledRunning: active,
 			})
 		}
 	}
@@ -1073,8 +1488,16 @@ func (h *Hub) dispatchCancelledEntries(entries []cancelledTaskEntry) {
 	if len(entries) == 0 {
 		return
 	}
-	hasPending := false
+	h.cbMu.RLock()
+	relay := h.relay
+	onRunningCancel := h.onRunningCancel
+	onPendingCancel := h.onPendingCancel
+	h.cbMu.RUnlock()
+
 	for _, e := range entries {
+		if e.cancelledRunning != nil && onRunningCancel != nil {
+			onRunningCancel(e.cancelledRunning)
+		}
 		if e.runtimeID != "" {
 			if frame, err := marshalWSMessage(EventDaemonTaskCancel, TaskCancelPayload{
 				RuntimeID: e.runtimeID,
@@ -1082,24 +1505,23 @@ func (h *Hub) dispatchCancelledEntries(entries []cancelledTaskEntry) {
 			}); err == nil {
 				h.sendToRuntime(e.runtimeID, frame)
 			}
-		}
-		if e.cancelledPending != nil {
-			hasPending = true
+			if relay != nil {
+				relay.PublishDaemonSignal(cluster.DaemonSignal{
+					Kind:      cluster.SignalTaskCancel,
+					RuntimeID: e.runtimeID,
+					TaskID:    e.taskID,
+				})
+			}
 		}
 	}
-	if hasPending {
-		h.cbMu.RLock()
-		cb := h.onPendingCancel
-		h.cbMu.RUnlock()
-		for _, e := range entries {
-			if e.cancelledPending == nil {
-				continue
-			}
-			if cb != nil {
-				cb(e.cancelledPending)
-			}
-			e.cancelledPending.NotifyTerminal("failed", e.cancelledPending.Task.MessageID, "任务已取消")
+	for _, e := range entries {
+		if e.cancelledPending == nil {
+			continue
 		}
+		if onPendingCancel != nil {
+			onPendingCancel(e.cancelledPending)
+		}
+		e.cancelledPending.NotifyTerminal("failed", e.cancelledPending.Task.MessageID, "任务已取消")
 	}
 }
 
@@ -1341,6 +1763,9 @@ func (c *Conn) handleHeartbeat(raw json.RawMessage) {
 				ackRuntimes = append(ackRuntimes, rt)
 			}
 		}
+	}
+	if len(ackRuntimes) > 0 {
+		c.hub.markRuntimesAlive(c.userID, daemonID, ackRuntimes)
 	}
 	frame, err := marshalWSMessage(EventDaemonHeartbeatAck, HeartbeatAckPayload{
 		DaemonID:   daemonID,

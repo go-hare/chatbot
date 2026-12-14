@@ -55,3 +55,29 @@ func TestDoJSONWithRetryDoesNotRetryClient4xx(t *testing.T) {
 		t.Fatalf("404 must not be retried, got %d attempts", got)
 	}
 }
+
+func TestClientWithTokenAndClaimTaskSupplements(t *testing.T) {
+	var gotAuth string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = r.Header.Get("Authorization")
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"code":200,"data":{"supplements":[{"id":"sup-1","taskId":"t1","senderName":"测试 1","prompt":"顺便查下日志"}]}}`))
+	}))
+	defer srv.Close()
+
+	baseCli := NewClient(srv.URL, "pat_base")
+	taskCli := baseCli.WithToken("mtt_scoped_task_token")
+	sups, err := taskCli.ClaimTaskSupplements(context.Background(), "t1")
+	if err != nil {
+		t.Fatalf("ClaimTaskSupplements failed: %v", err)
+	}
+	if gotAuth != "Bearer mtt_scoped_task_token" {
+		t.Fatalf("Authorization = %q, want Bearer mtt_scoped_task_token", gotAuth)
+	}
+	if len(sups) != 1 || sups[0].Prompt != "顺便查下日志" {
+		t.Fatalf("unexpected supplements: %+v", sups)
+	}
+	if baseCli.Token() != "pat_base" {
+		t.Fatalf("base client token mutated: %q", baseCli.Token())
+	}
+}

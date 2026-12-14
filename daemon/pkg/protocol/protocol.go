@@ -4,12 +4,13 @@ import "encoding/json"
 
 // WebSocket event types exchanged between chatbot-daemon and the gateway.
 const (
-	EventDaemonHeartbeat     = "daemon:heartbeat"
-	EventDaemonHeartbeatAck  = "daemon:heartbeat_ack"
-	EventDaemonTaskAvailable = "daemon:task_available"
-	EventDaemonTaskCancel    = "daemon:task_cancel"
-	EventDaemonRPCRequest    = "daemon:rpc_request"
-	EventDaemonRPCResponse   = "daemon:rpc_response"
+	EventDaemonHeartbeat               = "daemon:heartbeat"
+	EventDaemonHeartbeatAck            = "daemon:heartbeat_ack"
+	EventDaemonTaskAvailable           = "daemon:task_available"
+	EventDaemonTaskCancel              = "daemon:task_cancel"
+	EventDaemonTaskSupplementAvailable = "daemon:task_supplement_available"
+	EventDaemonRPCRequest              = "daemon:rpc_request"
+	EventDaemonRPCResponse             = "daemon:rpc_response"
 )
 
 // TaskEventType values emitted in TaskEvent.Type.
@@ -52,6 +53,27 @@ type TaskCancelPayload struct {
 	TaskID    string `json:"taskId"`
 }
 
+// TaskSupplementAvailablePayload wakes a running task when mid-flight instructions are appended.
+type TaskSupplementAvailablePayload struct {
+	RuntimeID    string `json:"runtimeId"`
+	TaskID       string `json:"taskId"`
+	SupplementID string `json:"supplementId"`
+}
+
+// TaskSupplement represents a mid-flight follow-up instruction claimed by the daemon.
+type TaskSupplement struct {
+	ID         string `json:"id"`
+	TaskID     string `json:"taskId"`
+	SenderName string `json:"senderName"`
+	Prompt     string `json:"prompt"`
+	CreatedAt  string `json:"createdAt"`
+}
+
+// ClaimSupplementsResponse is returned by POST /api/v1/daemon/tasks/:id/supplements/claim.
+type ClaimSupplementsResponse struct {
+	Supplements []TaskSupplement `json:"supplements"`
+}
+
 // RPCRequestPayload invokes a multiplexed gateway RPC over WebSocket (e.g. "tasks.claim").
 type RPCRequestPayload struct {
 	RequestID string          `json:"requestId"`
@@ -90,11 +112,12 @@ type RegisterAgentEntry struct {
 
 // RegisterRequest is posted to POST /api/v1/daemon/register.
 type RegisterRequest struct {
-	DaemonID string               `json:"daemonId"`
-	BootID   string               `json:"bootId,omitempty"`
-	Hostname string               `json:"hostname,omitempty"`
-	Version  string               `json:"version,omitempty"`
-	Agents   []RegisterAgentEntry `json:"agents"`
+	DaemonID     string               `json:"daemonId"`
+	BootID       string               `json:"bootId,omitempty"`
+	Hostname     string               `json:"hostname,omitempty"`
+	Version      string               `json:"version,omitempty"`
+	Capabilities []string             `json:"capabilities,omitempty"`
+	Agents       []RegisterAgentEntry `json:"agents"`
 }
 
 // RegisteredRuntime maps a locally probed platform to server-assigned runtime and agent IDs.
@@ -171,6 +194,7 @@ type DaemonTask struct {
 	Attachments    []TaskAttachment    `json:"attachments,omitempty"`
 	KnowledgeFiles []TaskKnowledgeFile `json:"knowledgeFiles,omitempty"`
 	AgentConfig    TaskAgentConfig     `json:"agentConfig"`
+	TaskToken      string              `json:"taskToken,omitempty"`
 }
 
 // TaskEvent is a streaming progress event posted to POST /api/v1/daemon/tasks/:id/events.

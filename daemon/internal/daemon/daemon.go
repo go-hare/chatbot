@@ -89,8 +89,9 @@ type Daemon struct {
 }
 
 type activeTaskHandle struct {
-	cancel    context.CancelFunc
-	cancelled atomic.Bool
+	cancel               context.CancelFunc
+	cancelled            atomic.Bool
+	hasPendingSupplement atomic.Bool
 }
 
 // New creates a Daemon configured with cfg and logger.
@@ -262,11 +263,12 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 	hostname, _ := os.Hostname()
 	daemonID := d.daemonID()
 	resp, err := d.client.Register(ctx, protocol.RegisterRequest{
-		DaemonID: daemonID,
-		BootID:   d.bootID,
-		Hostname: hostname,
-		Version:  d.cfg.DaemonVersion,
-		Agents:   entries,
+		DaemonID:     daemonID,
+		BootID:       d.bootID,
+		Hostname:     hostname,
+		Version:      d.cfg.DaemonVersion,
+		Capabilities: []string{"task_supplement", "task_token", "cancel_grace"},
+		Agents:       entries,
 	})
 	if err != nil {
 		return fmt.Errorf("register daemon: %w", err)
@@ -538,6 +540,18 @@ func (d *Daemon) cancelTask(taskID string) {
 	h.cancel()
 }
 
+func (d *Daemon) notifyTaskSupplement(taskID string) {
+	d.mu.RLock()
+	h, ok := d.activeTasks[taskID]
+	d.mu.RUnlock()
+	if !ok {
+		d.logger.Debug("received task_supplement_available for non-active task", "task_id", taskID)
+		return
+	}
+	d.logger.Debug("marking mid-flight supplement pending for active task", "task_id", taskID)
+	h.hasPendingSupplement.Store(true)
+}
+
 func sessionMapKey(runtimeID, sessionKey string) string {
 	if strings.TrimSpace(sessionKey) == "" {
 		return ""
@@ -584,9 +598,10 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		d.unregisterActiveTask(task.TaskID)
 	}()
 
+	taskClient := d.client.WithToken(task.TaskToken)
 	priorSessionID := d.getSavedSessionID(task.RuntimeID, task.SessionKey)
 	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)
-	if err := d.client.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
+	if err := taskClient.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
 		SessionID: priorSessionID,
 	}); err != nil {
 		taskLog.Warn("failed reporting task start", "error", err)
@@ -616,19 +631,19 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	if restricted {
 		sandboxDir, sandboxErr := EnsureNonOwnerSandboxDir(d.cfg.Workdir, task.GroupID)
 		if sandboxErr != nil {
-			d.reportFail(task.TaskID, fmt.Sprintf("prepare non-owner sandbox: %v", sandboxErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+			d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare non-owner sandbox: %v", sandboxErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
 			return
 		}
 		taskCwd = sandboxDir
 
 		privateTmpDir, tmpErr := os.MkdirTemp("", "chatbot-sandbox-tmp-*")
 		if tmpErr != nil {
-			d.reportFail(task.TaskID, fmt.Sprintf("create private temp dir: %v", tmpErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+			d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("create private temp dir: %v", tmpErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
 			return
 		}
 		if chmodErr := os.Chmod(privateTmpDir, 0o700); chmodErr != nil {
 			_ = os.RemoveAll(privateTmpDir)
-			d.reportFail(task.TaskID, fmt.Sprintf("harden private temp dir: %v", chmodErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+			d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("harden private temp dir: %v", chmodErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
 			return
 		}
 		defer os.RemoveAll(privateTmpDir)
@@ -644,7 +659,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			validatedDir, failReason, failMsg := resolveOwnerTaskWorkdir(rawWorkdir)
 			if failMsg != "" {
 				taskLog.Warn("rejecting task workdir", "raw_workdir", rawWorkdir, "reason", failReason, "error", failMsg)
-				d.reportFail(task.TaskID, failMsg, failReason, false, "", time.Since(startedAt))
+				d.reportFailWithClient(taskClient, task.TaskID, failMsg, failReason, false, "", time.Since(startedAt))
 				return
 			}
 			taskCwd = validatedDir
@@ -723,7 +738,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		codexScopeKey := scopeMode + ":" + strings.TrimSpace(task.GroupID) + ":" + strings.TrimSpace(task.AgentID) + ":" + strings.TrimSpace(task.RuntimeID)
 		if managedHome, homeErr := d.ensureManagedCodexHome(codexScopeKey); homeErr != nil {
 			if restricted {
-				d.reportFail(task.TaskID, fmt.Sprintf("prepare isolated CODEX_HOME: %v", homeErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+				d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare isolated CODEX_HOME: %v", homeErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
 				return
 			}
 			taskLog.Warn("failed preparing isolated CODEX_HOME for managed MCP config", "error", homeErr)
@@ -746,7 +761,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 
 	backend, err := d.backendFactory(platform, agentCfg)
 	if err != nil {
-		d.reportFail(task.TaskID, fmt.Sprintf("resolve backend %q: %v", platform, err), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+		d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("resolve backend %q: %v", platform, err), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
 		return
 	}
 
@@ -810,68 +825,110 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		AskOptionsEnabled:     askOptionsEnabled,
 		ScheduleToolsEnabled:  scheduleToolsEnabled,
 	})
-	observer := &taskOutputObserver{}
-	observer.begin()
-
-	session, err := backend.Execute(withTaskOutputObserver(taskCtx, observer), prompt, opts)
-	if err != nil {
-		cancelled := handle.cancelled.Load() || errors.Is(taskCtx.Err(), context.Canceled)
-		reason := string(taskfailure.Classify(err.Error()))
-		d.reportFail(task.TaskID, err.Error(), reason, cancelled, priorSessionID, time.Since(startedAt))
-		return
-	}
-
-	// Idle / silent-output watchdog measured on awakeclock so laptop sleep never fires it.
-	var lastActivityAt atomic.Int64
-	lastActivityAt.Store(int64(awakeclock.Now()))
-	var inFlightTools atomic.Int32
-	var watchdogFired atomic.Bool
-
-	watchdogCtx, watchdogCancel := context.WithCancel(taskCtx)
-	defer watchdogCancel()
-	if d.cfg.IdleWatchdog > 0 {
-		go d.runIdleWatchdog(watchdogCtx, &lastActivityAt, &inFlightTools, &watchdogFired, taskCancel, session.InterruptBackgroundTools, taskLog)
-	}
-
-	// Drain session.Messages using team's coalescing batcher: flush the first
-	// visible event immediately, then coalesce & flush every 150ms.
-	drainDone := make(chan struct{})
 	var reasoningBuf strings.Builder
 	var fallbackTextBuf strings.Builder
 	var textMu sync.Mutex
 
-	go func() {
-		defer close(drainDone)
-		d.drainTaskMessages(task.TaskID, session.Messages, observer, &lastActivityAt, &inFlightTools, &textMu, &reasoningBuf, &fallbackTextBuf, taskLog)
-	}()
+	runTurn := func(turnPrompt string, turnOpts agent.ExecOptions) (agent.Result, *taskOutputObserver, bool, error) {
+		obs := &taskOutputObserver{}
+		obs.begin()
+		sess, execErr := backend.Execute(withTaskOutputObserver(taskCtx, obs), turnPrompt, turnOpts)
+		if execErr != nil {
+			return agent.Result{}, obs, false, execErr
+		}
 
-	var res agent.Result
-	select {
-	case r, ok := <-session.Result:
-		if ok {
-			res = r
+		var lastActivityAt atomic.Int64
+		lastActivityAt.Store(int64(awakeclock.Now()))
+		var inFlightTools atomic.Int32
+		var wdFired atomic.Bool
+
+		wdCtx, wdCancel := context.WithCancel(taskCtx)
+		defer wdCancel()
+		if d.cfg.IdleWatchdog > 0 {
+			go d.runIdleWatchdog(wdCtx, &lastActivityAt, &inFlightTools, &wdFired, taskCancel, sess.InterruptBackgroundTools, taskLog)
 		}
-	case <-taskCtx.Done():
-		// Wait briefly for backend to deliver its post-cancel result.
+
+		drainDone := make(chan struct{})
+		go func() {
+			defer close(drainDone)
+			d.drainTaskMessages(taskClient, task.TaskID, sess.Messages, obs, &lastActivityAt, &inFlightTools, &textMu, &reasoningBuf, &fallbackTextBuf, taskLog)
+		}()
+
+		var turnRes agent.Result
 		select {
-		case r, ok := <-session.Result:
+		case r, ok := <-sess.Result:
 			if ok {
-				res = r
+				turnRes = r
 			}
-		case <-time.After(10 * time.Second):
-			res = agent.Result{
-				Status:     "cancelled",
-				Error:      "task cancelled",
-				DurationMs: time.Since(startedAt).Milliseconds(),
+		case <-taskCtx.Done():
+			select {
+			case r, ok := <-sess.Result:
+				if ok {
+					turnRes = r
+				}
+			case <-time.After(10 * time.Second):
+				turnRes = agent.Result{
+					Status:     "cancelled",
+					Error:      "task cancelled",
+					DurationMs: time.Since(startedAt).Milliseconds(),
+				}
 			}
 		}
+
+		wdCancel()
+		select {
+		case <-drainDone:
+		case <-time.After(10 * time.Second):
+			taskLog.Warn("message drain timed out before terminal report")
+		}
+		return turnRes, obs, wdFired.Load(), nil
 	}
 
-	watchdogCancel()
-	select {
-	case <-drainDone:
-	case <-time.After(10 * time.Second):
-		taskLog.Warn("message drain timed out before terminal report")
+	res, observer, wdFired, err := runTurn(prompt, opts)
+	if err != nil {
+		cancelled := handle.cancelled.Load() || errors.Is(taskCtx.Err(), context.Canceled)
+		reason := string(taskfailure.Classify(err.Error()))
+		d.reportFailWithClient(taskClient, task.TaskID, err.Error(), reason, cancelled, priorSessionID, time.Since(startedAt))
+		return
+	}
+
+	// Drain any mid-flight supplements appended while the primary turn was running
+	// (up to 3 bounded follow-up turns on the same CLI session).
+	for round := 0; round < 3 && !handle.cancelled.Load() && !wdFired && res.Status == "completed"; round++ {
+		if !handle.hasPendingSupplement.Swap(false) {
+			break
+		}
+		supCtx, supCancel := context.WithTimeout(taskCtx, 5*time.Second)
+		supplements, supErr := taskClient.ClaimTaskSupplements(supCtx, task.TaskID)
+		supCancel()
+		if supErr != nil || len(supplements) == 0 {
+			break
+		}
+		if res.SessionID != "" {
+			d.saveSessionID(task.RuntimeID, task.SessionKey, res.SessionID)
+		}
+		var sb strings.Builder
+		sb.WriteString("用户刚刚在执行过程中补充了以下要求，请基于刚才的上下文继续处理并给出完整回复：\n")
+		for _, s := range supplements {
+			if s.SenderName != "" {
+				sb.WriteString(fmt.Sprintf("- %s: %s\n", s.SenderName, s.Prompt))
+			} else {
+				sb.WriteString(fmt.Sprintf("- %s\n", s.Prompt))
+			}
+		}
+		followOpts := opts
+		if res.SessionID != "" {
+			followOpts.ResumeSessionID = res.SessionID
+			followOpts.ResumeExpected = true
+		}
+		nextRes, nextObs, nextWD, nextErr := runTurn(sb.String(), followOpts)
+		if nextErr != nil {
+			taskLog.Warn("supplement follow-up turn failed to start", "error", nextErr)
+			break
+		}
+		res = nextRes
+		observer = nextObs
+		wdFired = nextWD
 	}
 
 	if attDir != "" {
@@ -897,12 +954,12 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		if errMsg == "" {
 			errMsg = "task cancelled"
 		}
-		d.reportFail(task.TaskID, errMsg, "", true, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		d.reportFailWithClient(taskClient, task.TaskID, errMsg, "", true, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
 		return
 	}
 
-	if watchdogFired.Load() {
-		d.reportFail(task.TaskID, "agent produced no output within idle watchdog window", string(taskfailure.ReasonTimeout), false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+	if wdFired {
+		d.reportFailWithClient(taskClient, task.TaskID, "agent produced no output within idle watchdog window", string(taskfailure.ReasonTimeout), false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
 		return
 	}
 
@@ -912,7 +969,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			errMsg = fmt.Sprintf("agent finished with status %q", res.Status)
 		}
 		reason := string(taskfailure.Classify(errMsg))
-		d.reportFail(task.TaskID, errMsg, reason, false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		d.reportFailWithClient(taskClient, task.TaskID, errMsg, reason, false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
 		return
 	}
 
@@ -943,9 +1000,9 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		}
 	}
 
-	completeCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	completeCtx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	if err := d.client.CompleteTask(completeCtx, task.TaskID, protocol.TaskCompleteRequest{
+	if err := taskClient.CompleteTask(completeCtx, task.TaskID, protocol.TaskCompleteRequest{
 		Output:    finalOutput,
 		Reasoning: reasoning,
 		SessionID: res.SessionID,
@@ -955,14 +1012,21 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 }
 
-func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool, _ string, _ time.Duration) {
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool, sessionID string, elapsed time.Duration) {
+	d.reportFailWithClient(d.client, taskID, errMsg, failureReason, cancelled, sessionID, elapsed)
+}
+
+func (d *Daemon) reportFailWithClient(cli *Client, taskID, errMsg, failureReason string, cancelled bool, _ string, _ time.Duration) {
+	if cli == nil {
+		cli = d.client
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	msg := sanitizeText(redact.Text(errMsg))
 	if msg == "" && failureReason != "" {
 		msg = failureReason
 	}
-	if err := d.client.FailTask(ctx, taskID, protocol.TaskFailRequest{
+	if err := cli.FailTask(ctx, taskID, protocol.TaskFailRequest{
 		Error:     msg,
 		Cancelled: cancelled,
 	}); err != nil {
@@ -971,6 +1035,7 @@ func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool
 }
 
 func (d *Daemon) drainTaskMessages(
+	taskClient *Client,
 	taskID string,
 	messages <-chan agent.Message,
 	observer *taskOutputObserver,
@@ -1035,7 +1100,7 @@ func (d *Daemon) drainTaskMessages(
 			return
 		}
 		sendCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		if err := d.client.PostTaskEvents(sendCtx, taskID, toSend); err != nil {
+		if err := taskClient.PostTaskEvents(sendCtx, taskID, toSend); err != nil {
 			taskLog.Debug("failed posting task events", "count", len(toSend), "error", err)
 		}
 		cancel()

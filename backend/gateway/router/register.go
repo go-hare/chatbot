@@ -82,19 +82,46 @@ func corsMiddleware() app.HandlerFunc {
 
 type patResolver func(ctx context.Context, tokenHash string) (string, error)
 
+type daemonTokenResolver func(ctx context.Context, tokenHash string) (imhandler.ResolvedDaemonToken, error)
+
+type taskTokenVerifier func(rawToken string) (imhandler.TaskTokenClaims, error)
+
 func sha256Hex(raw string) string {
 	sum := sha256.Sum256([]byte(raw))
 	return hex.EncodeToString(sum[:])
 }
 
+func isDaemonControlRoute(path string) bool {
+	if path == "/api/v1/daemon/ws" {
+		return true
+	}
+	if strings.HasPrefix(path, "/api/v1/daemon/") && !strings.HasPrefix(path, "/api/v1/daemon/tokens") {
+		return true
+	}
+	return false
+}
+
+func isDaemonTaskRoute(path string) bool {
+	return strings.HasPrefix(path, "/api/v1/daemon/tasks/") && path != "/api/v1/daemon/tasks/claim"
+}
+
 // gatewayAuthMiddleware resolves credentials in order:
 //  1. Authorization: Bearer <token>
 //  2. Cookie chatbot_session
-//  3. Query ?token=<token> (only when allowQueryToken is true, e.g. SSE EventSource)
+//  3. Query ?token=<token> (only when allowQueryToken is true, e.g. SSE EventSource / WS)
 //
-// Tokens starting with "pat_" are validated via IMService.ResolvePersonalAccessToken;
-// all other tokens are parsed as HS256 JWTs.
-func gatewayAuthMiddleware(secret []byte, resolvePAT patResolver, allowQueryToken bool) app.HandlerFunc {
+// Supported token prefixes:
+//   - "pat_": Personal Access Token validated via IMService.ResolvePersonalAccessToken
+//   - "mdt_": Dedicated Daemon Token strictly scoped to /api/v1/daemon/* + bound daemonId
+//   - "mtt_": Short-lived Per-Task Token strictly scoped to /api/v1/daemon/tasks/:id/*
+//   - otherwise: HS256 user session JWT
+func gatewayAuthMiddleware(
+	secret []byte,
+	resolvePAT patResolver,
+	resolveDaemon daemonTokenResolver,
+	verifyTask taskTokenVerifier,
+	allowQueryToken bool,
+) app.HandlerFunc {
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	return func(ctx context.Context, c *app.RequestContext) {
 		rawToken := ""
@@ -113,8 +140,10 @@ func gatewayAuthMiddleware(secret []byte, resolvePAT patResolver, allowQueryToke
 			return
 		}
 
+		reqPath := string(c.Request.URI().Path())
 		var uid string
-		if strings.HasPrefix(rawToken, "pat_") {
+		switch {
+		case strings.HasPrefix(rawToken, "pat_"):
 			if resolvePAT == nil {
 				c.Header("WWW-Authenticate", "Bearer")
 				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
@@ -134,7 +163,59 @@ func gatewayAuthMiddleware(secret []byte, resolvePAT patResolver, allowQueryToke
 				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
 				return
 			}
-		} else {
+			c.Set("auth_kind", imhandler.AuthKindPAT)
+
+		case strings.HasPrefix(rawToken, "mdt_"):
+			if !isDaemonControlRoute(reqPath) {
+				response.Abort(c, errno.New(http.StatusForbidden, "FORBIDDEN", "Daemon Token 仅限访问 Daemon 控制面接口"))
+				return
+			}
+			if resolveDaemon == nil {
+				c.Header("WWW-Authenticate", "Bearer")
+				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
+				return
+			}
+			resolved, err := resolveDaemon(ctx, sha256Hex(rawToken))
+			if err != nil {
+				if errno.Code(err) == http.StatusUnauthorized {
+					c.Header("WWW-Authenticate", "Bearer")
+				}
+				response.Abort(c, err)
+				return
+			}
+			uid = strings.TrimSpace(resolved.OwnerUserID)
+			if uid == "" {
+				c.Header("WWW-Authenticate", "Bearer")
+				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
+				return
+			}
+			c.Set("auth_kind", imhandler.AuthKindDaemon)
+			c.Set("daemon_token_id", resolved.TokenID)
+			c.Set("daemon_token_daemon_id", resolved.DaemonID)
+			c.Set("daemon_token_workspace_id", resolved.WorkspaceID)
+
+		case strings.HasPrefix(rawToken, imhandler.TaskTokenPrefix):
+			if !isDaemonTaskRoute(reqPath) {
+				response.Abort(c, errno.New(http.StatusForbidden, "FORBIDDEN", "Task Token 仅限访问所属任务接口"))
+				return
+			}
+			if verifyTask == nil {
+				c.Header("WWW-Authenticate", "Bearer")
+				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
+				return
+			}
+			claims, err := verifyTask(rawToken)
+			if err != nil {
+				c.Header("WWW-Authenticate", "Bearer")
+				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "Task Token 无效或已过期"))
+				return
+			}
+			uid = strings.TrimSpace(claims.Subject)
+			c.Set("auth_kind", imhandler.AuthKindTask)
+			c.Set("task_token_task_id", claims.TaskID)
+			c.Set("task_token_runtime_id", claims.RuntimeID)
+
+		default:
 			claims := new(jwt.RegisteredClaims)
 			token, err := parser.ParseWithClaims(rawToken, claims, func(*jwt.Token) (any, error) { return secret, nil })
 			if err != nil || !token.Valid || strings.TrimSpace(claims.Subject) == "" {
@@ -143,6 +224,7 @@ func gatewayAuthMiddleware(secret []byte, resolvePAT patResolver, allowQueryToke
 				return
 			}
 			uid = strings.TrimSpace(claims.Subject)
+			c.Set("auth_kind", imhandler.AuthKindUser)
 		}
 
 		c.Set("authenticated_subject", uid)
@@ -169,13 +251,13 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	h.POST("/api/v1/auth/logout", handler.Logout)
 
 	// SSE real-time stream (supports Bearer header, chatbot_session cookie, or ?token=<token>)
-	h.GET("/api/v1/events/stream", gatewayAuthMiddleware(secret, handler.ResolvePAT, true), handler.StreamEvents)
+	h.GET("/api/v1/events/stream", gatewayAuthMiddleware(secret, handler.ResolvePAT, handler.ResolveDaemonToken, handler.VerifyTaskToken, true), handler.StreamEvents)
 
 	// Local Agent Daemon WebSocket (supports Bearer header, chatbot_session cookie, or ?token=<token>)
-	h.GET("/api/v1/daemon/ws", gatewayAuthMiddleware(secret, handler.ResolvePAT, true), handler.DaemonWebSocket)
+	h.GET("/api/v1/daemon/ws", gatewayAuthMiddleware(secret, handler.ResolvePAT, handler.ResolveDaemonToken, handler.VerifyTaskToken, true), handler.DaemonWebSocket)
 
-	// Authenticated REST API (supports Bearer JWT/PAT or chatbot_session cookie)
-	api := h.Group("/api/v1", gatewayAuthMiddleware(secret, handler.ResolvePAT, false))
+	// Authenticated REST API (supports Bearer JWT/PAT/MDT/MTT or chatbot_session cookie)
+	api := h.Group("/api/v1", gatewayAuthMiddleware(secret, handler.ResolvePAT, handler.ResolveDaemonToken, handler.VerifyTaskToken, false))
 
 	// Auth & Personal Access Tokens
 	api.GET("/auth/me", handler.GetAuthMe)
@@ -266,12 +348,17 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.POST("/uploads", handler.UploadFile)
 	api.GET("/uploads/:id/:filename", handler.GetUpload)
 
-	// Local Agent Daemon control plane
+	// Local Agent Daemon control plane & dedicated daemon tokens
+	api.GET("/daemon/tokens", handler.ListDaemonTokens)
+	api.POST("/daemon/tokens", handler.CreateDaemonToken)
+	api.DELETE("/daemon/tokens/:id", handler.RevokeDaemonToken)
 	api.GET("/daemon/status", handler.GetDaemonStatus)
 	api.POST("/daemon/register", handler.RegisterDaemon)
 	api.POST("/daemon/tasks/claim", handler.ClaimDaemonTask)
 	api.POST("/daemon/tasks/:id/start", handler.StartDaemonTask)
 	api.POST("/daemon/tasks/:id/events", handler.PushDaemonTaskEvents)
+	api.POST("/daemon/tasks/:id/supplements", handler.AppendDaemonTaskSupplement)
+	api.POST("/daemon/tasks/:id/supplements/claim", handler.ClaimDaemonTaskSupplements)
 	api.POST("/daemon/tasks/:id/complete", handler.CompleteDaemonTask)
 	api.POST("/daemon/tasks/:id/fail", handler.FailDaemonTask)
 	api.POST("/daemon/agents/:id/skills", handler.UpdateDaemonAgentSkills)

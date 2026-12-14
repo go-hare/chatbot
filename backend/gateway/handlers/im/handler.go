@@ -30,6 +30,7 @@ type InviteStore = imdao.InviteStore
 type IssueWorkdirStore = imdao.IssueWorkdirStore
 type AgentWorkdirStore = imdao.AgentWorkdirStore
 type DaemonTaskStore = imdao.DaemonTaskStore
+type DaemonTokenStore = imdao.DaemonTokenStore
 
 type Handler struct {
 	client                 imservice.Client
@@ -47,6 +48,8 @@ type Handler struct {
 	agentWorkdirStore      AgentWorkdirStore
 	daemonTaskMu           sync.Mutex
 	daemonTaskStore        DaemonTaskStore
+	daemonTokenMu          sync.Mutex
+	daemonTokenStore       DaemonTokenStore
 	jwtSecret              []byte
 	uploadsDir             string
 }
@@ -64,6 +67,10 @@ func New(client imservice.Client, hub *sse.EventHub, responder *sse.AgentRespond
 		responder.SetDaemonHub(dh)
 		responder.SetWorkdirResolver(h.resolveGroupWorkdir)
 		responder.SetAgentWorkdirResolver(h.resolveAgentWorkdir)
+		responder.SetSupplementAppender(func(ctx context.Context, active *daemonws.ActiveTask, actorID, senderName, prompt string) bool {
+			_, ok := h.appendMidFlightSupplement(ctx, active, actorID, senderName, prompt)
+			return ok
+		})
 	}
 	return h
 }
@@ -77,7 +84,12 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 		h.responder.SetDaemonHub(dh)
 	}
 	if dh != nil {
+		dh.SetOnTaskEnqueued(h.handleDaemonTaskEnqueued)
 		dh.SetOnTaskClaimed(h.handleDaemonTaskClaimed)
+		dh.SetOnRunningCancel(h.handleDaemonRunningCancel)
+		dh.SetQueuedTaskLoader(h.loadQueuedDaemonTasks)
+		dh.SetPersistedTaskClaimer(h.claimPersistedDaemonTask)
+		dh.SetTaskTokenMinter(h.mintDaemonTaskToken)
 		dh.SetOnDisconnect(h.handleDaemonDisconnect)
 		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
 		dh.SetOnRuntimeOnline(h.handleDaemonRuntimeOnline)
@@ -242,6 +254,24 @@ func (h *Handler) getDaemonTaskStore() DaemonTaskStore {
 		h.daemonTaskStore = imdao.NewMemoryDaemonTaskStore()
 	}
 	return h.daemonTaskStore
+}
+
+func (h *Handler) SetDaemonTokenStore(s DaemonTokenStore) {
+	if h == nil {
+		return
+	}
+	h.daemonTokenMu.Lock()
+	h.daemonTokenStore = s
+	h.daemonTokenMu.Unlock()
+}
+
+func (h *Handler) getDaemonTokenStore() DaemonTokenStore {
+	h.daemonTokenMu.Lock()
+	defer h.daemonTokenMu.Unlock()
+	if h.daemonTokenStore == nil {
+		h.daemonTokenStore = imdao.NewMemoryDaemonTokenStore()
+	}
+	return h.daemonTokenStore
 }
 
 func (h *Handler) getAgentWorkdirStore() AgentWorkdirStore {

@@ -3,12 +3,13 @@ package daemonws
 import "encoding/json"
 
 const (
-	EventDaemonHeartbeat     = "daemon:heartbeat"
-	EventDaemonHeartbeatAck  = "daemon:heartbeat_ack"
-	EventDaemonTaskAvailable = "daemon:task_available"
-	EventDaemonTaskCancel    = "daemon:task_cancel"
-	EventDaemonRPCRequest    = "daemon:rpc_request"
-	EventDaemonRPCResponse   = "daemon:rpc_response"
+	EventDaemonHeartbeat               = "daemon:heartbeat"
+	EventDaemonHeartbeatAck            = "daemon:heartbeat_ack"
+	EventDaemonTaskAvailable           = "daemon:task_available"
+	EventDaemonTaskCancel              = "daemon:task_cancel"
+	EventDaemonTaskSupplementAvailable = "daemon:task_supplement_available"
+	EventDaemonRPCRequest              = "daemon:rpc_request"
+	EventDaemonRPCResponse             = "daemon:rpc_response"
 )
 
 type WSMessage struct {
@@ -35,6 +36,12 @@ type TaskAvailablePayload struct {
 type TaskCancelPayload struct {
 	RuntimeID string `json:"runtimeId"`
 	TaskID    string `json:"taskId"`
+}
+
+type TaskSupplementAvailablePayload struct {
+	RuntimeID    string `json:"runtimeId"`
+	TaskID       string `json:"taskId"`
+	SupplementID string `json:"supplementId"`
 }
 
 type RPCRequestPayload struct {
@@ -105,6 +112,7 @@ type DaemonTask struct {
 	SenderName     string              `json:"senderName"`
 	History        []HistoryMessage    `json:"history,omitempty"`
 	AgentConfig    TaskAgentConfig     `json:"agentConfig"`
+	TaskToken      string              `json:"taskToken,omitempty"`
 }
 
 type TaskEvent struct {

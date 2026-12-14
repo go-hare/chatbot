@@ -297,6 +297,13 @@ func (d *Daemon) handleWSMessage(msg protocol.WSMessage) {
 			return
 		}
 		d.cancelTask(ev.TaskID)
+	case protocol.EventDaemonTaskSupplementAvailable:
+		var ev protocol.TaskSupplementAvailablePayload
+		if err := json.Unmarshal(msg.Payload, &ev); err != nil {
+			d.logger.Debug("malformed task_supplement_available payload", "error", err)
+			return
+		}
+		d.notifyTaskSupplement(ev.TaskID)
 	case protocol.EventDaemonRPCResponse:
 		var resp protocol.RPCResponsePayload
 		if err := json.Unmarshal(msg.Payload, &resp); err != nil {

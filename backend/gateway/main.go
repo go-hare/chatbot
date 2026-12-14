@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"chatbot/backend/gateway/cluster"
 	"chatbot/backend/gateway/config"
 	"chatbot/backend/gateway/daemonws"
 	imhandler "chatbot/backend/gateway/handlers/im"
@@ -126,6 +127,11 @@ func run() error {
 			return fmt.Errorf("初始化 Daemon 运行任务表失败: %w", dtErr)
 		}
 		handler.SetDaemonTaskStore(pgDaemonTaskStore)
+		pgDaemonTokenStore, dtokErr := imdao.NewPostgresDaemonTokenStore(schedDB.GORM())
+		if dtokErr != nil {
+			return fmt.Errorf("初始化 Daemon Token 表失败: %w", dtokErr)
+		}
+		handler.SetDaemonTokenStore(pgDaemonTokenStore)
 	} else {
 		slog.Warn("网关未配置 DATABASE_DSN，邀请链接、好友关系、任务与 Agent 执行目录存储正运行在隔离的内存回退模式，无法与远程 IM 进程共享状态")
 	}
@@ -135,9 +141,38 @@ func run() error {
 		responder.Shutdown()
 		hub.Close()
 	}()
+	var clusterRelay cluster.Relay
+	redisCfg := cluster.LoadRedisConfigFromEnv()
+	if redisCfg.Enabled() {
+		rCtx, rCancel := context.WithTimeout(context.Background(), 5*time.Second)
+		redisClient, rErr := cluster.NewRedisClient(rCtx, redisCfg)
+		rCancel()
+		if rErr != nil {
+			return fmt.Errorf("初始化 Redis 集群中继失败 (%s): %w", redisCfg.Addr, rErr)
+		}
+		defer redisClient.Close()
+		relay := cluster.NewRedisRelay(redisClient, redisCfg.KeyPrefix)
+		liveness := cluster.NewRedisLivenessStore(redisClient, redisCfg.KeyPrefix)
+		hub.SetRelay(relay)
+		daemonHub.SetRelay(relay)
+		daemonHub.SetLivenessStore(liveness)
+		clusterRelay = relay
+		slog.Info("网关已启用 Redis 集群中继与 Runtime Liveness", "redis_addr", redisCfg.Addr, "node_id", relay.NodeID())
+	} else {
+		slog.Info("网关运行在单节点模式（未设置 REDIS_ADDR）")
+	}
+
 	router.Register(h, handler, c.JWTSecret)
 	ctx, stop := boot.SignalContext()
 	defer stop()
+	if clusterRelay != nil {
+		clusterRelay.Start(ctx, func(ev cluster.SSERelayMessage) {
+			hub.DeliverRemote(ev.Topics, ev.IncludeGlobal, ev.EventType, ev.Data)
+		}, func(sig cluster.DaemonSignal) {
+			daemonHub.HandleRemoteSignal(sig)
+		})
+		defer clusterRelay.Close()
+	}
 	schedulerEngine.Start(ctx)
 	handler.StartDaemonTaskSweeper(ctx)
 	go func() {

@@ -68,6 +68,23 @@ func (c *Client) Token() string {
 	return c.token
 }
 
+// WithToken returns a shallow copy of Client authenticated with token (for per-task `mtt_` tokens).
+// If token is empty, c is returned unchanged.
+func (c *Client) WithToken(token string) *Client {
+	if c == nil {
+		return nil
+	}
+	trimmed := strings.TrimSpace(token)
+	if trimmed == "" || trimmed == c.token {
+		return c
+	}
+	return &Client{
+		baseURL: c.baseURL,
+		token:   trimmed,
+		http:    c.http,
+	}
+}
+
 // GetAuthMe calls GET /api/v1/auth/me to verify credentials during `chatbot-daemon login`.
 func (c *Client) GetAuthMe(ctx context.Context) (*protocol.AuthMeResponse, error) {
 	var out protocol.AuthMeResponse
@@ -108,6 +125,16 @@ func (c *Client) PostTaskEvents(ctx context.Context, taskID string, events []pro
 	}
 	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/events", url.PathEscape(taskID))
 	return c.doJSON(ctx, http.MethodPost, path, protocol.TaskEventsRequest{Events: events}, nil)
+}
+
+// ClaimTaskSupplements calls POST /api/v1/daemon/tasks/:id/supplements/claim.
+func (c *Client) ClaimTaskSupplements(ctx context.Context, taskID string) ([]protocol.TaskSupplement, error) {
+	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/supplements/claim", url.PathEscape(taskID))
+	var out protocol.ClaimSupplementsResponse
+	if err := c.doJSON(ctx, http.MethodPost, path, map[string]any{}, &out); err != nil {
+		return nil, err
+	}
+	return out.Supplements, nil
 }
 
 // defaultTerminalRetrySchedule mirrors team's bounded exponential backoff for

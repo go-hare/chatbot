@@ -5,6 +5,7 @@ import (
 	"strings"
 	"sync"
 
+	"chatbot/backend/gateway/cluster"
 	"chatbot/backend/gateway/dto"
 )
 
@@ -22,6 +23,16 @@ type EventHub struct {
 	closed   bool
 	subs     map[string]map[chan Event]struct{}
 	channels map[chan Event][]string
+	relay    cluster.Relay
+}
+
+func (h *EventHub) SetRelay(relay cluster.Relay) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.relay = relay
+	h.mu.Unlock()
 }
 
 func NewEventHub() *EventHub {
@@ -115,11 +126,27 @@ func (h *EventHub) publishToTopics(topics []string, includeGlobal bool, eventTyp
 	if err != nil {
 		return
 	}
+	relay := h.deliverLocal(topics, includeGlobal, eventType, data)
+	if relay != nil {
+		relay.PublishSSE(topics, includeGlobal, eventType, data)
+	}
+}
+
+// DeliverRemote delivers an SSE event relayed from a peer gateway node strictly
+// to local subscribers without re-publishing to the cluster relay.
+func (h *EventHub) DeliverRemote(topics []string, includeGlobal bool, eventType string, data []byte) {
+	if h == nil {
+		return
+	}
+	_ = h.deliverLocal(topics, includeGlobal, eventType, data)
+}
+
+func (h *EventHub) deliverLocal(topics []string, includeGlobal bool, eventType string, data []byte) cluster.Relay {
 	ev := Event{Type: eventType, Data: data}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 	if h.closed {
-		return
+		return nil
 	}
 	delivered := make(map[chan Event]struct{})
 	deliver := func(set map[chan Event]struct{}) {
@@ -145,6 +172,7 @@ func (h *EventHub) publishToTopics(topics []string, includeGlobal bool, eventTyp
 	if includeGlobal {
 		deliver(h.subs[GlobalScope])
 	}
+	return h.relay
 }
 
 // IsPrivateGroup reports whether group events must be restricted strictly to human members.

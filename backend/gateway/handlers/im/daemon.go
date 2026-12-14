@@ -55,11 +55,12 @@ type registerDaemonAgentItem struct {
 }
 
 type registerDaemonBody struct {
-	DaemonID string                    `json:"daemonId"`
-	BootID   string                    `json:"bootId"`
-	Hostname string                    `json:"hostname"`
-	Version  string                    `json:"version"`
-	Agents   []registerDaemonAgentItem `json:"agents"`
+	DaemonID     string                    `json:"daemonId"`
+	BootID       string                    `json:"bootId"`
+	Hostname     string                    `json:"hostname"`
+	Version      string                    `json:"version"`
+	Capabilities []string                  `json:"capabilities"`
+	Agents       []registerDaemonAgentItem `json:"agents"`
 }
 
 type registeredDaemonRuntime struct {
@@ -115,6 +116,10 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "daemonId 不能为空"))
 		return
 	}
+	if err := h.checkDaemonBinding(c, daemonID, ""); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
 	if len(body.Agents) == 0 {
 		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "agents 不能为空"))
 		return
@@ -156,6 +161,9 @@ func (h *Handler) RegisterDaemon(ctx context.Context, c *app.RequestContext) {
 		ag := dto.FromAgent(resp)
 		if h.daemonHub != nil {
 			h.daemonHub.BindAgentRuntime(ag.ID, uid, runtimeID, ag.Platform)
+			if len(body.Capabilities) > 0 {
+				h.daemonHub.SetRuntimeCapabilities(runtimeID, body.Capabilities)
+			}
 			if bootID != "" {
 				h.daemonHub.SetRuntimeBootID(runtimeID, bootID)
 			}
@@ -243,6 +251,16 @@ func (h *Handler) DaemonWebSocket(_ context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "daemonId 与 runtimeIds 不能为空"))
 		return
 	}
+	if err := h.checkDaemonBinding(c, daemonID, ""); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	for _, rt := range runtimeIDs {
+		if err := h.checkDaemonBinding(c, "", rt); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+	}
 	uid := actorID(c)
 	if err := daemonWSUpgrader.Upgrade(c, func(conn *websocket.Conn) {
 		h.daemonHub.RegisterConn(uid, daemonID, runtimeIDs, conn)
@@ -266,6 +284,10 @@ func (h *Handler) ClaimDaemonTask(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "runtimeId 不能为空"))
 		return
 	}
+	if err := h.checkDaemonBinding(c, "", rt); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
 	var task *daemonws.DaemonTask
 	if h.daemonHub != nil {
 		task, _ = h.daemonHub.ClaimNextTask(actorID(c), rt)
@@ -284,6 +306,10 @@ func (h *Handler) StartDaemonTask(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	taskID := strings.TrimSpace(c.Param("id"))
+	if err := h.checkTaskTokenScope(c, taskID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
 	active, err := h.requireOwnedRunningTask(ctx, taskID, actorID(c))
 	if err != nil {
 		response.Reply(c, nil, err)
@@ -354,6 +380,10 @@ func (h *Handler) PushDaemonTaskEvents(ctx context.Context, c *app.RequestContex
 		return
 	}
 	taskID := strings.TrimSpace(c.Param("id"))
+	if err := h.checkTaskTokenScope(c, taskID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
 	active, err := h.requireOwnedRunningTask(ctx, taskID, actorID(c))
 	if err != nil {
 		response.Reply(c, nil, err)
@@ -574,6 +604,10 @@ func (h *Handler) CompleteDaemonTask(ctx context.Context, c *app.RequestContext)
 		return
 	}
 	taskID := strings.TrimSpace(c.Param("id"))
+	if err := h.checkTaskTokenScope(c, taskID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
 	uid := actorID(c)
 	active, alreadyTerminal, err := h.resolveOwnedTaskForTerminal(ctx, taskID, uid)
 	if err != nil {
@@ -650,6 +684,10 @@ func (h *Handler) FailDaemonTask(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	taskID := strings.TrimSpace(c.Param("id"))
+	if err := h.checkTaskTokenScope(c, taskID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
 	uid := actorID(c)
 	active, alreadyTerminal, err := h.resolveOwnedTaskForTerminal(ctx, taskID, uid)
 	if err != nil {
@@ -732,16 +770,23 @@ func activeTaskFromRecord(rec imdao.DaemonTaskRecord) *daemonws.ActiveTask {
 			toolCalls[p.ToolCallID] = p
 		}
 	}
+	task := daemonws.DaemonTask{
+		TaskID:      rec.TaskID,
+		RuntimeID:   rec.RuntimeID,
+		AgentID:     rec.AgentID,
+		WorkspaceID: rec.WorkspaceID,
+		GroupID:     rec.GroupID,
+		MessageID:   rec.MessageID,
+		IsOwnerTurn: rec.IsOwnerTurn,
+	}
+	if strings.TrimSpace(rec.TaskPayloadJSON) != "" {
+		var restored daemonws.DaemonTask
+		if err := json.Unmarshal([]byte(rec.TaskPayloadJSON), &restored); err == nil && restored.TaskID != "" {
+			task = restored
+		}
+	}
 	active := &daemonws.ActiveTask{
-		Task: daemonws.DaemonTask{
-			TaskID:      rec.TaskID,
-			RuntimeID:   rec.RuntimeID,
-			AgentID:     rec.AgentID,
-			WorkspaceID: rec.WorkspaceID,
-			GroupID:     rec.GroupID,
-			MessageID:   rec.MessageID,
-			IsOwnerTurn: rec.IsOwnerTurn,
-		},
+		Task:                  task,
 		BootID:                rec.BootID,
 		OwnerUserID:           rec.OwnerUserID,
 		ActorID:               rec.ActorID,
@@ -754,7 +799,8 @@ func activeTaskFromRecord(rec imdao.DaemonTaskRecord) *daemonws.ActiveTask {
 		Parts:                 parts,
 		ToolCalls:             toolCalls,
 		SessionID:             rec.SessionID,
-		Started:               true,
+		Started:               rec.Status != imdao.DaemonTaskStatusQueued,
+		CancelRequested:       rec.Status == imdao.DaemonTaskStatusCancelling,
 		HandoffDepth:          rec.HandoffDepth,
 	}
 	active.TextBuf.WriteString(rec.TextBuf)
@@ -762,22 +808,12 @@ func activeTaskFromRecord(rec imdao.DaemonTaskRecord) *daemonws.ActiveTask {
 	return active
 }
 
-func (h *Handler) handleDaemonTaskClaimed(active *daemonws.ActiveTask) {
-	if h == nil || active == nil {
-		return
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-	defer cancel()
-	h.persistRunningTask(ctx, active)
-}
-
-func (h *Handler) persistRunningTask(ctx context.Context, active *daemonws.ActiveTask) {
-	if h == nil || active == nil || strings.TrimSpace(active.Task.TaskID) == "" {
-		return
-	}
+func buildDaemonTaskRecord(active *daemonws.ActiveTask, status string) imdao.DaemonTaskRecord {
 	active.Mu.Lock()
+	defer active.Mu.Unlock()
 	topicsRaw, _ := json.Marshal(active.EventTopics)
-	rec := imdao.DaemonTaskRecord{
+	payloadRaw, _ := json.Marshal(active.Task)
+	return imdao.DaemonTaskRecord{
 		TaskID:                active.Task.TaskID,
 		RuntimeID:             active.Task.RuntimeID,
 		BootID:                active.BootID,
@@ -793,14 +829,94 @@ func (h *Handler) persistRunningTask(ctx context.Context, active *daemonws.Activ
 		ToolDetailsVisibility: active.ToolDetailsVisibility,
 		EventTopicsJSON:       string(topicsRaw),
 		IsPrivateEvent:        active.IsPrivateEvent,
-		Status:                imdao.DaemonTaskStatusRunning,
+		TaskPayloadJSON:       string(payloadRaw),
+		Status:                status,
 		TextBuf:               active.TextBuf.String(),
 		ReasoningBuf:          active.ReasoningBuf.String(),
 		PartsJSON:             marshalTaskPartsJSON(active.Parts),
 		SessionID:             active.SessionID,
 		HandoffDepth:          active.HandoffDepth,
 	}
-	active.Mu.Unlock()
+}
+
+func (h *Handler) handleDaemonTaskEnqueued(active *daemonws.ActiveTask) {
+	if h == nil || active == nil || strings.TrimSpace(active.Task.TaskID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	rec := buildDaemonTaskRecord(active, imdao.DaemonTaskStatusQueued)
+	if err := h.getDaemonTaskStore().EnqueueTask(ctx, rec); err != nil {
+		slog.Warn("持久化 Daemon 排队任务失败", "task_id", rec.TaskID, "error", err)
+	}
+}
+
+func (h *Handler) loadQueuedDaemonTasks(runtimeID string) []*daemonws.ActiveTask {
+	if h == nil || strings.TrimSpace(runtimeID) == "" {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	rows, err := h.getDaemonTaskStore().ListQueuedTasksByRuntime(ctx, runtimeID, 20)
+	if err != nil || len(rows) == 0 {
+		return nil
+	}
+	out := make([]*daemonws.ActiveTask, 0, len(rows))
+	for _, rec := range rows {
+		out = append(out, activeTaskFromRecord(rec))
+	}
+	return out
+}
+
+func (h *Handler) claimPersistedDaemonTask(taskID, bootID string) bool {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return true
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	claimed, err := h.getDaemonTaskStore().TransitionTaskRunning(ctx, taskID, bootID)
+	if err != nil {
+		slog.Warn("原子领取 Daemon 持久化任务失败", "task_id", taskID, "error", err)
+		return true
+	}
+	if claimed {
+		return true
+	}
+	// If the task was never enqueued in DB (e.g. direct unit test bypass), allow claiming;
+	// only reject if the row exists and is already running/terminal (claimed by another node).
+	_, exists, getErr := h.getDaemonTaskStore().GetTask(ctx, taskID)
+	if getErr != nil || !exists {
+		return true
+	}
+	return false
+}
+
+func (h *Handler) handleDaemonRunningCancel(active *daemonws.ActiveTask) {
+	if h == nil || active == nil || strings.TrimSpace(active.Task.TaskID) == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	_, _, err := h.getDaemonTaskStore().TransitionTaskCancelling(ctx, active.Task.TaskID, time.Now().UTC())
+	if err != nil {
+		slog.Warn("标记 Daemon 任务取消宽限状态失败", "task_id", active.Task.TaskID, "error", err)
+	}
+}
+
+func (h *Handler) handleDaemonTaskClaimed(active *daemonws.ActiveTask) {
+	if h == nil || active == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	h.persistRunningTask(ctx, active)
+}
+
+func (h *Handler) persistRunningTask(ctx context.Context, active *daemonws.ActiveTask) {
+	if h == nil || active == nil || strings.TrimSpace(active.Task.TaskID) == "" {
+		return
+	}
+	rec := buildDaemonTaskRecord(active, imdao.DaemonTaskStatusRunning)
 	if err := h.getDaemonTaskStore().UpsertRunningTask(ctx, rec); err != nil {
 		slog.Warn("持久化 Daemon 运行任务失败", "task_id", rec.TaskID, "error", err)
 	}
@@ -843,12 +959,14 @@ func (h *Handler) recoverOrphanedTasksForNewBoot(ctx context.Context, uid string
 	}
 }
 
+const daemonCancelDrainGrace = 60 * time.Second
+
 func (h *Handler) StartDaemonTaskSweeper(ctx context.Context) {
 	if h == nil {
 		return
 	}
 	go func() {
-		ticker := time.NewTicker(60 * time.Second)
+		ticker := time.NewTicker(30 * time.Second)
 		defer ticker.Stop()
 		for {
 			select {
@@ -863,9 +981,33 @@ func (h *Handler) StartDaemonTaskSweeper(ctx context.Context) {
 
 func (h *Handler) sweepStaleDaemonTasks(ctx context.Context) {
 	store := h.getDaemonTaskStore()
-	staleCutoff := time.Now().UTC().Add(-3 * time.Hour)
-	rows, err := store.ListStaleRunningTasks(ctx, staleCutoff, 100)
-	if err == nil {
+	now := time.Now().UTC()
+
+	// Stage 1: settle cancelling tasks whose 60s drain grace has elapsed without daemon ack.
+	if cancellingRows, err := store.ListExpiredCancellingTasks(ctx, now.Add(-daemonCancelDrainGrace), 100); err == nil {
+		for _, rec := range cancellingRows {
+			var active *daemonws.ActiveTask
+			if h.daemonHub != nil {
+				if mem, ok := h.daemonHub.FinishTask(rec.TaskID); ok {
+					active = mem
+				}
+			}
+			if active == nil {
+				active = activeTaskFromRecord(rec)
+			}
+			changed, _, transErr := store.TransitionTaskTerminal(ctx, rec.TaskID, imdao.DaemonTaskStatusCancelled)
+			if transErr == nil && !changed {
+				continue
+			}
+			if _, finErr := h.finalizeDaemonTaskFailure(ctx, active, true, "任务已取消"); finErr != nil {
+				slog.Warn("后台结算超时取消 Daemon 任务失败", "task_id", rec.TaskID, "error", finErr)
+			}
+		}
+	}
+
+	// Stage 2: fail stale running tasks after 3h offline grace.
+	staleCutoff := now.Add(-3 * time.Hour)
+	if rows, err := store.ListStaleRunningTasks(ctx, staleCutoff, 100); err == nil {
 		for _, rec := range rows {
 			if h.daemonHub != nil && h.daemonHub.RuntimeConnectionCount(rec.RuntimeID) > 0 {
 				continue
@@ -888,7 +1030,22 @@ func (h *Handler) sweepStaleDaemonTasks(ctx context.Context) {
 			}
 		}
 	}
-	_ = store.PruneOldTerminalTasks(ctx, time.Now().UTC().Add(-24*time.Hour))
+
+	// Stage 3: expire unclaimed queued tasks older than 3h.
+	if queuedRows, err := store.ListStaleQueuedTasks(ctx, staleCutoff, 100); err == nil {
+		for _, rec := range queuedRows {
+			changed, _, transErr := store.TransitionTaskTerminal(ctx, rec.TaskID, imdao.DaemonTaskStatusFailed)
+			if transErr == nil && !changed {
+				continue
+			}
+			active := activeTaskFromRecord(rec)
+			if _, finErr := h.finalizeDaemonTaskFailure(ctx, active, false, "排队任务等待超时"); finErr != nil {
+				slog.Warn("后台清理超时排队 Daemon 任务失败", "task_id", rec.TaskID, "error", finErr)
+			}
+		}
+	}
+
+	_ = store.PruneOldTerminalTasks(ctx, now.Add(-24*time.Hour))
 }
 
 func (h *Handler) requireOwnedRunningTask(ctx context.Context, taskID, uid string) (*daemonws.ActiveTask, error) {
@@ -898,7 +1055,7 @@ func (h *Handler) requireOwnedRunningTask(ctx context.Context, taskID, uid strin
 	active, ok := h.daemonHub.GetRunningTask(taskID)
 	if !ok {
 		rec, exists, err := h.getDaemonTaskStore().GetTask(ctx, taskID)
-		if err != nil || !exists || rec.Status != imdao.DaemonTaskStatusRunning {
+		if err != nil || !exists || !imdao.IsActiveDaemonTaskStatus(rec.Status) {
 			return nil, errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
 		}
 		if rec.OwnerUserID != "" && rec.OwnerUserID != uid {
@@ -911,6 +1068,117 @@ func (h *Handler) requireOwnedRunningTask(ctx context.Context, taskID, uid strin
 	}
 	h.daemonHub.TouchRunningTask(taskID)
 	return active, nil
+}
+
+type appendTaskSupplementBody struct {
+	Prompt     string `json:"prompt"`
+	SenderName string `json:"senderName"`
+}
+
+type taskSupplementDTO struct {
+	ID         string `json:"id"`
+	TaskID     string `json:"taskId"`
+	SenderName string `json:"senderName"`
+	Prompt     string `json:"prompt"`
+	CreatedAt  string `json:"createdAt"`
+}
+
+// appendMidFlightSupplement persists a supplement for an active running task and wakes the daemon.
+func (h *Handler) appendMidFlightSupplement(ctx context.Context, active *daemonws.ActiveTask, senderID, senderName, prompt string) (imdao.DaemonTaskSupplementRecord, bool) {
+	if h == nil || active == nil || strings.TrimSpace(prompt) == "" {
+		return imdao.DaemonTaskSupplementRecord{}, false
+	}
+	active.Mu.Lock()
+	if active.Done || active.CancelRequested {
+		active.Mu.Unlock()
+		return imdao.DaemonTaskSupplementRecord{}, false
+	}
+	taskID := active.Task.TaskID
+	runtimeID := active.Task.RuntimeID
+	groupID := active.Task.GroupID
+	active.Mu.Unlock()
+
+	rec, err := h.getDaemonTaskStore().CreateTaskSupplement(ctx, imdao.DaemonTaskSupplementRecord{
+		TaskID:     taskID,
+		RuntimeID:  runtimeID,
+		GroupID:    groupID,
+		SenderID:   strings.TrimSpace(senderID),
+		SenderName: strings.TrimSpace(senderName),
+		Prompt:     strings.TrimSpace(prompt),
+	})
+	if err != nil {
+		slog.Warn("创建运行中任务补充消息失败", "task_id", taskID, "error", err)
+		return imdao.DaemonTaskSupplementRecord{}, false
+	}
+	if h.daemonHub != nil {
+		h.daemonHub.NotifyTaskSupplement(runtimeID, taskID, rec.ID)
+	}
+	return rec, true
+}
+
+func (h *Handler) AppendDaemonTaskSupplement(ctx context.Context, c *app.RequestContext) {
+	var body appendTaskSupplementBody
+	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	prompt := strings.TrimSpace(body.Prompt)
+	if prompt == "" {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "补充消息内容不能为空"))
+		return
+	}
+	taskID := strings.TrimSpace(c.Param("id"))
+	uid := actorID(c)
+	active, err := h.requireOwnedRunningTask(ctx, taskID, uid)
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	senderName := strings.TrimSpace(body.SenderName)
+	if senderName == "" {
+		senderName = uid
+	}
+	rec, ok := h.appendMidFlightSupplement(ctx, active, uid, senderName, prompt)
+	if !ok {
+		response.Reply(c, nil, errno.New(http.StatusConflict, "CONFLICT", "任务已进入终止或取消状态，无法追加补充指令"))
+		return
+	}
+	response.Success(c, taskSupplementDTO{
+		ID:         rec.ID,
+		TaskID:     rec.TaskID,
+		SenderName: rec.SenderName,
+		Prompt:     rec.Prompt,
+		CreatedAt:  rec.CreatedAt.UTC().Format(time.RFC3339),
+	})
+}
+
+func (h *Handler) ClaimDaemonTaskSupplements(ctx context.Context, c *app.RequestContext) {
+	taskID := strings.TrimSpace(c.Param("id"))
+	if err := h.checkTaskTokenScope(c, taskID); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	uid := actorID(c)
+	if _, err := h.requireOwnedRunningTask(ctx, taskID, uid); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	rows, err := h.getDaemonTaskStore().ClaimPendingTaskSupplements(ctx, taskID)
+	if err != nil {
+		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL", "领取任务补充消息失败"))
+		return
+	}
+	out := make([]taskSupplementDTO, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, taskSupplementDTO{
+			ID:         r.ID,
+			TaskID:     r.TaskID,
+			SenderName: r.SenderName,
+			Prompt:     r.Prompt,
+			CreatedAt:  r.CreatedAt.UTC().Format(time.RFC3339),
+		})
+	}
+	response.Success(c, map[string]any{"supplements": out})
 }
 
 func (h *Handler) resolveOwnedTaskForTerminal(ctx context.Context, taskID, uid string) (*daemonws.ActiveTask, bool, error) {

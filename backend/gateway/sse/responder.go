@@ -23,6 +23,7 @@ type AgentResponder struct {
 	daemonHub            *daemonws.Hub
 	workdirResolver      func(ctx context.Context, groupID string) string
 	agentWorkdirResolver func(ctx context.Context, agentID string) string
+	supplementAppender   func(ctx context.Context, active *daemonws.ActiveTask, actorID, senderName, prompt string) bool
 
 	mu     sync.Mutex
 	closed bool
@@ -78,6 +79,15 @@ func (r *AgentResponder) SetAgentWorkdirResolver(fn func(ctx context.Context, ag
 	}
 	r.mu.Lock()
 	r.agentWorkdirResolver = fn
+	r.mu.Unlock()
+}
+
+func (r *AgentResponder) SetSupplementAppender(fn func(ctx context.Context, active *daemonws.ActiveTask, actorID, senderName, prompt string) bool) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.supplementAppender = fn
 	r.mu.Unlock()
 }
 
@@ -721,7 +731,8 @@ func (r *AgentResponder) dispatchSingleExplicitTarget(
 	}
 	if online {
 		r.startDaemonStreamWithOptions(dh, runtimeID, workspaceID, actorID, requestID, group, target, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, daemonStreamOptions{
-			cancelExisting: true,
+			cancelExisting:  true,
+			allowSupplement: true,
 		})
 		return
 	}
@@ -787,7 +798,8 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 			}
 			if rt != "" {
 				r.startDaemonStreamWithOptions(dh, rt, workspaceID, actorID, requestID, group, target, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, daemonStreamOptions{
-					cancelExisting: true,
+					cancelExisting:  true,
+					allowSupplement: true,
 				})
 				dispatchedCount++
 				continue
@@ -824,7 +836,8 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 		return
 	}
 	r.startDaemonStreamWithOptions(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, userMsg.Sender.Name, userMsg.Text, userMsg.Attachments, &userMsg.Seq, daemonStreamOptions{
-		cancelExisting: true,
+		cancelExisting:  true,
+		allowSupplement: true,
 	})
 }
 
@@ -1550,6 +1563,7 @@ func (r *AgentResponder) OnAgentReplyCompleted(active *daemonws.ActiveTask, fina
 
 type daemonStreamOptions struct {
 	cancelExisting    bool
+	allowSupplement   bool
 	yieldIfBusy       bool
 	forceNonOwnerTurn bool
 	sourceOwnerID     string
@@ -1648,6 +1662,25 @@ func (r *AgentResponder) startDaemonStreamWithOptions(
 			taskWorkdir = r.resolveGroupWorkdir(rpcBase, group.ID)
 			if taskWorkdir == "" {
 				taskWorkdir = r.resolveAgentWorkdir(rpcBase, agent.ID)
+			}
+		}
+
+		if opts.allowSupplement && len(attachments) == 0 {
+			r.mu.Lock()
+			appender := r.supplementAppender
+			r.mu.Unlock()
+			if appender != nil {
+				if running, hasRunning := dh.FindRunningTaskByGroupAgent(group.ID, agent.ID); hasRunning &&
+					running.IsOwnerTurn == taskCtx.isOwnerTurn &&
+					dh.RuntimeSupports(running.Task.RuntimeID, "task_supplement") {
+					supSender := strings.TrimSpace(senderName)
+					if supSender == "" {
+						supSender = actorID
+					}
+					if appender(rpcBase, running, actorID, supSender, prompt) {
+						return
+					}
+				}
 			}
 		}
 
