@@ -1,6 +1,7 @@
 import { createGetUrl } from 'fumadocs-core/source';
 
 export const appName = 'ChatBot';
+export const githubRepoUrl = 'https://github.com/go-hare/chatbot';
 export const appTagline = '原生多 Agent 协作桌面工作台';
 export const appDescription =
   '在同一个桌面工作台中连接人类同事与 Claude Code、Codex、Antigravity、OpenCode 等多位本地 Agent，并排完成群聊编排、网页接管、文档阅读与代码评审。';

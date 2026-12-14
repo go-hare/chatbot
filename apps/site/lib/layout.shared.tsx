@@ -1,9 +1,10 @@
 import type { BaseLayoutProps } from 'fumadocs-ui/layouts/shared';
 import { ChatbotLogo } from '@/components/chatbot-logo';
-import { appName } from './shared';
+import { appName, githubRepoUrl } from './shared';
 
 export function baseOptions(): BaseLayoutProps {
   return {
+    githubUrl: githubRepoUrl,
     nav: {
       title: (
         <span className="inline-flex items-center gap-2 font-semibold tracking-tight text-fd-foreground">
