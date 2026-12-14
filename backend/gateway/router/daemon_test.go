@@ -506,7 +506,44 @@ func TestDaemonControlPlaneEndToEndLiveStreamingAndCancel(t *testing.T) {
 		t.Fatalf("update daemon agent skills failed: %d %s", code, skillsEnv.Data)
 	}
 
-	// 11. Disconnect fail-safe: trigger a 3rd live task, claim it, drop WS -> SSE receives error completion automatically!
+	// 11. Disconnect fail-safe: first verify transient WS drop lets an actively streaming task finish,
+	// then verify permanent WS drop after grace finalizes the message with status=error + disconnect notice.
+	daemonHub.SetRunningOrphanGrace(150 * time.Millisecond)
+
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 瞬断续传测试","opKey":"daemon-e2e-flap"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("send flap message failed: %d", code)
+	}
+	_ = readDaemonWS(t, wsConn) // task_available
+	code, claimFlapEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"macbook-1:claude"}`, pat, "")
+	if code != http.StatusOK {
+		t.Fatalf("claim flap task failed: %d", code)
+	}
+	var claimFlap struct {
+		Task *daemonws.DaemonTask `json:"task"`
+	}
+	_ = json.Unmarshal(claimFlapEnv.Data, &claimFlap)
+	if claimFlap.Task == nil {
+		t.Fatalf("expected flap task, got %s", claimFlapEnv.Data)
+	}
+	_ = wsConn.Close()
+	time.Sleep(60 * time.Millisecond)
+
+	// Daemon keeps streaming via HTTP while WS reconnects -> must succeed with 200!
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimFlap.Task.TaskID+"/events", `{"events":[{"type":"text","content":"断线重连后依然完整返回结果"}]}`, pat, "")
+	if code != http.StatusOK {
+		t.Fatalf("events during transient WS disconnect must return 200, got %d", code)
+	}
+	wsConn, wsStatus = dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=macbook-1&runtimeIds=macbook-1:claude&token="+pat, "")
+	if wsStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("reconnect ws upgrade failed: %d", wsStatus)
+	}
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimFlap.Task.TaskID+"/complete", `{"output":"断线重连后依然完整返回结果"}`, pat, "")
+	if code != http.StatusOK {
+		t.Fatalf("complete after transient WS reconnect must return 200, got %d", code)
+	}
+
+	// Now test genuine permanent disconnect past grace window -> SSE receives error completion with notice!
 	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 断线测试","opKey":"daemon-e2e-drop"}`, selfLogin.Token, "ws-default")
 	if code != http.StatusOK {
 		t.Fatalf("send drop message failed: %d", code)

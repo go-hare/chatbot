@@ -253,6 +253,7 @@ func TestHubRegisterConnectHeartbeatAndWSRPC(t *testing.T) {
 
 func TestHubCancelAndDisconnectFailSafe(t *testing.T) {
 	hub := daemonws.NewHub()
+	hub.SetRunningOrphanGrace(80 * time.Millisecond)
 	var (
 		mu       sync.Mutex
 		orphaned []*daemonws.ActiveTask
@@ -328,6 +329,82 @@ func TestHubCancelAndDisconnectFailSafe(t *testing.T) {
 	}
 	if _, stillRunning := hub.GetRunningTask("task-cancel-1"); stillRunning {
 		t.Fatal("orphaned task should be removed from running map")
+	}
+}
+
+func TestHubRunningTaskSurvivesTransientWSDisconnectAndCompletes(t *testing.T) {
+	hub := daemonws.NewHub()
+	hub.SetRunningOrphanGrace(150 * time.Millisecond)
+	defer hub.Close()
+
+	var (
+		mu       sync.Mutex
+		orphaned []*daemonws.ActiveTask
+	)
+	hub.SetOnDisconnect(func(tasks []*daemonws.ActiveTask) {
+		mu.Lock()
+		orphaned = append(orphaned, tasks...)
+		mu.Unlock()
+	})
+
+	addr := startTestWSServer(t, hub)
+	hub.BindAgentRuntime("agent-claude", "user-self", "win-1:claude", "claude")
+	conn1 := dialTestWS(t, "http://"+addr+"/ws?userId=user-self&daemonId=win-1&runtimeIds=win-1:claude")
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, on := hub.OnlineRuntimeForAgent("agent-claude"); on {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	hub.EnqueueTask(&daemonws.ActiveTask{
+		Task: daemonws.DaemonTask{
+			TaskID:    "task-survive-1",
+			RuntimeID: "win-1:claude",
+			AgentID:   "agent-claude",
+			GroupID:   "grp-1",
+			MessageID: "msg-1",
+		},
+		OwnerUserID: "user-self",
+	})
+	_ = readWSFrame(t, conn1)
+	if claimed, ok := hub.ClaimNextTask("user-self", "win-1:claude"); !ok || claimed.TaskID != "task-survive-1" {
+		t.Fatalf("ClaimNextTask failed: %+v %v", claimed, ok)
+	}
+
+	// Simulate transient WS drop mid-task.
+	_ = conn1.Close()
+	time.Sleep(70 * time.Millisecond)
+
+	// Daemon is still alive pushing HTTP events -> TouchRunningTask extends grace.
+	if _, ok := hub.GetRunningTask("task-survive-1"); !ok {
+		t.Fatal("running task was evicted prematurely before disconnect grace elapsed")
+	}
+	hub.TouchRunningTask("task-survive-1")
+	time.Sleep(100 * time.Millisecond)
+	if _, ok := hub.GetRunningTask("task-survive-1"); !ok {
+		t.Fatal("running task was evicted despite HTTP TouchRunningTask extending grace")
+	}
+
+	// Daemon reconnects WS -> grace timer is canceled, task stays alive well past grace.
+	conn2 := dialTestWS(t, "http://"+addr+"/ws?userId=user-self&daemonId=win-1&runtimeIds=win-1:claude")
+	defer conn2.Close()
+	time.Sleep(220 * time.Millisecond)
+
+	if _, ok := hub.GetRunningTask("task-survive-1"); !ok {
+		t.Fatal("running task disappeared after WS reconnected")
+	}
+	if finished, ok := hub.FinishTask("task-survive-1"); !ok || finished.Task.TaskID != "task-survive-1" {
+		t.Fatalf("FinishTask after transient WS drop failed: %+v %v", finished, ok)
+	}
+
+	mu.Lock()
+	gotOrphans := len(orphaned)
+	mu.Unlock()
+	if gotOrphans != 0 {
+		t.Fatalf("expected 0 orphaned callbacks after transient reconnect, got %d", gotOrphans)
 	}
 }
 

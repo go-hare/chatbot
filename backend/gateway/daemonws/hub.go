@@ -33,12 +33,13 @@ type OnlineAgentRef struct {
 }
 
 const (
-	writeWait               = 10 * time.Second
-	pongWait                = 60 * time.Second
-	pingPeriod              = 25 * time.Second
-	maxReadBytes            = 64 * 1024
-	sendBufferSize          = 32
-	maxInFlightRPCPerClient = 8
+	writeWait                 = 10 * time.Second
+	pongWait                  = 60 * time.Second
+	pingPeriod                = 25 * time.Second
+	defaultRunningOrphanGrace = 90 * time.Second
+	maxReadBytes              = 64 * 1024
+	sendBufferSize            = 32
+	maxInFlightRPCPerClient   = 8
 )
 
 type runtimeBinding struct {
@@ -152,8 +153,11 @@ type Hub struct {
 	agentRuntime map[string]runtimeBinding // agentID -> runtimeBinding
 	runtimeOwner map[string]string         // runtimeID -> ownerUserID
 
-	pending map[string][]*ActiveTask // runtimeID -> FIFO queue
-	running map[string]*ActiveTask   // taskID -> ActiveTask
+	pending            map[string][]*ActiveTask // runtimeID -> FIFO queue
+	running            map[string]*ActiveTask   // taskID -> ActiveTask
+	runningOrphanGrace time.Duration
+	orphanTimers       map[string]*time.Timer // runtimeID -> pending grace timer
+	orphanGen          map[string]uint64      // runtimeID -> monotonic timer generation
 
 	cbMu             sync.RWMutex
 	onDisconnect     func(orphaned []*ActiveTask)
@@ -164,12 +168,103 @@ type Hub struct {
 
 func NewHub() *Hub {
 	return &Hub{
-		conns:        make(map[*Conn]struct{}),
-		byRuntime:    make(map[string]map[*Conn]struct{}),
-		agentRuntime: make(map[string]runtimeBinding),
-		runtimeOwner: make(map[string]string),
-		pending:      make(map[string][]*ActiveTask),
-		running:      make(map[string]*ActiveTask),
+		conns:              make(map[*Conn]struct{}),
+		byRuntime:          make(map[string]map[*Conn]struct{}),
+		agentRuntime:       make(map[string]runtimeBinding),
+		runtimeOwner:       make(map[string]string),
+		pending:            make(map[string][]*ActiveTask),
+		running:            make(map[string]*ActiveTask),
+		runningOrphanGrace: defaultRunningOrphanGrace,
+		orphanTimers:       make(map[string]*time.Timer),
+		orphanGen:          make(map[string]uint64),
+	}
+}
+
+// SetRunningOrphanGrace configures how long in-flight running tasks survive a
+// transient WebSocket disconnect before being marked orphaned. Values <= 0
+// evict running tasks immediately upon disconnect.
+func (h *Hub) SetRunningOrphanGrace(d time.Duration) {
+	if h == nil {
+		return
+	}
+	h.mu.Lock()
+	h.runningOrphanGrace = d
+	h.mu.Unlock()
+}
+
+// TouchRunningTask refreshes any pending disconnect grace timer for the
+// runtime owning taskID, keeping actively streaming tasks alive while a
+// WebSocket reconnects.
+func (h *Hub) TouchRunningTask(taskID string) {
+	if h == nil || strings.TrimSpace(taskID) == "" {
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	t, ok := h.running[taskID]
+	if !ok || t == nil || h.runningOrphanGrace <= 0 {
+		return
+	}
+	rt := t.Task.RuntimeID
+	if _, hasTimer := h.orphanTimers[rt]; hasTimer {
+		h.scheduleRunningOrphanLocked(rt, h.runningOrphanGrace)
+	}
+}
+
+func (h *Hub) cancelOrphanTimerLocked(rt string) {
+	if timer, ok := h.orphanTimers[rt]; ok {
+		timer.Stop()
+		delete(h.orphanTimers, rt)
+	}
+	h.orphanGen[rt]++
+}
+
+func (h *Hub) scheduleRunningOrphanLocked(rt string, grace time.Duration) {
+	if timer, ok := h.orphanTimers[rt]; ok {
+		timer.Stop()
+	}
+	h.orphanGen[rt]++
+	gen := h.orphanGen[rt]
+	h.orphanTimers[rt] = time.AfterFunc(grace, func() {
+		h.evictOrphanedRunningForRuntime(rt, gen)
+	})
+}
+
+func (h *Hub) evictOrphanedRunningForRuntime(rt string, gen uint64) {
+	var orphaned []*ActiveTask
+	h.mu.Lock()
+	if h.orphanGen[rt] != gen || len(h.byRuntime[rt]) > 0 {
+		h.mu.Unlock()
+		return
+	}
+	delete(h.orphanTimers, rt)
+	for taskID, t := range h.running {
+		if t.Task.RuntimeID == rt {
+			delete(h.running, taskID)
+			orphaned = append(orphaned, t)
+		}
+	}
+	h.mu.Unlock()
+
+	if len(orphaned) == 0 {
+		return
+	}
+	slog.Info("daemon running tasks orphaned after disconnect grace", "runtime_id", rt, "orphaned_tasks", len(orphaned))
+	h.fireOrphanedTasks(orphaned)
+}
+
+func (h *Hub) fireOrphanedTasks(orphaned []*ActiveTask) {
+	if len(orphaned) == 0 {
+		return
+	}
+	h.cbMu.RLock()
+	cb := h.onDisconnect
+	h.cbMu.RUnlock()
+	if cb != nil {
+		cb(orphaned)
+	}
+	for _, t := range orphaned {
+		t.NotifyTerminal("failed", t.Task.MessageID, "本地 Daemon 连接已断开")
 	}
 }
 
@@ -500,6 +595,7 @@ func (h *Hub) RegisterConn(userID, daemonID string, runtimeIDs []string, conn *w
 
 	h.conns[c] = struct{}{}
 	for _, rt := range allowed {
+		h.cancelOrphanTimerLocked(rt)
 		set := h.byRuntime[rt]
 		wasOffline := len(set) == 0
 		if set == nil {
@@ -618,28 +714,40 @@ func (h *Hub) unregister(c *Conn) {
 				delete(h.pending, rt)
 			}
 		}
-		for taskID, t := range h.running {
-			if _, isOffline := offlineSet[t.Task.RuntimeID]; isOffline {
-				delete(h.running, taskID)
-				orphaned = append(orphaned, t)
+		deferredRunning := 0
+		if h.runningOrphanGrace <= 0 {
+			for taskID, t := range h.running {
+				if _, isOffline := offlineSet[t.Task.RuntimeID]; isOffline {
+					delete(h.running, taskID)
+					orphaned = append(orphaned, t)
+				}
 			}
+		} else {
+			runtimesWithRunning := make(map[string]struct{})
+			for _, t := range h.running {
+				if _, isOffline := offlineSet[t.Task.RuntimeID]; isOffline {
+					runtimesWithRunning[t.Task.RuntimeID] = struct{}{}
+					deferredRunning++
+				}
+			}
+			for rt := range runtimesWithRunning {
+				h.scheduleRunningOrphanLocked(rt, h.runningOrphanGrace)
+			}
+		}
+		if deferredRunning > 0 {
+			slog.Info("daemon websocket disconnected with active tasks; waiting for reconnect grace",
+				"daemon_id", c.daemonID,
+				"user_id", c.userID,
+				"deferred_running_tasks", deferredRunning,
+				"grace_seconds", int(h.runningOrphanGrace.Seconds()),
+			)
 		}
 	}
 	h.mu.Unlock()
 
 	slog.Info("daemon websocket disconnected", "daemon_id", c.daemonID, "user_id", c.userID, "orphaned_tasks", len(orphaned))
 
-	if len(orphaned) > 0 {
-		h.cbMu.RLock()
-		cb := h.onDisconnect
-		h.cbMu.RUnlock()
-		if cb != nil {
-			cb(orphaned)
-		}
-		for _, t := range orphaned {
-			t.NotifyTerminal("failed", t.Task.MessageID, "本地 Daemon 连接已断开")
-		}
-	}
+	h.fireOrphanedTasks(orphaned)
 	if len(offlineNotices) > 0 {
 		h.cbMu.RLock()
 		cb := h.onRuntimeOffline
@@ -668,6 +776,20 @@ func (h *Hub) Close() {
 		h.unregister(c)
 		_ = c.conn.Close()
 	}
+
+	var remainingOrphaned []*ActiveTask
+	h.mu.Lock()
+	for rt, timer := range h.orphanTimers {
+		timer.Stop()
+		delete(h.orphanTimers, rt)
+		h.orphanGen[rt]++
+	}
+	for taskID, t := range h.running {
+		delete(h.running, taskID)
+		remainingOrphaned = append(remainingOrphaned, t)
+	}
+	h.mu.Unlock()
+	h.fireOrphanedTasks(remainingOrphaned)
 }
 
 func (h *Hub) EnqueueTask(active *ActiveTask) {

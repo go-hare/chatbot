@@ -667,6 +667,7 @@ func (h *Handler) requireOwnedRunningTask(taskID, uid string) (*daemonws.ActiveT
 	if active.OwnerUserID != "" && active.OwnerUserID != uid {
 		return nil, errno.New(http.StatusForbidden, "FORBIDDEN", "无权操作其他用户的 Daemon 任务")
 	}
+	h.daemonHub.TouchRunningTask(taskID)
 	return active, nil
 }
 
@@ -755,9 +756,15 @@ func (h *Handler) finalizeDaemonTaskFailure(ctx context.Context, active *daemonw
 	restricted := isRestrictedToolDetails(active)
 	reasoning := sse.RedactSecrets(active.ReasoningBuf.String())
 	text := sse.RedactSecrets(active.TextBuf.String())
-	if strings.TrimSpace(text) == "" && !cancelled {
-		text = termErr
-		active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: text})
+	if !cancelled && termErr != "" {
+		if strings.TrimSpace(text) == "" {
+			text = termErr
+			active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: text})
+		} else {
+			notice := "\n\n> ⚠️ " + termErr
+			text += notice
+			active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: notice})
+		}
 	}
 	redactTaskParts(active.Parts, restricted)
 	parts := dto.ToThriftParts(active.Parts)
