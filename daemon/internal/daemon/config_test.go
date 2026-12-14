@@ -46,6 +46,10 @@ func TestSaveAndResolveConfigPrecedence(t *testing.T) {
 	if resolved.Token != "pat_saved_123" || resolved.DaemonID != "daemon-test-1" {
 		t.Fatalf("unexpected resolved config: %+v", resolved)
 	}
+	wantSessionsPath := filepath.Join(home, "sessions.json")
+	if resolved.SessionsPath != wantSessionsPath {
+		t.Fatalf("SessionsPath = %q, want %q", resolved.SessionsPath, wantSessionsPath)
+	}
 
 	// Env overrides saved config
 	t.Setenv("CHATBOT_SERVER_URL", "https://env.example.com/")

@@ -176,7 +176,7 @@ export function createDesktopTray(
   }
 
   const tray = new Tray(icon);
-  tray.setToolTip('Pachat');
+  tray.setToolTip('ChatBot');
 
   let state: DesktopTrayState = { ...initialState };
 
@@ -196,7 +196,7 @@ export function createDesktopTray(
 
     const template: MenuItemConstructorOptions[] = [
       {
-        label: state.windowVisible ? '隐藏窗口' : '打开 Pachat 窗口',
+        label: state.windowVisible ? '隐藏窗口' : '打开 ChatBot 窗口',
         click: () => callbacks.onToggleWindow(),
       },
     ];
@@ -231,14 +231,14 @@ export function createDesktopTray(
       },
       { type: 'separator' },
       {
-        label: '退出 Pachat',
+        label: '退出 ChatBot',
         click: () => callbacks.onQuit(),
       }
     );
 
     tray.setContextMenu(Menu.buildFromTemplate(template));
     tray.setToolTip(
-      state.badgeCount > 0 ? `Pachat（${state.badgeCount} 条未读）` : 'Pachat'
+      state.badgeCount > 0 ? `ChatBot（${state.badgeCount} 条未读）` : 'ChatBot'
     );
   };
 

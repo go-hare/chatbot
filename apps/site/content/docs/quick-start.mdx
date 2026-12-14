@@ -1,0 +1,89 @@
+---
+title: 快速开始
+description: 在本地环境运行 ChatBot Web 应用、Electron 桌面端、文档站点与 Docker 后端
+---
+
+## 环境准备
+
+运行 ChatBot Monorepo 需要以下基础工具：
+
+- **Node.js**：`v22+`
+- **pnpm**：工作区根目录使用 `pnpm@11.x`
+- **Go**：编译 `daemon` 与 `backend` 需要 `Go 1.26+`
+- **Docker**（可选）：使用容器启动或部署后端服务
+
+## 安装依赖
+
+在仓库根目录安装所有工作区依赖：
+
+```bash
+pnpm install
+```
+
+## 常用运行命令
+
+### 启动 Web 前端
+
+```bash
+pnpm dev
+```
+
+默认通过 Vite 启动 `apps/web`（监听 `http://localhost:4200`）。
+
+### 启动 Electron 桌面端
+
+在另一个终端保持 `pnpm dev` 运行，再启动桌面端加载本地 Web 开发地址：
+
+```bash
+pnpm desktop:dev
+```
+
+若需要构建生产包并启动桌面端：
+
+```bash
+pnpm desktop:start
+```
+
+### 启动官网与文档站点
+
+```bash
+pnpm site:dev
+```
+
+或通过 Nx 直接启动：
+
+```bash
+pnpm nx dev site
+```
+
+## Docker 启动后端
+
+如果不希望在本地手动编译 Go 服务或安装 PostgreSQL，可以直接用 Docker Compose 拉取已发布的多架构镜像启动后端：
+
+```bash
+cd backend
+cp .env.prod.example .env.prod
+# 编辑 .env.prod，填入 POSTGRES_PASSWORD 与至少 32 字节的 JWT_SECRET
+docker compose --env-file .env.prod -f compose.prod.yaml pull && docker compose --env-file .env.prod -f compose.prod.yaml up -d
+```
+
+若希望从本地源码构建并搭配 PostgreSQL 运行：
+
+```bash
+cd backend
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export JWT_SECRET="$(openssl rand -base64 36)"
+docker compose -f compose.yaml -f compose.postgres.yaml up --build -d
+```
+
+完整的环境变量说明、多架构构建脚本与远程 `chatbot-daemon` 对接指南见 [Docker 生产部署](/docs/docker-deploy)。
+
+## 类型检查、Lint 与测试
+
+提交或打包前，可在仓库根目录运行工作区级检查：
+
+```bash
+pnpm typecheck
+pnpm lint
+pnpm test
+```

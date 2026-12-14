@@ -216,8 +216,8 @@ func (s *Service) RemoveGroupMember(ctx context.Context, workspaceID, groupID, m
 	return s.store.RemoveGroupMember(ctx, normalizeScope(workspaceID), groupID, memberID, normalizeActor(actorID))
 }
 
-func (s *Service) DissolveGroup(ctx context.Context, workspaceID, groupID string) error {
-	return s.store.DissolveGroup(ctx, normalizeScope(workspaceID), groupID)
+func (s *Service) DissolveGroup(ctx context.Context, workspaceID, groupID, actorID string) error {
+	return s.store.DissolveGroup(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID))
 }
 
 func (s *Service) MarkGroupRead(ctx context.Context, workspaceID, groupID, actorID string, readSeq int64) (model.ChatGroup, error) {
@@ -283,12 +283,13 @@ func (s *Service) ToggleReaction(ctx context.Context, workspaceID, groupID, acto
 // Team Issues & Customizable Status Catalog
 // ============================================================================
 
-func (s *Service) ListIssueStatuses(ctx context.Context, workspaceID string, includeArchived bool) ([]model.IssueStatusEntry, error) {
-	return s.store.ListIssueStatuses(ctx, normalizeWorkspace(workspaceID), includeArchived)
+func (s *Service) ListIssueStatuses(ctx context.Context, workspaceID, actorID string, includeArchived bool) ([]model.IssueStatusEntry, error) {
+	return s.store.ListIssueStatuses(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID), includeArchived)
 }
 
 func (s *Service) CreateIssueStatus(ctx context.Context, in dao.CreateIssueStatusInput) (model.IssueStatusEntry, error) {
 	wsID := normalizeWorkspace(in.WorkspaceID)
+	actor := normalizeActor(in.ActorID)
 	cleanName, err := requireNonEmpty(in.Name, "状态名称", 40)
 	if err != nil {
 		return model.IssueStatusEntry{}, err
@@ -305,7 +306,7 @@ func (s *Service) CreateIssueStatus(ctx context.Context, in dao.CreateIssueStatu
 	if err != nil {
 		return model.IssueStatusEntry{}, err
 	}
-	existing, err := s.store.ListIssueStatuses(ctx, wsID, true)
+	existing, err := s.store.ListIssueStatuses(ctx, wsID, actor, true)
 	if err != nil {
 		return model.IssueStatusEntry{}, err
 	}
@@ -314,6 +315,7 @@ func (s *Service) CreateIssueStatus(ctx context.Context, in dao.CreateIssueStatu
 		return model.IssueStatusEntry{}, err
 	}
 	in.WorkspaceID = wsID
+	in.ActorID = actor
 	in.Key = derivedKey
 	in.Name = cleanName
 	in.Description = strings.TrimSpace(in.Description)
@@ -323,7 +325,7 @@ func (s *Service) CreateIssueStatus(ctx context.Context, in dao.CreateIssueStatu
 	return s.store.CreateIssueStatus(ctx, in)
 }
 
-func (s *Service) UpdateIssueStatus(ctx context.Context, workspaceID, statusID string, patch dao.UpdateIssueStatusPatch) (model.IssueStatusEntry, error) {
+func (s *Service) UpdateIssueStatus(ctx context.Context, workspaceID, statusID, actorID string, patch dao.UpdateIssueStatusPatch) (model.IssueStatusEntry, error) {
 	if patch.Name != nil {
 		clean, err := requireNonEmpty(*patch.Name, "状态名称", 40)
 		if err != nil {
@@ -343,19 +345,19 @@ func (s *Service) UpdateIssueStatus(ctx context.Context, workspaceID, statusID s
 			return model.IssueStatusEntry{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "状态图标无效")
 		}
 	}
-	return s.store.UpdateIssueStatus(ctx, normalizeWorkspace(workspaceID), statusID, patch)
+	return s.store.UpdateIssueStatus(ctx, normalizeWorkspace(workspaceID), statusID, normalizeActor(actorID), patch)
 }
 
-func (s *Service) ReorderIssueStatuses(ctx context.Context, workspaceID string, statusIDs []string) ([]model.IssueStatusEntry, error) {
-	return s.store.ReorderIssueStatuses(ctx, normalizeWorkspace(workspaceID), statusIDs)
+func (s *Service) ReorderIssueStatuses(ctx context.Context, workspaceID, actorID string, statusIDs []string) ([]model.IssueStatusEntry, error) {
+	return s.store.ReorderIssueStatuses(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID), statusIDs)
 }
 
-func (s *Service) DeleteIssueStatus(ctx context.Context, workspaceID, statusID, fallbackStatusKey string) error {
-	return s.store.DeleteIssueStatus(ctx, normalizeWorkspace(workspaceID), statusID, fallbackStatusKey)
+func (s *Service) DeleteIssueStatus(ctx context.Context, workspaceID, statusID, actorID, fallbackStatusKey string) error {
+	return s.store.DeleteIssueStatus(ctx, normalizeWorkspace(workspaceID), statusID, normalizeActor(actorID), fallbackStatusKey)
 }
 
-func (s *Service) ListIssues(ctx context.Context, workspaceID string) ([]model.TeamIssue, error) {
-	return s.store.ListIssues(ctx, normalizeWorkspace(workspaceID))
+func (s *Service) ListIssues(ctx context.Context, workspaceID, actorID string) ([]model.TeamIssue, error) {
+	return s.store.ListIssues(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID))
 }
 
 func (s *Service) CreateIssue(ctx context.Context, in dao.CreateIssueInput) (model.CreateIssueResult, error) {
@@ -392,8 +394,8 @@ func (s *Service) UpdateIssue(ctx context.Context, workspaceID, issueID, actorID
 	return s.store.UpdateIssue(ctx, normalizeWorkspace(workspaceID), issueID, normalizeActor(actorID), patch)
 }
 
-func (s *Service) DeleteIssue(ctx context.Context, workspaceID, issueID string) error {
-	return s.store.DeleteIssue(ctx, normalizeWorkspace(workspaceID), issueID)
+func (s *Service) DeleteIssue(ctx context.Context, workspaceID, issueID, actorID string) error {
+	return s.store.DeleteIssue(ctx, normalizeWorkspace(workspaceID), issueID, normalizeActor(actorID))
 }
 
 // ============================================================================
@@ -648,8 +650,8 @@ func (s *Service) PairAgent(ctx context.Context, workspaceID, actorID, code, nam
 	return s.store.PairAgent(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID), cleanCode, cleanName, cleanPlatform, strings.TrimSpace(groupID))
 }
 
-func (s *Service) ListWorkspaceSkills(ctx context.Context, workspaceID string) ([]model.SkillEntry, error) {
-	return s.store.ListWorkspaceSkills(ctx, normalizeWorkspace(workspaceID))
+func (s *Service) ListWorkspaceSkills(ctx context.Context, workspaceID, actorID string) ([]model.SkillEntry, error) {
+	return s.store.ListWorkspaceSkills(ctx, normalizeWorkspace(workspaceID), normalizeActor(actorID))
 }
 
 func (s *Service) ListAgentSkills(ctx context.Context, workspaceID, agentID, actorID string) ([]model.SkillEntry, []model.SkillEntry, error) {
@@ -671,7 +673,7 @@ func (s *Service) SyncAgentSkills(ctx context.Context, workspaceID, agentID, act
 	if _, err := s.requireAgentOwner(ctx, wsID, agentID, actor); err != nil {
 		return nil, nil, err
 	}
-	return s.store.SyncAgentSkills(ctx, wsID, agentID)
+	return s.store.SyncAgentSkills(ctx, wsID, agentID, actor)
 }
 
 func (s *Service) ToggleAgentSkill(ctx context.Context, workspaceID, agentID, actorID, skillKey, root string, enabled bool) ([]model.SkillEntry, []model.SkillEntry, error) {
@@ -729,6 +731,6 @@ func (s *Service) AddKnowledgeFile(ctx context.Context, workspaceID, groupID, ac
 	return s.store.AddKnowledgeFile(ctx, normalizeScope(workspaceID), groupID, normalizeActor(actorID), cleanName, bytes, strings.TrimSpace(mimeType), strings.TrimSpace(url))
 }
 
-func (s *Service) DeleteKnowledgeFile(ctx context.Context, workspaceID, groupID, fileID string) error {
-	return s.store.DeleteKnowledgeFile(ctx, normalizeScope(workspaceID), groupID, fileID)
+func (s *Service) DeleteKnowledgeFile(ctx context.Context, workspaceID, groupID, fileID, actorID string) error {
+	return s.store.DeleteKnowledgeFile(ctx, normalizeScope(workspaceID), groupID, fileID, normalizeActor(actorID))
 }

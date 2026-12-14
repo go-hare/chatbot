@@ -121,4 +121,43 @@ describe('useAgentStore', () => {
 
     expect(emitted.filter((e) => e.type === 'agent.updated')).toHaveLength(2);
   });
+
+  it('rolls back updateAgentProfile and emits restored agent.updated when transport rejects', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    try {
+      useAgentStore.getState().hydrateAgents(AVAILABLE_AGENTS);
+      const originalClaude = useAgentStore
+        .getState()
+        .availableAgents.find((a) => a.id === 'agent-claude');
+      expect(originalClaude).toBeDefined();
+      if (!originalClaude) {
+        return;
+      }
+
+      vi.spyOn(transport, 'updateAgent').mockRejectedValueOnce(
+        new Error('agent profile rejected')
+      );
+
+      await useAgentStore.getState().updateAgentProfile('agent-claude', {
+        name: '被拒绝的新名称',
+        intro: '被拒绝的新简介',
+      });
+
+      const afterRollback = useAgentStore
+        .getState()
+        .availableAgents.find((a) => a.id === 'agent-claude');
+      expect(afterRollback).toEqual(originalClaude);
+      expect(emitted.at(-1)).toEqual({
+        type: 'agent.updated',
+        agent: originalClaude,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

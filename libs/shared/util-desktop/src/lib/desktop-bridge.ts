@@ -392,6 +392,7 @@ export interface ManagedDaemonStatus {
   readonly configPath: string;
   readonly configured: boolean;
   readonly serverUrl: string | null;
+  readonly ownerUserId: string | null;
   readonly pid: number | null;
   readonly workdir: string;
   readonly lastError: string | null;
@@ -403,6 +404,14 @@ export interface ConfigureDaemonOptions {
   readonly serverUrl: string;
   readonly token: string;
   readonly workdir?: string;
+  readonly ownerUserId?: string;
+}
+
+export interface SelectDaemonWorkdirResult {
+  readonly canceled: boolean;
+  readonly workdir: string | null;
+  readonly error?: string;
+  readonly status?: ManagedDaemonStatus;
 }
 
 export interface DesktopDaemonBridge {
@@ -414,6 +423,9 @@ export interface DesktopDaemonBridge {
   stop(): Promise<ManagedDaemonStatus>;
   restart(): Promise<ManagedDaemonStatus>;
   probe(): Promise<readonly string[]>;
+  syncAccount(userId: string | null): Promise<ManagedDaemonStatus>;
+  selectWorkdir?(): Promise<SelectDaemonWorkdirResult>;
+  pickWorkdir?(defaultPath?: string): Promise<SelectDaemonWorkdirResult>;
   onStatusChange(
     listener: (status: ManagedDaemonStatus) => void
   ): () => void;
@@ -472,6 +484,8 @@ export interface DesktopBridge {
     listener: (state: DesktopWindowState) => void
   ): () => void;
   onNotificationClick?(listener: (groupId: string) => void): () => void;
+  consumePendingDeepLink?(): Promise<string | null>;
+  onDeepLink?(listener: (url: string) => void): () => void;
   readonly webView?: DesktopWebViewBridge;
   readonly daemon?: DesktopDaemonBridge;
   readonly updater?: DesktopUpdaterBridge;
@@ -1023,6 +1037,12 @@ const browserFallbackBridge: DesktopBridge = {
   },
 
   openExternal: openBrowserExternalUrl,
+  async consumePendingDeepLink(): Promise<string | null> {
+    return null;
+  },
+  onDeepLink(): () => void {
+    return () => undefined;
+  },
   updater: createBrowserFallbackUpdater(openBrowserExternalUrl),
 };
 

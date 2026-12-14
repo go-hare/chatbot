@@ -7,7 +7,7 @@ import type {
   UpdateIssueStatusInput,
 } from '@chatbot/shared-util-domain';
 import { Modal, cn } from '@chatbot/shared-ui';
-import { Archive, ChevronDown, Trash2 } from 'lucide-react';
+import { Archive, ChevronDown, RotateCcw, Trash2 } from 'lucide-react';
 import { IssueStatusIconBadge } from './status-icon';
 
 const CATEGORY_OPTIONS: readonly {
@@ -77,6 +77,13 @@ export function StatusEditorModal({
       ),
     [allStatuses, editingStatus]
   );
+  const archivedStatuses = useMemo(
+    () =>
+      allStatuses
+        .filter((st) => Boolean(st.archivedAt))
+        .sort((a, b) => a.position - b.position),
+    [allStatuses]
+  );
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -85,6 +92,9 @@ export function StatusEditorModal({
   const [icon, setIcon] = useState<IssueStatusIcon>('circle');
   const [fallbackStatusKey, setFallbackStatusKey] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [restoringStatusId, setRestoringStatusId] = useState<string | null>(
+    null
+  );
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
@@ -184,6 +194,25 @@ export function StatusEditorModal({
       );
     } finally {
       setSubmitting(false);
+    }
+  };
+
+  const handleRestoreArchived = async (statusId: string) => {
+    if (submitting || restoringStatusId) {
+      return;
+    }
+    setRestoringStatusId(statusId);
+    setSubmitError(null);
+    try {
+      await onUpdateStatus(statusId, { archived: false });
+    } catch (err) {
+      setSubmitError(
+        err instanceof Error && err.message
+          ? err.message
+          : '恢复状态失败，请稍后重试'
+      );
+    } finally {
+      setRestoringStatusId(null);
     }
   };
 
@@ -438,6 +467,54 @@ export function StatusEditorModal({
                 </button>
               </div>
             </form>
+
+            {archivedStatuses.length > 0 ? (
+              <div
+                data-testid="archived-statuses-section"
+                className="border-t border-line-subtle bg-surface-tint px-6 py-4"
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-ui-xs font-semibold text-ink">
+                    已归档列 ({archivedStatuses.length})
+                  </h3>
+                  <span className="text-2xs text-ink-muted">
+                    恢复后将重新显示在任务看板中
+                  </span>
+                </div>
+                <div className="mt-2.5 space-y-2">
+                  {archivedStatuses.map((archived) => {
+                    const isRestoring = restoringStatusId === archived.id;
+                    return (
+                      <div
+                        key={archived.id}
+                        data-testid={`archived-status-row-${archived.key}`}
+                        className="flex items-center justify-between gap-2 rounded-item border border-line bg-surface px-3 py-2"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <IssueStatusIconBadge
+                            icon={archived.icon}
+                            color={archived.color}
+                          />
+                          <span className="truncate text-ui-xs font-medium text-ink">
+                            {archived.name}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          aria-label={`恢复状态 ${archived.name}`}
+                          disabled={submitting || restoringStatusId !== null}
+                          onClick={() => void handleRestoreArchived(archived.id)}
+                          className="ui-btn-secondary inline-flex h-7 shrink-0 cursor-pointer items-center gap-1 rounded-full px-2.5 text-2xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <RotateCcw className="h-3 w-3" aria-hidden="true" />
+                          <span>{isRestoring ? '恢复中…' : '恢复'}</span>
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : null}
           </Modal.Body>
         </Modal.Dialog>
       </Modal.Container>

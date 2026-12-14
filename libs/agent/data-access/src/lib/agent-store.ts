@@ -217,8 +217,16 @@ export const useAgentStore = create<AgentStoreState>()((set, get) => ({
       if (differsFromOptimistic) {
         domainEventBus.emit({ type: 'agent.updated', agent: merged });
       }
-    } catch {
-      // Preserve optimistic profile update when transport rejects
+    } catch (error) {
+      console.error('[agent-store] updateAgentProfile failed:', error);
+      if (currentAgent) {
+        set((state) => ({
+          availableAgents: state.availableAgents.map((agent) =>
+            agent.id === agentId ? currentAgent : agent
+          ),
+        }));
+        domainEventBus.emit({ type: 'agent.updated', agent: currentAgent });
+      }
     }
   },
 

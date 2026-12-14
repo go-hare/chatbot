@@ -8,6 +8,8 @@ export const IPC_CHANNELS = {
   REQUEST_LOCAL_AGENT_CONSENT: 'desktop:request-local-agent-consent',
   WINDOW_STATE_CHANGED: 'desktop:window-state-changed',
   NOTIFICATION_CLICK: 'desktop:notification-click',
+  DEEP_LINK_CONSUME_PENDING: 'chatbot:deep-link-consume-pending',
+  DEEP_LINK_RECEIVED: 'chatbot:deep-link-received',
 
   WEBVIEW_SHOW: 'desktop:webview:show',
   WEBVIEW_SET_BOUNDS: 'desktop:webview:set-bounds',
@@ -52,6 +54,9 @@ export const IPC_CHANNELS = {
   DAEMON_STOP: 'desktop:daemon:stop',
   DAEMON_RESTART: 'desktop:daemon:restart',
   DAEMON_PROBE: 'desktop:daemon:probe',
+  DAEMON_SYNC_ACCOUNT: 'chatbot:daemon-sync-account',
+  DAEMON_SELECT_WORKDIR: 'chatbot:daemon-select-workdir',
+  DAEMON_PICK_WORKDIR: 'chatbot:daemon-pick-workdir',
   DAEMON_STATUS_CHANGED: 'desktop:daemon:status-changed',
 
   UPDATER_GET_STATE: 'desktop:updater-get-state',

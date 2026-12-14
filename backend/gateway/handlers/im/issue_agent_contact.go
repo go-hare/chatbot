@@ -2,6 +2,7 @@ package im
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"strings"
 
@@ -168,9 +169,24 @@ func (h *Handler) ListIssues(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	out := make([]dto.TeamIssue, len(resp.GetIssues()))
-	for i, issue := range resp.GetIssues() {
+	issues := resp.GetIssues()
+	out := make([]dto.TeamIssue, len(issues))
+	issueIDs := make([]string, 0, len(issues))
+	for i, issue := range issues {
 		out[i] = dto.FromIssue(issue)
+		if out[i].ID != "" {
+			issueIDs = append(issueIDs, out[i].ID)
+		}
+	}
+	if len(issueIDs) > 0 {
+		workdirs, wErr := h.getIssueWorkdirStore().GetWorkdirsByIssueIDs(ctx, issueIDs)
+		if wErr != nil {
+			slog.Warn("批量加载任务执行目录失败", "count", len(issueIDs), "error", wErr)
+		} else if len(workdirs) > 0 {
+			for i := range out {
+				out[i].Workdir = workdirs[out[i].ID]
+			}
+		}
 	}
 	response.Success(c, out)
 }
@@ -182,11 +198,17 @@ type createIssueBody struct {
 	Priority    string                 `json:"priority"`
 	AssigneeIDs []string               `json:"assigneeIds"`
 	Collab      *dto.GroupCollabConfig `json:"collab"`
+	Workdir     string                 `json:"workdir"`
 }
 
 func (h *Handler) CreateIssue(ctx context.Context, c *app.RequestContext) {
 	var body createIssueBody
 	if err := bindJSON(c, &body); err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	workdir, err := imdao.ValidateIssueWorkdir(body.Workdir)
+	if err != nil {
 		response.Reply(c, nil, err)
 		return
 	}
@@ -209,6 +231,18 @@ func (h *Handler) CreateIssue(ctx context.Context, c *app.RequestContext) {
 		Group:          dto.FromGroup(resp.Group),
 		OpeningMessage: dto.FromMessage(resp.OpeningMessage),
 	}
+	uid := actorID(c)
+	if workdir != "" {
+		effectiveWS := out.Issue.WorkspaceID
+		if effectiveWS == "" {
+			effectiveWS = wsID
+		}
+		if err := h.getIssueWorkdirStore().SetIssueWorkdir(ctx, out.Issue.ID, out.Group.ID, effectiveWS, workdir, uid); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		out.Issue.Workdir = workdir
+	}
 	h.applyLivePresenceToGroup(&out.Group)
 	broadcastGroup := sanitizeGroupForBroadcast(out.Group)
 	h.hub.Publish(wsID, "issue.created", map[string]any{
@@ -227,7 +261,7 @@ func (h *Handler) CreateIssue(ctx context.Context, c *app.RequestContext) {
 		"groupId":     out.Group.ID,
 		"message":     sanitizeMessageForBroadcast(out.OpeningMessage),
 	})
-	h.responder.TriggerForIssue(wsID, actorID(c), applog.RequestID(ctx), out.Group, out.Issue, out.OpeningMessage)
+	h.responder.TriggerForIssue(wsID, uid, applog.RequestID(ctx), out.Group, out.Issue, out.OpeningMessage)
 	response.Success(c, out)
 }
 
@@ -237,6 +271,7 @@ type updateIssueBody struct {
 	Status      *string   `json:"status"`
 	Priority    *string   `json:"priority"`
 	AssigneeIDs *[]string `json:"assigneeIds"`
+	Workdir     *string   `json:"workdir"`
 }
 
 func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
@@ -244,6 +279,15 @@ func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
 	if err := bindJSON(c, &body); err != nil {
 		response.Reply(c, nil, err)
 		return
+	}
+	var cleanedWorkdir string
+	if body.Workdir != nil {
+		var err error
+		cleanedWorkdir, err = imdao.ValidateIssueWorkdir(*body.Workdir)
+		if err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
 	}
 	wsID := workspaceID(c)
 	req := &im.UpdateIssueRequest{
@@ -255,7 +299,11 @@ func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
 		Priority:    body.Priority,
 	}
 	if body.AssigneeIDs != nil {
-		req.AssigneeIds = *body.AssigneeIDs
+		if *body.AssigneeIDs == nil {
+			req.AssigneeIds = []string{}
+		} else {
+			req.AssigneeIds = *body.AssigneeIDs
+		}
 	}
 	resp, err := h.client.UpdateIssue(ctx, req)
 	if err != nil {
@@ -263,19 +311,59 @@ func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	out := dto.UpdateIssueResponse{Issue: dto.FromIssue(resp.Issue)}
+	if body.Workdir != nil {
+		effectiveWS := out.Issue.WorkspaceID
+		if effectiveWS == "" {
+			effectiveWS = wsID
+		}
+		if err := h.getIssueWorkdirStore().SetIssueWorkdir(ctx, out.Issue.ID, out.Issue.GroupID, effectiveWS, cleanedWorkdir, actorID(c)); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		out.Issue.Workdir = cleanedWorkdir
+	} else if out.Issue.ID != "" {
+		workdirs, wErr := h.getIssueWorkdirStore().GetWorkdirsByIssueIDs(ctx, []string{out.Issue.ID})
+		if wErr != nil {
+			slog.Warn("查询任务执行目录失败", "issue_id", out.Issue.ID, "error", wErr)
+		} else {
+			out.Issue.Workdir = workdirs[out.Issue.ID]
+		}
+	}
+	var updatedGroup *dto.ChatGroup
+	if out.Issue.GroupID != "" {
+		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: "all", GroupId: out.Issue.GroupID}); gErr == nil && groupResp != nil {
+			g := dto.FromGroup(groupResp)
+			h.applyLivePresenceToGroup(&g)
+			updatedGroup = &g
+		}
+	}
 	if resp.SystemMessage != nil {
 		m := dto.FromMessage(resp.SystemMessage)
 		out.SystemMessage = &m
 		broadcastMsg := sanitizeMessageForBroadcast(m)
-		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: "all", GroupId: m.GroupID}); gErr == nil {
-			g := dto.FromGroup(groupResp)
-			h.publishGroupEvent(&g, wsID, "message.created", map[string]any{
+		g := updatedGroup
+		if g == nil && m.GroupID != "" {
+			if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: "all", GroupId: m.GroupID}); gErr == nil && groupResp != nil {
+				fetched := dto.FromGroup(groupResp)
+				h.applyLivePresenceToGroup(&fetched)
+				g = &fetched
+			}
+		}
+		if g != nil {
+			h.publishGroupEvent(g, wsID, "message.created", map[string]any{
 				"type":        "message.created",
 				"workspaceId": g.WorkspaceID,
 				"groupId":     m.GroupID,
 				"message":     broadcastMsg,
 			})
 		}
+	}
+	if updatedGroup != nil {
+		h.publishGroupEvent(updatedGroup, wsID, "group.updated", map[string]any{
+			"type":        "group.updated",
+			"workspaceId": updatedGroup.WorkspaceID,
+			"group":       sanitizeGroupForBroadcast(*updatedGroup),
+		})
 	}
 	h.hub.Publish(wsID, "issue.updated", map[string]any{
 		"type":  "issue.updated",
@@ -285,13 +373,33 @@ func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
 }
 
 func (h *Handler) DeleteIssue(ctx context.Context, c *app.RequestContext) {
+	issueID := c.Param("id")
+	wsID := workspaceID(c)
+	groupID := ""
+	if listResp, lErr := h.client.ListIssues(ctx, &im.ListIssuesRequest{WorkspaceId: wsID}); lErr == nil && listResp != nil {
+		for _, item := range listResp.GetIssues() {
+			if item != nil && item.Id == issueID {
+				groupID = strings.TrimSpace(item.GroupId)
+				break
+			}
+		}
+	}
 	if err := h.client.DeleteIssue(ctx, &im.DeleteIssueRequest{
-		WorkspaceId: workspaceID(c),
-		IssueId:     c.Param("id"),
+		WorkspaceId: wsID,
+		IssueId:     issueID,
 	}); err != nil {
 		response.Reply(c, nil, err)
 		return
 	}
+	if err := h.getIssueWorkdirStore().DeleteByIssueID(ctx, issueID); err != nil {
+		slog.Warn("删除任务执行目录绑定失败", "issue_id", issueID, "error", err)
+	}
+	h.hub.Publish(wsID, "issue.deleted", map[string]any{
+		"type":        "issue.deleted",
+		"workspaceId": wsID,
+		"issueId":     issueID,
+		"groupId":     groupID,
+	})
 	response.Success(c, map[string]any{"deleted": true})
 }
 
@@ -334,17 +442,44 @@ func (h *Handler) publishAgentUpdated(ag dto.AgentSender, extraWS ...string) {
 	h.hub.PublishMany(targets, "agent.updated", map[string]any{"type": "agent.updated", "agent": redacted})
 }
 
+func (h *Handler) hydrateAgentWorkdir(ctx context.Context, ag *dto.AgentSender) {
+	if h == nil || ag == nil || strings.TrimSpace(ag.ID) == "" {
+		return
+	}
+	dir, err := h.getAgentWorkdirStore().GetWorkdirByAgentID(ctx, ag.ID)
+	if err != nil {
+		slog.Warn("查询 Agent 执行目录失败", "agent_id", ag.ID, "error", err)
+		return
+	}
+	ag.Workdir = dir
+}
+
 func (h *Handler) ListAgents(ctx context.Context, c *app.RequestContext) {
 	resp, err := h.client.ListAgents(ctx, &im.ListAgentsRequest{WorkspaceId: scopedWorkspaceID(c)})
 	if err != nil {
 		response.Reply(c, nil, err)
 		return
 	}
-	out := make([]dto.AgentSender, len(resp.GetAgents()))
-	for i, a := range resp.GetAgents() {
+	agents := resp.GetAgents()
+	out := make([]dto.AgentSender, len(agents))
+	agentIDs := make([]string, 0, len(agents))
+	for i, a := range agents {
 		ag := dto.FromAgent(a)
 		h.applyLivePresenceToAgent(&ag)
 		out[i] = ag
+		if ag.ID != "" {
+			agentIDs = append(agentIDs, ag.ID)
+		}
+	}
+	if len(agentIDs) > 0 {
+		workdirs, wErr := h.getAgentWorkdirStore().GetWorkdirsByAgentIDs(ctx, agentIDs)
+		if wErr != nil {
+			slog.Warn("批量加载 Agent 执行目录失败", "count", len(agentIDs), "error", wErr)
+		} else if len(workdirs) > 0 {
+			for i := range out {
+				out[i].Workdir = workdirs[out[i].ID]
+			}
+		}
 	}
 	response.Success(c, out)
 }
@@ -361,6 +496,7 @@ func (h *Handler) MountAgentToWorkspace(ctx context.Context, c *app.RequestConte
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.hydrateAgentWorkdir(ctx, &ag)
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -378,6 +514,7 @@ func (h *Handler) UnmountAgentFromWorkspace(ctx context.Context, c *app.RequestC
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.hydrateAgentWorkdir(ctx, &ag)
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -410,6 +547,7 @@ func (h *Handler) UpdateAgent(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	ag := dto.FromAgent(resp)
+	h.hydrateAgentWorkdir(ctx, &ag)
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -421,6 +559,7 @@ type updateAgentConfigBody struct {
 	RuntimeID             *string                    `json:"runtimeId"`
 	Model                 *string                    `json:"model"`
 	ThinkingLevel         *string                    `json:"thinkingLevel"`
+	Workdir               *string                    `json:"workdir"`
 	MaxConcurrentTasks    *int32                     `json:"maxConcurrentTasks"`
 	CustomArgs            *[]string                  `json:"customArgs"`
 	MCPConfigJSON         *string                    `json:"mcpConfigJson"`
@@ -435,6 +574,30 @@ func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) 
 	if err := bindJSON(c, &body); err != nil {
 		response.Reply(c, nil, err)
 		return
+	}
+	var cleanedWorkdir string
+	if body.Workdir != nil {
+		var err error
+		cleanedWorkdir, err = imdao.ValidateIssueWorkdir(*body.Workdir)
+		if err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+	}
+	uid := actorID(c)
+	rebindRuntimeID := ""
+	if body.RuntimeID != nil {
+		rt := strings.TrimSpace(*body.RuntimeID)
+		body.RuntimeID = &rt
+		if rt != "" {
+			if h.daemonHub != nil {
+				if owner, ok := h.daemonHub.RuntimeOwner(rt); ok && owner != uid {
+					response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "无权绑定其他用户的本地 Runtime"))
+					return
+				}
+			}
+			rebindRuntimeID = rt
+		}
 	}
 	wsID := scopedWorkspaceID(c)
 	req := &im.UpdateAgentConfigRequest{
@@ -473,6 +636,22 @@ func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	ag := dto.FromAgent(resp)
+	if rebindRuntimeID != "" && h.daemonHub != nil {
+		owner := strings.TrimSpace(ag.OwnerID)
+		if owner == "" {
+			owner = uid
+		}
+		h.daemonHub.BindAgentRuntime(ag.ID, owner, rebindRuntimeID, ag.Platform)
+	}
+	if body.Workdir != nil {
+		if err := h.getAgentWorkdirStore().SetAgentWorkdir(ctx, ag.ID, cleanedWorkdir, uid); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		ag.Workdir = cleanedWorkdir
+	} else {
+		h.hydrateAgentWorkdir(ctx, &ag)
+	}
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -550,6 +729,7 @@ func (h *Handler) UpdateAgentWakeMode(ctx context.Context, c *app.RequestContext
 		}
 		h.scheduler.SyncAgentCheckinBaseline(ctx, owner, ag.ID, wakeKind)
 	}
+	h.hydrateAgentWorkdir(ctx, &ag)
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag, wsID)
 	response.Success(c, ag)
@@ -563,6 +743,7 @@ type createAgentBody struct {
 	Instructions string `json:"instructions"`
 	Model        string `json:"model"`
 	GroupID      string `json:"groupId"`
+	Workdir      string `json:"workdir"`
 }
 
 func (h *Handler) CreateAgent(ctx context.Context, c *app.RequestContext) {
@@ -579,6 +760,11 @@ func (h *Handler) CreateAgent(ctx context.Context, c *app.RequestContext) {
 	platform := strings.ToLower(strings.TrimSpace(body.Platform))
 	if platform == "" || len(platform) > 32 || len([]rune(platform)) > 32 {
 		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "Agent 平台不能为空且不能超过 32 个字符"))
+		return
+	}
+	workdir, err := imdao.ValidateIssueWorkdir(body.Workdir)
+	if err != nil {
+		response.Reply(c, nil, err)
 		return
 	}
 
@@ -618,6 +804,13 @@ func (h *Handler) CreateAgent(ctx context.Context, c *app.RequestContext) {
 	}
 
 	ag := dto.FromAgent(resp)
+	if workdir != "" {
+		if err := h.getAgentWorkdirStore().SetAgentWorkdir(ctx, ag.ID, workdir, uid); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		ag.Workdir = workdir
+	}
 	if effectiveRuntimeID != "" && h.daemonHub != nil {
 		h.daemonHub.BindAgentRuntime(ag.ID, uid, effectiveRuntimeID, ag.Platform)
 	}

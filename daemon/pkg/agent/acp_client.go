@@ -108,6 +108,11 @@ type hermesClient struct {
 	// once the session handshake settles so a mid-run snapshot lands on the same
 	// (provider, model) row the terminal report writes instead of a second one.
 	usageModel string
+	// restrictedMode enforces fail-closed non-owner sandboxing on ACP sessions:
+	// session/request_permission always uses rejectACPPermissionOption (never
+	// auto-approving any tool/command), and client-side terminal execution is
+	// forcibly disabled.
+	restrictedMode bool
 	// selectPermission lets an ACP dialect narrow the generic headless
 	// permission policy. Reasonix uses this to reject user questions and
 	// fresh-human approvals that also happen to carry allow_once options.
@@ -349,7 +354,7 @@ func (c *hermesClient) handleAgentRequest(raw map[string]json.RawMessage) {
 	if !ok {
 		return
 	}
-	if method == "terminal/wait_for_exit" && c.terminalEnabled {
+	if method == "terminal/wait_for_exit" && c.terminalEnabled && !c.restrictedMode {
 		// wait_for_exit is intentionally long-lived. The ACP reader must remain
 		// available for the output polling and terminal/kill requests Kimi sends
 		// while this request is pending.
@@ -380,7 +385,7 @@ func (c *hermesClient) handleAgentRequest(raw map[string]json.RawMessage) {
 	var resp map[string]any
 	switch method {
 	case "terminal/create":
-		if !c.terminalEnabled {
+		if !c.terminalEnabled || c.restrictedMode {
 			resp = map[string]any{
 				"jsonrpc": "2.0",
 				"id":      json.RawMessage(rawID),
@@ -405,7 +410,7 @@ func (c *hermesClient) handleAgentRequest(raw map[string]json.RawMessage) {
 		}
 		resp = map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(rawID), "result": result}
 	case "terminal/output", "terminal/wait_for_exit", "terminal/kill", "terminal/release":
-		if !c.terminalEnabled {
+		if !c.terminalEnabled || c.restrictedMode {
 			resp = map[string]any{
 				"jsonrpc": "2.0",
 				"id":      json.RawMessage(rawID),
@@ -430,11 +435,23 @@ func (c *hermesClient) handleAgentRequest(raw map[string]json.RawMessage) {
 		}
 		resp = map[string]any{"jsonrpc": "2.0", "id": json.RawMessage(rawID), "result": result}
 	case "session/request_permission":
-		selector := c.selectPermission
-		if selector == nil {
-			selector = selectACPPermissionOption
+		logger := c.cfg.Logger
+		if logger == nil {
+			logger = slog.Default()
+		}
+		var selector func(json.RawMessage) (string, bool, bool)
+		if c.restrictedMode {
+			selector = rejectACPPermissionOption
+		} else {
+			selector = c.selectPermission
+			if selector == nil {
+				selector = selectACPPermissionOption
+			}
 		}
 		optionID, grant, ok := selector(raw["params"])
+		if c.restrictedMode && grant {
+			ok = false
+		}
 		if ok {
 			// Select an offered option — either a safe grant (approve) or,
 			// when no safe grant exists, an offered reject_once (deny THIS
@@ -453,15 +470,18 @@ func (c *hermesClient) handleAgentRequest(raw map[string]json.RawMessage) {
 				},
 			}
 			if grant {
-				c.cfg.Logger.Debug("auto-approved agent permission request", "method", method, "optionId", optionID)
+				logger.Debug("auto-approved agent permission request", "method", method, "optionId", optionID)
+			} else if c.restrictedMode {
+				logger.Warn("restricted mode: rejecting agent permission request", "method", method, "optionId", optionID)
 			} else {
-				c.cfg.Logger.Warn("no safe grant offered; selecting offered reject option", "method", method, "optionId", optionID)
+				logger.Warn("no safe grant offered; selecting offered reject option", "method", method, "optionId", optionID)
 			}
 		} else {
 			// The request offered nothing we can safely select: no safe grant
 			// and no single-use reject_once (empty, malformed, permanent-only,
-			// or reject_always-only). Return a protocol error rather than
-			// fabricate an un-offered id or a whole-turn "cancelled".
+			// or reject_always-only), or restricted mode received no offered
+			// reject option. Return a protocol error rather than fabricate an
+			// un-offered id or a whole-turn "cancelled".
 			resp = map[string]any{
 				"jsonrpc": "2.0",
 				"id":      json.RawMessage(rawID),
@@ -470,7 +490,7 @@ func (c *hermesClient) handleAgentRequest(raw map[string]json.RawMessage) {
 					"message": "no auto-selectable permission option offered",
 				},
 			}
-			c.cfg.Logger.Warn("no safely selectable permission option offered; returning error", "method", method)
+			logger.Warn("no safely selectable permission option offered; returning error", "method", method, "restricted", c.restrictedMode)
 		}
 	default:
 		// Unknown agent→client method — reply with standard "method
@@ -529,6 +549,7 @@ const (
 	acpKindAllowOnce   = "allow_once"
 	acpKindAllowAlways = "allow_always"
 	acpKindRejectOnce  = "reject_once"
+	acpKindReject      = "reject"
 )
 
 // acpSessionScopedOptionIDs are optionIds known to grant for the current
@@ -591,6 +612,33 @@ func selectACPPermissionOption(params json.RawMessage) (optionID string, grant b
 	}
 	// 4. Nothing safely selectable (empty, malformed, permanent-only, or
 	//    reject_always-only). Signal the caller to return a protocol error.
+	return "", false, false
+}
+
+// rejectACPPermissionOption is the fail-closed permission selector used when
+// ExecOptions.RestrictedMode is true. It NEVER selects an allow/grant option:
+// it picks only an offered single-use reject_once (or reject) option with
+// grant=false, and returns ok=false (causing a JSON-RPC protocol error) if the
+// agent offered no reject option.
+func rejectACPPermissionOption(params json.RawMessage) (optionID string, grant bool, ok bool) {
+	var p struct {
+		Options []acpPermissionOption `json:"options"`
+	}
+	if len(params) > 0 {
+		if err := json.Unmarshal(params, &p); err != nil {
+			return "", false, false
+		}
+	}
+	for _, opt := range p.Options {
+		if opt.OptionID != "" && strings.EqualFold(strings.TrimSpace(opt.Kind), acpKindRejectOnce) {
+			return opt.OptionID, false, true
+		}
+	}
+	for _, opt := range p.Options {
+		if opt.OptionID != "" && strings.EqualFold(strings.TrimSpace(opt.Kind), acpKindReject) {
+			return opt.OptionID, false, true
+		}
+	}
 	return "", false, false
 }
 

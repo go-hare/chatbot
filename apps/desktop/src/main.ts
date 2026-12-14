@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   isSafeExternalHttpUrl,
@@ -12,6 +13,7 @@ import {
   type DesktopWebViewBounds,
   type DesktopWindowState,
   type LocalAgentConsentResult,
+  type SelectDaemonWorkdirResult,
 } from '@chatbot/shared-util-desktop';
 import {
   BaseWindow,
@@ -23,12 +25,18 @@ import {
   clipboard,
   dialog,
   ipcMain,
+  nativeImage,
   session,
   shell,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
-import { DaemonManager } from './daemon-manager';
+import { DaemonManager, validateSafeDaemonWorkdir } from './daemon-manager';
+import {
+  CHATBOT_PROTOCOL,
+  DeepLinkCoordinator,
+  extractDeepLinkFromArgv,
+} from './deep-link';
 import { DeviceChooserController } from './device-chooser';
 import { GuestDialogController } from './guest-dialog-controller';
 import { GuestFileChooserController } from './guest-file-chooser-controller';
@@ -47,6 +55,7 @@ import {
 } from './static-server';
 import { TabControlLockManager } from './tab-control-lock';
 import { createDesktopTray, type DesktopTrayController } from './tray';
+import { createAppUpdater, type AppUpdaterController } from './updater';
 import {
   OPAQUE_SURFACE_COLOR,
   WcvZOrderController,
@@ -126,16 +135,24 @@ function parseBoundsArg(value: unknown): DesktopWebViewBounds {
 
 function parseNotificationArg(value: unknown): DesktopNotificationPayload {
   if (!isObjectRecord(value)) {
-    return { title: 'Pachat', body: '' };
+    return { title: 'ChatBot', body: '' };
   }
-  const title = typeof value.title === 'string' ? value.title : 'Pachat';
+  const title = typeof value.title === 'string' ? value.title : 'ChatBot';
   const body = typeof value.body === 'string' ? value.body : '';
+  const subtitle =
+    typeof value.subtitle === 'string' && value.subtitle.trim().length > 0
+      ? value.subtitle.trim()
+      : undefined;
   const groupId =
     typeof value.groupId === 'string' && value.groupId.length > 0
       ? value.groupId
       : undefined;
-  return { title, body, groupId };
+  const silent =
+    typeof value.silent === 'boolean' ? value.silent : undefined;
+  return { title, body, subtitle, groupId, silent };
 }
+
+const MAX_DAEMON_USER_ID_LENGTH = 128;
 
 function parseConfigureDaemonArg(value: unknown): ConfigureDaemonOptions {
   if (!isObjectRecord(value)) {
@@ -147,7 +164,44 @@ function parseConfigureDaemonArg(value: unknown): ConfigureDaemonOptions {
     typeof value.workdir === 'string' && value.workdir.trim().length > 0
       ? value.workdir
       : undefined;
-  return { serverUrl, token, workdir };
+  let ownerUserId: string | undefined;
+  if (value.ownerUserId !== undefined) {
+    if (typeof value.ownerUserId !== 'string') {
+      throw new Error('Daemon ownerUserId must be a string');
+    }
+    const trimmedOwner = value.ownerUserId.trim();
+    if (
+      trimmedOwner.length === 0 ||
+      trimmedOwner.length > MAX_DAEMON_USER_ID_LENGTH
+    ) {
+      throw new Error(
+        `Daemon ownerUserId must be between 1 and ${MAX_DAEMON_USER_ID_LENGTH} characters`
+      );
+    }
+    ownerUserId = trimmedOwner;
+  }
+  return {
+    serverUrl,
+    token,
+    workdir,
+    ...(ownerUserId !== undefined ? { ownerUserId } : {}),
+  };
+}
+
+function parseSyncAccountUserIdArg(value: unknown): string | null {
+  if (value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new Error('Daemon account userId must be a string or null');
+  }
+  const trimmed = value.trim();
+  if (trimmed.length > MAX_DAEMON_USER_ID_LENGTH) {
+    throw new Error(
+      `Daemon account userId must be at most ${MAX_DAEMON_USER_ID_LENGTH} characters`
+    );
+  }
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function setupApplicationMenu(isDevMode: boolean, onQuit: () => void): void {
@@ -179,7 +233,7 @@ function setupApplicationMenu(isDevMode: boolean, onQuit: () => void): void {
     { role: 'togglefullscreen' },
   ];
 
-  if (isDevMode || process.env.PACHAT_DESKTOP_DEVTOOLS === '1') {
+  if (isDevMode || process.env.CHATBOT_DESKTOP_DEVTOOLS === '1') {
     viewSubmenu.push(
       { type: 'separator' },
       {
@@ -212,7 +266,7 @@ function setupApplicationMenu(isDevMode: boolean, onQuit: () => void): void {
               { role: 'unhide' as const },
               { type: 'separator' as const },
               {
-                label: '退出 Pachat',
+                label: '退出 ChatBot',
                 accelerator: 'Command+Q',
                 click: () => onQuit(),
               },
@@ -252,6 +306,8 @@ function setupApplicationMenu(isDevMode: boolean, onQuit: () => void): void {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+app.setName('ChatBot');
+
 const singleInstanceLock = app.requestSingleInstanceLock();
 if (!singleInstanceLock) {
   app.quit();
@@ -278,11 +334,13 @@ let sidebarBrowserAgent: SidebarBrowserAgentDriver | null = null;
 let sidebarAgentBridgeServer: SidebarAgentBridgeHandle | null = null;
 let registeredGuestPreload = false;
 let trayController: DesktopTrayController | null = null;
+let appUpdater: AppUpdaterController | null = null;
 let staticServer: LocalProxyServerHandle | null = null;
 let resolvedStartUrl: string | null = null;
 let isQuitting = false;
 let cleanupStarted = false;
 let currentBadgeCount = 0;
+const activeNotifications = new Set<Notification>();
 
 function assertHubSender(event: IpcMainInvokeEvent): void {
   if (
@@ -311,13 +369,59 @@ function sendToRenderer(channel: string, payload: unknown): void {
   hubView.webContents.send(channel, payload);
 }
 
+function registerDesktopProtocolClient(): void {
+  try {
+    if (process.defaultApp) {
+      if (process.argv.length >= 2) {
+        app.setAsDefaultProtocolClient(CHATBOT_PROTOCOL, process.execPath, [
+          path.resolve(process.argv[1]),
+        ]);
+      }
+    } else {
+      app.setAsDefaultProtocolClient(CHATBOT_PROTOCOL);
+    }
+  } catch (error) {
+    console.warn(
+      `[desktop] Failed to register ${CHATBOT_PROTOCOL}:// protocol handler:`,
+      error
+    );
+  }
+}
+
+const deepLinkCoordinator = new DeepLinkCoordinator({
+  initialArgv: process.argv,
+  canDeliver: () =>
+    Boolean(
+      mainWindow &&
+        !mainWindow.isDestroyed() &&
+        hubView &&
+        !hubView.webContents.isDestroyed()
+    ),
+  deliver: (url) => {
+    sendToRenderer(IPC_CHANNELS.DEEP_LINK_RECEIVED, url);
+  },
+});
+
+function deliverDeepLink(rawUrl: string): void {
+  const result = deepLinkCoordinator.receive(rawUrl);
+  if (!result.accepted) {
+    return;
+  }
+  if (app.isReady()) {
+    void openOrRecreateMainWindow();
+  }
+}
+
 function broadcastWindowState(): void {
   if (!mainWindow || mainWindow.isDestroyed()) {
     return;
   }
   const state: DesktopWindowState = {
     isFullscreen: mainWindow.isFullScreen(),
-    isFocused: mainWindow.isFocused(),
+    isFocused:
+      mainWindow.isVisible() &&
+      !mainWindow.isMinimized() &&
+      mainWindow.isFocused(),
     platform: resolveDesktopPlatform(),
   };
   sendToRenderer(IPC_CHANNELS.WINDOW_STATE_CHANGED, state);
@@ -355,15 +459,32 @@ function requestAppQuit(): void {
   app.quit();
 }
 
+function resolveAppIconPath(): string | undefined {
+  const distIcon = path.join(__dirname, 'icon.png');
+  if (fs.existsSync(distIcon)) {
+    return distIcon;
+  }
+  const assetsIcon = path.resolve(__dirname, '../assets/icon.png');
+  return fs.existsSync(assetsIcon) ? assetsIcon : undefined;
+}
+
 function createMainWindow(): BaseWindow {
   const isMac = process.platform === 'darwin';
+  const appIconPath = resolveAppIconPath();
+  if (isMac && appIconPath && app.dock && typeof app.dock.setIcon === 'function') {
+    const dockIcon = nativeImage.createFromPath(appIconPath);
+    if (!dockIcon.isEmpty()) {
+      app.dock.setIcon(dockIcon);
+    }
+  }
   const win = new BaseWindow({
     width: 1440,
     height: 900,
     minWidth: 960,
     minHeight: 640,
     backgroundColor: OPAQUE_SURFACE_COLOR,
-    title: 'Pachat',
+    title: 'ChatBot',
+    ...(appIconPath ? { icon: appIconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
@@ -662,7 +783,7 @@ function createMainWindow(): BaseWindow {
   });
 
   win.on('close', (event) => {
-    if (!isQuitting && process.env.PACHAT_DESKTOP_QUIT_ON_CLOSE !== '1') {
+    if (!isQuitting && process.env.CHATBOT_DESKTOP_QUIT_ON_CLOSE !== '1') {
       event.preventDefault();
       webViewRegistry?.hideAll();
       win.hide();
@@ -690,6 +811,7 @@ function createMainWindow(): BaseWindow {
     webViewRegistry = null;
     zOrderController?.dispose();
     zOrderController = null;
+    deepLinkCoordinator.markRendererUnready();
     hubView = null;
     mainWindow = null;
   });
@@ -701,12 +823,23 @@ function createMainWindow(): BaseWindow {
 
   win.on('hide', () => {
     trayController?.update({ windowVisible: false });
+    broadcastWindowState();
   });
 
+  win.on('minimize', () => broadcastWindowState());
+  win.on('restore', () => broadcastWindowState());
   win.on('enter-full-screen', () => broadcastWindowState());
   win.on('leave-full-screen', () => broadcastWindowState());
   win.on('focus', () => broadcastWindowState());
   win.on('blur', () => broadcastWindowState());
+  primaryHubView.webContents.on('did-start-navigation', (details) => {
+    if (details.isMainFrame && !details.isSameDocument) {
+      deepLinkCoordinator.markRendererUnready();
+    }
+  });
+  primaryHubView.webContents.on('render-process-gone', () => {
+    deepLinkCoordinator.markRendererUnready();
+  });
   primaryHubView.webContents.on('did-finish-load', () => broadcastWindowState());
 
   return win;
@@ -722,24 +855,85 @@ function registerIpcHandlers(): void {
     return buildCapabilities(isFullscreen);
   });
 
-  ipcMain.handle(IPC_CHANNELS.SHOW_NOTIFICATION, (event, rawPayload: unknown) => {
+  ipcMain.handle(IPC_CHANNELS.DEEP_LINK_CONSUME_PENDING, (event) => {
     assertHubSender(event);
-    if (!Notification.isSupported()) {
-      return;
-    }
-    const payload = parseNotificationArg(rawPayload);
-    const notification = new Notification({
-      title: payload.title,
-      body: payload.body,
-    });
-    notification.on('click', () => {
-      showAndFocusWindow();
-      if (payload.groupId) {
-        sendToRenderer(IPC_CHANNELS.NOTIFICATION_CLICK, payload.groupId);
-      }
-    });
-    notification.show();
+    return deepLinkCoordinator.consumePending();
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHOW_NOTIFICATION,
+    (event, rawPayload: unknown): Promise<void> => {
+      assertHubSender(event);
+      if (!Notification.isSupported()) {
+        return Promise.resolve();
+      }
+      const payload = parseNotificationArg(rawPayload);
+      const notification = new Notification({
+        title: payload.title,
+        body: payload.body,
+        ...(payload.subtitle ? { subtitle: payload.subtitle } : {}),
+        ...(payload.silent !== undefined ? { silent: payload.silent } : {}),
+      });
+      const releaseNotification = (): void => {
+        activeNotifications.delete(notification);
+        notification.off('close', releaseNotification);
+        notification.off('failed', releaseNotification);
+      };
+      notification.once('close', releaseNotification);
+      notification.once('failed', releaseNotification);
+      notification.on('click', () => {
+        releaseNotification();
+        showAndFocusWindow();
+        if (payload.groupId) {
+          sendToRenderer(IPC_CHANNELS.NOTIFICATION_CLICK, payload.groupId);
+        }
+      });
+      return new Promise<void>((resolve, reject) => {
+        let settled = false;
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const onShow = (): void => {
+          settle();
+        };
+        const onFailed = (_evt: unknown, error: string): void => {
+          releaseNotification();
+          settle(new Error(error || '系统通知发送失败'));
+        };
+        const settle = (err?: Error): void => {
+          if (settled) {
+            return;
+          }
+          settled = true;
+          if (timer !== undefined) {
+            clearTimeout(timer);
+            timer = undefined;
+          }
+          notification.off('show', onShow);
+          notification.off('failed', onFailed);
+          if (err) {
+            reject(err);
+            return;
+          }
+          resolve();
+        };
+        timer = setTimeout(() => {
+          settle();
+        }, 1500);
+        notification.once('show', onShow);
+        notification.once('failed', onFailed);
+        activeNotifications.add(notification);
+        try {
+          notification.show();
+        } catch (error) {
+          releaseNotification();
+          settle(
+            error instanceof Error
+              ? error
+              : new Error(String(error || '系统通知发送失败'))
+          );
+        }
+      });
+    }
+  );
 
   ipcMain.handle(IPC_CHANNELS.SET_BADGE_COUNT, (event, rawCount: unknown) => {
     assertHubSender(event);
@@ -820,8 +1014,8 @@ function registerIpcHandlers(): void {
         defaultId: 0,
         cancelId: 1,
         title: '本地 Agent 授权确认',
-        message: `允许 Pachat 唤起本地 Agent（${agentId}）执行任务？`,
-        detail: '该操作将通过本机 pachat-daemon 在工作目录中执行本地代理命令。',
+        message: `允许 ChatBot 唤起本地 Agent（${agentId}）执行任务？`,
+        detail: '该操作将通过本机 chatbot-daemon 在工作目录中执行本地代理命令。',
       };
       const result = parentWin
         ? await dialog.showMessageBox(parentWin, dialogOptions)
@@ -1244,20 +1438,135 @@ function registerIpcHandlers(): void {
     assertHubSender(event);
     return daemonManager.probe();
   });
+
+  ipcMain.handle(
+    IPC_CHANNELS.DAEMON_SYNC_ACCOUNT,
+    (event, rawUserId: unknown) => {
+      assertHubSender(event);
+      return daemonManager.syncAccount(parseSyncAccountUserIdArg(rawUserId));
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.DAEMON_SELECT_WORKDIR,
+    async (event): Promise<SelectDaemonWorkdirResult> => {
+      assertHubSender(event);
+      const targetWin =
+        mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const dialogOptions = {
+        title: '选择 Agent 工作目录',
+        defaultPath: daemonManager.getSnapshot().workdir,
+        properties: ['openDirectory' as const, 'createDirectory' as const],
+      };
+      const selection = targetWin
+        ? await dialog.showOpenDialog(targetWin, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+      if (selection.canceled || selection.filePaths.length === 0) {
+        return { canceled: true, workdir: null };
+      }
+      const result = await daemonManager.setWorkdir(selection.filePaths[0]);
+      return {
+        canceled: false,
+        workdir: result.ok ? result.status.workdir : null,
+        ...(result.error ? { error: result.error } : {}),
+        status: result.status,
+      };
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.DAEMON_PICK_WORKDIR,
+    async (
+      event,
+      rawDefaultPath?: unknown
+    ): Promise<SelectDaemonWorkdirResult> => {
+      assertHubSender(event);
+      const trimmedDefaultPath =
+        typeof rawDefaultPath === 'string' ? rawDefaultPath.trim() : '';
+      const defaultPath =
+        trimmedDefaultPath.length > 0 &&
+        trimmedDefaultPath.length <= 1024 &&
+        !trimmedDefaultPath.includes('\0')
+          ? trimmedDefaultPath
+          : daemonManager.getSnapshot().workdir;
+      const targetWin =
+        mainWindow && !mainWindow.isDestroyed() ? mainWindow : undefined;
+      const dialogOptions = {
+        title: '选择任务执行目录',
+        defaultPath,
+        properties: ['openDirectory' as const, 'createDirectory' as const],
+      };
+      const selection = targetWin
+        ? await dialog.showOpenDialog(targetWin, dialogOptions)
+        : await dialog.showOpenDialog(dialogOptions);
+      if (selection.canceled || selection.filePaths.length === 0) {
+        return { canceled: true, workdir: null };
+      }
+      const chosenPath = selection.filePaths[0];
+      const validation = validateSafeDaemonWorkdir(
+        chosenPath,
+        os.homedir(),
+        process.platform
+      );
+      if (!validation.valid) {
+        return {
+          canceled: false,
+          workdir: null,
+          ...(validation.error ? { error: validation.error } : {}),
+        };
+      }
+      return {
+        canceled: false,
+        workdir: validation.resolvedPath ?? chosenPath,
+      };
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.UPDATER_GET_STATE, (event) => {
+    assertHubSender(event);
+    if (!appUpdater) {
+      throw new Error('App updater is not initialized');
+    }
+    return appUpdater.getState();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.UPDATER_CHECK, (event) => {
+    assertHubSender(event);
+    if (!appUpdater) {
+      throw new Error('App updater is not initialized');
+    }
+    return appUpdater.checkForUpdates();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.UPDATER_DOWNLOAD, (event) => {
+    assertHubSender(event);
+    if (!appUpdater) {
+      throw new Error('App updater is not initialized');
+    }
+    return appUpdater.downloadUpdate();
+  });
+
+  ipcMain.handle(IPC_CHANNELS.UPDATER_INSTALL, (event) => {
+    assertHubSender(event);
+    if (!appUpdater) {
+      throw new Error('App updater is not initialized');
+    }
+    return appUpdater.installUpdate();
+  });
 }
 
 async function resolveStartUrl(): Promise<{
   readonly url: string;
   readonly isDevMode: boolean;
 }> {
-  const devUrl = process.env.PACHAT_DESKTOP_URL?.trim();
+  const devUrl = process.env.CHATBOT_DESKTOP_URL?.trim();
   if (devUrl && isSafeExternalHttpUrl(devUrl)) {
     return { url: devUrl, isDevMode: true };
   }
 
   staticServer = await startLocalProxyServer({
     staticDir: resolveWebDistDir(),
-    backendOrigin: process.env.PACHAT_BACKEND_URL,
+    backendOrigin: process.env.CHATBOT_BACKEND_URL,
   });
   return { url: staticServer.url, isDevMode: false };
 }
@@ -1278,6 +1587,21 @@ async function openOrRecreateMainWindow(): Promise<void> {
 }
 
 async function bootstrap(): Promise<void> {
+  appUpdater = createAppUpdater({
+    fallbackVersion: app.getVersion(),
+    downloadsDir: path.join(app.getPath('userData'), 'updates'),
+    openPathFn: (filePath) => shell.openPath(filePath),
+    showItemInFolderFn: (filePath) => {
+      shell.showItemInFolder(filePath);
+    },
+    openExternalFn: async (url) => {
+      await shell.openExternal(url);
+    },
+    onStateChange: (state) => {
+      sendToRenderer(IPC_CHANNELS.UPDATER_STATE_CHANGED, state);
+    },
+  });
+
   registerIpcHandlers();
 
   const { url, isDevMode } = await resolveStartUrl();
@@ -1394,8 +1718,8 @@ async function bootstrap(): Promise<void> {
   });
 
   daemonManager.setExtraEnv({
-    PACHAT_SIDEBAR_BROWSER_URL: sidebarAgentBridgeServer.url,
-    PACHAT_SIDEBAR_BROWSER_TOKEN: sidebarAgentBridgeServer.token,
+    CHATBOT_SIDEBAR_BROWSER_URL: sidebarAgentBridgeServer.url,
+    CHATBOT_SIDEBAR_BROWSER_TOKEN: sidebarAgentBridgeServer.token,
   });
 
   trayController = createDesktopTray(
@@ -1425,12 +1749,25 @@ async function bootstrap(): Promise<void> {
   });
 
   await hubView?.webContents.loadURL(url);
-  void daemonManager.autoStartIfConfigured();
+  appUpdater?.startScheduledChecks();
+  void daemonManager.prepareOnBoot();
 }
 
 if (singleInstanceLock) {
-  app.on('second-instance', () => {
-    void openOrRecreateMainWindow();
+  registerDesktopProtocolClient();
+
+  app.on('open-url', (event, url) => {
+    event.preventDefault();
+    deliverDeepLink(url);
+  });
+
+  app.on('second-instance', (_event, argv) => {
+    const deepLink = extractDeepLinkFromArgv(argv);
+    if (deepLink) {
+      deliverDeepLink(deepLink);
+    } else {
+      void openOrRecreateMainWindow();
+    }
   });
 
   app.on('activate', () => {
@@ -1438,7 +1775,7 @@ if (singleInstanceLock) {
   });
 
   app.on('window-all-closed', () => {
-    if (isQuitting || process.env.PACHAT_DESKTOP_QUIT_ON_CLOSE === '1') {
+    if (isQuitting || process.env.CHATBOT_DESKTOP_QUIT_ON_CLOSE === '1') {
       app.quit();
     }
   });
@@ -1474,6 +1811,8 @@ if (singleInstanceLock) {
         zOrderController = null;
         trayController?.destroy();
         trayController = null;
+        appUpdater?.stop();
+        appUpdater = null;
         await Promise.allSettled([
           sidebarAgentBridgeServer?.close(),
           daemonManager.dispose(),

@@ -1,0 +1,11 @@
+{
+  "title": "文档导航",
+  "pages": [
+    "index",
+    "quick-start",
+    "docker-deploy",
+    "architecture",
+    "desktop-browser",
+    "daemon"
+  ]
+}

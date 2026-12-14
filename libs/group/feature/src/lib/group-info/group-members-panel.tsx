@@ -22,6 +22,7 @@ import { MakePublicModal } from './make-public-modal';
 
 export interface GroupMembersPanelProps {
   readonly group: ChatGroup;
+  readonly currentUserId?: string | null;
   readonly ownAgentIds?: readonly string[];
   readonly onClose: () => void;
   readonly onMentionAgent: (agent: AgentSender) => void;
@@ -30,7 +31,6 @@ export interface GroupMembersPanelProps {
   readonly onSelectSender?: (sender: Sender) => void;
   readonly onUpdateGroupSettings?: (patch: GroupSettingsPatch) => void;
   readonly onRemoveMember?: (memberId: string) => void;
-  readonly onTransferOwner?: (memberId: string) => void;
   readonly onLeaveGroup?: () => void;
   readonly onDissolveGroup?: () => void;
   readonly onGroupClosed?: () => void;
@@ -38,6 +38,7 @@ export interface GroupMembersPanelProps {
 
 export function GroupMembersPanel({
   group,
+  currentUserId,
   ownAgentIds,
   onClose,
   onMentionAgent,
@@ -46,7 +47,6 @@ export function GroupMembersPanel({
   onSelectSender,
   onUpdateGroupSettings,
   onRemoveMember,
-  onTransferOwner,
   onLeaveGroup,
   onDissolveGroup,
   onGroupClosed,
@@ -55,7 +55,6 @@ export function GroupMembersPanel({
   const storeRemoveMemberFromGroup = useGroupStore(
     (s) => s.removeMemberFromGroup
   );
-  const storeTransferGroupOwner = useGroupStore((s) => s.transferGroupOwner);
   const storeLeaveGroup = useGroupStore((s) => s.leaveGroup);
   const storeDissolveGroup = useGroupStore((s) => s.dissolveGroup);
 
@@ -79,17 +78,6 @@ export function GroupMembersPanel({
       storeRemoveMemberFromGroup(group.id, memberId);
     },
     [group.id, onRemoveMember, storeRemoveMemberFromGroup]
-  );
-
-  const handleTransferOwner = useCallback(
-    (memberId: string) => {
-      if (onTransferOwner) {
-        onTransferOwner(memberId);
-        return;
-      }
-      storeTransferGroupOwner(group.id, memberId);
-    },
-    [group.id, onTransferOwner, storeTransferGroupOwner]
   );
 
   const handleLeaveGroup = useCallback(() => {
@@ -125,7 +113,16 @@ export function GroupMembersPanel({
     () => new Set(ownAgentIds ?? []),
     [ownAgentIds]
   );
-  const ownerId = group.ownerId ?? 'human-self';
+  const resolvedCurrentUserId =
+    currentUserId !== undefined
+      ? (currentUserId ?? undefined)
+      : humans.find((member) => member.isSelf)?.id;
+  const ownerId = group.ownerId;
+  const isGroupOwner = Boolean(
+    resolvedCurrentUserId &&
+      group.ownerId &&
+      group.ownerId === resolvedCurrentUserId
+  );
 
   const [activeModal, setActiveModal] = useState<ActivePanelModal>(null);
 
@@ -167,6 +164,8 @@ export function GroupMembersPanel({
         humans={humans}
         agents={agents}
         ownerId={ownerId}
+        currentUserId={resolvedCurrentUserId}
+        isGroupOwner={isGroupOwner}
         ownAgentIdSet={ownAgentIdSet}
         collabSummary={collabSummary}
         onClose={onClose}
@@ -180,7 +179,6 @@ export function GroupMembersPanel({
         onOpenWakeSettings={onOpenWakeSettings}
         onUpdateGroupSettings={handleUpdateGroupSettings}
         onRemoveMember={handleRemoveMember}
-        onTransferOwner={handleTransferOwner}
         onLeaveGroup={handleLeaveGroup}
       />
 

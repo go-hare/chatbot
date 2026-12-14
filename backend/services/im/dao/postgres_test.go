@@ -53,7 +53,7 @@ func resetAndApplySchema(t *testing.T, db boot.Database) {
 		workspaces, workspace_members, workspace_invites, users,
 		user_credentials, personal_access_tokens,
 		agents, workspace_agent_bindings, pairing_codes,
-		groups, group_member_reads, messages, issue_statuses, issues,
+		groups, group_invites, group_member_reads, messages, issue_statuses, issues,
 		user_contacts, entity_friendships, entity_friend_requests,
 		knowledge_files, workspace_skills,
 		scheduled_job_runs, scheduled_jobs;`
@@ -128,11 +128,11 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	if err != nil || len(members) != 2 {
 		t.Fatalf("ListWorkspaceMembers = %d, err=%v", len(members), err)
 	}
-	wsStatuses, err := store.ListIssueStatuses(ctx, createdWS.ID, false)
+	wsStatuses, err := store.ListIssueStatuses(ctx, createdWS.ID, "user-self", false)
 	if err != nil || len(wsStatuses) != 5 {
 		t.Fatalf("new workspace should have 5 default statuses, got %d (%v)", len(wsStatuses), err)
 	}
-	wsSkills, err := store.ListWorkspaceSkills(ctx, createdWS.ID)
+	wsSkills, err := store.ListWorkspaceSkills(ctx, createdWS.ID, "user-self")
 	if err != nil || len(wsSkills) != 3 {
 		t.Fatalf("new workspace should have 3 default skills, got %d (%v)", len(wsSkills), err)
 	}
@@ -269,10 +269,10 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	if err != nil || len(kfs) != 1 {
 		t.Fatalf("ListKnowledgeFiles = %d, err=%v", len(kfs), err)
 	}
-	if err := store.DeleteKnowledgeFile(ctx, "ws-default", grp.ID, kf.ID); err != nil {
+	if err := store.DeleteKnowledgeFile(ctx, "ws-default", grp.ID, kf.ID, "user-self"); err != nil {
 		t.Fatalf("DeleteKnowledgeFile failed: %v", err)
 	}
-	if err := store.DissolveGroup(ctx, "ws-default", grp.ID); err != nil {
+	if err := store.DissolveGroup(ctx, "ws-default", grp.ID, "user-self"); err != nil {
 		t.Fatalf("DissolveGroup failed: %v", err)
 	}
 	if _, err := store.GetGroup(ctx, "ws-default", grp.ID, "user-self"); errno.Code(err) != http.StatusNotFound {
@@ -299,7 +299,7 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 		t.Fatalf("duplicate status key should return 409, got %v", err)
 	}
 	// Reorder
-	reordered, err := store.ReorderIssueStatuses(ctx, "ws-default", []string{customSt.ID, "ws-default-st-todo"})
+	reordered, err := store.ReorderIssueStatuses(ctx, "ws-default", "user-self", []string{customSt.ID, "ws-default-st-todo"})
 	if err != nil || reordered[0].ID != customSt.ID || reordered[0].Position != 0 {
 		t.Fatalf("ReorderIssueStatuses failed: %+v %v", reordered, err)
 	}
@@ -338,13 +338,13 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	if err != nil || issueToMigrate.Issue.ChatMode != "group" {
 		t.Fatalf("CreateIssue(group) failed: %+v %v", issueToMigrate, err)
 	}
-	if err := store.DeleteIssueStatus(ctx, "ws-default", "ws-default-st-todo", "in_progress"); errno.Code(err) != http.StatusBadRequest {
+	if err := store.DeleteIssueStatus(ctx, "ws-default", "ws-default-st-todo", "user-self", "in_progress"); errno.Code(err) != http.StatusBadRequest {
 		t.Fatalf("deleting system status should return 400, got %v", err)
 	}
-	if err := store.DeleteIssueStatus(ctx, "ws-default", customSt.ID, "in_progress"); err != nil {
+	if err := store.DeleteIssueStatus(ctx, "ws-default", customSt.ID, "user-self", "in_progress"); err != nil {
 		t.Fatalf("DeleteIssueStatus failed: %v", err)
 	}
-	issues, err := store.ListIssues(ctx, "ws-default")
+	issues, err := store.ListIssues(ctx, "ws-default", "user-self")
 	if err != nil {
 		t.Fatalf("ListIssues failed: %v", err)
 	}
@@ -357,7 +357,7 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	if !migratedOK {
 		t.Fatalf("issue was not migrated to in_progress after DeleteIssueStatus")
 	}
-	if err := store.DeleteIssue(ctx, "ws-default", issueToMigrate.Issue.ID); err != nil {
+	if err := store.DeleteIssue(ctx, "ws-default", issueToMigrate.Issue.ID, "user-self"); err != nil {
 		t.Fatalf("DeleteIssue failed: %v", err)
 	}
 
@@ -397,15 +397,25 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	if _, err := store.PairAgent(ctx, "ws-default", "user-self", pc.Code, "重复", "claude", ""); errno.Code(err) != http.StatusBadRequest {
 		t.Fatalf("consumed pairing code should fail 400, got %v", err)
 	}
-	_, rskills, err := store.SyncAgentSkills(ctx, "ws-default", paired.ID)
-	if err != nil || len(rskills) != 3 {
-		t.Fatalf("SyncAgentSkills failed: len=%d err=%v", len(rskills), err)
+	// SyncAgentSkills returns real persisted runtime skills without injecting fake mock skills.
+	_, rskillsEmpty, err := store.SyncAgentSkills(ctx, "ws-default", paired.ID, "user-self")
+	if err != nil || len(rskillsEmpty) != 0 {
+		t.Fatalf("SyncAgentSkills before daemon push = len=%d err=%v, want 0", len(rskillsEmpty), err)
 	}
-	skills, _, err := store.ImportAgentSkill(ctx, "ws-default", paired.ID, "universal-git-diff", "universal")
+	if _, err := store.UpdateAgentRuntimeSkills(ctx, paired.ID, []model.SkillEntry{
+		{ID: "rsk-real-1", Key: "real-daemon-skill", Name: "Real Daemon Skill", Root: "universal", Enabled: true},
+	}); err != nil {
+		t.Fatalf("UpdateAgentRuntimeSkills failed: %v", err)
+	}
+	_, rskills, err := store.SyncAgentSkills(ctx, "ws-default", paired.ID, "user-self")
+	if err != nil || len(rskills) != 1 || rskills[0].Key != "real-daemon-skill" {
+		t.Fatalf("SyncAgentSkills failed: %+v err=%v", rskills, err)
+	}
+	skills, _, err := store.ImportAgentSkill(ctx, "ws-default", paired.ID, "real-daemon-skill", "universal")
 	if err != nil || len(skills) != 1 {
 		t.Fatalf("ImportAgentSkill failed: len=%d err=%v", len(skills), err)
 	}
-	skills, _, err = store.ToggleAgentSkill(ctx, "ws-default", paired.ID, "universal-git-diff", "universal", false)
+	skills, _, err = store.ToggleAgentSkill(ctx, "ws-default", paired.ID, "real-daemon-skill", "universal", false)
 	if err != nil || skills[0].Enabled {
 		t.Fatalf("ToggleAgentSkill failed: %+v %v", skills, err)
 	}
@@ -507,7 +517,7 @@ func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
 		t.Fatalf("backfilled user-zhou credential login failed: %v", err)
 	}
 
-	// 3. Register new user atomically (user + credentials + personal workspace + 6 statuses + 个人备忘录)
+	// 3. Register new user atomically (user + credentials + personal workspace + 6 statuses + 3 isolated onboarding conversations)
 	reg, err := store.RegisterUser(ctx, dao.RegisterUserInput{
 		Username:    "pg.tester",
 		Email:       "pg@example.com",
@@ -531,13 +541,89 @@ func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
 	if err != nil || len(regWS) != 1 || regWS[0].ID != "ws-personal-"+reg.UserID || regWS[0].Kind != "personal" {
 		t.Fatalf("registered personal workspace invalid: %+v err=%v", regWS, err)
 	}
-	regStatuses, err := store.ListIssueStatuses(ctx, regWS[0].ID, false)
+	regStatuses, err := store.ListIssueStatuses(ctx, regWS[0].ID, reg.UserID, false)
 	if err != nil || len(regStatuses) != 6 {
 		t.Fatalf("registered personal workspace should have 6 statuses, got %d (%v)", len(regStatuses), err)
 	}
 	regGroups, err := store.ListGroups(ctx, regWS[0].ID, reg.UserID)
-	if err != nil || len(regGroups) != 1 || regGroups[0].Name != "个人备忘录" {
-		t.Fatalf("registered personal memo group invalid: %+v err=%v", regGroups, err)
+	if err != nil || len(regGroups) != 3 {
+		t.Fatalf("registered onboarding groups = %d, err=%v; want 3 (%+v)", len(regGroups), err, regGroups)
+	}
+	byName := make(map[string]model.ChatGroup, len(regGroups))
+	for _, g := range regGroups {
+		if g.WorkspaceID != regWS[0].ID || g.OwnerID != reg.UserID || g.Visibility != "private" {
+			t.Fatalf("onboarding group ownership/visibility invalid: %+v", g)
+		}
+		if len(g.Members) != 1 || g.Members[0].ID != reg.UserID {
+			t.Fatalf("onboarding group should contain only owner member: %+v", g)
+		}
+		if g.UnreadCount != 0 || g.ReadSeq != g.LastSeq || g.LastMessagePreview == "" {
+			t.Fatalf("onboarding group read state or preview invalid: %+v", g)
+		}
+		byName[g.Name] = g
+	}
+	guideGrp, ok := byName["ChatBot 新手指南"]
+	if !ok || !guideGrp.Pinned || guideGrp.IsDirect || guideGrp.LastSeq != 2 || !strings.HasPrefix(guideGrp.ID, "grp-guide-") {
+		t.Fatalf("guide starter group invalid: %+v", guideGrp)
+	}
+	memoGrp, ok := byName["个人备忘录"]
+	if !ok || memoGrp.Pinned || !memoGrp.IsDirect || memoGrp.LastSeq != 1 || !strings.HasPrefix(memoGrp.ID, "grp-memo-") {
+		t.Fatalf("memo starter group invalid: %+v", memoGrp)
+	}
+	sampleGrp, ok := byName["多 Agent 协作示例"]
+	if !ok || sampleGrp.Pinned || sampleGrp.IsDirect || sampleGrp.LastSeq != 2 || !strings.HasPrefix(sampleGrp.ID, "grp-sample-") {
+		t.Fatalf("sample starter group invalid: %+v", sampleGrp)
+	}
+
+	guideMsgs, err := store.ListMessages(ctx, regWS[0].ID, guideGrp.ID, reg.UserID)
+	if err != nil || len(guideMsgs) != 2 || guideMsgs[0].Seq != 1 || guideMsgs[0].Kind != "system" || guideMsgs[1].Seq != 2 || guideMsgs[1].Kind != "message" || guideMsgs[1].Sender.ID != "chatbot-guide" || guideMsgs[1].Sender.IsSelf {
+		t.Fatalf("guide onboarding messages invalid: %+v err=%v", guideMsgs, err)
+	}
+	memoMsgs, err := store.ListMessages(ctx, regWS[0].ID, memoGrp.ID, reg.UserID)
+	if err != nil || len(memoMsgs) != 1 || memoMsgs[0].Seq != 1 || memoMsgs[0].Kind != "system" {
+		t.Fatalf("memo onboarding messages invalid: %+v err=%v", memoMsgs, err)
+	}
+	sampleMsgs, err := store.ListMessages(ctx, regWS[0].ID, sampleGrp.ID, reg.UserID)
+	if err != nil || len(sampleMsgs) != 2 || sampleMsgs[0].Seq != 1 || sampleMsgs[0].Kind != "system" || sampleMsgs[1].Seq != 2 || sampleMsgs[1].Kind != "message" || sampleMsgs[1].Sender.ID != "chatbot-guide" {
+		t.Fatalf("sample onboarding messages invalid: %+v err=%v", sampleMsgs, err)
+	}
+
+	// Cross-user isolation: another newly registered user and seeded users have zero cross-user leakage
+	reg2, err := store.RegisterUser(ctx, dao.RegisterUserInput{
+		Username:    "pg.tester2",
+		Email:       "pg2@example.com",
+		Password:    "pgsecret123",
+		DisplayName: "PG 测试员2",
+	})
+	if err != nil {
+		t.Fatalf("second RegisterUser failed: %v", err)
+	}
+	regGlobalGroups, err := store.ListGroups(ctx, "all", reg.UserID)
+	if err != nil || len(regGlobalGroups) != 3 {
+		t.Fatalf("reg global inbox should only contain own 3 onboarding groups, got %d (%v)", len(regGlobalGroups), err)
+	}
+	reg2GlobalGroups, err := store.ListGroups(ctx, "all", reg2.UserID)
+	if err != nil || len(reg2GlobalGroups) != 3 {
+		t.Fatalf("reg2 global inbox should only contain own 3 onboarding groups, got %d (%v)", len(reg2GlobalGroups), err)
+	}
+	regGroupIDs := map[string]bool{guideGrp.ID: true, memoGrp.ID: true, sampleGrp.ID: true}
+	for _, g := range reg2GlobalGroups {
+		if regGroupIDs[g.ID] || g.WorkspaceID == regWS[0].ID {
+			t.Fatalf("cross-user leakage into reg2 global groups: %+v", g)
+		}
+	}
+	leakedInWS, err := store.ListGroups(ctx, regWS[0].ID, reg2.UserID)
+	if err != nil || len(leakedInWS) != 0 {
+		t.Fatalf("reg2 should see 0 groups inside reg personal workspace, got %+v err=%v", leakedInWS, err)
+	}
+	selfGlobalGroups, err := store.ListGroups(ctx, "all", "user-self")
+	if err != nil {
+		t.Fatalf("ListGroups(user-self) failed: %v", err)
+	}
+	for _, g := range selfGlobalGroups {
+		if regGroupIDs[g.ID] {
+			t.Fatalf("reg onboarding group leaked into seeded user-self global inbox: %+v", g)
+		}
 	}
 
 	// 4. Change password on seeded user-self + verify reopen does NOT overwrite changed password
@@ -578,6 +664,19 @@ func TestPostgresStoreAuthAndPATPersistence(t *testing.T) {
 	}
 	if _, err := store2.AuthenticateUser(ctx, "pg.tester", "pgsecret123"); err != nil {
 		t.Fatalf("registered user login did not survive reopen: %v", err)
+	}
+	reloadedRegGroups, err := store2.ListGroups(ctx, regWS[0].ID, reg.UserID)
+	if err != nil || len(reloadedRegGroups) != 3 {
+		t.Fatalf("registered onboarding groups did not survive reopen: len=%d err=%v", len(reloadedRegGroups), err)
+	}
+	for _, g := range reloadedRegGroups {
+		if g.UnreadCount != 0 || g.ReadSeq != g.LastSeq {
+			t.Fatalf("onboarding group read cursor did not survive reopen: %+v", g)
+		}
+	}
+	reloadedGuideMsgs, err := store2.ListMessages(ctx, regWS[0].ID, guideGrp.ID, reg.UserID)
+	if err != nil || len(reloadedGuideMsgs) != 2 || reloadedGuideMsgs[1].Sender.ID != "chatbot-guide" {
+		t.Fatalf("onboarding guide messages did not survive reopen: %+v err=%v", reloadedGuideMsgs, err)
 	}
 	patsAfter, err := store2.ListPersonalAccessTokens(ctx, reg.UserID)
 	if err != nil || len(patsAfter) != 1 || patsAfter[0].LastUsedAt == "" {
@@ -1307,5 +1406,118 @@ func TestPostgresColdBootGatewayBeforeIMSeedRace(t *testing.T) {
 	}
 	if len(ov.Friends) != 2 || len(ov.FriendRequests) != 2 {
 		t.Fatalf("legacy contacts migration missed on cold boot: friends=%d reqs=%d", len(ov.Friends), len(ov.FriendRequests))
+	}
+}
+
+func TestPostgresPerUserGroupPrefsRecallPreviewAndDissolveCascade(t *testing.T) {
+	db := openTestPostgres(t)
+	resetAndApplySchema(t, db)
+
+	store, err := dao.NewPostgresStore(db)
+	if err != nil {
+		t.Fatalf("NewPostgresStore failed: %v", err)
+	}
+	ctx := context.Background()
+
+	grp, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Name:        "PG 偏好与撤回验证群",
+		MemberIDs:   []string{"user-zhou"},
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup failed: %v", err)
+	}
+
+	// 1. Per-user Pinned/Muted isolation.
+	pinnedTrue := true
+	mutedTrue := true
+	updatedA, err := store.UpdateGroup(ctx, "all", grp.ID, "user-self", dao.UpdateGroupPatch{
+		Pinned: &pinnedTrue,
+		Muted:  &mutedTrue,
+	})
+	if err != nil || !updatedA.Pinned || !updatedA.Muted {
+		t.Fatalf("UpdateGroup(user-self pin+mute) = (%+v, %v), want pinned=true muted=true", updatedA, err)
+	}
+
+	// Shared groups row must remain pinned=false, muted=false.
+	var rawPinned, rawMuted bool
+	if err := db.GORM().Raw("SELECT pinned, muted FROM groups WHERE id = ?", grp.ID).Row().Scan(&rawPinned, &rawMuted); err != nil {
+		t.Fatalf("query groups row failed: %v", err)
+	}
+	if rawPinned || rawMuted {
+		t.Fatalf("groups table global columns mutated: pinned=%v muted=%v, want false/false", rawPinned, rawMuted)
+	}
+
+	viewB, err := store.GetGroup(ctx, "all", grp.ID, "user-zhou")
+	if err != nil || viewB.Pinned || viewB.Muted {
+		t.Fatalf("user-zhou GetGroup leaked prefs: pinned=%v muted=%v err=%v", viewB.Pinned, viewB.Muted, err)
+	}
+	listA, err := store.ListGroups(ctx, "ws-default", "user-self")
+	if err != nil {
+		t.Fatalf("ListGroups(user-self) failed: %v", err)
+	}
+	listB, err := store.ListGroups(ctx, "ws-default", "user-zhou")
+	if err != nil {
+		t.Fatalf("ListGroups(user-zhou) failed: %v", err)
+	}
+	for _, g := range listA {
+		if g.ID == grp.ID && (!g.Pinned || !g.Muted) {
+			t.Fatalf("ListGroups(user-self) prefs = (%v,%v), want (true,true)", g.Pinned, g.Muted)
+		}
+	}
+	for _, g := range listB {
+		if g.ID == grp.ID && (g.Pinned || g.Muted) {
+			t.Fatalf("ListGroups(user-zhou) prefs = (%v,%v), want (false,false)", g.Pinned, g.Muted)
+		}
+	}
+
+	// Partial pref update (only Muted=false) must preserve Pinned=true for User A.
+	mutedFalse := false
+	updatedA2, err := store.UpdateGroup(ctx, "all", grp.ID, "user-self", dao.UpdateGroupPatch{Muted: &mutedFalse})
+	if err != nil || !updatedA2.Pinned || updatedA2.Muted {
+		t.Fatalf("partial pref update = (pinned=%v muted=%v err=%v), want (true,false,nil)", updatedA2.Pinned, updatedA2.Muted, err)
+	}
+
+	// 2. RecallMessage updates LastMessagePreview when recalling latest message.
+	msg, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		ActorID:     "user-self",
+		Text:        "PG 机密消息",
+		OpKey:       "pg-recall-latest",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage failed: %v", err)
+	}
+	if _, err := store.RecallMessage(ctx, "all", grp.ID, "user-self", msg.Seq); err != nil {
+		t.Fatalf("RecallMessage failed: %v", err)
+	}
+	afterRecall, err := store.GetGroup(ctx, "all", grp.ID, "user-zhou")
+	if err != nil {
+		t.Fatalf("GetGroup after RecallMessage failed: %v", err)
+	}
+	wantPreview := msg.Sender.Name + " 撤回了一条消息"
+	if afterRecall.LastMessagePreview != wantPreview {
+		t.Fatalf("LastMessagePreview = %q, want %q", afterRecall.LastMessagePreview, wantPreview)
+	}
+
+	// 3. DissolveGroup cascades group_member_prefs and issue_workdirs.
+	wdStore, err := dao.NewPostgresIssueWorkdirStore(db.GORM())
+	if err != nil {
+		t.Fatalf("NewPostgresIssueWorkdirStore failed: %v", err)
+	}
+	if err := wdStore.SetIssueWorkdir(ctx, "iss-dissolve", grp.ID, "ws-default", "/tmp/dissolve-wd", "user-self"); err != nil {
+		t.Fatalf("SetIssueWorkdir failed: %v", err)
+	}
+	if err := store.DissolveGroup(ctx, "all", grp.ID, "user-self"); err != nil {
+		t.Fatalf("DissolveGroup failed: %v", err)
+	}
+	var prefCount int64
+	if err := db.GORM().Table("group_member_prefs").Where("group_id = ?", grp.ID).Count(&prefCount).Error; err != nil || prefCount != 0 {
+		t.Fatalf("group_member_prefs not cleaned up on DissolveGroup: count=%d err=%v", prefCount, err)
+	}
+	if wd, err := wdStore.GetWorkdirByGroupID(ctx, grp.ID); err != nil || wd != "" {
+		t.Fatalf("issue_workdirs not cleaned up on DissolveGroup: wd=%q err=%v", wd, err)
 	}
 }

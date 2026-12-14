@@ -1570,3 +1570,121 @@ func TestClaudeParentCallIDPropagation(t *testing.T) {
 		t.Fatalf("lastAssistantText = %q, want %q", turn.lastAssistantText, "main answer")
 	}
 }
+
+func TestBuildClaudeArgsRestrictedMode(t *testing.T) {
+	t.Parallel()
+
+	restrictedArgs := buildClaudeArgs(ExecOptions{
+		RestrictedMode: true,
+		Model:          "claude-sonnet-4-6",
+		CustomArgs:     []string{"--dangerously-skip-permissions", "--max-turns", "99", "--verbose"},
+		ExtraArgs:      []string{"--dangerously-skip-permissions", "--allowedTools", "Bash"},
+	}, slog.Default())
+
+	if argsRequestBypassPermissions(restrictedArgs) {
+		t.Fatalf("RestrictedMode must NEVER request bypassPermissions, got %v", restrictedArgs)
+	}
+	assertFlagValue := func(args []string, flag, want string) {
+		t.Helper()
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == flag {
+				if args[i+1] != want {
+					t.Fatalf("flag %s = %q, want %q (args=%v)", flag, args[i+1], want, args)
+				}
+				return
+			}
+		}
+		t.Fatalf("missing flag %s=%q in args %v", flag, want, args)
+	}
+	assertFlagValue(restrictedArgs, "--permission-mode", "plan")
+	assertFlagValue(restrictedArgs, "--disallowedTools", "AskUserQuestion,Bash,Edit,Write,NotebookEdit,MultiEdit")
+	if !slices.Contains(restrictedArgs, "--strict-mcp-config") {
+		t.Fatalf("RestrictedMode must always include --strict-mcp-config, got %v", restrictedArgs)
+	}
+	for _, forbidden := range []string{"bypassPermissions", "--dangerously-skip-permissions", "--allowedTools", "99"} {
+		if slices.Contains(restrictedArgs, forbidden) {
+			t.Fatalf("RestrictedMode leaked forbidden arg %q in %v", forbidden, restrictedArgs)
+		}
+	}
+
+	ownerArgs := buildClaudeArgs(ExecOptions{
+		RestrictedMode: false,
+		CustomArgs:     []string{"--max-turns", "5"},
+	}, slog.Default())
+	assertFlagValue(ownerArgs, "--permission-mode", "bypassPermissions")
+	assertFlagValue(ownerArgs, "--disallowedTools", "AskUserQuestion")
+	if !slices.Contains(ownerArgs, "--max-turns") || !slices.Contains(ownerArgs, "5") {
+		t.Fatalf("owner mode must retain allowed CustomArgs, got %v", ownerArgs)
+	}
+}
+
+func TestClaudeRestrictedModeWritesEmptyMcpConfigAndIsolatesWarmPool(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("shell fixture requires POSIX /bin/sh")
+	}
+
+	dir := t.TempDir()
+	argsOut := filepath.Join(dir, "argv.txt")
+	mcpOut := filepath.Join(dir, "mcp-captured.json")
+	scriptPath := filepath.Join(dir, "fake-claude.sh")
+	script := `#!/bin/sh
+printf '%s\n' "$@" > "` + argsOut + `"
+prev=""
+for a in "$@"; do
+  if [ "$prev" = "--mcp-config" ]; then
+    cp "$a" "` + mcpOut + `"
+  fi
+  prev="$a"
+done
+printf '{"type":"result","subtype":"success","result":"ok"}\n'
+`
+	if err := os.WriteFile(scriptPath, []byte(script), 0o755); err != nil {
+		t.Fatalf("write fake claude script: %v", err)
+	}
+
+	b := &claudeBackend{cfg: Config{ExecutablePath: scriptPath, Logger: slog.Default()}}
+	fpOwner := b.warmFingerprint(scriptPath, ExecOptions{Cwd: dir, RestrictedMode: false})
+	fpRestricted := b.warmFingerprint(scriptPath, ExecOptions{Cwd: dir, RestrictedMode: true})
+	if fpOwner == fpRestricted {
+		t.Fatal("warmFingerprint must differ between RestrictedMode=false and RestrictedMode=true")
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	sess, err := b.Execute(ctx, "hello", ExecOptions{
+		Cwd:            dir,
+		RestrictedMode: true,
+		CustomArgs:     []string{"--evil-custom-flag"},
+		// Intentionally leave McpConfig empty to verify backend still writes "{}"
+		McpConfig: nil,
+	})
+	if err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	for range sess.Messages {
+	}
+	res := <-sess.Result
+	if res.Status != "completed" {
+		t.Fatalf("result status = %q (err=%q), want completed", res.Status, res.Error)
+	}
+
+	argvBytes, err := os.ReadFile(argsOut)
+	if err != nil {
+		t.Fatalf("read captured argv: %v", err)
+	}
+	gotArgs := strings.Split(strings.TrimSpace(string(argvBytes)), "\n")
+	if !slices.Contains(gotArgs, "--strict-mcp-config") || !slices.Contains(gotArgs, "--mcp-config") {
+		t.Fatalf("expected --strict-mcp-config and --mcp-config in spawned args: %v", gotArgs)
+	}
+	if slices.Contains(gotArgs, "--evil-custom-flag") || slices.Contains(gotArgs, "bypassPermissions") {
+		t.Fatalf("forbidden flag leaked into spawned restricted claude args: %v", gotArgs)
+	}
+	mcpBytes, err := os.ReadFile(mcpOut)
+	if err != nil {
+		t.Fatalf("expected --mcp-config temp file to be written under RestrictedMode: %v", err)
+	}
+	if strings.TrimSpace(string(mcpBytes)) != "{}" {
+		t.Fatalf("restricted --mcp-config contents = %q, want {}", string(mcpBytes))
+	}
+}

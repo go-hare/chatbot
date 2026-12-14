@@ -271,6 +271,7 @@ export interface MessageStoreState {
     Record<string, readonly MessageAttachment[]>
   >;
   readonly attachmentErrorByGroup: Readonly<Record<string, string | null>>;
+  readonly thinkingAgentIdsByGroup: Readonly<Record<string, readonly string[]>>;
   readonly hydrateMessages: (input: HydrateMessagesInput) => void;
   readonly loadGroupMessages: (groupId: string) => Promise<void>;
   readonly sendMessage: (
@@ -314,6 +315,7 @@ const INITIAL_STATE = {
     Record<string, readonly MessageAttachment[]>
   >,
   attachmentErrorByGroup: {} as Readonly<Record<string, string | null>>,
+  thinkingAgentIdsByGroup: {} as Readonly<Record<string, readonly string[]>>,
 };
 
 export const useMessageStore = create<MessageStoreState>()((set, get) => ({
@@ -345,6 +347,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       replyTargetByGroup: {},
       pendingAttachmentsByGroup: {},
       attachmentErrorByGroup: {},
+      thinkingAgentIdsByGroup: {},
     });
   },
 
@@ -403,9 +406,12 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       return;
     }
 
+    const replyTarget = hasExplicitReplyToSeq
+      ? null
+      : (get().replyTargetByGroup[groupId] ?? null);
     const replyToSeq = hasExplicitReplyToSeq
       ? options.replyToSeq
-      : get().replyTargetByGroup[groupId]?.seq;
+      : replyTarget?.seq;
 
     const resolvedAttachments: MessageAttachment[] = includePendingAttachments
       ? await Promise.all(
@@ -484,12 +490,47 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
         : {}),
     }));
 
-    const sent = await getChatTransport().sendMessage({
-      groupId,
-      text: trimmed,
-      attachments: resolvedAttachments,
-      replyToSeq,
-    });
+    let sent: ChatMessage;
+    try {
+      sent = await getChatTransport().sendMessage({
+        groupId,
+        text: trimmed,
+        attachments: resolvedAttachments,
+        replyToSeq,
+      });
+    } catch (error) {
+      set((state) => {
+        const currentPending = state.pendingAttachmentsByGroup[groupId] ?? [];
+        const currentIds = new Set(currentPending.map((att) => att.id));
+        const restoredAttachments = includePendingAttachments
+          ? [
+              ...resolvedAttachments.filter((att) => !currentIds.has(att.id)),
+              ...currentPending,
+            ]
+          : currentPending;
+        return {
+          ...(includePendingAttachments
+            ? {
+                pendingAttachmentsByGroup: {
+                  ...state.pendingAttachmentsByGroup,
+                  [groupId]: restoredAttachments,
+                },
+              }
+            : {}),
+          ...(!hasExplicitReplyToSeq &&
+          replyTarget &&
+          !state.replyTargetByGroup[groupId]
+            ? {
+                replyTargetByGroup: {
+                  ...state.replyTargetByGroup,
+                  [groupId]: replyTarget,
+                },
+              }
+            : {}),
+        };
+      });
+      throw error;
+    }
 
     const alreadyRecorded = (get().messagesByGroup[groupId] ?? []).some(
       (message) => message.id === sent.id || message.opKey === sent.opKey
@@ -539,8 +580,9 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       return;
     }
 
+    const previousReactions = target.reactions;
     const optimisticReactions = toggleMessageReactionList(
-      target.reactions,
+      previousReactions,
       emoji,
       actorId
     );
@@ -585,13 +627,77 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
           };
         });
       }
-    } catch {
-      // Preserve optimistic toggle when transport rejects or message is local-only
+    } catch (error) {
+      console.error('[message-store] toggleReaction failed:', error);
+      set((state) => {
+        const list = state.messagesByGroup[groupId];
+        if (!list) {
+          return state;
+        }
+        return {
+          messagesByGroup: {
+            ...state.messagesByGroup,
+            [groupId]: list.map((message) =>
+              message.id === messageId
+                ? { ...message, reactions: previousReactions }
+                : message
+            ),
+          },
+        };
+      });
     }
   },
 
   async cancelResponse(groupId: string) {
-    await getChatTransport().cancelActiveResponse(groupId);
+    try {
+      await getChatTransport().cancelActiveResponse(groupId);
+    } catch (error) {
+      console.error('[message-store] cancelResponse failed:', error);
+      const currentThinking = get().thinkingAgentIdsByGroup[groupId] ?? [];
+      const currentMessages = get().messagesByGroup[groupId] ?? [];
+      const streamingAgentIds = currentMessages
+        .filter(
+          (message) =>
+            message.status === 'streaming' && message.sender.kind === 'agent'
+        )
+        .map((message) => message.sender.id);
+      const agentIdsToClear = Array.from(
+        new Set([...currentThinking, ...streamingAgentIds])
+      );
+
+      set((state) => {
+        const list = state.messagesByGroup[groupId];
+        const hasStreaming = list?.some(
+          (message) => message.status === 'streaming'
+        );
+        const nextThinking = { ...state.thinkingAgentIdsByGroup };
+        delete nextThinking[groupId];
+        return {
+          thinkingAgentIdsByGroup: nextThinking,
+          ...(hasStreaming && list
+            ? {
+                messagesByGroup: {
+                  ...state.messagesByGroup,
+                  [groupId]: list.map((message) =>
+                    message.status === 'streaming'
+                      ? { ...message, status: 'cancelled' as const }
+                      : message
+                  ),
+                },
+              }
+            : {}),
+        };
+      });
+
+      for (const agentId of agentIdsToClear) {
+        domainEventBus.emit({
+          type: 'group.thinking',
+          groupId,
+          agentId,
+          thinking: false,
+        });
+      }
+    }
   },
 
   setReplyTarget(groupId: string, message: ChatMessage | null) {
@@ -932,11 +1038,48 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
             markRead: false,
           });
         }
+      } else if (normalizedEvent.type === 'message.recalled') {
+        const targetMsg = updatedMessages.find(
+          (m) => m.seq === normalizedEvent.seq
+        );
+        if (
+          targetMsg &&
+          updatedMessages.every((m) => m.seq <= targetMsg.seq)
+        ) {
+          domainEventBus.emit({
+            type: 'group.activity',
+            groupId,
+            preview: formatMessagePreview(targetMsg),
+            updatedAt: targetMsg.createdAt,
+            seq: targetMsg.seq,
+            incrementUnread: false,
+            markRead: false,
+          });
+        }
       }
       return;
     }
 
     if (normalizedEvent.type === 'agent.thinking') {
+      set((state) => {
+        const current =
+          state.thinkingAgentIdsByGroup[normalizedEvent.groupId] ?? [];
+        const nextIds = normalizedEvent.thinking
+          ? current.includes(normalizedEvent.agentId)
+            ? current
+            : [...current, normalizedEvent.agentId]
+          : current.filter((id) => id !== normalizedEvent.agentId);
+        if (nextIds === current) {
+          return state;
+        }
+        const nextThinking = { ...state.thinkingAgentIdsByGroup };
+        if (nextIds.length === 0) {
+          delete nextThinking[normalizedEvent.groupId];
+        } else {
+          nextThinking[normalizedEvent.groupId] = nextIds;
+        }
+        return { thinkingAgentIdsByGroup: nextThinking };
+      });
       domainEventBus.emit({
         type: 'group.thinking',
         groupId: normalizedEvent.groupId,
@@ -1072,6 +1215,7 @@ export function ensureMessageStoreSubscriptions(): void {
           const nextReply = { ...state.replyTargetByGroup };
           const nextPending = { ...state.pendingAttachmentsByGroup };
           const nextErrors = { ...state.attachmentErrorByGroup };
+          const nextThinking = { ...state.thinkingAgentIdsByGroup };
 
           for (const att of nextPending[event.groupId] ?? []) {
             cancelledAttachmentIds.add(att.id);
@@ -1084,6 +1228,7 @@ export function ensureMessageStoreSubscriptions(): void {
           delete nextReply[event.groupId];
           delete nextPending[event.groupId];
           delete nextErrors[event.groupId];
+          delete nextThinking[event.groupId];
 
           return {
             messagesByGroup: nextMessages,
@@ -1091,6 +1236,7 @@ export function ensureMessageStoreSubscriptions(): void {
             replyTargetByGroup: nextReply,
             pendingAttachmentsByGroup: nextPending,
             attachmentErrorByGroup: nextErrors,
+            thinkingAgentIdsByGroup: nextThinking,
           };
         });
         break;

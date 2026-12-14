@@ -151,4 +151,98 @@ describe('WorkspaceModals & session-expiry UI cleanup', () => {
     });
     expect(screen.queryByRole('heading', { name: '偏好设置' })).toBeNull();
   });
+
+  it('builds InviteOthersModal candidates from real workspace members and real friends without SEED_HUMAN_CONTACTS', () => {
+    const activeGroup = {
+      id: 'grp-real-1',
+      name: '真实团队群',
+      topic: '协作',
+      unreadCount: 0,
+      lastSeq: 1,
+      readSeq: 1,
+      members: [SELF_USER],
+      pinned: false,
+      muted: false,
+      createdAt: '2026-12-13T00:00:00.000Z',
+      updatedAt: '2026-12-13T00:00:00.000Z',
+    };
+
+    useSettingsStore.getState().hydrateSettings({
+      currentUser: SELF_USER,
+      initialized: true,
+      isLoading: false,
+    });
+    useSettingsStore.getState().hydrateWorkspaces(
+      [
+        {
+          id: 'ws-team-1',
+          name: '测试团队',
+          slug: 'test-team',
+          description: '',
+          issuePrefix: 'TEST',
+          createdAt: '2026-12-13T00:00:00.000Z',
+          kind: 'team',
+        },
+      ],
+      'ws-team-1',
+      [
+        {
+          id: 'wm-self',
+          workspaceId: 'ws-team-1',
+          userId: SELF_USER.id,
+          name: SELF_USER.name,
+          role: 'owner',
+          createdAt: '2026-12-13T00:00:00.000Z',
+        },
+        {
+          id: 'wm-real',
+          workspaceId: 'ws-team-1',
+          userId: 'user-real-ws',
+          name: '张工',
+          role: 'member',
+          createdAt: '2026-12-13T00:00:00.000Z',
+        },
+      ]
+    );
+    useContactsStore.getState().hydrateContacts({
+      friendRequests: [],
+      groupInvitations: [],
+      friendsByMemberId: {
+        [SELF_USER.id]: [
+          { kind: 'human', id: 'user-real-ws', name: '张工' },
+          { kind: 'human', id: 'user-real-friend', name: '王设计师' },
+        ],
+      },
+      currentUserId: SELF_USER.id,
+    });
+    useAgentStore.getState().hydrateAgents([]);
+
+    function InviteHarness() {
+      const ui = useWorkspaceUiState(activeGroup.id);
+      return (
+        <div>
+          <button type="button" onClick={ui.openInviteOthers}>
+            打开邀请弹窗
+          </button>
+          <WorkspaceModals
+            ui={ui}
+            activeGroup={activeGroup}
+            railAgents={[]}
+            activeAgents={[]}
+          />
+        </div>
+      );
+    }
+
+    render(<InviteHarness />);
+    fireEvent.click(screen.getByRole('button', { name: '打开邀请弹窗' }));
+    fireEvent.click(screen.getByRole('button', { name: /从通讯录添加/ }));
+
+    expect(screen.getAllByText('张工').length).toBeGreaterThan(0);
+    expect(screen.getAllByText('王设计师').length).toBeGreaterThan(0);
+    // Deduplicated by id -> only 2 candidates total (张工 + 王设计师), no self, no SEED_HUMAN_CONTACTS (苏杭/陈念)
+    expect(screen.getAllByRole('button', { name: '邀请入群' })).toHaveLength(2);
+    expect(screen.queryByText('苏杭')).toBeNull();
+    expect(screen.queryByText('陈念')).toBeNull();
+  });
 });

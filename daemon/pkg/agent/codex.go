@@ -386,7 +386,11 @@ type codexBackend struct {
 
 func buildCodexArgs(opts ExecOptions, logger *slog.Logger) []string {
 	args := []string{"app-server", "--listen", "stdio://"}
-	launchArgs := NormalizeCodexLaunchArgs(opts.ExtraArgs, opts.CustomArgs, opts.McpConfig, logger)
+	customArgs := opts.CustomArgs
+	if opts.RestrictedMode {
+		customArgs = nil
+	}
+	launchArgs := NormalizeCodexLaunchArgs(opts.ExtraArgs, customArgs, opts.McpConfig, logger)
 	if opts.ServiceTier == codexFastServiceTier {
 		launchArgs = enforceCodexFastMode(launchArgs, logger)
 	}
@@ -1134,6 +1138,9 @@ func (b *codexBackend) executeOnce(ctx context.Context, prompt string, opts Exec
 	// `-c key=value` override wins over the task-local config.toml from any
 	// argv position, so the prefix needs the same two removals ExtraArgs and
 	// CustomArgs get below.
+	if opts.RestrictedMode {
+		opts.CustomArgs = nil
+	}
 	runtimeCmd := b.cfg.commandAt(execPath)
 	if codexHome != "" {
 		// The daemon owns shell_environment_policy in the task-local config.
@@ -1923,6 +1930,10 @@ func (c *codexClient) startOrResumeThread(ctx context.Context, opts ExecOptions,
 			// We need the thread ID, not an unbounded single-line turns payload.
 			"excludeTurns": true,
 		}
+		if opts.RestrictedMode {
+			resumeParams["approvalPolicy"] = "never"
+			resumeParams["sandbox"] = "read-only"
+		}
 		// Explicit override of the persisted reasoning effort: without
 		// this, a Codex resume silently reuses whatever level the prior
 		// session was created with, even when the user has flipped the
@@ -1973,13 +1984,19 @@ func (c *codexClient) startOrResumeThread(ctx context.Context, opts ExecOptions,
 	// Confirmed end-to-end against codex-cli 0.144.6 driving the real
 	// app-server (thread/start -> turn/start) with developerInstructions unset
 	// (MUL-5392).
+	var approvalPolicy any = nil
+	var sandboxMode any = nil
+	if opts.RestrictedMode {
+		approvalPolicy = "never"
+		sandboxMode = "read-only"
+	}
 	startParams := map[string]any{
 		"model":                  nilIfEmpty(opts.Model),
 		"modelProvider":          nil,
 		"profile":                nil,
 		"cwd":                    opts.Cwd,
-		"approvalPolicy":         nil,
-		"sandbox":                nil,
+		"approvalPolicy":         approvalPolicy,
+		"sandbox":                sandboxMode,
 		"config":                 codexThreadConfig(),
 		"baseInstructions":       nil,
 		"developerInstructions":  nil,

@@ -3,6 +3,7 @@ package scheduler
 import (
 	"context"
 	"log/slog"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -12,6 +13,7 @@ import (
 	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/kitex_gen/im/imservice"
+	"chatbot/backend/pkg/errno"
 	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/google/uuid"
 )
@@ -312,6 +314,35 @@ func (e *Engine) CleanupJobsForRemovedMember(ctx context.Context, workspaceID, r
 	return nil
 }
 
+// DeleteJobsByGroup deletes all scheduled jobs and checkin cursors for groupID,
+// broadcasting schedule.deleted for each removed job.
+func (e *Engine) DeleteJobsByGroup(ctx context.Context, groupID string) error {
+	if e == nil || e.store == nil {
+		return nil
+	}
+	gid := strings.TrimSpace(groupID)
+	if gid == "" {
+		return nil
+	}
+	jobs, err := e.store.ListByGroup(ctx, gid)
+	if err != nil {
+		return err
+	}
+	for _, job := range jobs {
+		if err := e.store.Delete(ctx, gid, job.ID); err != nil {
+			if errno.Code(err) != http.StatusNotFound {
+				slog.Warn("解散群聊后清理定时任务失败", "group_id", gid, "job_id", job.ID, "error", err)
+			}
+			continue
+		}
+		e.PublishScheduleDeleted(job.WorkspaceID, gid, job.ID)
+	}
+	if err := e.store.DeleteCheckinCursorsForGroup(ctx, gid); err != nil {
+		return err
+	}
+	return nil
+}
+
 func newRunID() string {
 	return "srun-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 }
@@ -473,6 +504,20 @@ func (e *Engine) TriggerJob(ctx context.Context, job ScheduledJob, triggerType s
 	}
 	if targetAgent == nil {
 		return recordFailure("目标 Agent 已不在该群聊中")
+	}
+	const agentUnavailableMsg = "Agent 已归档或已暂停，跳过本次定时任务"
+	if targetAgent.WakeMode != nil && strings.EqualFold(strings.TrimSpace(targetAgent.WakeMode.Kind), "paused") {
+		return recordFailure(agentUnavailableMsg)
+	}
+	if agResp, agErr := e.imClient.ListAgents(rpcCtx, &im.ListAgentsRequest{WorkspaceId: "all"}); agErr == nil && agResp != nil {
+		for _, ag := range agResp.GetAgents() {
+			if ag != nil && ag.Id == job.AgentID {
+				if strings.TrimSpace(ag.ArchivedAt) != "" || strings.EqualFold(strings.TrimSpace(ag.WakeModeKind), "paused") {
+					return recordFailure(agentUnavailableMsg)
+				}
+				break
+			}
+		}
 	}
 	job.AgentName = targetAgent.Name
 	if groupDTO.WorkspaceID != "" {

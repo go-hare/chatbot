@@ -5,6 +5,7 @@ import type {
   AgentSender,
   AgentSkillsBundle,
   AuthSessionPayload,
+  CardPreview,
   ChatGroup,
   ChatMessage,
   ContactSearchResult,
@@ -19,9 +20,12 @@ import type {
   CreateWorkspaceInput,
   DaemonRuntimeStatus,
   FriendRequest,
+  GroupInvite,
   GroupSettingsPatch,
   HumanSender,
+  InvitePreview,
   IssueStatusEntry,
+  JoinGroupByInviteResult,
   JoinWorkspaceResponse,
   KnowledgeFile,
   MessagePartDeltaType,
@@ -60,8 +64,10 @@ import type {
 } from './chat-transport';
 import { DEFAULT_WORKSPACE_ID } from './mock-seed';
 
+const SSE_EVENT_SOURCE_OPEN = 1;
 const SSE_EVENT_SOURCE_CLOSED = 2;
 const SSE_RECONNECT_DELAYS_MS = [1000, 2000, 5000] as const;
+const DEFAULT_SSE_HEARTBEAT_TIMEOUT_MS = 45_000;
 
 export interface EventSourceLike {
   onopen?: (() => void) | null;
@@ -77,6 +83,7 @@ export interface HttpChatTransportOptions {
   readonly fetchImpl?: typeof fetch;
   readonly eventSourceFactory?: (url: string) => EventSourceLike;
   readonly onUnauthorized?: () => void;
+  readonly sseHeartbeatTimeoutMs?: number;
 }
 
 interface ApiEnvelope<T> {
@@ -324,6 +331,25 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
       };
     }
 
+    case 'group.dissolved': {
+      if (
+        typeof parsed['groupId'] !== 'string' ||
+        parsed['groupId'].trim().length === 0
+      ) {
+        return null;
+      }
+      const workspaceId =
+        typeof parsed['workspaceId'] === 'string' &&
+        parsed['workspaceId'].trim().length > 0
+          ? parsed['workspaceId'].trim()
+          : undefined;
+      return {
+        type: 'group.dissolved',
+        groupId: parsed['groupId'].trim(),
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+      };
+    }
+
     case 'agent.updated': {
       if (!isRecord(parsed['agent'])) {
         return null;
@@ -354,6 +380,31 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
       return {
         type: 'issue.updated',
         issue: parsed['issue'] as unknown as TeamIssue,
+      };
+    }
+
+    case 'issue.deleted': {
+      if (
+        typeof parsed['issueId'] !== 'string' ||
+        parsed['issueId'].trim().length === 0
+      ) {
+        return null;
+      }
+      const workspaceId =
+        typeof parsed['workspaceId'] === 'string' &&
+        parsed['workspaceId'].trim().length > 0
+          ? parsed['workspaceId'].trim()
+          : undefined;
+      const groupId =
+        typeof parsed['groupId'] === 'string' &&
+        parsed['groupId'].trim().length > 0
+          ? parsed['groupId'].trim()
+          : undefined;
+      return {
+        type: 'issue.deleted',
+        issueId: parsed['issueId'].trim(),
+        ...(workspaceId !== undefined ? { workspaceId } : {}),
+        ...(groupId !== undefined ? { groupId } : {}),
       };
     }
 
@@ -441,13 +492,17 @@ export class HttpChatTransport implements ChatTransport {
   private readonly fetchImpl: typeof fetch;
   private readonly eventSourceFactory?: (url: string) => EventSourceLike;
   private readonly onUnauthorized?: () => void;
+  private readonly sseHeartbeatTimeoutMs: number;
   private readonly listeners = new Set<RealtimeEventListener>();
 
   private workspaceId: string;
   private token: string | null = null;
   private eventSource: EventSourceLike | null = null;
   private sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private sseHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private sseReconnectAttempt = 0;
+  private hasOpenedSseOnce = false;
+  private detachOnlineListener: (() => void) | null = null;
 
   constructor(options: HttpChatTransportOptions = {}) {
     this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
@@ -455,6 +510,12 @@ export class HttpChatTransport implements ChatTransport {
     this.fetchImpl = options.fetchImpl ?? globalThis.fetch.bind(globalThis);
     this.eventSourceFactory = options.eventSourceFactory;
     this.onUnauthorized = options.onUnauthorized;
+    this.sseHeartbeatTimeoutMs =
+      typeof options.sseHeartbeatTimeoutMs === 'number' &&
+      Number.isFinite(options.sseHeartbeatTimeoutMs) &&
+      options.sseHeartbeatTimeoutMs > 0
+        ? options.sseHeartbeatTimeoutMs
+        : DEFAULT_SSE_HEARTBEAT_TIMEOUT_MS;
   }
 
   getWorkspaceId(): string {
@@ -523,6 +584,7 @@ export class HttpChatTransport implements ChatTransport {
         this.token = null;
         if (!options?.skipUnauthorizedHandler) {
           this.sseReconnectAttempt = 0;
+          this.hasOpenedSseOnce = false;
           this.closeEventSource();
           this.onUnauthorized?.();
         }
@@ -567,6 +629,7 @@ export class HttpChatTransport implements ChatTransport {
     this.token = payload.token ?? null;
     if (this.listeners.size > 0) {
       this.sseReconnectAttempt = 0;
+      this.hasOpenedSseOnce = false;
       this.reconnectEventSource();
     }
     return payload;
@@ -590,6 +653,7 @@ export class HttpChatTransport implements ChatTransport {
     this.token = payload.token ?? null;
     if (this.listeners.size > 0) {
       this.sseReconnectAttempt = 0;
+      this.hasOpenedSseOnce = false;
       this.reconnectEventSource();
     }
     return payload;
@@ -606,6 +670,7 @@ export class HttpChatTransport implements ChatTransport {
     } finally {
       this.token = null;
       this.sseReconnectAttempt = 0;
+      this.hasOpenedSseOnce = false;
       this.closeEventSource();
     }
   }
@@ -716,6 +781,24 @@ export class HttpChatTransport implements ChatTransport {
     return joined;
   }
 
+  previewInvite(code: string): Promise<InvitePreview> {
+    return this.request<InvitePreview>(
+      'GET',
+      `/api/v1/invites/${encodeURIComponent(code.trim())}`,
+      undefined,
+      { skipUnauthorizedHandler: true }
+    );
+  }
+
+  previewCard(cardCode: string): Promise<CardPreview> {
+    return this.request<CardPreview>(
+      'GET',
+      `/api/v1/cards/${encodeURIComponent(cardCode.trim())}`,
+      undefined,
+      { skipUnauthorizedHandler: true }
+    );
+  }
+
   // ============================================================================
   // User & Settings
   // ============================================================================
@@ -816,6 +899,27 @@ export class HttpChatTransport implements ChatTransport {
     );
   }
 
+  createGroupInvite(groupId: string, reset?: boolean): Promise<GroupInvite> {
+    return this.request<GroupInvite>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/invites`,
+      reset !== undefined ? { reset } : {}
+    );
+  }
+
+  async joinGroupByInvite(code: string): Promise<JoinGroupByInviteResult> {
+    const joined = await this.request<JoinGroupByInviteResult>(
+      'POST',
+      '/api/v1/groups/join',
+      { code: code.trim() }
+    );
+    if (this.listeners.size > 0) {
+      this.sseReconnectAttempt = 0;
+      this.reconnectEventSource();
+    }
+    return joined;
+  }
+
   // ============================================================================
   // Messages
   // ============================================================================
@@ -828,6 +932,7 @@ export class HttpChatTransport implements ChatTransport {
   }
 
   sendMessage(input: SendMessageInput): Promise<ChatMessage> {
+    this.ensureRealtimeConnected();
     return this.request<ChatMessage>(
       'POST',
       `/api/v1/groups/${encodeURIComponent(input.groupId)}/messages`,
@@ -929,6 +1034,8 @@ export class HttpChatTransport implements ChatTransport {
   }
 
   createIssue(input: CreateIssueInput): Promise<CreateIssueResponse> {
+    this.ensureRealtimeConnected();
+    const trimmedWorkdir = input.workdir?.trim();
     return this.request<CreateIssueResponse>('POST', '/api/v1/issues', {
       title: input.title,
       description: input.description ?? '',
@@ -936,6 +1043,7 @@ export class HttpChatTransport implements ChatTransport {
       priority: input.priority ?? 'medium',
       assigneeIds: [...input.assigneeIds],
       collab: input.collab,
+      ...(trimmedWorkdir ? { workdir: trimmedWorkdir } : {}),
     });
   }
 
@@ -946,7 +1054,10 @@ export class HttpChatTransport implements ChatTransport {
     return this.request<UpdateIssueResponse>(
       'PATCH',
       `/api/v1/issues/${encodeURIComponent(issueId)}`,
-      patch
+      {
+        ...patch,
+        ...(patch.workdir !== undefined ? { workdir: patch.workdir } : {}),
+      }
     );
   }
 
@@ -1005,7 +1116,10 @@ export class HttpChatTransport implements ChatTransport {
     return this.request<AgentSender>(
       'PATCH',
       `/api/v1/agents/${encodeURIComponent(agentId)}/config`,
-      patch
+      {
+        ...patch,
+        ...(patch.workdir !== undefined ? { workdir: patch.workdir } : {}),
+      }
     );
   }
 
@@ -1058,6 +1172,9 @@ export class HttpChatTransport implements ChatTransport {
     }
     if (input.model !== undefined && input.model.trim().length > 0) {
       payload.model = input.model.trim();
+    }
+    if (input.workdir !== undefined && input.workdir.trim().length > 0) {
+      payload.workdir = input.workdir.trim();
     }
     if (input.groupId) {
       payload.groupId = input.groupId;
@@ -1314,6 +1431,7 @@ export class HttpChatTransport implements ChatTransport {
       ) {
         this.token = null;
         this.sseReconnectAttempt = 0;
+        this.hasOpenedSseOnce = false;
         this.closeEventSource();
         this.onUnauthorized?.();
       }
@@ -1334,6 +1452,7 @@ export class HttpChatTransport implements ChatTransport {
 
   subscribe(listener: RealtimeEventListener): () => void {
     this.listeners.add(listener);
+    this.attachBrowserOnlineListener();
     if (!this.eventSource && this.sseReconnectTimer === null) {
       this.reconnectEventSource();
     }
@@ -1341,12 +1460,85 @@ export class HttpChatTransport implements ChatTransport {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
         this.sseReconnectAttempt = 0;
+        this.hasOpenedSseOnce = false;
+        this.detachBrowserOnlineListener();
         this.closeEventSource();
       }
     };
   }
 
+  ensureRealtimeConnected(): void {
+    if (this.listeners.size === 0) {
+      return;
+    }
+    if (!this.eventSource && this.sseReconnectTimer === null) {
+      this.reconnectEventSource();
+      return;
+    }
+    if (this.eventSource?.readyState === SSE_EVENT_SOURCE_CLOSED) {
+      this.sseReconnectAttempt = 0;
+      this.reconnectEventSource();
+    }
+  }
+
+  private emitToListeners(event: RealtimeEvent): void {
+    for (const listener of [...this.listeners]) {
+      listener(event);
+    }
+  }
+
+  private attachBrowserOnlineListener(): void {
+    if (
+      this.detachOnlineListener ||
+      typeof window === 'undefined' ||
+      typeof window.addEventListener !== 'function'
+    ) {
+      return;
+    }
+    const handleOnline = () => {
+      if (this.listeners.size === 0) {
+        return;
+      }
+      const isHealthyOpen =
+        this.eventSource?.readyState === SSE_EVENT_SOURCE_OPEN;
+      if (!isHealthyOpen || this.sseReconnectTimer !== null) {
+        this.sseReconnectAttempt = 0;
+        this.reconnectEventSource();
+      }
+    };
+    window.addEventListener('online', handleOnline);
+    this.detachOnlineListener = () => {
+      window.removeEventListener('online', handleOnline);
+    };
+  }
+
+  private detachBrowserOnlineListener(): void {
+    this.detachOnlineListener?.();
+    this.detachOnlineListener = null;
+  }
+
+  private clearSseHeartbeatWatchdog(): void {
+    if (this.sseHeartbeatTimer !== null) {
+      clearTimeout(this.sseHeartbeatTimer);
+      this.sseHeartbeatTimer = null;
+    }
+  }
+
+  private resetSseHeartbeatWatchdog(): void {
+    this.clearSseHeartbeatWatchdog();
+    if (this.listeners.size === 0 || !this.eventSource) {
+      return;
+    }
+    this.sseHeartbeatTimer = setTimeout(() => {
+      this.sseHeartbeatTimer = null;
+      if (this.listeners.size > 0 && this.eventSource) {
+        this.scheduleEventSourceReconnect();
+      }
+    }, this.sseHeartbeatTimeoutMs);
+  }
+
   private closeEventSource(): void {
+    this.clearSseHeartbeatWatchdog();
     if (this.sseReconnectTimer !== null) {
       clearTimeout(this.sseReconnectTimer);
       this.sseReconnectTimer = null;
@@ -1394,24 +1586,30 @@ export class HttpChatTransport implements ChatTransport {
     if (!source) {
       return;
     }
+    this.eventSource = source;
     source.onopen = () => {
       if (this.eventSource !== source) {
         return;
       }
       this.sseReconnectAttempt = 0;
+      this.resetSseHeartbeatWatchdog();
+      const isReconnect = this.hasOpenedSseOnce;
+      this.hasOpenedSseOnce = true;
+      if (isReconnect) {
+        this.emitToListeners({ type: 'stream.reconnected' });
+      }
     };
     source.onmessage = (msgEvent) => {
       if (this.eventSource !== source) {
         return;
       }
       this.sseReconnectAttempt = 0;
+      this.resetSseHeartbeatWatchdog();
       const parsed = parseRealtimeEventPayload(msgEvent.data);
       if (!parsed) {
         return;
       }
-      for (const listener of [...this.listeners]) {
-        listener(parsed);
-      }
+      this.emitToListeners(parsed);
     };
     source.onerror = () => {
       if (this.eventSource !== source || this.listeners.size === 0) {
@@ -1425,7 +1623,7 @@ export class HttpChatTransport implements ChatTransport {
       }
       this.scheduleEventSourceReconnect();
     };
-    this.eventSource = source;
+    this.resetSseHeartbeatWatchdog();
   }
 
   private createEventSource(url: string): EventSourceLike | null {

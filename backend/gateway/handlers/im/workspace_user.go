@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"chatbot/backend/gateway/dto"
 	"chatbot/backend/kitex_gen/im"
@@ -155,7 +156,16 @@ func (h *Handler) JoinWorkspace(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
-	resp, err := h.client.JoinWorkspace(ctx, &im.JoinWorkspaceRequest{Code: body.Code})
+	code := strings.ToUpper(strings.TrimSpace(body.Code))
+	if code == "" {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "邀请码不能为空"))
+		return
+	}
+	if utf8.RuneCountInString(code) > maxInviteCodeRunes {
+		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "邀请码长度超出限制"))
+		return
+	}
+	resp, err := h.client.JoinWorkspace(ctx, &im.JoinWorkspaceRequest{Code: code})
 	if err != nil {
 		response.Reply(c, nil, err)
 		return

@@ -18,6 +18,7 @@
     "tags": ["scope:discover", "type:feature"]
   },
   "dependencies": {
+    "@chatbot/shared-data-access-api": "workspace:*",
     "@chatbot/shared-ui": "workspace:*",
     "@chatbot/shared-util-domain": "workspace:*"
   }

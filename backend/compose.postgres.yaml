@@ -1,9 +1,17 @@
 services:
   im:
-    volumes:
-      - ./services/im/resources/config.postgres.yaml:/app/config.yaml:ro
+    command: ["-c", "/app/config.postgres.yaml"]
     environment:
       DATABASE_DSN: host=postgres port=5432 user=im password=${POSTGRES_PASSWORD:?请设置本地Postgres密码} dbname=im sslmode=disable
+    depends_on:
+      postgres:
+        condition: service_healthy
+  gateway:
+    environment:
+      DATABASE_DSN: host=postgres port=5432 user=im password=${POSTGRES_PASSWORD:?请设置本地Postgres密码} dbname=im sslmode=disable
+      UPLOADS_DIR: /data/uploads
+    volumes:
+      - gateway-uploads:/data/uploads
     depends_on:
       postgres:
         condition: service_healthy
@@ -17,7 +25,6 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - im-postgres:/var/lib/postgresql/data
-      - ./services/im/model/sql/im.sql:/docker-entrypoint-initdb.d/01_im.sql:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U im -d im"]
       interval: 5s
@@ -25,3 +32,4 @@ services:
       retries: 10
 volumes:
   im-postgres:
+  gateway-uploads:

@@ -15,6 +15,7 @@ import {
 import { useMessageStore } from '@chatbot/chat-data-access';
 import {
   ChatThread,
+  type ComposerCaretRequest,
   type OptionSelectionSubmitPayload,
   type PreviewTabDragPayload,
 } from '@chatbot/chat-ui';
@@ -23,6 +24,7 @@ import {
   type AgentSender,
   type ChatGroup,
   type ChatMessage,
+  type ConversationStarter,
   type HumanSender,
   type MessageAttachment,
   type PendingQuoteRequest,
@@ -31,13 +33,61 @@ import {
 } from '@chatbot/shared-util-domain';
 import {
   MentionPopover,
+  buildMentionCandidates,
   filterMentionCandidates,
-  insertMentionText,
+  findActiveMentionToken,
+  insertMentionAtSpan,
+  type MentionCandidate,
+  type MentionTokenSpan,
 } from './mention-popover';
 import { convertChatMessageToThreadMessageLike } from './message-adapter';
 
 const EMPTY_MESSAGES: readonly ChatMessage[] = [];
 const EMPTY_ATTACHMENTS: readonly MessageAttachment[] = [];
+const MAX_CONVERSATION_STARTERS = 3;
+
+export function resolveActiveConversationStarters(params: {
+  readonly groupAgents: readonly AgentSender[];
+  readonly messages: readonly ChatMessage[];
+  readonly viewingAgent: AgentSender | null;
+}): readonly ConversationStarter[] {
+  const { groupAgents, messages, viewingAgent } = params;
+  if (viewingAgent !== null || groupAgents.length !== 1) {
+    return [];
+  }
+  const hasHumanMessage = messages.some(
+    (message) =>
+      message.status !== 'recalled' && message.sender.kind === 'human'
+  );
+  if (hasHumanMessage) {
+    return [];
+  }
+  const rawStarters = groupAgents[0]?.conversationStarters;
+  if (!rawStarters || rawStarters.length === 0) {
+    return [];
+  }
+  const normalized: ConversationStarter[] = [];
+  const seenPrompts = new Set<string>();
+  for (const starter of rawStarters) {
+    const trimmedLabel = starter.label.trim();
+    const trimmedPrompt = starter.prompt.trim();
+    if (!trimmedLabel && !trimmedPrompt) {
+      continue;
+    }
+    const label = trimmedLabel || trimmedPrompt;
+    const prompt = trimmedPrompt || trimmedLabel;
+    const dedupeKey = prompt.toLowerCase();
+    if (seenPrompts.has(dedupeKey)) {
+      continue;
+    }
+    seenPrompts.add(dedupeKey);
+    normalized.push({ label, prompt });
+    if (normalized.length >= MAX_CONVERSATION_STARTERS) {
+      break;
+    }
+  }
+  return normalized;
+}
 
 export function formatQuotedComposerText(
   currentText: string,
@@ -138,20 +188,23 @@ function ChatWorkspaceInner({
     open: boolean;
     query: string;
     activeIndex: number;
-  }>({ open: false, query: '', activeIndex: 0 });
+    tokenSpan: MentionTokenSpan | null;
+  }>({ open: false, query: '', activeIndex: 0, tokenSpan: null });
+  const [composerCaretRequest, setComposerCaretRequest] =
+    useState<ComposerCaretRequest | null>(null);
 
   const groupAgents = useMemo(
     () => activeGroup.members.filter(isAgentSender),
     [activeGroup]
   );
 
-  const mentionCandidates = useMemo<readonly Sender[]>(() => {
+  const mentionCandidates = useMemo<readonly MentionCandidate[]>(() => {
     const otherHumans = activeGroup.members.filter(
       (member) =>
         member.kind === 'human' &&
         (currentUser ? member.id !== currentUser.id : !member.isSelf)
     );
-    return [...groupAgents, ...otherHumans];
+    return buildMentionCandidates([...groupAgents, ...otherHumans]);
   }, [activeGroup.members, currentUser, groupAgents]);
 
   const filteredMentionCandidates = useMemo(
@@ -160,6 +213,16 @@ function ChatWorkspaceInner({
         ? filterMentionCandidates(mentionCandidates, mentionState.query)
         : [],
     [mentionCandidates, mentionState.open, mentionState.query]
+  );
+
+  const conversationStarters = useMemo(
+    () =>
+      resolveActiveConversationStarters({
+        groupAgents,
+        messages,
+        viewingAgent,
+      }),
+    [groupAgents, messages, viewingAgent]
   );
 
   const streamingAgentIds = useMemo(() => {
@@ -210,34 +273,58 @@ function ChatWorkspaceInner({
     onConsumeQuoteRequest?.();
   }, [aui, onConsumeQuoteRequest, pendingQuoteRequest]);
 
+  useEffect(() => {
+    setMentionState({ open: false, query: '', activeIndex: 0, tokenSpan: null });
+  }, [groupId]);
+
   const closeMentionMenu = useCallback(() => {
-    setMentionState({ open: false, query: '', activeIndex: 0 });
+    setMentionState({ open: false, query: '', activeIndex: 0, tokenSpan: null });
   }, []);
 
   const handleSelectMentionCandidate = useCallback(
-    (candidate: Sender) => {
+    (candidate: MentionCandidate) => {
       const currentText = aui.composer().getState().text;
-      aui.composer().setText(insertMentionText(currentText, candidate.name));
-      setMentionState({ open: false, query: '', activeIndex: 0 });
+      const { text: nextText, caretPos } = insertMentionAtSpan(
+        currentText,
+        candidate.name,
+        mentionState.tokenSpan
+      );
+      aui.composer().setText(nextText);
+      setComposerCaretRequest((prev) => ({
+        position: caretPos,
+        text: nextText,
+        nonce: (prev?.nonce ?? 0) + 1,
+      }));
+      setMentionState({ open: false, query: '', activeIndex: 0, tokenSpan: null });
     },
-    [aui]
+    [aui, mentionState.tokenSpan]
   );
 
-  const handleComposerInputChange = useCallback((value: string) => {
-    const match = /(?:^|\s)@([^\s@]*)$/.exec(value);
-    if (match) {
-      const nextQuery = match[1] ?? '';
-      setMentionState((prev) => ({
-        open: true,
-        query: nextQuery,
-        activeIndex: prev.open && prev.query === nextQuery ? prev.activeIndex : 0,
-      }));
-    } else {
-      setMentionState((prev) =>
-        prev.open ? { open: false, query: '', activeIndex: 0 } : prev
-      );
-    }
-  }, []);
+  const handleComposerInputChange = useCallback(
+    (value: string, caretPos?: number) => {
+      const tokenSpan = findActiveMentionToken(value, caretPos ?? value.length);
+      if (tokenSpan) {
+        setMentionState((prev) => ({
+          open: true,
+          query: tokenSpan.query,
+          activeIndex:
+            prev.open &&
+            prev.query === tokenSpan.query &&
+            prev.tokenSpan?.start === tokenSpan.start
+              ? prev.activeIndex
+              : 0,
+          tokenSpan,
+        }));
+      } else {
+        setMentionState((prev) =>
+          prev.open
+            ? { open: false, query: '', activeIndex: 0, tokenSpan: null }
+            : prev
+        );
+      }
+    },
+    []
+  );
 
   const handleComposerKeyDown = useCallback(
     (event: ReactKeyboardEvent<HTMLTextAreaElement>) => {
@@ -302,8 +389,20 @@ function ChatWorkspaceInner({
       open: !prev.open,
       query: '',
       activeIndex: 0,
+      tokenSpan: null,
     }));
   }, []);
+
+  const handleSelectConversationStarter = useCallback(
+    (starter: ConversationStarter) => {
+      const text = starter.prompt.trim() || starter.label.trim();
+      if (!text || isRunning) {
+        return;
+      }
+      void sendMessage(groupId, text, { includePendingAttachments: false });
+    },
+    [groupId, isRunning, sendMessage]
+  );
 
   const handleReplyMessage = useCallback(
     (message: ChatMessage) => {
@@ -407,6 +506,9 @@ function ChatWorkspaceInner({
       onComposerInputChange={handleComposerInputChange}
       onComposerKeyDown={handleComposerKeyDown}
       onToggleMentionMenu={handleToggleMentionMenu}
+      composerCaretRequest={composerCaretRequest}
+      conversationStarters={conversationStarters}
+      onSelectConversationStarter={handleSelectConversationStarter}
       voiceEnabled={false}
       density={settings.density}
       onDropPreviewTab={handleDropPreviewTab}

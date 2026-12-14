@@ -1104,4 +1104,148 @@ describe('useMessageStore', () => {
       markRead: true,
     });
   });
+
+  it('restores pending attachments and reply target when sendMessage transport fails', async () => {
+    const transport = await hydrateArchGroup();
+    const targetMsg =
+      useMessageStore.getState().messagesByGroup['grp-arch']?.[0];
+    expect(targetMsg).toBeDefined();
+    if (!targetMsg) {
+      return;
+    }
+
+    vi.spyOn(transport, 'uploadFile').mockResolvedValueOnce({
+      id: 'upl-keep-1',
+      name: 'spec.pdf',
+      mimeType: 'application/pdf',
+      size: 2048,
+      url: '/api/v1/uploads/upl-keep-1/spec.pdf',
+    });
+    const sendSpy = vi
+      .spyOn(transport, 'sendMessage')
+      .mockRejectedValueOnce(new Error('网络中断'));
+
+    const file = new File(['pdf-bytes'], 'spec.pdf', {
+      type: 'application/pdf',
+    });
+    useMessageStore.getState().addPendingAttachments('grp-arch', [file]);
+    useMessageStore.getState().setReplyTarget('grp-arch', targetMsg);
+
+    await expect(
+      useMessageStore.getState().sendMessage('grp-arch', '发送会失败的消息')
+    ).rejects.toThrow('网络中断');
+
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toEqual([
+      expect.objectContaining({
+        id: 'upl-keep-1',
+        name: 'spec.pdf',
+        url: '/api/v1/uploads/upl-keep-1/spec.pdf',
+      }),
+    ]);
+    expect(useMessageStore.getState().replyTargetByGroup['grp-arch']).toEqual(
+      targetMsg
+    );
+
+    // Retrying succeeds with the restored attachment and replyToSeq
+    sendSpy.mockRestore();
+    const retrySpy = vi.spyOn(transport, 'sendMessage');
+    await useMessageStore.getState().sendMessage('grp-arch', '重试发送');
+    expect(retrySpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        groupId: 'grp-arch',
+        text: '重试发送',
+        replyToSeq: targetMsg.seq,
+        attachments: [
+          expect.objectContaining({
+            id: 'upl-keep-1',
+            url: '/api/v1/uploads/upl-keep-1/spec.pdf',
+          }),
+        ],
+      })
+    );
+    expect(
+      useMessageStore.getState().pendingAttachmentsByGroup['grp-arch']
+    ).toEqual([]);
+    expect(useMessageStore.getState().replyTargetByGroup['grp-arch']).toBeNull();
+  });
+
+  it('rolls back optimistic toggleReaction when transport rejects and cleans local streaming/thinking state on cancelResponse failure', async () => {
+    const transport = await hydrateArchGroup();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    try {
+      const targetMsg =
+        useMessageStore.getState().messagesByGroup['grp-arch']?.[0];
+      expect(targetMsg).toBeDefined();
+      if (!targetMsg) {
+        return;
+      }
+      const initialReactions = targetMsg.reactions;
+
+      vi.spyOn(transport, 'toggleReaction').mockRejectedValueOnce(
+        new Error('reaction denied')
+      );
+
+      await useMessageStore
+        .getState()
+        .toggleReaction('grp-arch', targetMsg.id, '🔥', SELF_USER.id);
+
+      const afterRollback = useMessageStore
+        .getState()
+        .messagesByGroup['grp-arch']?.find((m) => m.id === targetMsg.id);
+      expect(afterRollback?.reactions).toEqual(initialReactions);
+
+      // Set up stuck streaming message + thinking agent, then fail cancelActiveResponse
+      useMessageStore.getState().applyRealtimeEvent({
+        type: 'agent.thinking',
+        groupId: 'grp-arch',
+        agentId: AGENT_CLAUDE.id,
+        thinking: true,
+      });
+      useMessageStore.getState().applyRealtimeEvent({
+        type: 'message.created',
+        message: {
+          id: 'msg-stuck-stream',
+          groupId: 'grp-arch',
+          seq: 200,
+          opKey: 'op-stuck-stream',
+          sender: AGENT_CLAUDE,
+          text: '部分内容',
+          attachments: [],
+          createdAt: '2026-12-13T10:00:00.000Z',
+          status: 'streaming',
+        },
+      });
+      expect(
+        useMessageStore.getState().thinkingAgentIdsByGroup['grp-arch']
+      ).toEqual([AGENT_CLAUDE.id]);
+
+      emitted.length = 0;
+      vi.spyOn(transport, 'cancelActiveResponse').mockRejectedValueOnce(
+        new Error('daemon unreachable')
+      );
+
+      await useMessageStore.getState().cancelResponse('grp-arch');
+
+      expect(
+        useMessageStore.getState().thinkingAgentIdsByGroup['grp-arch']
+      ).toBeUndefined();
+      const afterCancel = useMessageStore
+        .getState()
+        .messagesByGroup['grp-arch']?.find((m) => m.id === 'msg-stuck-stream');
+      expect(afterCancel?.status).toBe('cancelled');
+      expect(emitted).toContainEqual({
+        type: 'group.thinking',
+        groupId: 'grp-arch',
+        agentId: AGENT_CLAUDE.id,
+        thinking: false,
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

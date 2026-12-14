@@ -33,6 +33,10 @@ func (c *testIMClient) GetGroup(ctx context.Context, req *im.GetGroupRequest, _ 
 	return c.srv.GetGroup(ctx, req)
 }
 
+func (c *testIMClient) ListAgents(ctx context.Context, req *im.ListAgentsRequest, _ ...callopt.Option) (*im.ListAgentsResponse, error) {
+	return c.srv.ListAgents(ctx, req)
+}
+
 func (c *testIMClient) SendMessage(ctx context.Context, req *im.SendMessageRequest, _ ...callopt.Option) (*im.ChatMessage, error) {
 	c.mu.Lock()
 	c.sentMsgs = append(c.sentMsgs, req.Text)
@@ -426,5 +430,72 @@ func TestPostgresStoreSchedulerPersistence(t *testing.T) {
 	}
 	if err := store.Delete(ctx, job.GroupID, job.ID); err != nil {
 		t.Fatalf("Delete failed: %v", err)
+	}
+}
+
+func TestEngineSkipsPausedAndArchivedAgents(t *testing.T) {
+	ctx := context.Background()
+	memDAO := dao.NewMemoryStore()
+	cli := &testIMClient{srv: imsvc.New(logic.New(memDAO))}
+	schedStore := scheduler.NewMemoryStore()
+	hub := sse.NewEventHub()
+	defer hub.Close()
+	pres := &fakePresence{}
+	pres.setOnline("agent-claude", "daemon-1:claude")
+	resp := newFakeResponder()
+
+	eng := scheduler.NewEngine(schedStore, cli, hub, pres, resp)
+
+	// 1. Pause agent-claude -> TriggerJob must NOT send trigger message or dispatch responder.
+	if _, err := memDAO.UpdateAgentWakeMode(ctx, "ws-default", "agent-claude", "paused", 0); err != nil {
+		t.Fatalf("UpdateAgentWakeMode(paused) failed: %v", err)
+	}
+	dueAt := time.Now().UTC().Add(-time.Minute)
+	job, err := schedStore.Create(ctx, newTestJob("sjob-paused", scheduler.ScheduleTypeInterval, &dueAt))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	pausedRun, err := eng.TriggerJob(ctx, job, scheduler.TriggerScheduled)
+	if err != nil {
+		t.Fatalf("TriggerJob(paused) returned error: %v", err)
+	}
+	if pausedRun.Status != scheduler.RunStatusFailed || pausedRun.Error != "Agent 已归档或已暂停，跳过本次定时任务" {
+		t.Fatalf("expected paused guard failure, got %+v", pausedRun)
+	}
+	if cli.sentCount() != 0 {
+		t.Fatalf("paused agent must not post trigger message, sent=%d", cli.sentCount())
+	}
+	select {
+	case unexpected := <-resp.ch:
+		t.Fatalf("paused agent must not dispatch to responder: %+v", unexpected)
+	default:
+	}
+
+	// 2. Restore wake mode to oncall, then archive agent-claude -> TriggerJob must still skip cleanly.
+	if _, err := memDAO.UpdateAgentWakeMode(ctx, "ws-default", "agent-claude", "oncall", 0); err != nil {
+		t.Fatalf("UpdateAgentWakeMode(oncall) failed: %v", err)
+	}
+	archived := true
+	if _, err := memDAO.UpdateAgentConfig(ctx, "ws-default", "agent-claude", dao.UpdateAgentConfigPatch{
+		Archived: &archived,
+	}); err != nil {
+		t.Fatalf("UpdateAgentConfig(archived=true) failed: %v", err)
+	}
+
+	archivedRun, err := eng.TriggerJob(ctx, job, scheduler.TriggerManual)
+	if err != nil {
+		t.Fatalf("TriggerJob(archived) returned error: %v", err)
+	}
+	if archivedRun.Status != scheduler.RunStatusFailed || archivedRun.Error != "Agent 已归档或已暂停，跳过本次定时任务" {
+		t.Fatalf("expected archived guard failure, got %+v", archivedRun)
+	}
+	if cli.sentCount() != 0 {
+		t.Fatalf("archived agent must not post trigger message, sent=%d", cli.sentCount())
+	}
+	select {
+	case unexpected := <-resp.ch:
+		t.Fatalf("archived agent must not dispatch to responder: %+v", unexpected)
+	default:
 	}
 }

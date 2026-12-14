@@ -119,12 +119,13 @@ type HistoryMessage struct {
 
 // TaskAgentConfig carries per-agent runtime settings attached to a claimed task.
 type TaskAgentConfig struct {
-	Instructions  string            `json:"instructions,omitempty"`
-	Model         string            `json:"model,omitempty"`
-	ThinkingLevel string            `json:"thinkingLevel,omitempty"`
-	MCPConfigJSON string            `json:"mcpConfigJson,omitempty"`
-	CustomArgs    []string          `json:"customArgs,omitempty"`
-	CustomEnv     map[string]string `json:"customEnv,omitempty"`
+	Instructions       string            `json:"instructions,omitempty"`
+	Model              string            `json:"model,omitempty"`
+	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
+	MCPConfigJSON      string            `json:"mcpConfigJson,omitempty"`
+	CustomArgs         []string          `json:"customArgs,omitempty"`
+	CustomEnv          map[string]string `json:"customEnv,omitempty"`
+	MaxConcurrentTasks int               `json:"maxConcurrentTasks,omitempty"`
 }
 
 // TaskAttachment describes an uploaded chat attachment associated with a DaemonTask.
@@ -138,24 +139,37 @@ type TaskAttachment struct {
 	Height   int32  `json:"height,omitempty"`
 }
 
+// TaskKnowledgeFile describes a group knowledge base file attached to a DaemonTask.
+type TaskKnowledgeFile struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	MimeType    string `json:"mimeType,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	URL         string `json:"url,omitempty"`
+	AddedByName string `json:"addedByName,omitempty"`
+}
+
 // DaemonTask is a single execution unit claimed by the daemon.
 type DaemonTask struct {
-	TaskID      string           `json:"taskId"`
-	RuntimeID   string           `json:"runtimeId"`
-	AgentID     string           `json:"agentId"`
-	Platform    string           `json:"platform"`
-	WorkspaceID string           `json:"workspaceId"`
-	GroupID     string           `json:"groupId"`
-	GroupName   string           `json:"groupName,omitempty"`
-	GroupTopic  string           `json:"groupTopic,omitempty"`
-	MessageID   string           `json:"messageId"`
-	Prompt      string           `json:"prompt"`
-	SessionKey  string           `json:"sessionKey,omitempty"`
-	IsOwnerTurn bool             `json:"isOwnerTurn"`
-	SenderName  string           `json:"senderName,omitempty"`
-	History     []HistoryMessage `json:"history,omitempty"`
-	Attachments []TaskAttachment `json:"attachments,omitempty"`
-	AgentConfig TaskAgentConfig  `json:"agentConfig"`
+	TaskID         string              `json:"taskId"`
+	RuntimeID      string              `json:"runtimeId"`
+	AgentID        string              `json:"agentId"`
+	Platform       string              `json:"platform"`
+	WorkspaceID    string              `json:"workspaceId"`
+	GroupID        string              `json:"groupId"`
+	GroupName      string              `json:"groupName,omitempty"`
+	GroupTopic     string              `json:"groupTopic,omitempty"`
+	GroupRules     string              `json:"groupRules,omitempty"`
+	MessageID      string              `json:"messageId"`
+	Prompt         string              `json:"prompt"`
+	Workdir        string              `json:"workdir,omitempty"`
+	SessionKey     string              `json:"sessionKey,omitempty"`
+	IsOwnerTurn    bool                `json:"isOwnerTurn"`
+	SenderName     string              `json:"senderName,omitempty"`
+	History        []HistoryMessage    `json:"history,omitempty"`
+	Attachments    []TaskAttachment    `json:"attachments,omitempty"`
+	KnowledgeFiles []TaskKnowledgeFile `json:"knowledgeFiles,omitempty"`
+	AgentConfig    TaskAgentConfig     `json:"agentConfig"`
 }
 
 // TaskEvent is a streaming progress event posted to POST /api/v1/daemon/tasks/:id/events.

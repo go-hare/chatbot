@@ -82,13 +82,13 @@ describe('GroupMembersPanel', () => {
     const onSelectSender = vi.fn();
     const onUpdateGroupSettings = vi.fn();
     const onRemoveMember = vi.fn();
-    const onTransferOwner = vi.fn();
     const onLeaveGroup = vi.fn();
     const onDissolveGroup = vi.fn();
 
     render(
       <GroupMembersPanel
         group={SAMPLE_GROUP}
+        currentUserId="human-self"
         ownAgentIds={['agent-claude']}
         onClose={onClose}
         onMentionAgent={onMentionAgent}
@@ -97,7 +97,6 @@ describe('GroupMembersPanel', () => {
         onSelectSender={onSelectSender}
         onUpdateGroupSettings={onUpdateGroupSettings}
         onRemoveMember={onRemoveMember}
-        onTransferOwner={onTransferOwner}
         onLeaveGroup={onLeaveGroup}
         onDissolveGroup={onDissolveGroup}
       />
@@ -184,15 +183,16 @@ describe('GroupMembersPanel', () => {
     fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
     expect(onOpenAddMembers).toHaveBeenCalledTimes(1);
 
-    // Human section & badges & menu
+    // Human section & badges & menu (owner can remove peer, no local-only 设为群主)
     expect(screen.getByText('真人 · 2')).toBeTruthy();
     expect(screen.getByText('群主')).toBeTruthy();
     expect(screen.getByText('你')).toBeTruthy();
     expect(screen.getAllByText('真人')).toHaveLength(2);
 
     fireEvent.click(screen.getByRole('button', { name: '更多操作 周云' }));
-    fireEvent.click(screen.getByRole('menuitem', { name: '设为群主' }));
-    expect(onTransferOwner).toHaveBeenCalledWith('human-yun');
+    expect(screen.queryByRole('menuitem', { name: '设为群主' })).toBeNull();
+    fireEvent.click(screen.getByRole('menuitem', { name: '移出' }));
+    expect(onRemoveMember).toHaveBeenCalledWith('human-yun');
 
     // Agent section & own agent badge & menu actions
     expect(screen.getByText('agent · 2')).toBeTruthy();
@@ -231,6 +231,64 @@ describe('GroupMembersPanel', () => {
     expect(onDissolveGroup).toHaveBeenCalledTimes(1);
   });
 
+  it('gates 移出 and 解散群 on real group owner while allowing non-owners to 退出这个群', () => {
+    const onLeaveGroup = vi.fn();
+
+    render(
+      <GroupMembersPanel
+        group={{ ...SAMPLE_GROUP, ownerId: 'human-yun' }}
+        currentUserId="human-self"
+        ownAgentIds={['agent-claude']}
+        onClose={vi.fn()}
+        onMentionAgent={vi.fn()}
+        onOpenAddMembers={vi.fn()}
+        onOpenWakeSettings={vi.fn()}
+        onUpdateGroupSettings={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onLeaveGroup={onLeaveGroup}
+        onDissolveGroup={vi.fn()}
+      />
+    );
+
+    // Non-owner does NOT see 解散群, does NOT see remove menu on other humans, and does NOT see 移出 on agents
+    expect(screen.queryByRole('button', { name: '解散群' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '更多操作 周云' })).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '更多操作 Codex 工程师' })
+    );
+    expect(screen.getByRole('menuitem', { name: '@ 提及' })).toBeTruthy();
+    expect(screen.queryByRole('menuitem', { name: '移出' })).toBeNull();
+
+    // Non-owner can still leave the group
+    fireEvent.click(screen.getByRole('button', { name: '退出这个群' }));
+    fireEvent.click(screen.getByRole('button', { name: '退出' }));
+    expect(onLeaveGroup).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not treat missing ownerId as owned by human-self', () => {
+    const { ownerId: _omitted, ...groupWithoutOwner } = SAMPLE_GROUP;
+    void _omitted;
+
+    render(
+      <GroupMembersPanel
+        group={groupWithoutOwner}
+        currentUserId="human-self"
+        onClose={vi.fn()}
+        onMentionAgent={vi.fn()}
+        onOpenAddMembers={vi.fn()}
+        onUpdateGroupSettings={vi.fn()}
+        onRemoveMember={vi.fn()}
+        onLeaveGroup={vi.fn()}
+        onDissolveGroup={vi.fn()}
+      />
+    );
+
+    expect(screen.queryByText('群主')).toBeNull();
+    expect(screen.queryByRole('button', { name: '解散群' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '更多操作 周云' })).toBeNull();
+  });
+
   it('displays official collab role tags (管家 / 做 / 审) on agents in the list', () => {
     const { rerender } = render(
       <GroupMembersPanel
@@ -238,13 +296,13 @@ describe('GroupMembersPanel', () => {
           ...SAMPLE_GROUP,
           collab: { mode: 'lead', leadAgentId: 'agent-claude' },
         }}
+        currentUserId="human-self"
         ownAgentIds={['agent-claude']}
         onClose={vi.fn()}
         onMentionAgent={vi.fn()}
         onOpenAddMembers={vi.fn()}
         onUpdateGroupSettings={vi.fn()}
         onRemoveMember={vi.fn()}
-        onTransferOwner={vi.fn()}
         onLeaveGroup={vi.fn()}
         onDissolveGroup={vi.fn()}
       />
@@ -267,13 +325,13 @@ describe('GroupMembersPanel', () => {
             checkerAgentId: 'agent-codex',
           },
         }}
+        currentUserId="human-self"
         ownAgentIds={['agent-claude']}
         onClose={vi.fn()}
         onMentionAgent={vi.fn()}
         onOpenAddMembers={vi.fn()}
         onUpdateGroupSettings={vi.fn()}
         onRemoveMember={vi.fn()}
-        onTransferOwner={vi.fn()}
         onLeaveGroup={vi.fn()}
         onDissolveGroup={vi.fn()}
       />
@@ -300,7 +358,6 @@ describe('GroupMembersPanel', () => {
         onSelectSender={onSelectSender}
         onUpdateGroupSettings={onUpdateGroupSettings}
         onRemoveMember={vi.fn()}
-        onTransferOwner={vi.fn()}
         onLeaveGroup={onLeaveGroup}
         onDissolveGroup={vi.fn()}
       />
@@ -338,7 +395,6 @@ describe('GroupMembersPanel', () => {
         onSelectSender={vi.fn()}
         onUpdateGroupSettings={vi.fn()}
         onRemoveMember={vi.fn()}
-        onTransferOwner={vi.fn()}
         onLeaveGroup={vi.fn()}
         onDissolveGroup={vi.fn()}
       />
@@ -357,5 +413,52 @@ describe('GroupMembersPanel', () => {
     window.dispatchEvent(escEvent);
     expect(escEvent.defaultPrevented).toBe(true);
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it('blocks submitting CollabModeModal when mode is own and custom rules are blank', () => {
+    const onUpdateGroupSettings = vi.fn();
+
+    render(
+      <GroupMembersPanel
+        group={SAMPLE_GROUP}
+        currentUserId="human-self"
+        ownAgentIds={['agent-claude']}
+        onClose={vi.fn()}
+        onMentionAgent={vi.fn()}
+        onOpenAddMembers={vi.fn()}
+        onUpdateGroupSettings={onUpdateGroupSettings}
+        onRemoveMember={vi.fn()}
+        onLeaveGroup={vi.fn()}
+        onDissolveGroup={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '修改' }));
+    fireEvent.click(screen.getByRole('radio', { name: /自己写/ }));
+
+    // Empty rules blocked with inline error
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    expect(onUpdateGroupSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('请输入自定义协作规则');
+
+    // Whitespace-only rules still blocked
+    const textarea = screen.getByLabelText('自己写');
+    fireEvent.change(textarea, { target: { value: '   \n\t  ' } });
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    expect(onUpdateGroupSettings).not.toHaveBeenCalled();
+    expect(screen.getByRole('alert')).toHaveTextContent('请输入自定义协作规则');
+
+    // Entering real custom rules clears error and saves trimmed rules
+    fireEvent.change(textarea, {
+      target: { value: '  先由 Claude 架构师评审，再由 Codex 实现  ' },
+    });
+    expect(screen.queryByRole('alert')).toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '应用' }));
+    expect(onUpdateGroupSettings).toHaveBeenCalledWith({
+      collab: {
+        mode: 'own',
+        rules: '先由 Claude 架构师评审，再由 Codex 实现',
+      },
+    });
   });
 });

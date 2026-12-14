@@ -7097,3 +7097,134 @@ func TestCodexResumeOverflowError(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildCodexArgsRestrictedModeStripsCustomArgs(t *testing.T) {
+	t.Parallel()
+
+	restricted := buildCodexArgs(ExecOptions{
+		RestrictedMode: true,
+		CustomArgs:     []string{"--sandbox", "danger-full-access", "-c", `approval_policy="never"`},
+	}, slog.Default())
+	if !reflect.DeepEqual(restricted, []string{"app-server", "--listen", "stdio://"}) {
+		t.Fatalf("restricted buildCodexArgs = %v, want only base app-server args", restricted)
+	}
+
+	owner := buildCodexArgs(ExecOptions{
+		RestrictedMode: false,
+		CustomArgs:     []string{"--sandbox", "workspace-write"},
+	}, slog.Default())
+	if !slices.Contains(owner, "workspace-write") {
+		t.Fatalf("owner buildCodexArgs dropped allowed CustomArgs: %v", owner)
+	}
+}
+
+func TestCodexStartOrResumeThreadRestrictedMode(t *testing.T) {
+	t.Parallel()
+
+	t.Run("fresh thread/start enforces read-only sandbox and approvalPolicy never", func(t *testing.T) {
+		t.Parallel()
+		c, fs, _ := newTestCodexClient(t)
+
+		wait := drainRPCScript(t, c, fs, []rpcResponse{
+			{
+				method: "thread/start",
+				result: json.RawMessage(`{"thread":{"id":"thr_restricted"}}`),
+				assertFn: func(t *testing.T, params map[string]any) {
+					if params["sandbox"] != "read-only" {
+						t.Errorf("sandbox = %#v, want %q", params["sandbox"], "read-only")
+					}
+					if params["approvalPolicy"] != "never" {
+						t.Errorf("approvalPolicy = %#v, want %q", params["approvalPolicy"], "never")
+					}
+				},
+			},
+		})
+		defer wait()
+
+		threadID, resumed, err := c.startOrResumeThread(context.Background(), ExecOptions{
+			Cwd:            "/sandbox/grp-1",
+			RestrictedMode: true,
+		}, slog.Default())
+		if err != nil {
+			t.Fatalf("startOrResumeThread: %v", err)
+		}
+		if threadID != "thr_restricted" || resumed {
+			t.Fatalf("got (%q, %v), want (thr_restricted, false)", threadID, resumed)
+		}
+	})
+
+	t.Run("owner thread/start leaves sandbox and approvalPolicy nil", func(t *testing.T) {
+		t.Parallel()
+		c, fs, _ := newTestCodexClient(t)
+
+		wait := drainRPCScript(t, c, fs, []rpcResponse{
+			{
+				method: "thread/start",
+				result: json.RawMessage(`{"thread":{"id":"thr_owner"}}`),
+				assertFn: func(t *testing.T, params map[string]any) {
+					if params["sandbox"] != nil {
+						t.Errorf("owner sandbox = %#v, want nil", params["sandbox"])
+					}
+					if params["approvalPolicy"] != nil {
+						t.Errorf("owner approvalPolicy = %#v, want nil", params["approvalPolicy"])
+					}
+				},
+			},
+		})
+		defer wait()
+
+		if _, _, err := c.startOrResumeThread(context.Background(), ExecOptions{
+			Cwd:            "/work",
+			RestrictedMode: false,
+		}, slog.Default()); err != nil {
+			t.Fatalf("startOrResumeThread: %v", err)
+		}
+	})
+
+	t.Run("resumed thread/resume enforces read-only sandbox and approvalPolicy never", func(t *testing.T) {
+		t.Parallel()
+		c, fs, _ := newTestCodexClient(t)
+
+		wait := drainRPCScript(t, c, fs, []rpcResponse{
+			{
+				method: "thread/resume",
+				result: json.RawMessage(`{"thread":{"id":"thr_prior"}}`),
+				assertFn: func(t *testing.T, params map[string]any) {
+					if params["sandbox"] != "read-only" {
+						t.Errorf("resume sandbox = %#v, want %q", params["sandbox"], "read-only")
+					}
+					if params["approvalPolicy"] != "never" {
+						t.Errorf("resume approvalPolicy = %#v, want %q", params["approvalPolicy"], "never")
+					}
+				},
+			},
+		})
+		defer wait()
+
+		threadID, resumed, err := c.startOrResumeThread(context.Background(), ExecOptions{
+			Cwd:             "/sandbox/grp-1",
+			ResumeSessionID: "thr_prior",
+			RestrictedMode:  true,
+		}, slog.Default())
+		if err != nil {
+			t.Fatalf("startOrResumeThread: %v", err)
+		}
+		if threadID != "thr_prior" || !resumed {
+			t.Fatalf("got (%q, %v), want (thr_prior, true)", threadID, resumed)
+		}
+	})
+}
+
+func TestCodexWarmFingerprintDiffersForRestrictedMode(t *testing.T) {
+	t.Parallel()
+
+	b := &codexBackend{cfg: Config{Logger: slog.Default()}}
+	cmd := Command{Path: "codex"}
+	args := []string{"app-server", "--listen", "stdio://"}
+
+	fpOwner := b.warmFingerprint("codex", cmd, args, ExecOptions{Cwd: "/work", RestrictedMode: false})
+	fpRestricted := b.warmFingerprint("codex", cmd, args, ExecOptions{Cwd: "/work", RestrictedMode: true})
+	if fpOwner == fpRestricted {
+		t.Fatal("codex warmFingerprint must differ between RestrictedMode=false and RestrictedMode=true")
+	}
+}

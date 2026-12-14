@@ -48,6 +48,10 @@ CREATE TABLE IF NOT EXISTS users (
     settings_json JSONB NOT NULL DEFAULT '{}'::jsonb
 );
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_users_card_code_lower
+    ON users (LOWER(card_code))
+    WHERE card_code <> '';
+
 CREATE TABLE IF NOT EXISTS user_credentials (
     user_id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
@@ -109,6 +113,10 @@ CREATE TABLE IF NOT EXISTS agents (
 CREATE INDEX IF NOT EXISTS idx_agents_owner_id
     ON agents (owner_id);
 
+CREATE UNIQUE INDEX IF NOT EXISTS idx_agents_card_code_lower
+    ON agents (LOWER(card_code))
+    WHERE card_code <> '';
+
 CREATE TABLE IF NOT EXISTS workspace_agent_bindings (
     workspace_id TEXT NOT NULL,
     agent_id TEXT NOT NULL,
@@ -163,6 +171,17 @@ CREATE INDEX IF NOT EXISTS idx_groups_workspace_id
     ON groups (workspace_id);
 CREATE INDEX IF NOT EXISTS idx_groups_workspace_updated
     ON groups (workspace_id, updated_at DESC);
+
+CREATE TABLE IF NOT EXISTS group_invites (
+    code TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    created_by TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    revoked_at TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_invites_group_id
+    ON group_invites (group_id);
 
 CREATE TABLE IF NOT EXISTS group_member_reads (
     group_id TEXT NOT NULL,
@@ -242,6 +261,25 @@ CREATE INDEX IF NOT EXISTS idx_issues_workspace_id
     ON issues (workspace_id);
 CREATE INDEX IF NOT EXISTS idx_issues_workspace_status
     ON issues (workspace_id, status);
+
+CREATE TABLE IF NOT EXISTS issue_workdirs (
+    issue_id TEXT PRIMARY KEY,
+    group_id TEXT NOT NULL DEFAULT '',
+    workspace_id TEXT NOT NULL,
+    workdir TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_issue_workdirs_group_id
+    ON issue_workdirs (group_id) WHERE group_id <> '';
+
+CREATE TABLE IF NOT EXISTS agent_workdirs (
+    agent_id TEXT PRIMARY KEY,
+    workdir TEXT NOT NULL,
+    updated_by TEXT NOT NULL DEFAULT '',
+    updated_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS user_contacts (
     user_id TEXT PRIMARY KEY,

@@ -454,13 +454,16 @@ export function applyRealtimeEventToMessages(
     case 'agent.thinking':
     case 'group.read':
     case 'group.updated':
+    case 'group.dissolved':
     case 'agent.updated':
     case 'issue.created':
     case 'issue.updated':
+    case 'issue.deleted':
     case 'issue.statuses.updated':
     case 'schedule.updated':
     case 'schedule.deleted':
     case 'contacts.updated':
+    case 'stream.reconnected':
       return messages;
   }
 }
@@ -541,10 +544,36 @@ export function applyRealtimeEventToGroups(
       return [event.group, ...groups];
     }
 
+    case 'group.dissolved': {
+      return groups.filter((group) => group.id !== event.groupId);
+    }
+
+    case 'message.recalled': {
+      let changed = false;
+      const next = groups.map((group) => {
+        if (group.id !== event.groupId || event.seq !== group.lastSeq) {
+          return group;
+        }
+        changed = true;
+        return {
+          ...group,
+          lastMessagePreview: '消息已撤回',
+        };
+      });
+      return changed ? next : groups;
+    }
+
+    case 'issue.deleted': {
+      return groups.filter(
+        (group) =>
+          (event.groupId ? group.id !== event.groupId : true) &&
+          group.issueId !== event.issueId
+      );
+    }
+
     case 'message.delta':
     case 'message.part.delta':
     case 'message.completed':
-    case 'message.recalled':
     case 'message.reaction':
     case 'agent.updated':
     case 'issue.created':
@@ -553,6 +582,7 @@ export function applyRealtimeEventToGroups(
     case 'schedule.updated':
     case 'schedule.deleted':
     case 'contacts.updated':
+    case 'stream.reconnected':
       return groups;
   }
 }

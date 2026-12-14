@@ -11,6 +11,7 @@ import {
   MAX_MESSAGE_ATTACHMENTS,
   type AgentSender,
   type ChatMessage,
+  type ConversationStarter,
   type GroupCollabConfig,
   type HumanSender,
   type MessageAttachment,
@@ -18,7 +19,7 @@ import {
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, cn } from '@chatbot/shared-ui';
 import { ArrowDown, Sparkles } from 'lucide-react';
-import { ChatComposer } from './chat-composer';
+import { ChatComposer, type ComposerCaretRequest } from './chat-composer';
 import {
   ChatMessageContextProvider,
   ChatMessageItem,
@@ -67,9 +68,12 @@ export interface ChatThreadProps {
   readonly topBannerSlot?: ReactNode;
   readonly mentionPopoverSlot?: ReactNode;
   readonly mentionMenuOpen?: boolean;
-  readonly onComposerInputChange?: (value: string) => void;
+  readonly onComposerInputChange?: (value: string, caretPos?: number) => void;
   readonly onComposerKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onToggleMentionMenu?: () => void;
+  readonly composerCaretRequest?: ComposerCaretRequest | null;
+  readonly conversationStarters?: readonly ConversationStarter[];
+  readonly onSelectConversationStarter?: (starter: ConversationStarter) => void;
   readonly voiceEnabled?: boolean;
   readonly isRecordingVoice?: boolean;
   readonly onToggleVoice?: () => void;
@@ -107,6 +111,9 @@ export function ChatThread({
   onComposerInputChange,
   onComposerKeyDown,
   onToggleMentionMenu,
+  composerCaretRequest = null,
+  conversationStarters = [],
+  onSelectConversationStarter,
   voiceEnabled,
   isRecordingVoice,
   onToggleVoice,
@@ -385,26 +392,62 @@ export function ChatThread({
               ) : null}
             </div>
           ) : (
-            <ChatComposer
-              currentUser={currentUser}
-              members={members}
-              isRunning={isRunning}
-              replyTarget={replyTarget}
-              onClearReply={onClearReply}
-              pendingAttachments={pendingAttachments}
-              onAddFiles={onAddFiles}
-              onRemoveAttachment={onRemoveAttachment}
-              attachmentError={attachmentError}
-              onSendAttachmentsOnly={onSendAttachmentsOnly}
-              mentionPopoverSlot={mentionPopoverSlot}
-              mentionMenuOpen={mentionMenuOpen}
-              onInputChange={onComposerInputChange}
-              onInputKeyDown={onComposerKeyDown}
-              onToggleMentionMenu={onToggleMentionMenu}
-              voiceEnabled={voiceEnabled}
-              isRecordingVoice={isRecordingVoice}
-              onToggleVoice={onToggleVoice}
-            />
+            <>
+              {!isRunning && conversationStarters.length > 0 ? (
+                <div
+                  role="group"
+                  aria-label="开场白建议"
+                  data-conversation-starters="true"
+                  className="mx-auto mb-2.5 flex w-full max-w-[820px] flex-wrap items-center gap-2"
+                >
+                  <span className="inline-flex items-center gap-1 text-ui-xs font-medium text-ink-faint">
+                    <Sparkles className="h-3.5 w-3.5" aria-hidden="true" />
+                    <span>你可以这样开始</span>
+                  </span>
+                  {conversationStarters.map((starter, index) => {
+                    const displayLabel =
+                      starter.label.trim() || starter.prompt.trim();
+                    const promptText =
+                      starter.prompt.trim() || starter.label.trim();
+                    return (
+                      <button
+                        key={`${displayLabel}-${index}`}
+                        type="button"
+                        title={
+                          promptText !== displayLabel ? promptText : undefined
+                        }
+                        onClick={() => onSelectConversationStarter?.(starter)}
+                        className="inline-flex max-w-full cursor-pointer items-center rounded-full border border-line bg-surface/90 px-3 py-1.5 text-left text-ui-xs font-medium text-ink-secondary shadow-sm transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink"
+                      >
+                        <span className="truncate">{displayLabel}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+              ) : null}
+
+              <ChatComposer
+                currentUser={currentUser}
+                members={members}
+                isRunning={isRunning}
+                replyTarget={replyTarget}
+                onClearReply={onClearReply}
+                pendingAttachments={pendingAttachments}
+                onAddFiles={onAddFiles}
+                onRemoveAttachment={onRemoveAttachment}
+                attachmentError={attachmentError}
+                onSendAttachmentsOnly={onSendAttachmentsOnly}
+                mentionPopoverSlot={mentionPopoverSlot}
+                mentionMenuOpen={mentionMenuOpen}
+                onInputChange={onComposerInputChange}
+                onInputKeyDown={onComposerKeyDown}
+                onToggleMentionMenu={onToggleMentionMenu}
+                caretRequest={composerCaretRequest}
+                voiceEnabled={voiceEnabled}
+                isRecordingVoice={isRecordingVoice}
+                onToggleVoice={onToggleVoice}
+              />
+            </>
           )}
         </div>
       </ThreadPrimitive.Root>

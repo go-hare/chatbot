@@ -19,6 +19,7 @@ import {
   type DesktopWebViewState,
   type DesktopWebViewWebMcpCallResult,
   type ManagedDaemonStatus,
+  type SelectDaemonWorkdirResult,
   compareSemver,
   getDesktopBridge,
   isSafeExternalHttpUrl,
@@ -180,6 +181,13 @@ describe('getDesktopBridge', () => {
     expect(bridge.daemon).toBeUndefined();
     expect(bridge.readLocalFile).toBeUndefined();
 
+    expect(await bridge.consumePendingDeepLink?.()).toBeNull();
+    const deepLinkListener = vi.fn();
+    const unsubscribeDeepLink = bridge.onDeepLink?.(deepLinkListener);
+    expect(typeof unsubscribeDeepLink).toBe('function');
+    unsubscribeDeepLink?.();
+    expect(deepLinkListener).not.toHaveBeenCalled();
+
     const consent = await bridge.requestLocalAgentConsent('agent-claude');
     expect(consent.granted).toBe(false);
     expect(consent.reason).toBeTruthy();
@@ -335,11 +343,26 @@ describe('getDesktopBridge', () => {
       configPath: '/Users/test/.chatbot-daemon/config.json',
       configured: true,
       serverUrl: 'https://chat.example.com',
+      ownerUserId: 'user-1',
       pid: 12345,
       workdir: '/Users/test/workspace',
       lastError: null,
       recentLogs: [],
       detectedClis: ['claude', 'codex'],
+    };
+
+    const mockSelectWorkdirResult: SelectDaemonWorkdirResult = {
+      canceled: false,
+      workdir: '/Users/test/ChatBotWorkspace',
+      status: {
+        ...mockDaemonStatus,
+        workdir: '/Users/test/ChatBotWorkspace',
+      },
+    };
+
+    const mockPickWorkdirResult: SelectDaemonWorkdirResult = {
+      canceled: false,
+      workdir: '/Users/test/projects/demo-app',
     };
 
     const mockDaemon: DesktopDaemonBridge = {
@@ -349,6 +372,9 @@ describe('getDesktopBridge', () => {
       stop: vi.fn(async () => mockDaemonStatus),
       restart: vi.fn(async () => mockDaemonStatus),
       probe: vi.fn(async () => ['claude', 'codex']),
+      syncAccount: vi.fn(async () => mockDaemonStatus),
+      selectWorkdir: vi.fn(async () => mockSelectWorkdirResult),
+      pickWorkdir: vi.fn(async () => mockPickWorkdirResult),
       onStatusChange: vi.fn(() => () => undefined),
     };
 
@@ -361,6 +387,9 @@ describe('getDesktopBridge', () => {
       textContent: '<svg></svg>',
     };
 
+    const deepLinkListeners: Array<(url: string) => void> = [];
+    const unsubscribeDeepLinkSpy = vi.fn();
+
     const injectedBridge: DesktopBridge = {
       getCapabilities: () => mockCapabilities,
       showNotification: vi.fn(async () => undefined),
@@ -371,6 +400,11 @@ describe('getDesktopBridge', () => {
       readLocalFile: vi.fn(async () => mockLocalFileResult),
       onWindowStateChange: vi.fn(() => () => undefined),
       onNotificationClick: vi.fn(() => () => undefined),
+      consumePendingDeepLink: vi.fn(async () => 'chatbot://join/grp-arch'),
+      onDeepLink: vi.fn((listener) => {
+        deepLinkListeners.push(listener);
+        return unsubscribeDeepLinkSpy;
+      }),
       webView: mockWebView,
       daemon: mockDaemon,
     };
@@ -382,9 +416,48 @@ describe('getDesktopBridge', () => {
     expect(bridge.getCapabilities()).toEqual(mockCapabilities);
     expect(bridge.webView).toBe(mockWebView);
     expect(bridge.daemon).toBe(mockDaemon);
+    const syncedLogin = await bridge.daemon?.syncAccount('user-1');
+    expect(syncedLogin).toEqual(mockDaemonStatus);
+    expect(syncedLogin?.ownerUserId).toBe('user-1');
+    expect(mockDaemon.syncAccount).toHaveBeenCalledWith('user-1');
+    await bridge.daemon?.syncAccount(null);
+    expect(mockDaemon.syncAccount).toHaveBeenCalledWith(null);
+    await bridge.daemon?.configureAndStart({
+      serverUrl: 'https://chat.example.com',
+      token: 'pat_test',
+      ownerUserId: 'user-1',
+    });
+    expect(mockDaemon.configureAndStart).toHaveBeenCalledWith({
+      serverUrl: 'https://chat.example.com',
+      token: 'pat_test',
+      ownerUserId: 'user-1',
+    });
+    const selectedWorkdir = await bridge.daemon?.selectWorkdir?.();
+    expect(selectedWorkdir).toEqual(mockSelectWorkdirResult);
+    expect(mockDaemon.selectWorkdir).toHaveBeenCalledTimes(1);
+    const pickedWorkdir = await bridge.daemon?.pickWorkdir?.(
+      '/Users/test/projects'
+    );
+    expect(pickedWorkdir).toEqual(mockPickWorkdirResult);
+    expect(mockDaemon.pickWorkdir).toHaveBeenCalledWith('/Users/test/projects');
+    await bridge.daemon?.pickWorkdir?.();
+    expect(mockDaemon.pickWorkdir).toHaveBeenLastCalledWith();
+    expect(mockDaemon.pickWorkdir).toHaveBeenCalledTimes(2);
     expect(await bridge.readLocalFile?.('/Users/test/diagram.svg')).toEqual(
       mockLocalFileResult
     );
+    expect(await bridge.consumePendingDeepLink?.()).toBe(
+      'chatbot://join/grp-arch'
+    );
+    expect(injectedBridge.consumePendingDeepLink).toHaveBeenCalledTimes(1);
+
+    const onDeepLinkSpy = vi.fn();
+    const unsubscribeDeepLink = bridge.onDeepLink?.(onDeepLinkSpy);
+    expect(injectedBridge.onDeepLink).toHaveBeenCalledWith(onDeepLinkSpy);
+    deepLinkListeners[0]?.('chatbot://c/ag-cl9x');
+    expect(onDeepLinkSpy).toHaveBeenCalledWith('chatbot://c/ag-cl9x');
+    unsubscribeDeepLink?.();
+    expect(unsubscribeDeepLinkSpy).toHaveBeenCalledTimes(1);
 
     const shown = await bridge.webView?.show({
       tabKey: 'scope-1:tab-1',

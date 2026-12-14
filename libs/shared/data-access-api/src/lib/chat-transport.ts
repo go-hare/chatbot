@@ -5,6 +5,7 @@ import type {
   AgentSender,
   AgentSkillsBundle,
   AuthSessionPayload,
+  CardPreview,
   ChatGroup,
   ChatMessage,
   ContactSearchResult,
@@ -18,9 +19,12 @@ import type {
   CreateScheduledJobInput,
   CreateWorkspaceInput,
   DaemonRuntimeStatus,
+  GroupInvite,
   GroupSettingsPatch,
   HumanSender,
+  InvitePreview,
   IssueStatusEntry,
+  JoinGroupByInviteResult,
   JoinWorkspaceResponse,
   KnowledgeFile,
   PersonalAccessToken,
@@ -91,6 +95,10 @@ export interface ChatTransport {
   createWorkspaceInvite(workspaceId?: string): Promise<WorkspaceInvite>;
   joinWorkspace(code: string): Promise<JoinWorkspaceResponse>;
 
+  // Public invite & card previews
+  previewInvite(code: string): Promise<InvitePreview>;
+  previewCard(cardCode: string): Promise<CardPreview>;
+
   // User & Settings
   getCurrentUser(): Promise<HumanSender>;
   updateUserProfile(patch: UserProfilePatch): Promise<HumanSender>;
@@ -106,6 +114,8 @@ export interface ChatTransport {
   removeGroupMember(groupId: string, memberId: string): Promise<ChatGroup>;
   dissolveGroup(groupId: string): Promise<void>;
   markGroupRead(groupId: string, readSeq: number): Promise<void>;
+  createGroupInvite(groupId: string, reset?: boolean): Promise<GroupInvite>;
+  joinGroupByInvite(code: string): Promise<JoinGroupByInviteResult>;
 
   // Messages
   listMessages(groupId: string): Promise<ChatMessage[]>;

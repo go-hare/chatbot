@@ -1,14 +1,18 @@
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { useAgentStore } from '@chatbot/agent-data-access';
 import { useMessageStore } from '@chatbot/chat-data-access';
 import { useGroupStore } from '@chatbot/group-data-access';
+import { useIssueStore } from '@chatbot/issue-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { MockChatTransport } from '@chatbot/shared-data-access-api';
 import type {
   DesktopBridge,
+  DesktopDaemonBridge,
   DesktopWebViewAgentTabOpenedEvent,
   DesktopWebViewBridge,
   DesktopWebViewContextMenuAction,
   DesktopWindowState,
+  ManagedDaemonStatus,
 } from '@chatbot/shared-util-desktop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App, parseScopeIdFromTabKey } from './app';
@@ -17,6 +21,7 @@ import { bootstrapWorkspace, resetWorkspaceStores } from './bootstrap-workspace'
 describe('App', () => {
   afterEach(() => {
     delete window.chatbotDesktop;
+    window.localStorage.clear();
     vi.useRealTimers();
   });
 
@@ -45,9 +50,7 @@ describe('App', () => {
     expect(crossPetAvatarSrcs).toContain('/agents/crosspet/deepseek/avatar.webp');
     expect(crossPetAvatarSrcs).toContain('/agents/crosspet/gemini/avatar.webp');
 
-    // Onboarding banner can be dismissed
-    expect(screen.getByText('再接入一个 agent')).toBeInTheDocument();
-    fireEvent.click(screen.getByLabelText('关闭引导提示'));
+    // Onboarding banner is auto-hidden when the current user already owns >= 2 active agents
     expect(screen.queryByText('再接入一个 agent')).toBeNull();
 
     // Header member-count pill renders two-people + vertical hairline divider + robot icon
@@ -61,7 +64,7 @@ describe('App', () => {
     ).toBeTruthy();
     expect(memberCountPill.querySelector('span.w-px')).toBeTruthy();
 
-    // Clicking "+ 添加成员" opens the anchored Pachat .am-menu popover
+    // Clicking "+ 添加成员" opens the anchored ChatBot .am-menu popover
     fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
     expect(screen.getByRole('menu', { name: '添加成员' })).toBeInTheDocument();
     expect(
@@ -80,7 +83,7 @@ describe('App', () => {
     ).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 
-    // Picking "添加其他人或他们的 agent" opens InviteOthersModal with official Pachat cards
+    // Picking "添加其他人或他们的 agent" opens InviteOthersModal with official ChatBot cards
     fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
     fireEvent.click(
       screen.getByRole('menuitem', { name: '添加其他人或他们的 agent' })
@@ -111,7 +114,7 @@ describe('App', () => {
       target: { value: '产品设计与架构评审 · 终版' },
     });
     fireEvent.change(screen.getByLabelText('群议题'), {
-      target: { value: '对齐 Pachat 群信息抽屉与弹框交互' },
+      target: { value: '对齐 ChatBot 群信息抽屉与弹框交互' },
     });
     fireEvent.click(screen.getByRole('button', { name: '保存' }));
     await waitFor(() => {
@@ -119,7 +122,7 @@ describe('App', () => {
         screen.getByRole('heading', { name: '产品设计与架构评审 · 终版' })
       ).toBeInTheDocument();
       expect(
-        screen.getByText('对齐 Pachat 群信息抽屉与弹框交互')
+        screen.getByText('对齐 ChatBot 群信息抽屉与弹框交互')
       ).toBeInTheDocument();
     });
 
@@ -164,10 +167,10 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
 
-    // Switching to "知识库" renders the group's Pachat knowledge base view
+    // Switching to "知识库" renders the group's ChatBot knowledge base view
     fireEvent.click(screen.getByRole('tab', { name: '知识库' }));
     expect(screen.getByText('3 个文件')).toBeInTheDocument();
-    expect(screen.getByText('pachat-tokens-v1.json')).toBeInTheDocument();
+    expect(screen.getByText('chatbot-tokens-v1.json')).toBeInTheDocument();
     expect(screen.getByText('cloudwego-gateway-spec.md')).toBeInTheDocument();
     expect(screen.getByText('multi-agent-protocol-v2.pdf')).toBeInTheDocument();
 
@@ -176,33 +179,31 @@ describe('App', () => {
     fireEvent.click(findButton);
     expect(findButton).toHaveAttribute('aria-current', 'true');
     expect(screen.queryByRole('tab', { name: '聊天' })).toBeNull();
-    expect(screen.getByText(/替你去扩列/)).toBeInTheDocument();
+    expect(screen.getByText('发现同频伙伴与 Agent')).toBeInTheDocument();
 
     // Clicking "我" in the IdentityRail returns to the chats view with GroupSidebar visible
     fireEvent.click(screen.getByRole('button', { name: /切换到 .*（我）/ }));
     expect(findButton).not.toHaveAttribute('aria-current', 'true');
     expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
 
-    // Completing FindPeople flow and clicking "拉群认识" creates a real group and switches back to chats
-    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    // Searching a real contact in FindPeopleView and clicking "拉群认识" creates a real group and switches back to chats
     fireEvent.click(findButton);
-    fireEvent.click(screen.getByRole('button', { name: '开始扩列' }));
-    fireEvent.click(screen.getByRole('button', { name: '独立 AI 产品开发者' }));
-    fireEvent.click(screen.getByRole('button', { name: '全栈产品工程师' }));
-    fireEvent.click(screen.getByRole('button', { name: '派它出发' }));
+    fireEvent.change(screen.getByLabelText('搜索成员或 Agent'), {
+      target: { value: '苏杭' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
 
-    act(() => {
-      vi.advanceTimersByTime(1400);
+    await waitFor(() => {
+      expect(screen.getAllByText('苏杭').length).toBeGreaterThan(0);
     });
 
     await act(async () => {
-      fireEvent.click(screen.getByRole('button', { name: '拉群认识' }));
+      fireEvent.click(screen.getAllByRole('button', { name: '拉群认识' })[0]);
     });
 
-    vi.useRealTimers();
     await waitFor(() => {
       expect(
-        screen.getByRole('heading', { name: '与苏杭的扩列小群' })
+        screen.getByRole('heading', { name: '与 苏杭 的协作群' })
       ).toBeInTheDocument();
     });
     expect(screen.getByRole('tab', { name: '聊天' })).toBeInTheDocument();
@@ -240,7 +241,7 @@ describe('App', () => {
     expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: '关闭' }));
 
-    // Selecting an Agent in IdentityRail shows the Agent gear, supports platform switching, AgentProfileCardModal handoff, and transitions to AgentWakeModal
+    // Selecting an Agent in IdentityRail shows the Agent gear, read-only platform card, AgentProfileCardModal handoff, and transitions to AgentWakeModal
     fireEvent.click(
       screen.getByRole('button', { name: '查看 Claude 参与的群' })
     );
@@ -248,9 +249,8 @@ describe('App', () => {
       screen.getByRole('button', { name: '打开 Claude 架构师 设置' })
     );
     expect(screen.getByText('克劳德·科德')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: '修改' }));
-    fireEvent.click(screen.getByRole('button', { name: 'Kimi' }));
-    expect(screen.getByText('月之暗面')).toBeInTheDocument();
+    expect(screen.getByText('由运行时绑定')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '修改' })).toBeNull();
 
     // Clicking 身份卡 hands off to AgentProfileCardModal and persists the edited name
     fireEvent.click(screen.getByRole('button', { name: /身份卡/ }));
@@ -301,7 +301,7 @@ describe('App', () => {
     expect(screen.queryByTestId('contacts-pending-badge')).toBeNull();
   });
 
-  it('switches into official Pachat Agent Perspective when clicking an Agent in IdentityRail and restores self composer via 到「我」里亲自发言', async () => {
+  it('switches into official ChatBot Agent Perspective when clicking an Agent in IdentityRail and restores self composer via 到「我」里亲自发言', async () => {
     await bootstrapWorkspace(new MockChatTransport());
     render(<App />);
 
@@ -311,8 +311,8 @@ describe('App', () => {
       ).toBeInTheDocument();
     });
 
-    // Baseline "我" perspective: onboarding banner + composer visible
-    expect(screen.getByText('再接入一个 agent')).toBeInTheDocument();
+    // Baseline "我" perspective: onboarding banner auto-hidden (>= 2 own agents) + composer visible
+    expect(screen.queryByText('再接入一个 agent')).toBeNull();
     expect(
       screen.getByPlaceholderText('以你自己的身份说点什么')
     ).toBeInTheDocument();
@@ -327,12 +327,12 @@ describe('App', () => {
       return row as HTMLElement;
     };
 
-    // In "我" perspective, 林深 is right-aligned (bubble-self, 你 badge, Pachat read-receipt ring) and Claude is left-aligned (bg-bubble-claude, 全部已读 ring)
+    // In "我" perspective, 林深 is right-aligned (bubble-self, 你 badge, honest human-only read-receipt ring) and Claude is left-aligned (bg-bubble-claude, 全部已读 ring)
     const selfRowBefore = findMessageRow('支持附件卡片和思考过程折叠');
     expect(selfRowBefore.className).toContain('justify-end');
     expect(selfRowBefore.innerHTML).toContain('bg-bubble-self');
     expect(selfRowBefore).toHaveTextContent('你');
-    expect(selfRowBefore.querySelector('[aria-label="已读 4/5"]')).toBeTruthy();
+    expect(selfRowBefore.querySelector('[aria-label="全部已读"]')).toBeTruthy();
 
     const claudeRowBefore = findMessageRow('做静态强约束，而不是口头约定');
     expect(claudeRowBefore.className).toContain('justify-start');
@@ -345,7 +345,7 @@ describe('App', () => {
       screen.getByRole('button', { name: '查看 Claude 参与的群' })
     );
 
-    // Onboarding banner hidden, sidebar subtitle uses Pachat phrasing, composer replaced by .ro-foot status bar
+    // Onboarding banner hidden, sidebar subtitle uses ChatBot phrasing, composer replaced by .ro-foot status bar
     expect(screen.queryByText('再接入一个 agent')).toBeNull();
     expect(screen.getByText('Claude Code · 在 4 个群里')).toBeInTheDocument();
     expect(
@@ -382,7 +382,7 @@ describe('App', () => {
     expect(selfRowAgentView.innerHTML).toContain('bg-bubble-self');
     expect(selfRowAgentView.innerHTML).toContain('bg-brand-human');
     expect(selfRowAgentView).toHaveTextContent('真人');
-    expect(selfRowAgentView.querySelector('[aria-label="已读 4/5"]')).toBeTruthy();
+    expect(selfRowAgentView.querySelector('[aria-label="全部已读"]')).toBeTruthy();
 
     // Unread divider reflects Agent observer perspective ("1 条新消息 · Claude 架构师 还没读")
     expect(
@@ -419,13 +419,14 @@ describe('App', () => {
     expect(
       screen.queryByRole('status', { name: /正在以 .* 的视角查看/ })
     ).toBeNull();
-    expect(screen.getByText('再接入一个 agent')).toBeInTheDocument();
+    expect(screen.queryByText('再接入一个 agent')).toBeNull();
 
     const dmSelfRowRestored = findMessageRow('把待办清单放这里');
     expect(dmSelfRowRestored.className).toContain('justify-end');
     expect(dmSelfRowRestored.innerHTML).toContain('bg-bubble-self');
     expect(dmSelfRowRestored).toHaveTextContent('你');
-    expect(dmSelfRowRestored.querySelector('[aria-label="全部已读"]')).toBeTruthy();
+    expect(dmSelfRowRestored.querySelector('[aria-label="全部已读"]')).toBeNull();
+    expect(dmSelfRowRestored.querySelector('[aria-label^="已读"]')).toBeNull();
 
     const dmClaudeRowRestored = findMessageRow('我会在回复中结合附件名称');
     expect(dmClaudeRowRestored.className).toContain('justify-start');
@@ -434,7 +435,7 @@ describe('App', () => {
     expect(dmClaudeRowRestored.querySelector('[aria-label="全部已读"]')).toBeTruthy();
   });
 
-  it('aligns the chat message stream with official Pachat across thinking row, collab pills, TldrBody, system rows, read-receipt popover, and embedded bubble reactions', async () => {
+  it('aligns the chat message stream with official ChatBot across thinking row, collab pills, TldrBody, system rows, read-receipt popover, and embedded bubble reactions', async () => {
     await bootstrapWorkspace(new MockChatTransport());
     render(<App />);
 
@@ -452,7 +453,7 @@ describe('App', () => {
       screen.getByRole('separator', { name: '1 条新消息' })
     ).toBeInTheDocument();
 
-    // 2. Inline thinking row renders inside viewport with overlapping avatars & Pachat copy for 1 / 2 / 3 agents
+    // 2. Inline thinking row renders inside viewport with overlapping avatars & ChatBot copy for 1 / 2 / 3 agents
     const setThinkingAgents = (agentIds: readonly string[]) => {
       act(() => {
         useGroupStore.setState((state) => ({
@@ -552,27 +553,27 @@ describe('App', () => {
       useSettingsStore.getState().updateSettings({ expandLongMessages: true });
     });
 
-    // 5. Read-receipt ring (.rr) opens .rr-pop showing 已读 / 未读 members and closes on Escape
+    // 5. Read-receipt ring (.rr) opens .rr-pop showing honest human-only 已读 / 未读 members and closes on Escape
     const selfMsgRow = screen
       .getByText(/支持附件卡片和思考过程折叠/)
       .closest('.group\\/msg') as HTMLElement;
-    const partialRing = selfMsgRow.querySelector(
-      'button[aria-label="已读 4/5"]'
+    const allHumanReadRing = selfMsgRow.querySelector(
+      'button[aria-label="全部已读"]'
     ) as HTMLButtonElement;
-    expect(partialRing).toBeTruthy();
-    fireEvent.click(partialRing);
+    expect(allHumanReadRing).toBeTruthy();
+    fireEvent.click(allHumanReadRing);
 
     const receiptDialog = screen.getByRole('dialog', { name: '已读回执' });
-    expect(receiptDialog).toHaveTextContent('已读 (4)');
+    expect(receiptDialog).toHaveTextContent('已读 (1)');
     expect(receiptDialog).toHaveTextContent('周云');
-    expect(receiptDialog).toHaveTextContent('Claude 架构师');
-    expect(receiptDialog).toHaveTextContent('未读 (1)');
-    expect(receiptDialog).toHaveTextContent('DeepSeek 调研员');
+    expect(receiptDialog).not.toHaveTextContent('Claude 架构师');
+    expect(receiptDialog).not.toHaveTextContent('DeepSeek 调研员');
+    expect(receiptDialog).not.toHaveTextContent('未读');
 
     fireEvent.keyDown(document, { key: 'Escape' });
     expect(screen.queryByRole('dialog', { name: '已读回执' })).toBeNull();
 
-    // 6. Reactions render inside the bubble bottom with Pachat .rx-chip purple highlight
+    // 6. Reactions render inside the bubble bottom with ChatBot .rx-chip purple highlight
     const reactBtn = claudeMsgRow.querySelector(
       'button[aria-label="回应消息"]'
     ) as HTMLButtonElement;
@@ -592,7 +593,7 @@ describe('App', () => {
     expect(screen.queryByRole('button', { name: /👍\s*1/ })).toBeNull();
   });
 
-  it('renders seeded Pachat file cards and image lightbox, and sends attachment-only messages from the composer', async () => {
+  it('renders seeded ChatBot file cards and image lightbox, and sends attachment-only messages from the composer', async () => {
     await bootstrapWorkspace(new MockChatTransport());
     render(<App />);
 
@@ -607,7 +608,7 @@ describe('App', () => {
     expect(
       screen.getByRole('button', { name: '下载 cloudwego-gateway-spec.md' })
     ).toBeInTheDocument();
-    expect(screen.getByText('pachat-tokens-v1.json')).toBeInTheDocument();
+    expect(screen.getByText('chatbot-tokens-v1.json')).toBeInTheDocument();
 
     // Seeded image attachment renders on Antigravity's message and opens ImageLightbox on click
     const previewTrigger = screen.getByRole('button', {
@@ -859,14 +860,18 @@ describe('App', () => {
 
     render(<App />);
 
-    expect(screen.getByRole('heading', { name: 'Pachat' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'ChatBot' })).toBeInTheDocument();
     expect(screen.getByRole('tab', { name: '登录' })).toBeInTheDocument();
     expect(screen.queryByRole('navigation', { name: '身份与 Agent 导航' })).toBeNull();
 
-    // Login via demo quick-login button
-    fireEvent.click(
-      screen.getByRole('button', { name: '林深 (lin@pachat.local)' })
-    );
+    // Log in via AuthView email/password form
+    fireEvent.change(screen.getByLabelText('邮箱或用户名'), {
+      target: { value: 'lin@chatbot.local' },
+    });
+    fireEvent.change(screen.getByLabelText('密码'), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
 
     await waitFor(() => {
       expect(
@@ -877,12 +882,12 @@ describe('App', () => {
     // Open SettingsModal via Cmd+, and click 退出登录
     fireEvent.keyDown(window, { key: ',', metaKey: true });
     expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
-    expect(screen.getByText('lin@pachat.local · @linshen')).toBeInTheDocument();
+    expect(screen.getByText('lin@chatbot.local · @linshen')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
 
     await waitFor(() => {
-      expect(screen.getByRole('heading', { name: 'Pachat' })).toBeInTheDocument();
+      expect(screen.getByRole('heading', { name: 'ChatBot' })).toBeInTheDocument();
     });
     expect(useSettingsStore.getState().authStatus).toBe('unauthenticated');
     resetWorkspaceStores();
@@ -976,7 +981,7 @@ describe('App', () => {
     // Initially no preview sidebar is shown
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
 
-    // Clicking a Markdown code block 预览 button opens CanvasPreviewSidebar with kind: 'code' in temporary preview mode
+    // Clicking a Markdown code block 预览 button opens CanvasPreviewSidebar with kind: 'code' as a permanent tab
     const codePreviewButtons = screen.getAllByRole('button', {
       name: '在侧边栏预览',
     });
@@ -987,6 +992,7 @@ describe('App', () => {
     });
     expect(codeSidebar).toHaveAttribute('data-kind', 'code');
     expect(codeSidebar).toHaveTextContent('CSS 代码');
+    expect(screen.getByRole('tab', { name: 'CSS 代码' })).toBeInTheDocument();
 
     // CanvasPreviewSidebar mounts as a full-height sibling of <main> (not nested inside <main>)
     const mainEl = screen.getByRole('main');
@@ -996,41 +1002,36 @@ describe('App', () => {
     expect(mainEl.querySelector('header')?.className).toContain('h-[56px]');
     expect(codeSidebar.querySelector('header')?.className).toContain('h-[56px]');
 
-    // Double-clicking the preview tab promotes it so subsequent file clicks keep it open
-    fireEvent.doubleClick(screen.getByRole('tab', { name: 'CSS 代码' }));
-
-    // Clicking a sent chat file attachment card opens CanvasPreviewSidebar with kind: 'file'
+    // Clicking a sent chat file attachment card opens a new permanent tab with kind: 'file' alongside CSS 代码
     fireEvent.click(screen.getByText('cloudwego-gateway-spec.md'));
     const sidebar = await screen.findByRole('complementary', {
       name: '内容预览',
     });
     expect(sidebar).toHaveAttribute('data-kind', 'file');
     expect(sidebar).toHaveTextContent('cloudwego-gateway-spec.md');
-
-    // Keep cloudwego-gateway-spec.md open via context menu Keep Open, then open knowledge file
-    fireEvent.contextMenu(
-      screen
-        .getByRole('tab', { name: 'cloudwego-gateway-spec.md' })
-        .closest('[data-tab-id]') as HTMLElement,
-      { clientX: 120, clientY: 24 }
-    );
-    fireEvent.click(screen.getByRole('menuitem', { name: '保持打开' }));
+    expect(screen.getByRole('tab', { name: 'CSS 代码' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('tab', { name: 'cloudwego-gateway-spec.md' })
+    ).toBeInTheDocument();
 
     // Opening the group info members drawer automatically dismisses the preview sidebar
     fireEvent.click(screen.getByRole('button', { name: '群信息' }));
     expect(screen.getByRole('heading', { name: '群信息' })).toBeInTheDocument();
     expect(screen.queryByRole('complementary', { name: '内容预览' })).toBeNull();
 
-    // Switching to 知识库 and clicking a knowledge file opens CanvasPreviewSidebar and closes members drawer
+    // Switching to 知识库 and clicking a knowledge file opens a 3rd tab and closes members drawer
     fireEvent.click(screen.getByRole('tab', { name: '知识库' }));
     fireEvent.click(
-      screen.getByRole('button', { name: '预览 pachat-tokens-v1.json' })
+      screen.getByRole('button', { name: '预览 chatbot-tokens-v1.json' })
     );
     const kbSidebar = await screen.findByRole('complementary', {
       name: '内容预览',
     });
     expect(kbSidebar).toHaveAttribute('data-kind', 'file');
-    expect(kbSidebar).toHaveTextContent('pachat-tokens-v1.json');
+    expect(kbSidebar).toHaveTextContent('chatbot-tokens-v1.json');
+    expect(
+      screen.getByRole('tab', { name: 'chatbot-tokens-v1.json' })
+    ).toBeInTheDocument();
     await waitFor(() => {
       expect(screen.queryByRole('heading', { name: '群信息' })).toBeNull();
     });
@@ -2112,6 +2113,434 @@ describe('App', () => {
     await waitFor(() => {
       expect(removeSpy).toHaveBeenCalledWith('ws-design', 'human-self');
       expect(listGroupsSpy).toHaveBeenCalledWith('all');
+    });
+
+    resetWorkspaceStores();
+  });
+
+  it('hides archived agents from IdentityRail, + 建群, + 添加成员, and 扩列 while preserving raw store lookup for Agent settings', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    act(() => {
+      useAgentStore.setState((state) => ({
+        availableAgents: [
+          ...state.availableAgents.map((agent) =>
+            agent.id === 'agent-deepseek'
+              ? { ...agent, archivedAt: '2026-12-10T12:00:00.000Z' }
+              : agent
+          ),
+          {
+            kind: 'agent',
+            id: 'agent-active-extra',
+            ownerId: 'human-self',
+            ownerName: '林深',
+            name: '活跃小助手',
+            platform: 'kimi',
+            badge: 'ActiveExtra',
+            wakeState: 'online',
+            mountedWorkspaceIds: ['ws-default'],
+          },
+          {
+            kind: 'agent',
+            id: 'agent-archived-extra',
+            ownerId: 'human-self',
+            ownerName: '林深',
+            name: '已归档小助手',
+            platform: 'glm',
+            badge: 'ArchivedExtra',
+            wakeState: 'online',
+            mountedWorkspaceIds: ['ws-default'],
+            archivedAt: '2026-12-10T12:30:00.000Z',
+          },
+        ],
+      }));
+    });
+
+    // IdentityRail hides archived agents (DeepSeek & 已归档小助手) while keeping active ones
+    const rail = screen.getByRole('navigation', { name: '身份与 Agent 导航' });
+    expect(
+      within(rail).getByRole('button', { name: '查看 Claude 参与的群' })
+    ).toBeInTheDocument();
+    expect(
+      within(rail).getByRole('button', { name: '查看 ActiveExtra 参与的群' })
+    ).toBeInTheDocument();
+    expect(
+      within(rail).queryByRole('button', { name: /DeepSeek/ })
+    ).toBeNull();
+    expect(
+      within(rail).queryByRole('button', { name: /ArchivedExtra/ })
+    ).toBeNull();
+
+    // + 建群 hides archived agents while showing active own agents
+    fireEvent.click(screen.getByRole('button', { name: /建群/ }));
+    const createGroupDialog = screen.getByRole('dialog');
+    expect(within(createGroupDialog).getByText('活跃小助手')).toBeInTheDocument();
+    expect(within(createGroupDialog).queryByText('已归档小助手')).toBeNull();
+    expect(within(createGroupDialog).queryByText('DeepSeek 调研员')).toBeNull();
+    fireEvent.click(within(createGroupDialog).getByRole('button', { name: '关闭' }));
+
+    // + 添加成员 -> 添加我自己的 agent excludes archived own agents
+    fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: '添加我自己的 agent' })
+    );
+    const ownAgentsDialog = screen.getByRole('dialog');
+    expect(within(ownAgentsDialog).getByText('活跃小助手')).toBeInTheDocument();
+    expect(within(ownAgentsDialog).queryByText('已归档小助手')).toBeNull();
+    fireEvent.click(within(ownAgentsDialog).getByRole('button', { name: '关闭' }));
+
+    // + 添加成员 -> 添加其他人或他们的 agent -> 从通讯录添加 excludes archived agents
+    fireEvent.click(screen.getByRole('button', { name: '添加成员' }));
+    fireEvent.click(
+      screen.getByRole('menuitem', { name: '添加其他人或他们的 agent' })
+    );
+    fireEvent.click(screen.getByRole('button', { name: /从通讯录添加/ }));
+    const inviteDialog = screen.getByRole('dialog');
+    expect(within(inviteDialog).getByText('活跃小助手')).toBeInTheDocument();
+    expect(within(inviteDialog).queryByText('已归档小助手')).toBeNull();
+    fireEvent.click(within(inviteDialog).getByRole('button', { name: '关闭' }));
+
+    // 扩列 hides archived agents
+    fireEvent.click(within(rail).getByRole('button', { name: '扩列' }));
+    expect(screen.queryByText('已归档小助手')).toBeNull();
+    expect(screen.queryByText('DeepSeek 调研员')).toBeNull();
+    fireEvent.click(within(rail).getByRole('button', { name: /切换到 .*（我）/ }));
+
+    // Raw store lookup still resolves an archived agent by ID when opening Agent settings from group members
+    fireEvent.click(screen.getByRole('button', { name: '群信息' }));
+    fireEvent.click(screen.getByRole('button', { name: /^DeepSeek 调研员/ }));
+    fireEvent.click(screen.getByRole('button', { name: 'Agent 设置' }));
+    expect(screen.getByText('深度求索')).toBeInTheDocument();
+
+    resetWorkspaceStores();
+  });
+
+  it('syncs desktop managed daemon account on authenticated boot, explicit logout, re-login, and session expiry', async () => {
+    resetWorkspaceStores();
+
+    const makeDaemonStatus = (
+      overrides: Partial<ManagedDaemonStatus> = {}
+    ): ManagedDaemonStatus => ({
+      state: 'stopped',
+      binaryPath: '/Applications/ChatBot.app/Contents/Resources/bin/chatbot-daemon',
+      binaryFound: true,
+      configPath: '/Users/demo/.chatbot/daemon.json',
+      configured: true,
+      serverUrl: 'http://127.0.0.1:7900',
+      ownerUserId: 'human-self',
+      pid: null,
+      workdir: '/Users/demo',
+      lastError: null,
+      recentLogs: [],
+      detectedClis: ['claude'],
+      ...overrides,
+    });
+
+    const syncAccount = vi.fn(async (userId: string | null) =>
+      makeDaemonStatus({
+        state: userId ? 'running' : 'stopped',
+        ownerUserId: userId,
+        pid: userId ? 5151 : null,
+      })
+    );
+
+    const daemonBridge: DesktopDaemonBridge = {
+      getStatus: vi.fn().mockResolvedValue(makeDaemonStatus()),
+      configureAndStart: vi.fn().mockResolvedValue(makeDaemonStatus({ state: 'running', pid: 5151 })),
+      start: vi.fn().mockResolvedValue(makeDaemonStatus({ state: 'running', pid: 5151 })),
+      stop: vi.fn().mockResolvedValue(makeDaemonStatus({ state: 'stopped', pid: null })),
+      restart: vi.fn().mockResolvedValue(makeDaemonStatus({ state: 'running', pid: 5151 })),
+      probe: vi.fn().mockResolvedValue(['claude']),
+      syncAccount,
+      onStatusChange: vi.fn(() => () => undefined),
+    };
+
+    const desktopBridge: DesktopBridge = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        isFullscreen: false,
+        supportsTrafficLightInset: true,
+        supportsNativeNotifications: false,
+        supportsLocalAgentFallback: false,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: false,
+        supportsDaemonManager: true,
+      }),
+      showNotification: vi.fn().mockResolvedValue(undefined),
+      setBadgeCount: vi.fn().mockResolvedValue(undefined),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+      openExternal: vi.fn().mockResolvedValue(true),
+      daemon: daemonBridge,
+    };
+    window.chatbotDesktop = desktopBridge;
+
+    render(<App />);
+
+    // Booting authenticated syncs the authenticated user ID once
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+      expect(syncAccount).toHaveBeenCalledWith('human-self');
+    });
+    expect(syncAccount).toHaveBeenCalledTimes(1);
+
+    // Explicit logout invokes syncAccount(null) once (without double-calling in the auth effect)
+    fireEvent.keyDown(window, { key: ',', metaKey: true });
+    expect(screen.getByRole('heading', { name: '偏好设置' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: '退出登录' }));
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'ChatBot' })).toBeInTheDocument();
+    });
+    expect(syncAccount.mock.calls).toEqual([['human-self'], [null]]);
+
+    // Logging back in syncs the authenticated user ID again
+    fireEvent.change(screen.getByLabelText('邮箱或用户名'), {
+      target: { value: 'lin@chatbot.local' },
+    });
+    fireEvent.change(screen.getByLabelText('密码'), {
+      target: { value: 'password123' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '登录' }));
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+      expect(syncAccount.mock.calls).toEqual([
+        ['human-self'],
+        [null],
+        ['human-self'],
+      ]);
+    });
+
+    // Involuntary 401 session expiry transitions authStatus to unauthenticated and stops daemon
+    act(() => {
+      useSettingsStore.getState().setAuthStatus('unauthenticated');
+    });
+
+    await waitFor(() => {
+      expect(screen.getByRole('heading', { name: 'ChatBot' })).toBeInTheDocument();
+      expect(syncAccount.mock.calls).toEqual([
+        ['human-self'],
+        [null],
+        ['human-self'],
+        [null],
+      ]);
+    });
+
+    resetWorkspaceStores();
+  });
+
+  it('shows the onboarding banner only when the user owns < 2 active agents, persists dismissal per user across remounts, and auto-hides once a 2nd agent is added', async () => {
+    await bootstrapWorkspace(new MockChatTransport());
+    const allAgents = useAgentStore.getState().availableAgents;
+    const firstAgent = allAgents[0];
+    const secondAgent = allAgents[1];
+    expect(firstAgent).toBeTruthy();
+    expect(secondAgent).toBeTruthy();
+    if (!firstAgent || !secondAgent) {
+      return;
+    }
+
+    useAgentStore.setState({ availableAgents: [firstAgent] });
+
+    const { unmount } = render(<App />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    // 1. Shown when user has < 2 own agents
+    expect(screen.getByText('再接入一个 agent')).toBeInTheDocument();
+
+    // 2. Dismissing hides it and persists per currentUserId in localStorage
+    fireEvent.click(screen.getByLabelText('关闭引导提示'));
+    expect(screen.queryByText('再接入一个 agent')).toBeNull();
+    expect(
+      window.localStorage.getItem('chatbot:onboarding-banner-dismissed:human-self')
+    ).toBe('1');
+
+    // 3. Unmounting and re-rendering keeps it hidden
+    unmount();
+    render(<App />);
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText('再接入一个 agent')).toBeNull();
+
+    // 4. Switching to another account without dismissal shows the banner when < 2 own agents exist,
+    // and adding a 2nd own agent hides it automatically without needing dismissal
+    act(() => {
+      useSettingsStore.setState((state) => ({
+        currentUser: state.currentUser
+          ? { ...state.currentUser, id: 'human-fresh' }
+          : state.currentUser,
+      }));
+      useAgentStore.setState({
+        availableAgents: [{ ...firstAgent, ownerId: 'human-fresh' }],
+      });
+    });
+    expect(screen.getByText('再接入一个 agent')).toBeInTheDocument();
+
+    act(() => {
+      useAgentStore.setState({
+        availableAgents: [
+          { ...firstAgent, ownerId: 'human-fresh' },
+          { ...secondAgent, ownerId: 'human-fresh' },
+        ],
+      });
+    });
+    expect(screen.queryByText('再接入一个 agent')).toBeNull();
+
+    resetWorkspaceStores();
+  });
+
+  it('shows 无法连接到服务器 screen instead of silently falling back to MockChatTransport in real mode and retries on 重试连接', async () => {
+    resetWorkspaceStores();
+    vi.stubEnv('MODE', 'production');
+    vi.stubEnv('VITE_API_MODE', 'http');
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('Network unavailable'));
+
+    try {
+      render(<App />);
+
+      await waitFor(() => {
+        expect(
+          screen.getByRole('heading', { name: '无法连接到服务器' })
+        ).toBeInTheDocument();
+      });
+      expect(screen.queryByRole('heading', { name: '产品设计与架构评审' })).toBeNull();
+
+      // Backend recovers -> clicking 重试连接 retries bootstrapAppTransport and shows AuthView
+      fetchSpy
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+
+      fireEvent.click(screen.getByRole('button', { name: '重试连接' }));
+
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('heading', { name: '无法连接到服务器' })
+        ).toBeNull();
+        expect(useSettingsStore.getState().authStatus).toBe('unauthenticated');
+      });
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+      resetWorkspaceStores();
+    }
+  });
+
+  it('shows archived agents in WorkspaceDetailView and restores them back to the rail and active list on 恢复启用', async () => {
+    resetWorkspaceStores();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('button', { name: '查看 Claude 参与的群' })
+      ).toBeInTheDocument();
+    });
+
+    // Archive own Claude agent
+    await act(async () => {
+      await useAgentStore
+        .getState()
+        .updateAgentConfig('agent-claude', { archived: true });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: '查看 Claude 参与的群' })
+      ).toBeNull();
+    });
+
+    // Open WorkspaceDetailView -> expand 已归档 Agent -> restore
+    fireEvent.click(screen.getByRole('button', { name: '组织' }));
+    const archivedSection = await screen.findByTestId('archived-agents-section');
+    fireEvent.click(
+      within(archivedSection).getByRole('button', { name: /已归档 Agent \(1\)/ })
+    );
+    const archivedRow = within(archivedSection).getByTestId(
+      'archived-agent-row-agent-claude'
+    );
+    fireEvent.click(within(archivedRow).getByRole('button', { name: '恢复启用' }));
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('archived-agents-section')).toBeNull();
+      expect(
+        screen.getByRole('button', { name: '查看 Claude 参与的群' })
+      ).toBeInTheDocument();
+      expect(
+        screen.getByTestId('org-agent-row-agent-claude')
+      ).toBeInTheDocument();
+    });
+
+    resetWorkspaceStores();
+  });
+
+  it('removes bound group from useGroupStore when deleting an issue from the Kanban board', async () => {
+    resetWorkspaceStores();
+    render(<App />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole('heading', { name: '产品设计与架构评审' })
+      ).toBeInTheDocument();
+    });
+
+    const created = await act(async () =>
+      useIssueStore.getState().createIssue({
+        title: '验证删除任务联动清理会话',
+        status: 'todo',
+        priority: 'high',
+        assigneeIds: ['agent-claude'],
+      })
+    );
+
+    expect(
+      useGroupStore.getState().groups.some((g) => g.id === created.group.id)
+    ).toBe(true);
+
+    const rail = screen.getByRole('navigation', { name: '身份与 Agent 导航' });
+    fireEvent.click(within(rail).getByRole('button', { name: '看板' }));
+    const editBtn = await screen.findByRole('button', {
+      name: `编辑任务 ${created.issue.identifier}`,
+    });
+    fireEvent.click(editBtn);
+
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除任务' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(
+        useIssueStore.getState().issues.some((i) => i.id === created.issue.id)
+      ).toBe(false);
+      expect(
+        useGroupStore.getState().groups.some((g) => g.id === created.group.id)
+      ).toBe(false);
     });
 
     resetWorkspaceStores();

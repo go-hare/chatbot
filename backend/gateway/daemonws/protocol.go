@@ -57,12 +57,22 @@ type HistoryMessage struct {
 }
 
 type TaskAgentConfig struct {
-	Instructions  string            `json:"instructions,omitempty"`
-	Model         string            `json:"model,omitempty"`
-	ThinkingLevel string            `json:"thinkingLevel,omitempty"`
-	CustomArgs    []string          `json:"customArgs,omitempty"`
-	CustomEnv     map[string]string `json:"customEnv,omitempty"`
-	MCPConfigJSON string            `json:"mcpConfigJson,omitempty"`
+	Instructions       string            `json:"instructions,omitempty"`
+	Model              string            `json:"model,omitempty"`
+	ThinkingLevel      string            `json:"thinkingLevel,omitempty"`
+	MaxConcurrentTasks int               `json:"maxConcurrentTasks,omitempty"`
+	CustomArgs         []string          `json:"customArgs,omitempty"`
+	CustomEnv          map[string]string `json:"customEnv,omitempty"`
+	MCPConfigJSON      string            `json:"mcpConfigJson,omitempty"`
+}
+
+type TaskKnowledgeFile struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	MimeType    string `json:"mimeType,omitempty"`
+	Size        int64  `json:"size,omitempty"`
+	URL         string `json:"url,omitempty"`
+	AddedByName string `json:"addedByName,omitempty"`
 }
 
 type TaskAttachment struct {
@@ -76,22 +86,25 @@ type TaskAttachment struct {
 }
 
 type DaemonTask struct {
-	TaskID      string           `json:"taskId"`
-	RuntimeID   string           `json:"runtimeId"`
-	AgentID     string           `json:"agentId"`
-	Platform    string           `json:"platform"`
-	WorkspaceID string           `json:"workspaceId"`
-	GroupID     string           `json:"groupId"`
-	GroupName   string           `json:"groupName"`
-	GroupTopic  string           `json:"groupTopic,omitempty"`
-	MessageID   string           `json:"messageId"`
-	Prompt      string           `json:"prompt"`
-	Attachments []TaskAttachment `json:"attachments,omitempty"`
-	SessionKey  string           `json:"sessionKey"`
-	IsOwnerTurn bool             `json:"isOwnerTurn"`
-	SenderName  string           `json:"senderName"`
-	History     []HistoryMessage `json:"history,omitempty"`
-	AgentConfig TaskAgentConfig  `json:"agentConfig"`
+	TaskID         string              `json:"taskId"`
+	RuntimeID      string              `json:"runtimeId"`
+	AgentID        string              `json:"agentId"`
+	Platform       string              `json:"platform"`
+	WorkspaceID    string              `json:"workspaceId"`
+	GroupID        string              `json:"groupId"`
+	GroupName      string              `json:"groupName"`
+	GroupTopic     string              `json:"groupTopic,omitempty"`
+	GroupRules     string              `json:"groupRules,omitempty"`
+	MessageID      string              `json:"messageId"`
+	Prompt         string              `json:"prompt"`
+	Attachments    []TaskAttachment    `json:"attachments,omitempty"`
+	KnowledgeFiles []TaskKnowledgeFile `json:"knowledgeFiles,omitempty"`
+	SessionKey     string              `json:"sessionKey"`
+	IsOwnerTurn    bool                `json:"isOwnerTurn"`
+	Workdir        string              `json:"workdir,omitempty"`
+	SenderName     string              `json:"senderName"`
+	History        []HistoryMessage    `json:"history,omitempty"`
+	AgentConfig    TaskAgentConfig     `json:"agentConfig"`
 }
 
 type TaskEvent struct {

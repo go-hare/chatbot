@@ -2,6 +2,8 @@ import { type ChangeEvent, useEffect, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
+  buildCardShareUrl,
+  formatShareUrlDisplay,
   resolveAgentPlatformMeta,
   type AgentProfilePatch,
   type AgentSender,
@@ -117,9 +119,11 @@ export function AgentProfileCardModal({
     draftAcceptFriendRequests !== initialAcceptFriendRequests;
   const canSave = isDirty && trimmedName.length > 0;
 
-  const cardCode = agent?.cardCode ?? agent?.id ?? 'agent';
-  const cardLinkDisplay = `chatbot.local/c/${cardCode}`;
-  const cardShareUrl = `https://${cardLinkDisplay}`;
+  const cardCode = agent?.cardCode?.trim() || null;
+  const cardShareUrl = cardCode ? buildCardShareUrl(cardCode) : '';
+  const cardLinkDisplay = cardShareUrl
+    ? formatShareUrlDisplay(cardShareUrl)
+    : '';
 
   const handleCameraClick = () => {
     if (draftAvatar) {
@@ -167,6 +171,9 @@ export function AgentProfileCardModal({
   };
 
   const handleCopyLink = async () => {
+    if (!cardShareUrl) {
+      return;
+    }
     const ok = await getDesktopBridge().copyText(cardShareUrl);
     if (ok) {
       if (copyTimerRef.current !== null) {
@@ -328,13 +335,20 @@ export function AgentProfileCardModal({
               />
 
               <div className="mt-3 flex items-center gap-2 rounded-control bg-surface-subtle py-1.5 pr-1.5 pl-3.5 text-ui-md text-ink-strong">
-                <span className="min-w-0 flex-1 truncate font-mono text-ui text-ink-strong">
-                  {cardLinkDisplay}
-                </span>
+                {cardLinkDisplay ? (
+                  <span className="min-w-0 flex-1 truncate font-mono text-ui text-ink-strong">
+                    {cardLinkDisplay}
+                  </span>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-ui-xs text-ink-muted">
+                    名片码暂不可用
+                  </span>
+                )}
                 <button
                   type="button"
+                  disabled={!cardCode}
                   onClick={() => setView('share')}
-                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-surface px-3 text-ui font-semibold text-ink shadow-card transition-colors hover:bg-surface-tint"
+                  className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full bg-surface px-3 text-ui font-semibold text-ink shadow-card transition-colors hover:bg-surface-tint disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   <Share className="h-3.5 w-3.5" />
                   <span>分享</span>
@@ -399,15 +413,22 @@ export function AgentProfileCardModal({
               </div>
 
               <div className="mt-3.5 flex items-center gap-2 rounded-control bg-surface-subtle py-1.5 pr-1.5 pl-3.5">
-                <span className="min-w-0 flex-1 truncate font-mono text-ui text-ink-strong">
-                  {cardLinkDisplay}
-                </span>
+                {cardLinkDisplay ? (
+                  <span className="min-w-0 flex-1 truncate font-mono text-ui text-ink-strong">
+                    {cardLinkDisplay}
+                  </span>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate text-ui-xs text-ink-muted">
+                    名片码暂不可用
+                  </span>
+                )}
                 <button
                   type="button"
+                  disabled={!cardShareUrl}
                   onClick={() => {
                     void handleCopyLink();
                   }}
-                  className="ui-btn-primary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-semibold"
+                  className="ui-btn-primary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-semibold disabled:cursor-not-allowed disabled:opacity-50"
                 >
                   {copiedLink ? (
                     <>

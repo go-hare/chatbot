@@ -1,7 +1,8 @@
 import { useState, type FormEvent } from 'react';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import type { AuthSessionPayload } from '@chatbot/shared-util-domain';
-import { Eye, EyeOff, Loader2, MessageSquareText, Sparkles } from 'lucide-react';
+import { ChatbotLogo } from '@chatbot/shared-ui';
+import { Eye, EyeOff, Loader2 } from 'lucide-react';
 
 type AuthMode = 'login' | 'register';
 
@@ -10,23 +11,6 @@ export interface AuthViewProps {
     payload: AuthSessionPayload
   ) => Promise<void> | void;
 }
-
-const DEMO_ACCOUNTS: ReadonlyArray<{
-  readonly label: string;
-  readonly identifier: string;
-  readonly password: string;
-}> = [
-  {
-    label: '林深 (lin@pachat.local)',
-    identifier: 'lin@pachat.local',
-    password: 'password123',
-  },
-  {
-    label: '周云 (zhou@pachat.local)',
-    identifier: 'zhou@pachat.local',
-    password: 'password123',
-  },
-];
 
 const USERNAME_PATTERN = /^[a-zA-Z0-9._-]{3,32}$/;
 
@@ -57,9 +41,10 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
     setErrorMessage(null);
   };
 
-  const submitLogin = async (nextIdentifier: string, nextPassword: string) => {
-    const trimmedIdentifier = nextIdentifier.trim();
-    if (!trimmedIdentifier || !nextPassword) {
+  const handleLoginSubmit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const trimmedIdentifier = identifier.trim();
+    if (!trimmedIdentifier || !password) {
       setErrorMessage('请输入邮箱或用户名以及密码');
       return;
     }
@@ -69,25 +54,13 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
     try {
       const payload = await useSettingsStore
         .getState()
-        .loginWithPassword(trimmedIdentifier, nextPassword);
+        .loginWithPassword(trimmedIdentifier, password);
       await onAuthenticated(payload);
     } catch (error) {
       setErrorMessage(resolveErrorMessage(error, '登录失败，请检查账号或密码'));
     } finally {
       setIsSubmitting(false);
     }
-  };
-
-  const handleLoginSubmit = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
-    void submitLogin(identifier, password);
-  };
-
-  const handleDemoLogin = (demoIdentifier: string, demoPassword: string) => {
-    setMode('login');
-    setIdentifier(demoIdentifier);
-    setPassword(demoPassword);
-    void submitLogin(demoIdentifier, demoPassword);
   };
 
   const handleRegisterSubmit = async (event: FormEvent<HTMLFormElement>) => {
@@ -130,11 +103,9 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
     <div className="ui-list-gradient flex min-h-screen w-screen items-center justify-center overflow-y-auto px-4 py-8 text-ink select-text">
       <div className="w-full max-w-[420px] rounded-modal border border-line bg-surface p-7 shadow-modal">
         <div className="mb-6 flex flex-col items-center text-center">
-          <div className="mb-3 flex h-12 w-12 items-center justify-center rounded-card bg-surface-inverse text-surface shadow-card">
-            <MessageSquareText className="h-5 w-5" aria-hidden="true" />
-          </div>
+          <ChatbotLogo size={48} className="mb-3 drop-shadow-sm" />
           <h1 className="text-[22px] font-bold tracking-[-0.02em] text-ink">
-            Pachat
+            ChatBot
           </h1>
           <p className="mt-1 text-ui text-ink-muted">
             真人与多 Agent 协同工作台
@@ -184,7 +155,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
         ) : null}
 
         {mode === 'login' ? (
-          <form onSubmit={handleLoginSubmit} className="space-y-4">
+          <form onSubmit={(e) => void handleLoginSubmit(e)} className="space-y-4">
             <div className="space-y-1.5">
               <label
                 htmlFor="auth-identifier"
@@ -198,7 +169,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 autoComplete="username"
                 value={identifier}
                 onChange={(event) => setIdentifier(event.target.value)}
-                placeholder="lin@pachat.local 或 linshen"
+                placeholder="输入邮箱或用户名"
                 disabled={isSubmitting}
                 className="ui-input w-full px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle"
               />
@@ -251,34 +222,6 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 <span>登录</span>
               )}
             </button>
-
-            <div className="border-t border-line pt-4">
-              <div className="mb-2.5 flex items-center justify-between text-ui-xs text-ink-muted">
-                <span className="inline-flex items-center gap-1 font-medium text-ink-secondary">
-                  <Sparkles
-                    className="h-3.5 w-3.5 text-brand-violet"
-                    aria-hidden="true"
-                  />
-                  演示账号快捷登录
-                </span>
-                <span>一键填入并登录</span>
-              </div>
-              <div className="flex flex-wrap gap-2">
-                {DEMO_ACCOUNTS.map((demo) => (
-                  <button
-                    key={demo.identifier}
-                    type="button"
-                    disabled={isSubmitting}
-                    onClick={() =>
-                      handleDemoLogin(demo.identifier, demo.password)
-                    }
-                    className="ui-btn-secondary flex-1 cursor-pointer rounded-full border border-line px-3 py-1.5 text-center text-ui-xs font-medium whitespace-nowrap disabled:cursor-not-allowed disabled:opacity-60"
-                  >
-                    {demo.label}
-                  </button>
-                ))}
-              </div>
-            </div>
           </form>
         ) : (
           <form onSubmit={(e) => void handleRegisterSubmit(e)} className="space-y-3.5">
@@ -295,7 +238,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 autoComplete="name"
                 value={displayName}
                 onChange={(event) => setDisplayName(event.target.value)}
-                placeholder="例如：林深"
+                placeholder="输入你的昵称"
                 disabled={isSubmitting}
                 className="ui-input w-full px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle"
               />
@@ -333,7 +276,7 @@ export function AuthView({ onAuthenticated }: AuthViewProps) {
                 autoComplete="email"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
-                placeholder="you@pachat.local"
+                placeholder="name@example.com"
                 disabled={isSubmitting}
                 className="ui-input w-full px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle"
               />

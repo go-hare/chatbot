@@ -454,10 +454,14 @@ func (b *piBackend) Execute(ctx context.Context, prompt string, opts ExecOptions
 		}
 	}
 
-	extensionPath, err := b.preparePiMcpExtension(opts.McpConfig)
-	if err != nil {
-		releaseSession()
-		return nil, fmt.Errorf("%s mcp extension: %w", label, err)
+	var extensionPath string
+	if !opts.RestrictedMode {
+		var extErr error
+		extensionPath, extErr = b.preparePiMcpExtension(opts.McpConfig)
+		if extErr != nil {
+			releaseSession()
+			return nil, fmt.Errorf("%s mcp extension: %w", label, extErr)
+		}
 	}
 	// Execute owns the temp extension until the process is running. The
 	// reader goroutine takes ownership after start so a launch failure still
@@ -1289,13 +1293,17 @@ func buildPiArgsFor(label, sessionPath string, opts ExecOptions, logger *slog.Lo
 	// Pi 0.67.2 was verified by the MUL-5392 canary. For the author-reported
 	// Pi 1.5.2 in-band evidence (GitHub #10713) and upstream contract, see
 	// providerNeedsInlineSystemPrompt's evidence ledger.
-	args = append(args, filterPiCustomArgs(opts.CustomArgs, logger)...)
-	// The extension is explicit, so Pi loads it without trusting the project.
-	// It stays after custom args so the managed path cannot be mistaken for the
-	// value of an extension-defined flag. A user-provided --approve remains
-	// independent and continues to opt into all project-local Pi resources.
-	if opts.piMcpExtensionPath != "" {
-		args = append(args, "--extension", opts.piMcpExtensionPath)
+	if opts.RestrictedMode {
+		args = append(args, "--no-tools", "--no-extensions")
+	} else {
+		args = append(args, filterPiCustomArgs(opts.CustomArgs, logger)...)
+		// The extension is explicit, so Pi loads it without trusting the project.
+		// It stays after custom args so the managed path cannot be mistaken for the
+		// value of an extension-defined flag. A user-provided --approve remains
+		// independent and continues to opt into all project-local Pi resources.
+		if opts.piMcpExtensionPath != "" {
+			args = append(args, "--extension", opts.piMcpExtensionPath)
+		}
 	}
 	return args
 }

@@ -13,14 +13,14 @@ describe('AuthView', () => {
     const onAuthenticated = vi.fn();
     render(<AuthView onAuthenticated={onAuthenticated} />);
 
-    expect(screen.getByRole('heading', { name: 'Pachat' })).toBeTruthy();
+    expect(screen.getByRole('heading', { name: 'ChatBot' })).toBeTruthy();
     expect(screen.getByRole('tab', { name: '登录' })).toHaveAttribute(
       'aria-selected',
       'true'
     );
 
     fireEvent.change(screen.getByLabelText('邮箱或用户名'), {
-      target: { value: 'lin@pachat.local' },
+      target: { value: 'lin@chatbot.local' },
     });
     fireEvent.change(screen.getByLabelText('密码'), {
       target: { value: 'password123' },
@@ -31,7 +31,7 @@ describe('AuthView', () => {
       expect(onAuthenticated).toHaveBeenCalledTimes(1);
     });
     expect(onAuthenticated.mock.calls[0]?.[0]?.account.email).toBe(
-      'lin@pachat.local'
+      'lin@chatbot.local'
     );
   });
 
@@ -40,7 +40,7 @@ describe('AuthView', () => {
     render(<AuthView onAuthenticated={onAuthenticated} />);
 
     fireEvent.change(screen.getByLabelText('邮箱或用户名'), {
-      target: { value: 'lin@pachat.local' },
+      target: { value: 'lin@chatbot.local' },
     });
     fireEvent.change(screen.getByLabelText('密码'), {
       target: { value: 'wrong-pass' },
@@ -52,19 +52,26 @@ describe('AuthView', () => {
     expect(onAuthenticated).not.toHaveBeenCalled();
   });
 
-  it('supports one-click demo account quick login', async () => {
-    const onAuthenticated = vi.fn();
-    render(<AuthView onAuthenticated={onAuthenticated} />);
+  it('does not render demo account quick login controls or demo credential placeholders', () => {
+    render(<AuthView onAuthenticated={vi.fn()} />);
 
-    fireEvent.click(
-      screen.getByRole('button', { name: '周云 (zhou@pachat.local)' })
+    expect(screen.queryByText(/演示账号快捷登录/)).toBeNull();
+    expect(screen.queryByText(/一键填入并登录/)).toBeNull();
+    expect(screen.queryByRole('button', { name: /lin@chatbot\.local/i })).toBeNull();
+    expect(screen.queryByRole('button', { name: /zhou@chatbot\.local/i })).toBeNull();
+    expect(screen.getByLabelText('邮箱或用户名')).toHaveAttribute(
+      'placeholder',
+      '输入邮箱或用户名'
     );
 
-    await waitFor(() => {
-      expect(onAuthenticated).toHaveBeenCalledTimes(1);
-    });
-    expect(onAuthenticated.mock.calls[0]?.[0]?.account.email).toBe(
-      'zhou@pachat.local'
+    fireEvent.click(screen.getByRole('tab', { name: '注册' }));
+    expect(screen.getByLabelText('昵称（可选）')).toHaveAttribute(
+      'placeholder',
+      '输入你的昵称'
+    );
+    expect(screen.getByLabelText('邮箱')).toHaveAttribute(
+      'placeholder',
+      'name@example.com'
     );
   });
 
@@ -90,7 +97,7 @@ describe('AuthView', () => {
       target: { value: 'new_user' },
     });
     fireEvent.change(screen.getByLabelText('邮箱'), {
-      target: { value: 'new@pachat.local' },
+      target: { value: 'new@chatbot.local' },
     });
     fireEvent.change(screen.getByLabelText('密码'), {
       target: { value: '123' },

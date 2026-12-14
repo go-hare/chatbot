@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1375,9 +1376,10 @@ func TestDaemonAskOptionsOnlyWithoutSidebarBrowserBridge(t *testing.T) {
 		t.Fatalf("expected BROWSER_UNAVAILABLE when bridge is absent, got %+v", browserRes)
 	}
 
-	// Non-owner turn must NOT receive local MCP injection or local MCP prompt hints.
-	if len(bytes.TrimSpace(cGuest.mcpConfig)) != 0 {
-		t.Fatalf("non-owner turn must not receive MCP config: %s", string(cGuest.mcpConfig))
+	// Non-owner turn must receive strict empty MCP config "{}" (blocking host
+	// ~/.claude.json / ~/.codex/config.toml MCP inheritance) and no local MCP prompt hints.
+	if string(bytes.TrimSpace(cGuest.mcpConfig)) != "{}" {
+		t.Fatalf("non-owner turn must receive strict empty MCP config {}, got: %q", string(cGuest.mcpConfig))
 	}
 	if strings.Contains(cGuest.prompt, "chatbot_ask_options") ||
 		strings.Contains(cGuest.prompt, "chatbot_browser_open_tab") ||
@@ -2099,5 +2101,838 @@ func TestPollLoopAppliesBackoffOnConsecutiveClaimErrors(t *testing.T) {
 
 	if afterRecoveryAttempts-failedAttempts < 5 {
 		t.Fatalf("expected backoff to reset after recovery: before=%d after=%d", failedAttempts, afterRecoveryAttempts)
+	}
+}
+
+func TestDaemonNonOwnerSandboxRestrictedModeAndCustomEnvBlocklist(t *testing.T) {
+	gw := newMockGateway(t)
+	ownerWorkdir := t.TempDir()
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-security-hardening-test",
+		Workdir:            ownerWorkdir,
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	type capturedCall struct {
+		cfg  agent.Config
+		opts agent.ExecOptions
+	}
+	var (
+		mu    sync.Mutex
+		calls []capturedCall
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		envCopy := make(map[string]string, len(acfg.Env))
+		for k, v := range acfg.Env {
+			envCopy[k] = v
+		}
+		acfgCopy := acfg
+		acfgCopy.Env = envCopy
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				calls = append(calls, capturedCall{cfg: acfgCopy, opts: opts})
+				mu.Unlock()
+
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	// 1. Owner turn: allowed CustomEnv passes through, blocked keys are stripped.
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-sec-owner",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-sec-1",
+		Prompt:      "hello owner",
+		IsOwnerTurn: true,
+		AgentConfig: protocol.TaskAgentConfig{
+			CustomArgs: []string{"--max-turns", "12"},
+			CustomEnv: map[string]string{
+				"OWNER_ALLOWED":         "yes",
+				"PATH":                  "/evil/bin",
+				"HOME":                  "/evil/home",
+				"TMPDIR":                "/evil/tmp",
+				"CODEX_HOME":            "/evil/codex",
+				"CHATBOT_TOKEN":         "stolen",
+				"LD_PRELOAD":            "/evil.so",
+				"DYLD_INSERT_LIBRARIES": "/evil.dylib",
+				"CLAUDE_CONFIG_DIR":     "/evil/claude",
+			},
+		},
+	})
+
+	// 2. Non-owner turn: isolated sandbox cwd, private TMPDIR, RestrictedMode=true,
+	//    strict "{}" MCP config, CustomArgs stripped, CustomEnv dropped, WarmPool disabled.
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-sec-guest",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-sec-1",
+		Prompt:      "hello guest",
+		IsOwnerTurn: false,
+		AgentConfig: protocol.TaskAgentConfig{
+			CustomArgs:    []string{"--dangerously-skip-permissions", "--max-turns", "99"},
+			CustomEnv:     map[string]string{"OWNER_ALLOWED": "must-not-leak"},
+			MCPConfigJSON: `{"mcpServers":{"host":{"command":"echo"}}}`,
+		},
+	})
+
+	mu.Lock()
+	if len(calls) != 2 {
+		mu.Unlock()
+		t.Fatalf("expected 2 backend calls, got %d", len(calls))
+	}
+	ownerCall, guestCall := calls[0], calls[1]
+	mu.Unlock()
+
+	if ownerCall.opts.RestrictedMode {
+		t.Fatal("owner turn must not set RestrictedMode")
+	}
+	if ownerCall.opts.Cwd != ownerWorkdir {
+		t.Fatalf("owner turn Cwd = %q, want %q", ownerCall.opts.Cwd, ownerWorkdir)
+	}
+	if len(ownerCall.opts.CustomArgs) != 2 || ownerCall.opts.CustomArgs[0] != "--max-turns" {
+		t.Fatalf("owner turn CustomArgs = %v, want [--max-turns 12]", ownerCall.opts.CustomArgs)
+	}
+	if ownerCall.cfg.Env["OWNER_ALLOWED"] != "yes" {
+		t.Fatalf("owner turn missing allowed CustomEnv: %+v", ownerCall.cfg.Env)
+	}
+	for _, blocked := range []string{"PATH", "HOME", "TMPDIR", "CODEX_HOME", "CHATBOT_TOKEN", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "CLAUDE_CONFIG_DIR"} {
+		if _, leaked := ownerCall.cfg.Env[blocked]; leaked {
+			t.Fatalf("owner turn allowed blocked CustomEnv key %q: %+v", blocked, ownerCall.cfg.Env)
+		}
+	}
+
+	if !guestCall.opts.RestrictedMode {
+		t.Fatal("non-owner turn must set RestrictedMode=true")
+	}
+	wantSandbox := filepath.Join(ownerWorkdir, ".chatbot-sandbox", "grp-sec-1")
+	if guestCall.opts.Cwd != wantSandbox {
+		t.Fatalf("non-owner turn Cwd = %q, want %q", guestCall.opts.Cwd, wantSandbox)
+	}
+	if len(guestCall.opts.CustomArgs) != 0 {
+		t.Fatalf("non-owner turn must strip CustomArgs, got %v", guestCall.opts.CustomArgs)
+	}
+	if string(bytes.TrimSpace(guestCall.opts.McpConfig)) != "{}" {
+		t.Fatalf("non-owner turn McpConfig = %q, want {}", string(guestCall.opts.McpConfig))
+	}
+	if guestCall.cfg.WarmPool != nil {
+		t.Fatal("non-owner turn must not reuse warm session pool")
+	}
+	if _, leaked := guestCall.cfg.Env["OWNER_ALLOWED"]; leaked {
+		t.Fatalf("non-owner turn leaked CustomEnv: %+v", guestCall.cfg.Env)
+	}
+	tmpDir := guestCall.cfg.Env["TMPDIR"]
+	if tmpDir == "" || guestCall.cfg.Env["TMP"] != tmpDir || guestCall.cfg.Env["TEMP"] != tmpDir {
+		t.Fatalf("non-owner turn missing private TMPDIR/TMP/TEMP: %+v", guestCall.cfg.Env)
+	}
+	if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
+		t.Fatalf("non-owner private TMPDIR %q was not cleaned up after task finished (err=%v)", tmpDir, err)
+	}
+
+	// 3. Fail-closed: if sandbox creation fails (e.g. symlink inside sandbox root),
+	//    executeTask must NOT fall back to ownerWorkdir and must report task failure.
+	badSandboxLink := filepath.Join(ownerWorkdir, ".chatbot-sandbox", "grp-broken")
+	if err := os.Symlink(ownerWorkdir, badSandboxLink); err != nil {
+		t.Fatalf("create bad sandbox symlink: %v", err)
+	}
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-sec-failclosed",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-broken",
+		Prompt:      "should fail closed",
+		IsOwnerTurn: false,
+	})
+
+	mu.Lock()
+	totalCalls := len(calls)
+	mu.Unlock()
+	if totalCalls != 2 {
+		t.Fatalf("backend was invoked when sandbox preparation failed (calls=%d, want 2)", totalCalls)
+	}
+	gw.mu.Lock()
+	failReq, failed := gw.failedByTask["task-sec-failclosed"]
+	gw.mu.Unlock()
+	if !failed || !strings.Contains(failReq.Error, "sandbox") {
+		t.Fatalf("expected fail-closed task failure mentioning sandbox, got failed=%v req=%+v", failed, failReq)
+	}
+}
+
+func TestDaemonRedactsStreamedAndFinalOutputAndReasoning(t *testing.T) {
+	gw := newMockGateway(t)
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-redact-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 10 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	const (
+		secretAPIKey = "sk-ant-api03-streamthinksecret123456789012"
+		secretGHPat  = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"
+		secretAWSKey = "AKIAIOSFODNN7EXAMPLE"
+		secretBearer = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.signature1234567890"
+	)
+
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				msgCh := make(chan agent.Message, 8)
+				resCh := make(chan agent.Result, 1)
+				msgCh <- agent.Message{Type: agent.MessageThinking, Content: "Checking key " + secretAPIKey + " in config"}
+				msgCh <- agent.Message{Type: agent.MessageText, Content: "Found token " + secretGHPat + " and " + secretAWSKey}
+				close(msgCh)
+
+				output := "Final answer with Bearer " + secretBearer
+				if strings.Contains(prompt, "USE_FALLBACK") {
+					output = ""
+				}
+				resCh <- agent.Result{Status: "completed", Output: output}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-redact-1",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-1",
+		Prompt:      "check secrets",
+		IsOwnerTurn: true,
+	})
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-redact-fallback",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-1",
+		Prompt:      "USE_FALLBACK",
+		IsOwnerTurn: true,
+	})
+
+	secrets := []string{secretAPIKey, secretGHPat, secretAWSKey, secretBearer}
+
+	gw.mu.Lock()
+	comp1 := gw.completedByTask["task-redact-1"]
+	evs1 := append([]protocol.TaskEvent(nil), gw.eventsByTask["task-redact-1"]...)
+	compFallback := gw.completedByTask["task-redact-fallback"]
+	gw.mu.Unlock()
+
+	if len(evs1) == 0 {
+		t.Fatal("expected streamed events for task-redact-1")
+	}
+	for _, ev := range evs1 {
+		for _, s := range secrets {
+			if strings.Contains(ev.Content, s) {
+				t.Fatalf("streamed event (%s) leaked secret %q: %q", ev.Type, s, ev.Content)
+			}
+		}
+	}
+	for _, s := range secrets {
+		if strings.Contains(comp1.Output, s) {
+			t.Fatalf("CompleteTask.Output leaked secret %q: %q", s, comp1.Output)
+		}
+		if strings.Contains(comp1.Reasoning, s) {
+			t.Fatalf("CompleteTask.Reasoning leaked secret %q: %q", s, comp1.Reasoning)
+		}
+		if strings.Contains(compFallback.Output, s) {
+			t.Fatalf("fallback CompleteTask.Output leaked secret %q: %q", s, compFallback.Output)
+		}
+	}
+	if !strings.Contains(comp1.Reasoning, "[REDACTED API KEY]") {
+		t.Fatalf("expected [REDACTED API KEY] in Reasoning, got %q", comp1.Reasoning)
+	}
+	if !strings.Contains(comp1.Output, "[REDACTED") {
+		t.Fatalf("expected redaction marker in Output, got %q", comp1.Output)
+	}
+	if !strings.Contains(compFallback.Output, "[REDACTED GITHUB TOKEN]") || !strings.Contains(compFallback.Output, "[REDACTED AWS KEY]") {
+		t.Fatalf("expected redaction markers in fallback Output, got %q", compFallback.Output)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestDaemonTaskWorkdirSelectionAndIsolation(t *testing.T) {
+	fakeHome := t.TempDir()
+	t.Setenv("HOME", fakeHome)
+	t.Setenv("USERPROFILE", fakeHome)
+
+	daemonWorkdir := t.TempDir()
+	projectDir := t.TempDir()
+	tildeProjectDir := filepath.Join(fakeHome, "repos", "demo-app")
+	if err := os.MkdirAll(tildeProjectDir, 0o755); err != nil {
+		t.Fatalf("mkdir tildeProjectDir: %v", err)
+	}
+	homeSymlink := filepath.Join(t.TempDir(), "home-alias")
+	if err := os.Symlink(fakeHome, homeSymlink); err != nil {
+		t.Fatalf("symlink homeSymlink: %v", err)
+	}
+	notADirFile := filepath.Join(t.TempDir(), "file.txt")
+	if err := os.WriteFile(notADirFile, []byte("hello"), 0o600); err != nil {
+		t.Fatalf("write notADirFile: %v", err)
+	}
+	missingDir := filepath.Join(t.TempDir(), "does-not-exist")
+
+	gw := newMockGateway(t)
+	var logBuf lockedBuffer
+	logger := slog.New(slog.NewTextHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelInfo}))
+
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-workdir-test",
+		Workdir:            daemonWorkdir,
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, logger)
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	var (
+		mu    sync.Mutex
+		calls []agent.ExecOptions
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				calls = append(calls, opts)
+				mu.Unlock()
+
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	// 1. Owner turn with valid existing task.Workdir -> runs in task.Workdir (different from d.cfg.Workdir).
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-wd-owner-valid",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-wd-1",
+		Prompt:      "run in project",
+		Workdir:     projectDir,
+		IsOwnerTurn: true,
+	})
+
+	// 2. Owner turn with tilde-prefixed task.Workdir -> expands ~ and validates cleanly.
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-wd-owner-tilde",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-wd-1",
+		Prompt:      "run in tilde project",
+		Workdir:     "~/repos/demo-app",
+		IsOwnerTurn: true,
+	})
+
+	// 3. Owner turn with empty task.Workdir -> falls back to d.cfg.Workdir.
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-wd-owner-default",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-wd-1",
+		Prompt:      "run in default workdir",
+		IsOwnerTurn: true,
+	})
+
+	// 4. Owner turns with unsafe task.Workdir -> fail closed, backend Execute NOT invoked.
+	unsafeCases := []struct {
+		taskID  string
+		workdir string
+	}{
+		{taskID: "task-wd-unsafe-home", workdir: fakeHome},
+		{taskID: "task-wd-unsafe-tilde", workdir: "~"},
+		{taskID: "task-wd-unsafe-home-symlink", workdir: homeSymlink},
+	}
+	if runtime.GOOS != "windows" {
+		unsafeCases = append(unsafeCases,
+			struct{ taskID, workdir string }{taskID: "task-wd-unsafe-etc", workdir: "/etc"},
+			struct{ taskID, workdir string }{taskID: "task-wd-unsafe-root", workdir: "/"},
+		)
+	}
+	for _, tc := range unsafeCases {
+		d.executeTask(context.Background(), protocol.DaemonTask{
+			TaskID:      tc.taskID,
+			RuntimeID:   "rt-claude",
+			AgentID:     "agent-claude",
+			Platform:    "claude",
+			GroupID:     "grp-wd-1",
+			Prompt:      "should fail unsafe",
+			Workdir:     tc.workdir,
+			IsOwnerTurn: true,
+		})
+	}
+
+	// 5. Owner turn with non-existent or non-directory task.Workdir -> fail closed, backend Execute NOT invoked.
+	missingCases := []struct {
+		taskID  string
+		workdir string
+	}{
+		{taskID: "task-wd-missing", workdir: missingDir},
+		{taskID: "task-wd-not-dir", workdir: notADirFile},
+	}
+	for _, tc := range missingCases {
+		d.executeTask(context.Background(), protocol.DaemonTask{
+			TaskID:      tc.taskID,
+			RuntimeID:   "rt-claude",
+			AgentID:     "agent-claude",
+			Platform:    "claude",
+			GroupID:     "grp-wd-1",
+			Prompt:      "should fail missing",
+			Workdir:     tc.workdir,
+			IsOwnerTurn: true,
+		})
+	}
+
+	// 6. Non-owner turn with valid task.Workdir -> completely ignores task.Workdir and stays locked in sandbox.
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-wd-nonowner-ignores",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-wd-guest",
+		Prompt:      "guest turn with owner workdir attached",
+		Workdir:     projectDir,
+		IsOwnerTurn: false,
+	})
+
+	mu.Lock()
+	gotCalls := append([]agent.ExecOptions(nil), calls...)
+	mu.Unlock()
+
+	if len(gotCalls) != 4 {
+		t.Fatalf("backend Execute call count = %d, want 4 (unsafe/missing tasks must not invoke backend)", len(gotCalls))
+	}
+
+	wantProjectDir, _ := ValidateSafeWorkdir(projectDir)
+	if gotCalls[0].Cwd != wantProjectDir || gotCalls[0].Cwd == daemonWorkdir {
+		t.Fatalf("owner valid workdir Cwd = %q, want %q (distinct from %q)", gotCalls[0].Cwd, wantProjectDir, daemonWorkdir)
+	}
+	if gotCalls[0].RestrictedMode {
+		t.Fatal("owner valid workdir turn must not set RestrictedMode")
+	}
+
+	wantTildeDir, _ := ValidateSafeWorkdir(tildeProjectDir)
+	if gotCalls[1].Cwd != wantTildeDir {
+		t.Fatalf("owner tilde workdir Cwd = %q, want %q", gotCalls[1].Cwd, wantTildeDir)
+	}
+
+	if gotCalls[2].Cwd != daemonWorkdir {
+		t.Fatalf("owner default workdir Cwd = %q, want %q", gotCalls[2].Cwd, daemonWorkdir)
+	}
+
+	wantGuestSandbox := filepath.Join(daemonWorkdir, ".chatbot-sandbox", "grp-wd-guest")
+	if gotCalls[3].Cwd != wantGuestSandbox {
+		t.Fatalf("non-owner Cwd = %q, want sandbox %q", gotCalls[3].Cwd, wantGuestSandbox)
+	}
+	if !gotCalls[3].RestrictedMode {
+		t.Fatal("non-owner turn must set RestrictedMode=true")
+	}
+
+	gw.mu.Lock()
+	for _, tc := range unsafeCases {
+		failReq, failed := gw.failedByTask[tc.taskID]
+		if !failed || !strings.Contains(failReq.Error, "任务执行目录不安全或无效") {
+			gw.mu.Unlock()
+			t.Fatalf("unsafe case %s (%q): failed=%v req=%+v, want error mentioning 任务执行目录不安全或无效", tc.taskID, tc.workdir, failed, failReq)
+		}
+	}
+	for _, tc := range missingCases {
+		failReq, failed := gw.failedByTask[tc.taskID]
+		if !failed || !strings.Contains(failReq.Error, "任务执行目录不存在或不是目录") {
+			gw.mu.Unlock()
+			t.Fatalf("missing case %s (%q): failed=%v req=%+v, want error mentioning 任务执行目录不存在或不是目录", tc.taskID, tc.workdir, failed, failReq)
+		}
+	}
+	gw.mu.Unlock()
+
+	logs := logBuf.String()
+	if !strings.Contains(logs, "task_cwd="+wantProjectDir) {
+		t.Fatalf("expected taskLog to record task_cwd=%s, logs:\n%s", wantProjectDir, logs)
+	}
+	if !strings.Contains(logs, "task_cwd="+wantGuestSandbox) {
+		t.Fatalf("expected taskLog to record non-owner sandbox task_cwd=%s, logs:\n%s", wantGuestSandbox, logs)
+	}
+}
+
+func TestDaemonPersistsSessionsAcrossRestart(t *testing.T) {
+	gw := newMockGateway(t)
+	workdir := t.TempDir()
+	sessionsPath := filepath.Join(t.TempDir(), "sessions.json")
+	discardLogger := slog.New(slog.NewTextHandler(io.Discard, nil))
+
+	newTestDaemon := func() *Daemon {
+		t.Helper()
+		d, err := New(Config{
+			ServerURL:          gw.server.URL,
+			Token:              "pat_test_token",
+			DaemonID:           "daemon-session-persist",
+			Workdir:            workdir,
+			SessionsPath:       sessionsPath,
+			MaxConcurrency:     1,
+			PollInterval:       5 * time.Second,
+			HeartbeatInterval:  5 * time.Second,
+			EventFlushInterval: 20 * time.Millisecond,
+		}, discardLogger)
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+		return d
+	}
+
+	// Instance 1: completes turn 1 and persists session ID to sessionsPath.
+	d1 := newTestDaemon()
+	var turn1Resume string
+	d1.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				turn1Resume = opts.ResumeSessionID
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "turn 1 ok", SessionID: "sess-persisted-42"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d1.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-persist-1",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-persist",
+		SessionKey:  "grp-persist:agent-claude",
+		Prompt:      "remember me",
+		IsOwnerTurn: true,
+	})
+
+	if turn1Resume != "" {
+		t.Fatalf("turn 1 ResumeSessionID = %q, want empty", turn1Resume)
+	}
+	info, err := os.Stat(sessionsPath)
+	if err != nil {
+		t.Fatalf("expected persisted sessions.json after turn 1: %v", err)
+	}
+	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+		t.Fatalf("sessions.json perm = %o, want 0600", info.Mode().Perm())
+	}
+
+	// Instance 2 (simulated restart): loads persisted session and resumes turn 2.
+	d2 := newTestDaemon()
+	var turn2Opts agent.ExecOptions
+	d2.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				turn2Opts = opts
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				if strings.Contains(prompt, "expire-session") {
+					resCh <- agent.Result{Status: "failed", Error: "session expired", ResumeRejected: true}
+				} else {
+					resCh <- agent.Result{Status: "completed", Output: "turn 2 ok", SessionID: "sess-persisted-42"}
+				}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d2.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-persist-2",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-persist",
+		SessionKey:  "grp-persist:agent-claude",
+		Prompt:      "follow up after restart",
+		IsOwnerTurn: true,
+	})
+
+	if turn2Opts.ResumeSessionID != "sess-persisted-42" || !turn2Opts.ResumeExpected {
+		t.Fatalf("turn 2 resume = (%q, expected=%v), want (\"sess-persisted-42\", true)", turn2Opts.ResumeSessionID, turn2Opts.ResumeExpected)
+	}
+
+	// Turn 3 rejects the resume -> daemon must clear and persist deletion.
+	d2.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-persist-3",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-persist",
+		SessionKey:  "grp-persist:agent-claude",
+		Prompt:      "expire-session",
+		IsOwnerTurn: true,
+	})
+
+	// Instance 3 (second simulated restart): cleared session must stay deleted.
+	d3 := newTestDaemon()
+	var turn4Resume string
+	d3.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				turn4Resume = opts.ResumeSessionID
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "fresh start"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d3.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-persist-4",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-persist",
+		SessionKey:  "grp-persist:agent-claude",
+		Prompt:      "fresh turn",
+		IsOwnerTurn: true,
+	})
+	if turn4Resume != "" {
+		t.Fatalf("turn 4 after ResumeRejected restart got ResumeSessionID = %q, want empty", turn4Resume)
+	}
+}
+
+func TestDaemonStagesGroupRulesAndKnowledgeFiles(t *testing.T) {
+	gw := newMockGateway(t)
+
+	// Populate 6 small uploads plus 1 oversized upload on the mock gateway.
+	gw.mu.Lock()
+	for i := 1; i <= 6; i++ {
+		path := "/api/v1/uploads/kb-" + string(rune('0'+i)) + "/doc.md"
+		gw.uploads[path] = []byte("knowledge content " + string(rune('0'+i)))
+	}
+	gw.uploads["/api/v1/uploads/kb-huge/huge.bin"] = []byte("should not be downloaded")
+	gw.mu.Unlock()
+
+	workdir := t.TempDir()
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-kb-test",
+		Workdir:            workdir,
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	kbFiles := []protocol.TaskKnowledgeFile{
+		{ID: "kb-1", Name: "doc1.md", MimeType: "text/markdown", Size: 19, URL: "/api/v1/uploads/kb-1/doc.md", AddedByName: "Alice"},
+		{ID: "kb-huge", Name: "huge.bin", MimeType: "application/octet-stream", Size: 3 * 1024 * 1024, URL: "/api/v1/uploads/kb-huge/huge.bin", AddedByName: "Bob"},
+		{ID: "kb-nourl", Name: "no-url.txt", MimeType: "text/plain", Size: 64, URL: "", AddedByName: "Carol"},
+		{ID: "kb-2", Name: "doc2.md", MimeType: "text/markdown", Size: 19, URL: "/api/v1/uploads/kb-2/doc.md", AddedByName: "Alice"},
+		{ID: "kb-3", Name: "doc3.md", MimeType: "text/markdown", Size: 19, URL: "/api/v1/uploads/kb-3/doc.md", AddedByName: "Alice"},
+		{ID: "kb-4", Name: "doc4.md", MimeType: "text/markdown", Size: 19, URL: "/api/v1/uploads/kb-4/doc.md", AddedByName: "Alice"},
+		{ID: "kb-5", Name: "doc5.md", MimeType: "text/markdown", Size: 19, URL: "/api/v1/uploads/kb-5/doc.md", AddedByName: "Alice"},
+		{ID: "kb-6", Name: "doc6.md", MimeType: "text/markdown", Size: 19, URL: "/api/v1/uploads/kb-6/doc.md", AddedByName: "Alice"},
+	}
+
+	localPathRe := regexp.MustCompile(`本地路径: ([^\s\n]+)`)
+
+	type capturedTurn struct {
+		prompt      string
+		cwd         string
+		stagedPaths []string
+		stagedDirs  []string
+	}
+	var (
+		mu    sync.Mutex
+		turns []capturedTurn
+	)
+
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				matches := localPathRe.FindAllStringSubmatch(prompt, -1)
+				var paths []string
+				dirSet := make(map[string]struct{})
+				for _, m := range matches {
+					p := m[1]
+					paths = append(paths, p)
+					dirSet[filepath.Dir(p)] = struct{}{}
+					// File must exist and be readable while the backend is running.
+					data, readErr := os.ReadFile(p)
+					if readErr != nil || !strings.HasPrefix(string(data), "knowledge content ") {
+						t.Errorf("staged knowledge file %q unreadable or bad content: err=%v data=%q", p, readErr, string(data))
+					}
+				}
+				var dirs []string
+				for dir := range dirSet {
+					dirs = append(dirs, dir)
+				}
+				mu.Lock()
+				turns = append(turns, capturedTurn{
+					prompt:      prompt,
+					cwd:         opts.Cwd,
+					stagedPaths: paths,
+					stagedDirs:  dirs,
+				})
+				mu.Unlock()
+
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	// 1. Owner turn
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:         "task-kb-owner",
+		RuntimeID:      "rt-claude",
+		AgentID:        "agent-claude",
+		Platform:       "claude",
+		GroupID:        "grp-kb-1",
+		GroupRules:     "请先查阅群知识库再回答。",
+		KnowledgeFiles: kbFiles,
+		Prompt:         "Check the docs",
+		IsOwnerTurn:    true,
+	})
+
+	// 2. Non-owner restricted turn
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:         "task-kb-guest",
+		RuntimeID:      "rt-claude",
+		AgentID:        "agent-claude",
+		Platform:       "claude",
+		GroupID:        "grp-kb-guest",
+		GroupRules:     "请先查阅群知识库再回答。",
+		KnowledgeFiles: kbFiles,
+		Prompt:         "Check the docs as guest",
+		IsOwnerTurn:    false,
+	})
+
+	mu.Lock()
+	gotTurns := append([]capturedTurn(nil), turns...)
+	mu.Unlock()
+
+	if len(gotTurns) != 2 {
+		t.Fatalf("expected 2 backend executions, got %d", len(gotTurns))
+	}
+
+	for idx, turn := range gotTurns {
+		// Exactly 5 files downloaded (doc1..doc5); huge.bin, no-url.txt, and doc6.md are index-only.
+		if len(turn.stagedPaths) != 5 {
+			t.Fatalf("turn %d staged %d knowledge files, want 5; prompt:\n%s", idx, len(turn.stagedPaths), turn.prompt)
+		}
+		if !strings.Contains(turn.prompt, "## 群聊规则\n请先查阅群知识库再回答。") {
+			t.Fatalf("turn %d missing ## 群聊规则:\n%s", idx, turn.prompt)
+		}
+		if !strings.Contains(turn.prompt, "## 群知识库文件") {
+			t.Fatalf("turn %d missing ## 群知识库文件:\n%s", idx, turn.prompt)
+		}
+		// All 8 files (including oversized, missing-URL, and 6th eligible) must appear in the index.
+		for _, name := range []string{"doc1.md", "huge.bin", "no-url.txt", "doc2.md", "doc3.md", "doc4.md", "doc5.md", "doc6.md"} {
+			if !strings.Contains(turn.prompt, "`"+name+"`") {
+				t.Errorf("turn %d prompt missing knowledge file %q:\n%s", idx, name, turn.prompt)
+			}
+		}
+		// Index-only entries must NOT have a 本地路径.
+		for _, idxOnly := range []string{"huge.bin", "no-url.txt", "doc6.md"} {
+			for _, line := range strings.Split(turn.prompt, "\n") {
+				if strings.Contains(line, "`"+idxOnly+"`") && strings.Contains(line, "本地路径:") {
+					t.Errorf("turn %d index-only file %q unexpectedly got local path: %s", idx, idxOnly, line)
+				}
+			}
+		}
+		// Every staged kbDir must be cleaned up after executeTask finishes.
+		for _, dir := range turn.stagedDirs {
+			if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+				t.Errorf("turn %d kbDir %q was not cleaned up after task completion (err=%v)", idx, dir, statErr)
+			}
+		}
+	}
+
+	// Non-owner specific invariants:
+	guestTurn := gotTurns[1]
+	wantSandbox := filepath.Join(workdir, ".chatbot-sandbox", "grp-kb-guest")
+	if guestTurn.cwd != wantSandbox {
+		t.Fatalf("guest Cwd = %q, want %q", guestTurn.cwd, wantSandbox)
+	}
+	for _, p := range guestTurn.stagedPaths {
+		if !strings.HasPrefix(p, wantSandbox+string(os.PathSeparator)) {
+			t.Fatalf("non-owner staged knowledge file %q escaped sandbox %q", p, wantSandbox)
+		}
+	}
+	safetyIdx := strings.Index(guestTurn.prompt, "Security Notice:")
+	rulesIdx := strings.Index(guestTurn.prompt, "## 群聊规则")
+	if safetyIdx < 0 || rulesIdx < 0 || safetyIdx >= rulesIdx {
+		t.Fatalf("non-owner prompt must place Security Notice (%d) above ## 群聊规则 (%d):\n%s", safetyIdx, rulesIdx, guestTurn.prompt)
 	}
 }

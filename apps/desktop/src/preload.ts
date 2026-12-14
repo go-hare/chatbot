@@ -31,6 +31,7 @@ import type {
   DesktopWindowState,
   LocalAgentConsentResult,
   ManagedDaemonStatus,
+  SelectDaemonWorkdirResult,
 } from '@chatbot/shared-util-desktop';
 import { contextBridge, ipcRenderer, type IpcRendererEvent } from 'electron';
 import { IPC_CHANNELS } from './ipc-channels';
@@ -290,6 +291,15 @@ const daemonBridge: DesktopDaemonBridge = {
   probe(): Promise<readonly string[]> {
     return ipcRenderer.invoke(IPC_CHANNELS.DAEMON_PROBE);
   },
+  syncAccount(userId: string | null): Promise<ManagedDaemonStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.DAEMON_SYNC_ACCOUNT, userId);
+  },
+  selectWorkdir(): Promise<SelectDaemonWorkdirResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.DAEMON_SELECT_WORKDIR);
+  },
+  pickWorkdir(defaultPath?: string): Promise<SelectDaemonWorkdirResult> {
+    return ipcRenderer.invoke(IPC_CHANNELS.DAEMON_PICK_WORKDIR, defaultPath);
+  },
   onStatusChange(listener: (status: ManagedDaemonStatus) => void): () => void {
     return subscribeChannel<ManagedDaemonStatus>(
       IPC_CHANNELS.DAEMON_STATUS_CHANGED,
@@ -372,6 +382,21 @@ const desktopBridge: DesktopBridge = {
 
   onNotificationClick(listener: (groupId: string) => void): () => void {
     return subscribeChannel<string>(IPC_CHANNELS.NOTIFICATION_CLICK, listener);
+  },
+
+  consumePendingDeepLink(): Promise<string | null> {
+    return ipcRenderer.invoke(IPC_CHANNELS.DEEP_LINK_CONSUME_PENDING);
+  },
+
+  onDeepLink(listener: (url: string) => void): () => void {
+    return subscribeChannel<unknown>(
+      IPC_CHANNELS.DEEP_LINK_RECEIVED,
+      (url) => {
+        if (typeof url === 'string') {
+          listener(url);
+        }
+      }
+    );
   },
 
   webView: webViewBridge,

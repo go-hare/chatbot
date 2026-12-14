@@ -1,261 +1,106 @@
-# Nx React Repository
+# ChatBot
 
-<a alt="Nx logo" href="https://nx.dev" target="_blank" rel="noreferrer"><img src="https://raw.githubusercontent.com/nrwl/nx/master/images/nx-logo.png" width="45"></a>
+ChatBot 是一个原生多 Agent 协作桌面工作台 Monorepo。它将本机 CLI Agent 与人类成员接入同一群聊、群知识库、任务看板与右侧原生多标签画布，后端基于 Go（Hertz + Kitex）构建并提供多架构 Docker 镜像。
 
-✨ A repository showcasing key [Nx](https://nx.dev) features for React monorepos ✨
+## 核心能力
 
-🚀 If you haven't connected to Nx Cloud yet, [complete your setup here](https://cloud.nx.app/get-started). Get faster builds with remote caching, distributed task execution, and self-healing CI. [See how your workspace can benefit](#nx-cloud).
+- **多 Agent 并发与协作模式**：按 `(groupID, agentID)` 并发执行，支持多 `@提及`、`@所有agent` 广播、`replyToSeq` 路由，以及 `none`、`only`、`pair`（Doer 到 Checker 自动交接）、`lead` 与 `own`（自定义规则）协作模式（`MaxAgentHandoffDepth = 3`）。
+- **人机群聊与状态隔离**：按用户隔离群聊置顶（`pinned`）与免打扰（`muted`），仅统计真人的已读回执，支持归档状态与已归档 Agent 恢复。
+- **群规则、知识库与任务看板**：将群规则与群知识库注入 Agent 提示词；支持任务看板卡片编辑、删除以及与绑定群聊的状态同步。
+- **多工作空间权限控制**：覆盖群成员权限、工作空间成员权限、上传文件下载隔离与邀请链接管理。
+- **Electron 桌面侧边栏画布**：基于 `WebContentsView` 与三层视图栈支持网页浏览、Agent 自动化接管、PDF.js 阅读以及 Markdown、Mermaid 与代码预览。
+- **本机守护进程 `chatbot-daemon`**：桥接 `claude`、`codex`、`antigravity`、`opencode`、`cursor`、`copilot`、`qwen`、`kimi`、`grok`、`pi` 共 10 种本机 CLI；将续聊会话持久化至 `~/.chatbot-daemon/sessions.json`；支持任务 / Agent / 守护进程三级工作目录安全校验、全 10 后端非所有者 fail-closed `RestrictedMode` 沙箱与输出密钥脱敏。
 
-## 📦 Project Overview
+## 目录结构
 
-This repository demonstrates a production-ready React monorepo with:
+| 路径 | 角色 | 技术栈 |
+| --- | --- | --- |
+| `apps/web` | 主应用界面（群聊、通讯录、任务看板、知识库、定时任务与侧边栏画布） | React 19, Vite, Tailwind CSS, `@assistant-ui/react` |
+| `apps/desktop` | 桌面端壳、`WebContentsView` 视图池、CDP/WebMCP 桥接与本地守护进程管理 | Electron, TypeScript, esbuild |
+| `apps/site` | ChatBot 官网与开发者文档站 | Next.js App Router, Fumadocs |
+| `libs/*` | 按业务域划分的共享库：`agent`、`chat`、`contacts`、`discover`、`group`、`issue`、`knowledge`、`settings`、`shared` | TypeScript, React, Vitest |
+| `daemon` | 本地执行守护进程 `chatbot-daemon` | Go 1.26 |
+| `backend` | Hertz HTTP/SSE/WebSocket 网关与 Kitex `services/im` RPC 服务 | Go 1.26, PostgreSQL, Docker |
 
-- **2 Applications**
+## 本地开发快速开始
 
-  - `shop` - React e-commerce application with product listings and detail views
-  - `api` - Backend API serving product data
+### 环境要求
 
-- **7 Libraries**
+- Node.js `v22+`
+- `pnpm@11.x`
+- `Go 1.26+`（编译 `daemon` 与 `backend`）
+- Docker + Docker Compose v2（可选，用于容器化启动后端）
 
-  - `@org/shop-feature-products` - Product listing feature (React)
-  - `@org/shop-feature-product-detail` - Product detail feature (React)
-  - `@org/shop-data` - Data access layer for shop features
-  - `@org/shop-shared-ui` - Shared UI components
-  - `@org/models` - Shared data models
-  - `@org/api-products` - API product service library
-  - `@org/shared-test-utils` - Shared testing utilities
-
-- **E2E Testing**
-  - `shop-e2e` - Playwright tests for the shop application
-
-## 🚀 Quick Start
-
-```bash
-# Clone the repository
-git clone <your-fork-url>
-cd <your-repository-name>
-
-# Install dependencies
-npm install
-
-# Serve the React shop application (this will simultaneously serve the API backend)
-npx nx run @org/shop:serve
-
-# ...or you can serve the API separately
-npx nx run @org/api:serve
-
-# Build all projects
-npx nx run-many -t build
-
-# Run tests
-npx nx run-many -t test
-
-# Lint all projects
-npx nx run-many -t lint
-
-# Run e2e tests
-npx nx run @org/shop-e2e:e2e
-
-# Run tasks in parallel
-
-npx nx run-many -t lint test build e2e --parallel=3
-
-# Visualize the project graph
-npx nx graph
-```
-
-## ⭐ Featured Nx Capabilities
-
-This repository showcases several powerful Nx features:
-
-### 1. 🔒 Module Boundaries
-
-Enforces architectural constraints using tags. Each project has specific dependencies it can use:
-
-- `scope:shared` - Can be used by all projects
-- `scope:shop` - Shop-specific libraries
-- `scope:api` - API-specific libraries
-- `type:feature` - Feature libraries
-- `type:data` - Data access libraries
-- `type:ui` - UI component libraries
-
-**Try it out:**
+### 安装与启动
 
 ```bash
-# See the current project graph and boundaries
-npx nx graph
+# 1. 安装工作区依赖
+pnpm install
 
-# View a specific project's details
-npx nx show project @org/shop --web
+# 2. 启动 Web 前端（默认监听 http://localhost:4200）
+pnpm dev
+
+# 3. 另开终端启动 Electron 桌面端（加载本地 Web 开发服务）
+pnpm desktop:dev
+
+# 4. 启动官网与文档站点
+pnpm site:dev
 ```
 
-[Learn more about module boundaries →](https://nx.dev/docs/features/enforce-module-boundaries)
-
-### 2. 🎭 Playwright E2E Testing
-
-End-to-end testing with Playwright is pre-configured:
+其他常用构建命令：
 
 ```bash
-# Run e2e tests
-npx nx run @org/shop-e2e:e2e
-
-# Run e2e tests in CI mode
-npx nx run @org/shop-e2e:e2e-ci
+pnpm desktop:start      # 构建 Web 与桌面端并启动
+pnpm nx build daemon    # 构建本机守护进程 daemon/bin/chatbot-daemon
+pnpm site:build         # 构建文档站点
 ```
 
-[Learn more about E2E testing →](https://nx.dev/docs/technologies/test-tools/playwright)
-
-### 3. ⚡ Vitest for Unit Testing
-
-Fast unit testing with Vitest for React libraries:
+### 启动本地 Go 后端（内存模式）
 
 ```bash
-# Test a specific library
-npx nx run @org/shop-data:test
+# 终端 1：启动 Kitex im RPC 服务（127.0.0.1:8810）
+cd backend
+go run -buildvcs=false ./services/im/cmd -c services/im/resources/config.example.yaml
 
-# Test all projects
-npx nx run-many -t test
+# 终端 2：启动 Hertz gateway 网关（127.0.0.1:7900）
+cd backend
+export JWT_SECRET="$(openssl rand -base64 36)"
+go run -buildvcs=false ./gateway -c gateway/resources/config.example.yaml
 ```
 
-[Learn more about Vite testing →](https://nx.dev/docs/technologies/build-tools/vite)
+## Docker 生产部署
 
-### 4. 🔧 Self-Healing CI
-
-The CI pipeline includes `nx fix-ci` which automatically identifies and suggests fixes for common issues:
+后端已发布 `linux/amd64` 与 `linux/arm64` 多架构 Docker Hub 镜像（`docker.io/qingyun112333/chatbot-im:latest` 与 `docker.io/qingyun112333/chatbot-gateway:latest`），启动时自动初始化 PostgreSQL 表结构，无需挂载宿主机配置或 SQL 文件。
 
 ```bash
-# In CI, this command provides automated fixes
-npx nx fix-ci
+cd backend
+cp .env.prod.example .env.prod
+# 编辑 .env.prod，设置 POSTGRES_PASSWORD 与至少 32 字节的 JWT_SECRET
+docker compose --env-file .env.prod -f compose.prod.yaml pull && docker compose --env-file .env.prod -f compose.prod.yaml up -d
 ```
 
-This feature helps maintain a healthy CI pipeline by automatically detecting and suggesting solutions for:
-
-- Missing dependencies
-- Incorrect task configurations
-- Cache invalidation issues
-- Common build failures
-
-[Learn more about self-healing CI →](https://nx.dev/docs/features/ci-features/self-healing-ci)
-
-## 📁 Project Structure
-
-```
-├── apps/
-│   ├── shop/           [scope:shop]    - React e-commerce app
-│   ├── shop-e2e/                       - E2E tests for shop
-│   └── api/            [scope:api]     - Backend API
-├── packages/
-│   ├── shop/
-│   │   ├── feature-products/        [scope:shop,type:feature] - Product listing
-│   │   ├── feature-product-detail/  [scope:shop,type:feature] - Product details
-│   │   ├── data/                    [scope:shop,type:data]    - Data access
-│   │   └── shared-ui/               [scope:shop,type:ui]      - UI components
-│   ├── api/
-│   │   └── products/    [scope:api]    - Product service
-│   └── shared/
-│       ├── models/      [scope:shared,type:data] - Shared models
-│       └── test-utils/  [scope:shared]           - Testing utilities
-├── nx.json             - Nx configuration
-├── tsconfig.json       - TypeScript configuration
-└── eslint.config.mjs   - ESLint with module boundary rules
-```
-
-## 🏷️ Understanding Tags
-
-This repository uses tags to enforce module boundaries:
-
-| Project                 | Tags                         | Can Import From              |
-| ----------------------- | ---------------------------- | ---------------------------- |
-| `shop`                  | `scope:shop`                 | `scope:shop`, `scope:shared` |
-| `api`                   | `scope:api`                  | `scope:api`, `scope:shared`  |
-| `shop-feature-products` | `scope:shop`, `type:feature` | `scope:shop`, `scope:shared` |
-| `shop-data`             | `scope:shop`, `type:data`    | `scope:shared`               |
-| `models`                | `scope:shared`, `type:data`  | Nothing (base library)       |
-
-## 📚 Useful Commands
+从本地源码构建并搭配 PostgreSQL 运行：
 
 ```bash
-# Project exploration
-npx nx graph                                    # Interactive dependency graph
-npx nx list                                     # List installed plugins
-npx nx show project @org/shop --web                 # View project details
-
-# Development
-npx nx run @org/shop:serve                              # Serve React app
-npx nx run @org/api:serve                               # Serve backend API
-npx nx run @org/shop:build                              # Build React app
-npx nx run @org/shop-data:test                          # Test a specific library
-npx nx run @org/shop-feature-products:lint              # Lint a specific library
-
-# Running multiple tasks
-npx nx run-many -t build                       # Build all projects
-npx nx run-many -t test --parallel=3          # Test in parallel
-npx nx run-many -t lint test build            # Run multiple targets
-
-# Affected commands (great for CI)
-npx nx affected -t build                       # Build only affected projects
-npx nx affected -t test                        # Test only affected projects
+cd backend
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export JWT_SECRET="$(openssl rand -base64 36)"
+docker compose -f compose.yaml -f compose.postgres.yaml up --build -d
 ```
 
-## 🎯 Adding New Features
+详细配置、多架构发布脚本 `backend/scripts/publish-docker.sh` 与远程 `chatbot-daemon` 连接说明见 [backend/README.md](backend/README.md) 与 [apps/site/content/docs/docker-deploy.mdx](apps/site/content/docs/docker-deploy.mdx)。
 
-### Generate a new React application:
+## 测试与验证
 
 ```bash
-npx nx g @nx/react:app my-app
+# 前端工作区（根目录）
+pnpm typecheck
+pnpm lint
+pnpm test
+
+# 后端服务（backend 目录）
+cd backend && make check && make test && make smoke
+
+# 本机守护进程（daemon 目录）
+cd daemon && make check && make test
 ```
-
-### Generate a new React library:
-
-```bash
-npx nx g @nx/react:lib my-lib
-```
-
-### Generate a new React component:
-
-```bash
-npx nx g @nx/react:component my-component --project=my-lib
-```
-
-### Generate a new API library:
-
-```bash
-npx nx g @nx/node:lib my-api-lib
-```
-
-You can use `npx nx list` to see all available plugins and `npx nx list <plugin-name>` to see all generators for a specific plugin.
-
-## Nx Cloud
-
-Nx Cloud ensures a [fast and scalable CI](https://nx.dev/nx-cloud?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects) pipeline. It includes features such as:
-
-- [Remote caching](https://nx.dev/docs/features/ci-features/remote-cache?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [Task distribution across multiple machines](https://nx.dev/docs/features/ci-features/distribute-task-execution?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [Automated e2e test splitting](https://nx.dev/docs/features/ci-features/split-e2e-tasks?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-- [Task flakiness detection and rerunning](https://nx.dev/docs/features/ci-features/flaky-tasks?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-
-## Install Nx Console
-
-Nx Console is an editor extension that enriches your developer experience. It lets you run tasks, generate code, and improves code autocompletion in your IDE. It is available for VSCode and IntelliJ.
-
-[Install Nx Console &raquo;](https://nx.dev/docs/getting-started/editor-setup?utm_source=nx_project&utm_medium=readme&utm_campaign=nx_projects)
-
-## 🔗 Learn More
-
-- [Nx Documentation](https://nx.dev/docs)
-- [Crafting Your Workspace Tutorial](https://nx.dev/docs/getting-started/tutorials/crafting-your-workspace)
-- [Module Boundaries](https://nx.dev/docs/features/enforce-module-boundaries)
-- [Playwright Testing](https://nx.dev/docs/technologies/test-tools/playwright)
-- [Vite](https://nx.dev/docs/technologies/build-tools/vite)
-- [Docker Integration](https://nx.dev/docs/guides/nx-release/release-docker-images)
-- [Nx Cloud](https://nx.dev/nx-cloud)
-
-## 💬 Community
-
-Join the Nx community:
-
-- [Discord](https://go.nx.dev/community)
-- [X (Twitter)](https://twitter.com/nxdevtools)
-- [LinkedIn](https://www.linkedin.com/company/nrwl)
-- [YouTube](https://www.youtube.com/@nxdevtools)
-- [Blog](https://nx.dev/blog)

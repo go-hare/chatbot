@@ -28,12 +28,14 @@ import {
   HttpChatTransport,
   MockChatTransport,
   createInitialFriendsByMemberId,
+  domainEventBus,
   getChatTransport,
   setChatTransport,
   type ChatTransport,
 } from '@chatbot/shared-data-access-api';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
+  applyRealtimeEventToGroups,
   isSelfSender,
   type AuthSessionPayload,
   type ChatMessage,
@@ -50,9 +52,13 @@ import {
 } from './notification-dispatcher';
 
 const HEALTH_PROBE_TIMEOUT_MS = 1200;
+const RECONNECT_SYNC_MIN_INTERVAL_MS = 1000;
 
 let unsubscribeTransport: (() => void) | null = null;
 let bootstrapInFlight: Promise<void> | null = null;
+let reconnectSyncInFlight: Promise<void> | null = null;
+let lastReconnectSyncAt = 0;
+let transportSubscriptionGeneration = 0;
 const lastAutoReadSeqByGroup = new Map<string, number>();
 
 function isEventSelfSender(
@@ -201,8 +207,183 @@ function handleUnauthorized(): void {
   resetDomainStoresToUnauthenticated();
 }
 
+async function syncActiveGroupMessages(
+  transport: ChatTransport,
+  groupId: string,
+  generation: number
+): Promise<void> {
+  const fetched = await transport.listMessages(groupId);
+  if (generation !== transportSubscriptionGeneration) {
+    return;
+  }
+  const currentUserId = useSettingsStore.getState().currentUser?.id;
+  const agentsById = new Map(
+    useAgentStore
+      .getState()
+      .availableAgents.map((agent) => [agent.id, agent] as const)
+  );
+  const normalizedFetched = fetched.map((message) => {
+    let nextSender = normalizeSenderForCurrentUser(
+      message.sender,
+      currentUserId
+    );
+    if (nextSender.kind === 'agent') {
+      const latestAgent = agentsById.get(nextSender.id);
+      if (latestAgent) {
+        nextSender = {
+          ...latestAgent,
+          wakeState: nextSender.wakeState,
+        };
+      }
+    }
+    return nextSender === message.sender
+      ? message
+      : { ...message, sender: nextSender };
+  });
+
+  useMessageStore.setState((state) => {
+    const existing = state.messagesByGroup[groupId] ?? [];
+    const merged = normalizedFetched.map((incoming) => {
+      const match = existing.find(
+        (item) =>
+          item.id === incoming.id ||
+          (incoming.opKey && item.opKey === incoming.opKey) ||
+          (incoming.seq > 0 && item.seq === incoming.seq)
+      );
+      if (!match?.readByIds || match.readByIds.length === 0) {
+        return incoming;
+      }
+      const mergedReadByIds = [...match.readByIds];
+      for (const id of incoming.readByIds ?? []) {
+        if (!mergedReadByIds.includes(id)) {
+          mergedReadByIds.push(id);
+        }
+      }
+      return {
+        ...incoming,
+        readByIds: mergedReadByIds,
+      };
+    });
+
+    for (const item of existing) {
+      const alreadyPresent = merged.some(
+        (m) =>
+          m.id === item.id ||
+          (item.opKey && m.opKey === item.opKey) ||
+          (item.seq > 0 && m.seq === item.seq)
+      );
+      if (!alreadyPresent) {
+        merged.push(item);
+      }
+    }
+    merged.sort((a, b) => a.seq - b.seq);
+    return {
+      messagesByGroup: {
+        ...state.messagesByGroup,
+        [groupId]: merged,
+      },
+    };
+  });
+}
+
+function scheduleReconnectCatchUpSync(transport: ChatTransport): void {
+  const now = Date.now();
+  if (
+    reconnectSyncInFlight !== null ||
+    now - lastReconnectSyncAt < RECONNECT_SYNC_MIN_INTERVAL_MS
+  ) {
+    return;
+  }
+  lastReconnectSyncAt = now;
+  const generation = transportSubscriptionGeneration;
+  const run = async (): Promise<void> => {
+    const activeGroupId = useGroupStore.getState().activeGroupId;
+    const tasks: Array<Promise<unknown>> = [
+      refreshGlobalInbox().catch(() => undefined),
+    ];
+    if (activeGroupId) {
+      tasks.push(
+        syncActiveGroupMessages(transport, activeGroupId, generation).catch(
+          () => undefined
+        )
+      );
+    }
+    await Promise.all(tasks);
+    if (generation !== transportSubscriptionGeneration) {
+      return;
+    }
+    syncActiveGroupReadIfVisible();
+  };
+  reconnectSyncInFlight = run().finally(() => {
+    reconnectSyncInFlight = null;
+  });
+}
+
+export function removeDeletedIssueGroup(
+  groupId?: string,
+  issueId?: string
+): string | null {
+  const groupState = useGroupStore.getState();
+  const targetGroup =
+    (groupId
+      ? groupState.groups.find((group) => group.id === groupId)
+      : undefined) ??
+    (issueId
+      ? groupState.groups.find((group) => group.issueId === issueId)
+      : undefined);
+  const resolvedGroupId = targetGroup?.id ?? null;
+  if (!resolvedGroupId) {
+    return null;
+  }
+
+  const prevActive = groupState.activeGroupId;
+  const nextGroups = groupState.groups.filter(
+    (group) => group.id !== resolvedGroupId
+  );
+  const nextHiddenGroupIds = groupState.hiddenGroupIds.filter(
+    (id) => id !== resolvedGroupId
+  );
+  const nextManualUnreadGroupIds = groupState.manualUnreadGroupIds.filter(
+    (id) => id !== resolvedGroupId
+  );
+  const hiddenSet = new Set(nextHiddenGroupIds);
+  const nextActiveGroupId =
+    prevActive === resolvedGroupId
+      ? (nextGroups.find((group) => !hiddenSet.has(group.id))?.id ??
+        nextGroups[0]?.id ??
+        null)
+      : prevActive;
+
+  useGroupStore.setState({
+    groups: nextGroups,
+    activeGroupId: nextActiveGroupId,
+    hiddenGroupIds: nextHiddenGroupIds,
+    manualUnreadGroupIds: nextManualUnreadGroupIds,
+  });
+
+  lastAutoReadSeqByGroup.delete(resolvedGroupId);
+  domainEventBus.emit({ type: 'group.removed', groupId: resolvedGroupId });
+
+  const updatedState = useGroupStore.getState();
+  void getDesktopBridge().setBadgeCount(
+    computeTotalUnread(
+      updatedState.groups,
+      updatedState.manualUnreadGroupIds,
+      updatedState.hiddenGroupIds
+    )
+  );
+
+  if (nextActiveGroupId && nextActiveGroupId !== prevActive) {
+    void useGroupStore.getState().selectGroup(nextActiveGroupId);
+  }
+  return resolvedGroupId;
+}
+
 function subscribeTransportEvents(transport: ChatTransport): void {
   unsubscribeTransport?.();
+  transportSubscriptionGeneration += 1;
+  reconnectSyncInFlight = null;
+  lastReconnectSyncAt = 0;
   lastAutoReadSeqByGroup.clear();
   setActiveGroupAutoReadEnabled(false);
   attachWindowFocusListener(syncActiveGroupReadIfVisible);
@@ -216,8 +397,26 @@ function subscribeTransportEvents(transport: ChatTransport): void {
 
     if (event.type === 'group.updated') {
       useGroupStore.getState().upsertGroup(event.group);
+    } else if (event.type === 'group.dissolved') {
+      removeDeletedIssueGroup(event.groupId);
+    } else if (event.type === 'message.recalled') {
+      const hasLoadedRecalledMsg = (
+        useMessageStore.getState().messagesByGroup[event.groupId] ?? []
+      ).some((msg) => msg.seq === event.seq);
+      if (!hasLoadedRecalledMsg) {
+        useGroupStore.setState((state) => {
+          const nextGroups = applyRealtimeEventToGroups(
+            state.groups,
+            event,
+            state.activeGroupId
+          );
+          return nextGroups === state.groups ? state : { groups: nextGroups };
+        });
+      }
     } else if (event.type === 'issue.created' && event.group) {
       useGroupStore.getState().upsertGroup(event.group);
+    } else if (event.type === 'issue.deleted') {
+      removeDeletedIssueGroup(event.groupId, event.issueId);
     } else if (event.type === 'agent.updated') {
       useAgentStore.getState().upsertAgent(event.agent);
     } else if (
@@ -236,6 +435,8 @@ function subscribeTransportEvents(transport: ChatTransport): void {
           .refreshContacts(currentUserId)
           .catch(() => undefined);
       }
+    } else if (event.type === 'stream.reconnected') {
+      scheduleReconnectCatchUpSync(transport);
     }
 
     const preAutoReadGroupState = useGroupStore.getState();
@@ -560,37 +761,46 @@ export async function bootstrapAppTransport(): Promise<void> {
     const mode = import.meta.env.MODE;
     const apiMode = import.meta.env.VITE_API_MODE;
 
+    useSettingsStore.getState().setBootstrapError(null);
+    useSettingsStore.getState().setLoading(true);
+
     if (mode === 'test' || apiMode === 'mock') {
       await bootstrapWorkspace();
       return;
     }
 
     const healthy = await isBackendHealthy();
-    if (healthy) {
-      const transport = new HttpChatTransport({
-        baseUrl: '',
-        onUnauthorized: handleUnauthorized,
-      });
-      setChatTransport(transport);
-      try {
-        const session = await transport.getAuthSession();
-        if (session) {
-          useSettingsStore.getState().hydrateAuthAccount(session.account);
-          await hydrateWorkspaceFromTransport(transport);
-          useSettingsStore.getState().setAuthStatus('authenticated');
-        } else {
-          useSettingsStore.getState().hydrateAuthAccount(null);
-          useSettingsStore.getState().setAuthStatus('unauthenticated');
-        }
-      } catch {
+    if (!healthy) {
+      useSettingsStore.getState().setLoading(false);
+      useSettingsStore
+        .getState()
+        .setBootstrapError(
+          '无法连接到后端服务，请确认服务已启动或检查网络连接后重试。'
+        );
+      return;
+    }
+
+    const transport = new HttpChatTransport({
+      baseUrl: '',
+      onUnauthorized: handleUnauthorized,
+    });
+    setChatTransport(transport);
+    try {
+      const session = await transport.getAuthSession();
+      if (session) {
+        useSettingsStore.getState().hydrateAuthAccount(session.account);
+        await hydrateWorkspaceFromTransport(transport);
+        useSettingsStore.getState().setAuthStatus('authenticated');
+      } else {
         useSettingsStore.getState().setLoading(false);
         useSettingsStore.getState().hydrateAuthAccount(null);
         useSettingsStore.getState().setAuthStatus('unauthenticated');
       }
-      return;
+    } catch {
+      useSettingsStore.getState().setLoading(false);
+      useSettingsStore.getState().hydrateAuthAccount(null);
+      useSettingsStore.getState().setAuthStatus('unauthenticated');
     }
-
-    await bootstrapWorkspace(new MockChatTransport());
   };
 
   bootstrapInFlight = run().finally(() => {
@@ -602,6 +812,9 @@ export async function bootstrapAppTransport(): Promise<void> {
 export function disposeWorkspace(): void {
   unsubscribeTransport?.();
   unsubscribeTransport = null;
+  transportSubscriptionGeneration += 1;
+  reconnectSyncInFlight = null;
+  lastReconnectSyncAt = 0;
   lastAutoReadSeqByGroup.clear();
   setActiveGroupAutoReadEnabled(true);
   resetNotificationState();

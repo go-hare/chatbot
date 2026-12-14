@@ -30,7 +30,7 @@ describe('ProfileCardModal', () => {
     expect(screen.getByRole('heading', { name: '你的资料' })).toBeTruthy();
     expect(screen.getByText('展示在群聊和个人名片上的样子')).toBeTruthy();
     expect(screen.getByText('真人')).toBeTruthy();
-    expect(screen.getByText('chatbot.local/c/ls8x2k')).toBeTruthy();
+    expect(screen.getByText('localhost:3000/c/ls8x2k')).toBeTruthy();
 
     const saveButton = screen.getByRole('button', { name: '保存' });
     expect(saveButton).toBeDisabled();
@@ -87,7 +87,7 @@ describe('ProfileCardModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '复制链接' }));
     await waitFor(() => {
-      expect(writeText).toHaveBeenCalledWith('https://chatbot.local/c/ls8x2k');
+      expect(writeText).toHaveBeenCalledWith('http://localhost:3000/c/ls8x2k');
     });
     expect(screen.getByText('已复制')).toBeTruthy();
 
@@ -146,5 +146,29 @@ describe('ProfileCardModal', () => {
     expect(onSaveProfile).toHaveBeenCalledWith(
       expect.objectContaining({ avatar: undefined })
     );
+  });
+
+  it('disables share action and shows unavailable notice when user has no cardCode instead of falling back to seed cardCode', () => {
+    const userWithoutCardCode: HumanSender = {
+      kind: 'human',
+      id: 'human-new',
+      name: '新成员',
+      isSelf: true,
+      intro: '刚注册的用户',
+      acceptFriendRequests: true,
+    };
+
+    render(
+      <ProfileCardModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        user={userWithoutCardCode}
+        onSaveProfile={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('名片码暂不可用')).toBeTruthy();
+    expect(screen.queryByText(/ls8x2k/)).toBeNull();
+    expect(screen.getByRole('button', { name: '分享' })).toBeDisabled();
   });
 });

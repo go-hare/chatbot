@@ -1,101 +1,161 @@
-# 独立后端模板
+# ChatBot 后端服务
 
-这个模板用 Hertz 提供 HTTP 网关，用 Kitex 提供内部 RPC。默认使用内存存储和本地直连，只需 Go 1.26.5 即可启动。`make` 用于快捷命令；HTTP 示例使用 `curl`。
+ChatBot 后端采用分层 Go 服务架构，由 **Hertz** 网关（`gateway`）与 **Kitex** 内部 RPC 服务（`services/im`）组成。网关提供 REST API、SSE 实时事件流（`/api/v1/events/stream`）和本地守护进程 WebSocket 通道（`/api/v1/daemon/ws`）；`services/im` 负责用户认证、多工作空间与群权限隔离、群聊消息、多 Agent 协作调度、群规则与知识库、任务看板及上传元数据管理。
 
-## 用作新项目
+## 目录结构
 
-1. 将此目录复制到新项目目录。模板的运行和构建不依赖其他仓库。
-2. 设置自己的模块名，例如 `go mod edit -module example.com/your-project`。将所有手写 Go 文件的导入前缀和 `Makefile` 中的 `-module` 参数从 `chatbot/backend` 替换为新模块名。生成代码通过下一步重建。
-3. 安装下文指定版本的生成器，运行 `make gen`、`go mod tidy`、`go test ./...` 和 `go run ./scripts/smoke`，确认新模块可以独立运行。
+| 路径 | 职责 |
+| --- | --- |
+| `gateway/` | Hertz HTTP / SSE / WebSocket 网关，端口 `7900`，健康探针 `/api/health` 与 `/ready` |
+| `services/im/` | Kitex RPC 服务，端口 `8810`，内部探针 `8811/ready`，内嵌建表 SQL `services/im/model/sql/im.sql` |
+| `idl/im.thrift` | Kitex Thrift IDL 定义 |
+| `kitex_gen/` | 由 `make gen` 生成的 Kitex 代码（勿手工修改） |
+| `pkg/boot/` | 统一启动层：配置加载、zap 日志、探针、Consul 注册与观测 |
+| `cmd/devtoken/` | 本地开发 JWT 签发工具 |
+| `scripts/smoke/` | 端到端进程级冒烟测试脚本 |
+| `scripts/check-architecture/` | 依赖方向与分层边界静态检查 |
+| `scripts/publish-docker.sh` | 多架构 Docker 镜像构建与推送脚本 |
 
-## 启动本地服务
+## 环境要求
 
-以下命令从模板根目录执行。Shell 示例使用 Bash，Windows 可使用 Git Bash。
+- 本地 Go 源码开发：`Go 1.26.5`（见 `go.mod`）与 `make`
+- 容器化部署：Docker Engine + Docker Compose v2（支持 `docker buildx` 用于多架构构建）
 
-1. 安装依赖并构建。
+## 本地源码启动（内存模式）
 
-	```bash
-	go mod download
-	make build
-	```
+以下命令均在 `backend/` 目录下执行。内存模式无需安装 PostgreSQL，进程退出后数据清空。
 
-	构建产物为 `gateway/bin/gateway`、`services/demo/bin/demo` 和 `cmd/devtoken/bin/devtoken`。Windows 文件名带 `.exe`。构建使用 `-buildvcs=false`，不要求目录已经初始化 Git。
-
-2. 在第一个终端启动 RPC 服务。
-
-	```bash
-	go run -buildvcs=false ./services/demo/cmd -c services/demo/resources/config.example.yaml
-	```
-
-	服务监听 `127.0.0.1:8810`。内存数据随进程退出丢失。
-
-3. 在第二个终端生成随机密钥并启动网关。
-
-	```bash
-	export JWT_SECRET="$(od -An -N32 -tx1 /dev/urandom | tr -d ' \n')"
-	go run -buildvcs=false ./gateway -c gateway/resources/config.example.yaml
-	```
-
-	网关监听 `127.0.0.1:7900`。密钥只从 `JWT_SECRET` 读取。空值、短值、重复字符和已知示例值会使启动失败。不要把密钥提交到配置或 Git。
-
-	PowerShell 7 可以这样生成同样的环境变量。
-
-	```powershell
-	$env:JWT_SECRET = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
-	go run -buildvcs=false ./gateway -c gateway/resources/config.example.yaml
-	```
-
-4. 在第三个终端检查公开探针。
-
-	```bash
-	curl -sS http://127.0.0.1:7900/api/health
-	curl -sS http://127.0.0.1:7900/ready
-	curl -sS http://127.0.0.1:7900/v1/demo/ping
-	```
-
-	前两个接口只表示网关进程可响应。`/ready` 的 `data.scope` 为 `process`。`/v1/demo/ping` 实际调用 Kitex，成功时返回 `pong` 和 RPC 收到的 `request_id`。下游不可用时返回 HTTP 503。
-
-5. 复制第二个终端的 `JWT_SECRET` 到调用终端，或停止网关后在同一终端生成 token，再启动网关。只在本机终端间传递密钥。
-
-	```bash
-	TOKEN="$(go run -buildvcs=false ./cmd/devtoken -sub local-user -ttl 1h)"
-	curl -sS -X POST http://127.0.0.1:7900/v1/items \
-	  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-	  -d '{"name":"第一条记录"}'
-	curl -sS http://127.0.0.1:7900/v1/items -H "Authorization: Bearer $TOKEN"
-	```
-
-	创建响应中的 `data.id` 是服务端生成的 UUID。将 `ITEM_ID` 替换为该值。
-
-	```bash
-	ITEM_ID='替换为data.id'
-	curl -sS "http://127.0.0.1:7900/v1/items/$ITEM_ID" -H "Authorization: Bearer $TOKEN"
-	curl -sS -X PUT "http://127.0.0.1:7900/v1/items/$ITEM_ID" \
-	  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
-	  -d '{"name":"更新后的记录"}'
-	curl -sS -X DELETE "http://127.0.0.1:7900/v1/items/$ITEM_ID" -H "Authorization: Bearer $TOKEN"
-	```
-
-	`devtoken` 只生成本地测试 JWT。模板没有登录或 HTTP 签发接口。名称去除首尾空白后须为 1 到 100 个 Unicode 字符。
-
-6. 在运行服务的终端按 `Ctrl+C` 停止进程。
-
-## 检查与重新生成
+### 1. 下载依赖并构建
 
 ```bash
-go test ./...
-go vet ./...
-make check
-make test
+go mod download
 make build
-make smoke
-# 与 make smoke 相同
-go run ./scripts/smoke
 ```
 
-Smoke 自动构建并启动独立网关和 RPC 进程。它分配临时端口、临时配置和随机测试密钥，不连接外部服务。它检查探针、真实 RPC、`request_id`、JWT 拒绝、CRUD 读回、非法输入、删除后 404，以及下游退出后 503。每次运行打印保留的日志目录。正常结束和出错都清理子进程。Windows 使用 `Kill` 回收子进程，因此该 smoke 不证明 Windows 控制台优雅退出。
+构建产物位于 `gateway/bin/gateway`、`services/im/bin/im` 与 `cmd/devtoken/bin/devtoken`。
 
-生成代码已包含在 `kitex_gen/`，普通构建无需安装生成器。修改 IDL 时安装固定版本后再生成。
+### 2. 启动 `services/im` RPC 服务
+
+```bash
+go run -buildvcs=false ./services/im/cmd -c services/im/resources/config.example.yaml
+```
+
+服务监听 `127.0.0.1:8810`，健康探针监听 `127.0.0.1:8811`。
+
+### 3. 启动 `gateway` 网关
+
+在另一个终端设置至少 32 字节的随机 `JWT_SECRET` 并启动网关：
+
+```bash
+export JWT_SECRET="$(openssl rand -base64 36)"
+go run -buildvcs=false ./gateway -c gateway/resources/config.example.yaml
+```
+
+`JWT_SECRET` 仅从环境变量读取。空值、不足 32 字节、重复字符或已知占位值会触发启动失败。
+
+### 4. 验证公开探针
+
+```bash
+curl -sS http://127.0.0.1:7900/api/health
+curl -sS http://127.0.0.1:7900/ready
+curl -sS http://127.0.0.1:7900/api/v1/ping
+```
+
+`/api/health` 与 `/ready` 验证网关进程可达，`/api/v1/ping` 实际发起 Kitex RPC 请求到 `services/im`。
+
+## Docker 生产部署（推荐）
+
+官方已发布 `linux/amd64` 与 `linux/arm64` 多架构镜像：
+
+- `docker.io/qingyun112333/chatbot-im:latest`（约 37 MB，非 root `65532:65532`，Alpine 3.22 + `ca-certificates` + `tzdata`，内置 `/app/config.yaml` 与 `/app/config.postgres.yaml`）
+- `docker.io/qingyun112333/chatbot-gateway:latest`（约 38 MB，非 root `65532:65532`，内置 `/app/config.yaml` 与 `/app/release.json`，默认 `CHATBOT_RELEASE_MANIFEST_PATH=/app/release.json`、`UPLOADS_DIR=/data/uploads`）
+
+PostgreSQL 模式下，`services/im` 启动时会在数据库 advisory lock 下自动从内嵌的 `services/im/model/sql/im.sql` 初始化表结构，无需挂载宿主机 SQL 文件或配置文件。
+
+### 使用 `compose.prod.yaml` 一键启动
+
+```bash
+cp .env.prod.example .env.prod
+```
+
+编辑 `.env.prod`，配置以下变量：
+
+- `IMAGE_REGISTRY`：默认 `docker.io`（支持 `ghcr.io`）
+- `IMAGE_OWNER`：例如 `qingyun112333`
+- `IMAGE_TAG`：默认 `latest`（生产环境可指定版本标签，如 `v20261214-6c2c946`）
+- `POSTGRES_PASSWORD`：PostgreSQL 密码（可用 `openssl rand -hex 24` 生成）
+- `JWT_SECRET`：不少于 32 字节的随机密钥（可用 `openssl rand -base64 36` 生成）
+- `GATEWAY_PORT`：网关宿主机暴露端口，默认 `7900`
+- `CORS_ALLOWED_ORIGINS`：可选，逗号分隔的额外允许跨域 Origin
+
+拉取镜像并启动：
+
+```bash
+docker compose --env-file .env.prod -f compose.prod.yaml pull && docker compose --env-file .env.prod -f compose.prod.yaml up -d
+```
+
+服务运行后使用持久化命名卷 `im-postgres` 存储 PostgreSQL 数据，`gateway-uploads` 存储用户上传文件。停止服务执行：
+
+```bash
+docker compose --env-file .env.prod -f compose.prod.yaml down
+```
+
+## 本地源码容器构建
+
+从当前源码直接构建 `im` 与 `gateway` 镜像并搭配 `postgres:17-alpine` 启动：
+
+```bash
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export JWT_SECRET="$(openssl rand -base64 36)"
+docker compose -f compose.yaml -f compose.postgres.yaml up --build -d
+```
+
+该组合会向 `im` 与 `gateway` 同时注入 `DATABASE_DSN`，将 `gateway` 绑定到 `127.0.0.1:7900`，`postgres` 绑定到 `127.0.0.1:5432`，并挂载 `im-postgres` 与 `gateway-uploads` 命名卷。
+
+仅需内存模式容器时运行：
+
+```bash
+export JWT_SECRET="$(openssl rand -base64 36)"
+docker compose up --build -d
+```
+
+## 多架构镜像构建与发布
+
+`scripts/publish-docker.sh` 使用 `docker-container` buildx builder（`chatbot-multiarch`）和 `Dockerfile` 中的 `--platform=$BUILDPLATFORM` 原生 Go 交叉编译，构建并推送 `linux/amd64,linux/arm64` 多架构镜像。
+
+脚本默认启用 `--dry-run`，仅输出解析后的构建命令：
+
+```bash
+./scripts/publish-docker.sh --owner qingyun112333
+```
+
+登录镜像仓库后传入 `--push` 执行实际构建与推送：
+
+```bash
+docker login
+./scripts/publish-docker.sh --owner qingyun112333 --push
+```
+
+支持的常用参数：
+
+- `--registry <host>`：默认 `docker.io`，支持 `ghcr.io`
+- `--owner <owner>`：镜像命名空间或用户名（自动转小写）
+- `--tag <tag>`：镜像标签，默认 `vYYYYMMDD-<git-short-sha>`
+- `--platforms <platforms>`：目标架构，默认 `linux/amd64,linux/arm64`
+- `--no-latest`：不同步推送 `:latest`
+- `--push`：构建并推送多架构 manifest
+- `--dry-run`：仅打印命令（默认行为）
+
+## 测试、检查与 IDL 代码生成
+
+```bash
+make test    # 运行全部单元测试（go test ./...）
+make check   # 运行架构边界检查与 go vet ./...
+make build   # 构建 gateway、im 与 devtoken 二进制
+make smoke   # 拉起真实 im + gateway 进程运行端到端冒烟验证
+```
+
+修改 `idl/im.thrift` 后，安装固定版本生成器再重新生成 `kitex_gen/`：
 
 ```bash
 go install github.com/cloudwego/kitex/tool/cmd/kitex@v0.16.3
@@ -103,56 +163,8 @@ go install github.com/cloudwego/thriftgo@v0.4.5
 make gen
 ```
 
-确保 `go env GOPATH` 对应的 `bin` 目录位于 `PATH`。`make gen` 只执行标准 `kitex -module chatbot/backend idl/demo.thrift`，不使用扩展模板。生成文件不得手工修改。
+## 延伸阅读
 
-## 使用容器
-
-先设置 `JWT_SECRET`，再启动默认的两个进程。
-
-```bash
-docker compose up --build -d
-docker compose logs -f
-```
-
-容器中的网关监听 `0.0.0.0:7900`，主机仅映射到 `127.0.0.1:7900`。RPC 只在 Compose 网络中开放。镜像不包含密钥。健康检查使用 Alpine 自带的 `wget`。网关检查进程探针，RPC 检查内部 `8811/ready`。RPC readiness 随 Kitex 启停变化，Postgres 模式还检查数据库。
-
-停止容器。
-
-```bash
-docker compose down
-```
-
-## 启用 Postgres
-
-Compose 覆盖文件会启动 Postgres，并将 demo 切换到 GORM 存储。先通过环境设置随机数据库密码。
-
-```bash
-export POSTGRES_PASSWORD="$(od -An -N24 -tx1 /dev/urandom | tr -d ' \n')"
-docker compose -f compose.yaml -f compose.postgres.yaml up --build -d
-```
-
-建表 SQL 位于 `services/demo/model/sql/demo.sql`。Postgres 官方入口只在空数据卷初始化时执行它。现有数据库必须由你手动应用 SQL；应用启动不运行 `AutoMigrate`。命名卷 `demo-postgres` 会保留数据，普通 `down` 不删除它。
-
-使用已有 Postgres 时，复制 `services/demo/resources/config.example.yaml`，将 `storage.driver` 改为 `postgres`，再设置 `DATABASE_DSN`。DSN 格式如下，密码用你的实际值替换。
-
-```text
-host=127.0.0.1 port=5432 user=demo password=<password> dbname=demo sslmode=disable
-```
-
-先用 `psql` 应用建表 SQL，再以 `-c` 指向复制的 YAML。不要把 DSN 写入版本库。`sslmode=disable` 只适合此处的本地开发网络。
-
-## 启用 Consul
-
-准备可访问的 Consul 实例。在网关和 demo 的配置中设置 `registry.enable: true`、同一个 `registry.address` 和匹配的 `rpc.name`。用 `-c` 指向这两份配置后先启动 demo，再启动网关。ACL token 使用 `CONSUL_HTTP_TOKEN`，也兼容 `CONSUL_TOKEN`。
-
-启用后，demo 注册 RPC 地址，网关按 `rpc.name` 发现地址。网关也注册自身 HTTP 地址。`rpc.discovery: false` 可以单独关闭客户端发现，不改变服务注册。容器或跨主机设置可访问的 `rpc.advertise-addr` 和 `server.advertise-addr`。`registry.check-interval-seconds` 配置主动探测周期，默认 HTTP 为 10s、RPC TCP 为 5s。默认 Compose 未部署 Consul。
-
-## 已验证范围
-
-本机已运行 `go test ./...`、`go vet ./...`、`make build`、标准生成代码一致性检查和 `go run ./scripts/smoke`。真实进程验证覆盖内存存储与本地 RPC 直连。
-
-本机没有 Docker，Dockerfile 和 Compose 没有实跑。Postgres 和 Consul 没有可用实例，未验证真实连接、数据库读写、服务注册与发现。
-
-公共启动能力统一在 `pkg/boot`。配置样例覆盖 HTTP 请求体、RPC QPS/连接数、失败重试开关、数据库池、内部探针和日志。`config.observability.yaml` 额外展示 Jaeger collector。日志统一接入 zap，支持 JSON/console 编码、console/file/both 输出与文件轮转。未配置 `GOMEMLIMIT` 时使用有效 cgroup 上限的 80%。
-
-阅读 [公共启动层参考](docs/bootstrap.md) 查全部配置、默认值和资源所有权。阅读 [架构说明](docs/architecture.md) 了解依赖和错误边界。按 [新增服务步骤](docs/add-service.md) 扩展模板。
+- [公共启动层参考](docs/bootstrap.md)
+- [架构说明](docs/architecture.md)
+- [新增服务步骤](docs/add-service.md)

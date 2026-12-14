@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { RealtimeEvent } from '@chatbot/shared-util-domain';
 import { MockChatTransport } from './mock-chat-transport';
 
@@ -430,5 +430,250 @@ describe('MockChatTransport', () => {
     unsubscribe();
     const contactEvents = events.filter((e) => e.type === 'contacts.updated');
     expect(contactEvents.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it('supports previewInvite, previewCard, createGroupInvite (idempotent + reset), and joinGroupByInvite', async () => {
+    const transport = new MockChatTransport();
+
+    const wsInv = await transport.createWorkspaceInvite('ws-design');
+    const wsPrev = await transport.previewInvite(wsInv.code.toLowerCase());
+    expect(wsPrev.kind).toBe('workspace');
+    expect(wsPrev.valid).toBe(true);
+    expect(wsPrev.workspaceId).toBe('ws-design');
+
+    const grpInv1 = await transport.createGroupInvite('grp-arch');
+    const grpInvSame = await transport.createGroupInvite('grp-arch', false);
+    expect(grpInvSame.code).toBe(grpInv1.code);
+
+    const grpInvReset = await transport.createGroupInvite('grp-arch', true);
+    expect(grpInvReset.code).not.toBe(grpInv1.code);
+    await expect(transport.previewInvite(grpInv1.code)).rejects.toThrow();
+
+    const grpPrev = await transport.previewInvite(grpInvReset.code);
+    expect(grpPrev.kind).toBe('group');
+    expect(grpPrev.valid).toBe(true);
+    expect(grpPrev.groupId).toBe('grp-arch');
+
+    const alreadyJoined = await transport.joinGroupByInvite(grpInvReset.code);
+    expect(alreadyJoined.alreadyMember).toBe(true);
+    expect(alreadyJoined.group.id).toBe('grp-arch');
+
+    // Switch to a different user and join via the group invite code
+    await transport.register({
+      username: 'newbie',
+      email: 'newbie@chatbot.local',
+      password: 'password123',
+      displayName: '新成员',
+    });
+    const newlyJoined = await transport.joinGroupByInvite(grpInvReset.code);
+    expect(newlyJoined.alreadyMember).toBe(false);
+    expect(
+      newlyJoined.group.members.some((m) => m.name === '新成员')
+    ).toBe(true);
+
+    // Card preview for existing human and agent card codes
+    const cardPrev = await transport.previewCard('ag-cl9x');
+    expect(cardPrev.valid).toBe(true);
+    expect(cardPrev.kind).toBe('agent');
+    expect(cardPrev.name).toBe('Claude 架构师');
+  });
+
+  it('rejects expired/revoked invites, DM group invites, invalid workspace invite codes, and internal IDs in previewCard', async () => {
+    const transport = new MockChatTransport();
+
+    // 1. createGroupInvite rejects direct-message groups
+    const dmGroup = await transport.createGroup({
+      name: '一对一私聊',
+      topic: '',
+      agentIds: [],
+      directPeer: {
+        kind: 'human',
+        id: 'human-suhang',
+        name: '苏杭',
+        cardCode: 'sh7n2p',
+      },
+    });
+    await expect(transport.createGroupInvite(dmGroup.id)).rejects.toThrow(
+      '私聊不支持生成群邀请链接'
+    );
+
+    // 2. joinWorkspace rejects unknown codes instead of falling back to workspaces[0]
+    await expect(transport.joinWorkspace('INV-UNKNOWN999')).rejects.toThrow(
+      '邀请链接不存在或已失效'
+    );
+
+    // 3. previewCard rejects internal IDs and unknown codes, matches cardCode case-insensitively
+    await expect(transport.previewCard('human-suhang')).rejects.toThrow(
+      '名片不存在或已失效'
+    );
+    await expect(transport.previewCard('agent-claude')).rejects.toThrow(
+      '名片不存在或已失效'
+    );
+    await expect(transport.previewCard('nonexistent-card')).rejects.toThrow(
+      '名片不存在或已失效'
+    );
+    const humanCard = await transport.previewCard('SH7N2P');
+    expect(humanCard.valid).toBe(true);
+    expect(humanCard.cardCode).toBe('sh7n2p');
+    expect(humanCard.name).toBe('苏杭');
+
+    // 4. Revoked group invite fails both preview and join
+    const oldGroupInv = await transport.createGroupInvite('grp-arch');
+    await transport.createGroupInvite('grp-arch', true);
+    await expect(transport.previewInvite(oldGroupInv.code)).rejects.toThrow(
+      '邀请链接不存在或已失效'
+    );
+    await expect(transport.joinGroupByInvite(oldGroupInv.code)).rejects.toThrow(
+      '邀请链接不存在或已失效'
+    );
+
+    // 5. Expired workspace and group invites report expired on preview and reject on join
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-11T00:00:00.000Z'));
+      const wsInv = await transport.createWorkspaceInvite('ws-design');
+      const grpInv = await transport.createGroupInvite('grp-arch', true);
+
+      // Advance 25 hours: workspace invite (24h TTL) is expired
+      vi.setSystemTime(new Date('2026-12-12T01:00:00.000Z'));
+      const expiredWsPreview = await transport.previewInvite(wsInv.code);
+      expect(expiredWsPreview.valid).toBe(false);
+      expect(expiredWsPreview.expired).toBe(true);
+      await expect(transport.joinWorkspace(wsInv.code)).rejects.toThrow(
+        '邀请链接已过期'
+      );
+
+      // Advance 8 days: group invite (7d TTL) is expired
+      vi.setSystemTime(new Date('2026-12-19T00:00:00.000Z'));
+      const expiredGrpPreview = await transport.previewInvite(grpInv.code);
+      expect(expiredGrpPreview.valid).toBe(false);
+      expect(expiredGrpPreview.expired).toBe(true);
+      await expect(transport.joinGroupByInvite(grpInv.code)).rejects.toThrow(
+        '邀请链接已过期'
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('stores trimmed workdir on created issues and updates or clears it via updateIssue', async () => {
+    const transport = new MockChatTransport();
+
+    const created = await transport.createIssue({
+      title: '支持任务级执行目录',
+      assigneeIds: ['agent-claude'],
+      workdir: '  /Users/dev/repos/chatbot  ',
+    });
+    expect(created.issue.workdir).toBe('/Users/dev/repos/chatbot');
+
+    const blankCreated = await transport.createIssue({
+      title: '默认目录任务',
+      assigneeIds: ['agent-claude'],
+      workdir: '   ',
+    });
+    expect(blankCreated.issue.workdir).toBeUndefined();
+    expect('workdir' in blankCreated.issue).toBe(false);
+
+    // Updating another field preserves existing workdir
+    const statusUpdated = await transport.updateIssue(created.issue.id, {
+      status: 'in_progress',
+    });
+    expect(statusUpdated.issue.workdir).toBe('/Users/dev/repos/chatbot');
+
+    // Updating workdir replaces it with the trimmed value
+    const workdirUpdated = await transport.updateIssue(created.issue.id, {
+      workdir: ' /Users/dev/repos/api-service ',
+    });
+    expect(workdirUpdated.issue.workdir).toBe('/Users/dev/repos/api-service');
+
+    // Clearing workdir with empty/whitespace removes it
+    const workdirCleared = await transport.updateIssue(created.issue.id, {
+      workdir: '   ',
+    });
+    expect(workdirCleared.issue.workdir).toBeUndefined();
+    expect('workdir' in workdirCleared.issue).toBe(false);
+
+    const listed = await transport.listIssues();
+    const persisted = listed.find((item) => item.id === created.issue.id);
+    expect(persisted?.workdir).toBeUndefined();
+  });
+
+  it('stores trimmed workdir on created agents and updates or clears it via updateAgentConfig', async () => {
+    const transport = new MockChatTransport();
+
+    const created = await transport.createAgent({
+      name: '前端执行助手',
+      platform: 'claude',
+      workdir: '  /Users/dev/repos/chatbot  ',
+    });
+    expect(created.workdir).toBe('/Users/dev/repos/chatbot');
+
+    const blankCreated = await transport.createAgent({
+      name: '默认目录助手',
+      platform: 'codex',
+      workdir: '   ',
+    });
+    expect(blankCreated.workdir).toBeUndefined();
+    expect('workdir' in blankCreated).toBe(false);
+
+    // Updating another config field preserves existing workdir
+    const modelUpdated = await transport.updateAgentConfig(created.id, {
+      model: 'claude-sonnet-4-6',
+    });
+    expect(modelUpdated.workdir).toBe('/Users/dev/repos/chatbot');
+
+    // Updating workdir replaces it with the trimmed value
+    const workdirUpdated = await transport.updateAgentConfig(created.id, {
+      workdir: ' /Users/dev/repos/api-service ',
+    });
+    expect(workdirUpdated.workdir).toBe('/Users/dev/repos/api-service');
+
+    // Clearing workdir with empty/whitespace removes it
+    const workdirCleared = await transport.updateAgentConfig(created.id, {
+      workdir: '   ',
+    });
+    expect(workdirCleared.workdir).toBeUndefined();
+    expect('workdir' in workdirCleared).toBe(false);
+
+    const agents = await transport.listAvailableAgents();
+    const persisted = agents.find((item) => item.id === created.id);
+    expect(persisted?.workdir).toBeUndefined();
+  });
+
+  it('emits issue.deleted and removes the bound group when deleteIssue is called', async () => {
+    const transport = new MockChatTransport();
+    const received: Array<{ readonly type: string; readonly issueId?: string; readonly groupId?: string; readonly workspaceId?: string }> = [];
+    const unsubscribe = transport.subscribe((event) => {
+      if (event.type === 'issue.deleted') {
+        received.push(event);
+      }
+    });
+
+    const created = await transport.createIssue({
+      title: '待删除任务',
+      assigneeIds: ['agent-claude'],
+    });
+    expect(
+      (await transport.listGroups('all')).some((g) => g.id === created.group.id)
+    ).toBe(true);
+
+    await transport.deleteIssue(created.issue.id);
+
+    expect(received).toEqual([
+      {
+        type: 'issue.deleted',
+        workspaceId: created.issue.workspaceId,
+        issueId: created.issue.id,
+        groupId: created.group.id,
+      },
+    ]);
+    expect(
+      (await transport.listIssues()).some((i) => i.id === created.issue.id)
+    ).toBe(false);
+    expect(
+      (await transport.listGroups('all')).some((g) => g.id === created.group.id)
+    ).toBe(false);
+
+    unsubscribe();
   });
 });

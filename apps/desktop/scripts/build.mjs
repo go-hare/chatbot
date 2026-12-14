@@ -1,4 +1,4 @@
-import { mkdirSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
@@ -6,6 +6,14 @@ import * as esbuild from 'esbuild';
 const scriptDir = dirname(fileURLToPath(import.meta.url));
 const appRoot = resolve(scriptDir, '..');
 const distDir = resolve(appRoot, 'dist');
+const assetsDir = resolve(appRoot, 'assets');
+const desktopPkg = JSON.parse(
+  readFileSync(resolve(appRoot, 'package.json'), 'utf8')
+);
+const appVersion =
+  typeof desktopPkg.version === 'string' && desktopPkg.version.trim()
+    ? desktopPkg.version.trim()
+    : '0.0.1';
 
 mkdirSync(distDir, { recursive: true });
 
@@ -24,6 +32,9 @@ await Promise.all([
     ...sharedOptions,
     entryPoints: [resolve(appRoot, 'src/main.ts')],
     outfile: resolve(distDir, 'main.cjs'),
+    define: {
+      __CHATBOT_APP_VERSION__: JSON.stringify(appVersion),
+    },
   }),
   esbuild.build({
     ...sharedOptions,
@@ -36,3 +47,10 @@ await Promise.all([
     outfile: resolve(distDir, 'webview-prompt-preload.cjs'),
   }),
 ]);
+
+for (const assetName of ['icon.png', 'icon.svg']) {
+  const srcPath = resolve(assetsDir, assetName);
+  if (existsSync(srcPath)) {
+    copyFileSync(srcPath, resolve(distDir, assetName));
+  }
+}

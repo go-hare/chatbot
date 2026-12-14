@@ -5,7 +5,10 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"net/http"
+	"net/url"
+	"os"
 	"strings"
+	"time"
 
 	imhandler "chatbot/backend/gateway/handlers/im"
 	"chatbot/backend/pkg/errno"
@@ -17,21 +20,58 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 )
 
+func validateCORSOrigin(raw string) (string, bool) {
+	origin := strings.TrimSpace(raw)
+	if origin == "" || origin == "*" || strings.EqualFold(origin, "null") {
+		return "", false
+	}
+	if strings.HasSuffix(origin, "/") {
+		return "", false
+	}
+	u, err := url.Parse(origin)
+	if err != nil {
+		return "", false
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", false
+	}
+	if u.Host == "" || u.User != nil || u.Path != "" || u.RawPath != "" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
+		return "", false
+	}
+	if strings.ContainsAny(u.Host, "* \t\r\n") {
+		return "", false
+	}
+	if origin != u.Scheme+"://"+u.Host {
+		return "", false
+	}
+	return origin, true
+}
+
 func corsMiddleware() app.HandlerFunc {
 	allowedOrigins := map[string]bool{
+		"http://localhost:3000": true,
+		"http://127.0.0.1:3000": true,
 		"http://localhost:4200": true,
 		"http://127.0.0.1:4200": true,
 	}
-	return func(ctx context.Context, c *app.RequestContext) {
-		origin := string(c.GetHeader("Origin"))
-		if allowedOrigins[origin] {
-			c.Header("Access-Control-Allow-Origin", origin)
-			c.Header("Vary", "Origin")
+	if extra := strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGINS")); extra != "" {
+		for _, raw := range strings.Split(extra, ",") {
+			if origin, ok := validateCORSOrigin(raw); ok {
+				allowedOrigins[origin] = true
+			}
 		}
-		c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
-		c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Workspace-ID, X-Request-ID")
-		c.Header("Access-Control-Expose-Headers", "X-Request-ID")
-		c.Header("Access-Control-Allow-Credentials", "true")
+	}
+	return func(ctx context.Context, c *app.RequestContext) {
+		c.Header("Vary", "Origin")
+		origin := string(c.GetHeader("Origin"))
+		if origin != "" && allowedOrigins[origin] {
+			c.Header("Access-Control-Allow-Origin", origin)
+			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
+			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Workspace-ID, X-Request-ID")
+			c.Header("Access-Control-Expose-Headers", "X-Request-ID")
+			c.Header("Access-Control-Allow-Credentials", "true")
+		}
 		if string(c.Method()) == http.MethodOptions {
 			c.AbortWithStatus(http.StatusNoContent)
 			return
@@ -117,9 +157,13 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	h.NoHijackConnPool = true
 	h.Use(corsMiddleware())
 
+	inviteRateLimit := rateLimitMiddleware(newIPRateLimiter(inviteRateLimitPerMinFromEnv(), time.Minute))
+
 	// Public routes
 	h.GET("/api/v1/ping", handler.Ping)
 	h.GET("/api/v1/app/version", handler.GetAppVersion)
+	h.GET("/api/v1/invites/:code", inviteRateLimit, handler.PreviewInvite)
+	h.GET("/api/v1/cards/:code", inviteRateLimit, handler.PreviewCard)
 	h.POST("/api/v1/auth/register", handler.Register)
 	h.POST("/api/v1/auth/login", handler.Login)
 	h.POST("/api/v1/auth/logout", handler.Logout)
@@ -147,7 +191,7 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.GET("/workspaces/:id/members", handler.ListWorkspaceMembers)
 	api.DELETE("/workspaces/:id/members/:userId", handler.RemoveWorkspaceMember)
 	api.POST("/workspaces/:id/invites", handler.CreateWorkspaceInvite)
-	api.POST("/workspaces/join", handler.JoinWorkspace)
+	api.POST("/workspaces/join", inviteRateLimit, handler.JoinWorkspace)
 	api.POST("/workspaces/:id/agents/:agentId", handler.MountAgentToWorkspace)
 	api.DELETE("/workspaces/:id/agents/:agentId", handler.UnmountAgentFromWorkspace)
 
@@ -160,9 +204,11 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	// Groups & Messages
 	api.GET("/groups", handler.ListGroups)
 	api.POST("/groups", handler.CreateGroup)
+	api.POST("/groups/join", inviteRateLimit, handler.JoinGroupByInvite)
 	api.GET("/groups/:id", handler.GetGroup)
 	api.PATCH("/groups/:id", handler.UpdateGroup)
 	api.DELETE("/groups/:id", handler.DissolveGroup)
+	api.POST("/groups/:id/invites", handler.CreateGroupInvite)
 	api.POST("/groups/:id/members", handler.AddGroupMember)
 	api.DELETE("/groups/:id/members/:memberId", handler.RemoveGroupMember)
 	api.POST("/groups/:id/read", handler.MarkGroupRead)

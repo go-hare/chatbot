@@ -70,7 +70,7 @@ func TestIssueStatusDeletionMigratesIssuesAndProtectsSystem(t *testing.T) {
 	}
 
 	// System status cannot be deleted
-	if err := svc.DeleteIssueStatus(ctx, "ws-default", "ws-default-st-todo", "in_progress"); errno.Code(err) != http.StatusBadRequest {
+	if err := svc.DeleteIssueStatus(ctx, "ws-default", "ws-default-st-todo", "user-self", "in_progress"); errno.Code(err) != http.StatusBadRequest {
 		t.Fatalf("expected 400 deleting system status, got %v", err)
 	}
 
@@ -91,10 +91,10 @@ func TestIssueStatusDeletionMigratesIssuesAndProtectsSystem(t *testing.T) {
 	}
 
 	// Delete custom status and migrate issues to in_review
-	if err := svc.DeleteIssueStatus(ctx, "ws-default", created.ID, "in_review"); err != nil {
+	if err := svc.DeleteIssueStatus(ctx, "ws-default", created.ID, "user-self", "in_review"); err != nil {
 		t.Fatalf("DeleteIssueStatus failed: %v", err)
 	}
-	issues, err := svc.ListIssues(ctx, "ws-default")
+	issues, err := svc.ListIssues(ctx, "ws-default", "user-self")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -487,12 +487,12 @@ func TestAuthRegisterLoginAndPassword(t *testing.T) {
 		t.Fatalf("unexpected registered account: %+v", reg)
 	}
 
-	// Personal workspace, 6 default statuses, and initial 个人备忘录 chat created atomically
+	// Personal workspace, 6 default statuses, and 3 isolated onboarding conversations created atomically
 	workspaces, err := svc.ListWorkspaces(ctx, reg.UserID)
 	if err != nil || len(workspaces) != 1 || workspaces[0].ID != "ws-personal-"+reg.UserID || workspaces[0].Kind != "personal" || workspaces[0].IssuePrefix != "MY" {
 		t.Fatalf("registered user personal workspace invalid: %+v err=%v", workspaces, err)
 	}
-	statuses, err := svc.ListIssueStatuses(ctx, workspaces[0].ID, false)
+	statuses, err := svc.ListIssueStatuses(ctx, workspaces[0].ID, reg.UserID, false)
 	if err != nil || len(statuses) != 6 {
 		t.Fatalf("registered personal workspace should have 6 default statuses, got %d (%v)", len(statuses), err)
 	}
@@ -503,8 +503,97 @@ func TestAuthRegisterLoginAndPassword(t *testing.T) {
 		}
 	}
 	groups, err := svc.ListGroups(ctx, workspaces[0].ID, reg.UserID)
-	if err != nil || len(groups) != 1 || groups[0].Name != "个人备忘录" || !groups[0].IsDirect {
-		t.Fatalf("registered user initial memo group invalid: %+v err=%v", groups, err)
+	if err != nil || len(groups) != 3 {
+		t.Fatalf("registered user onboarding groups = %d, err=%v; want 3 (%+v)", len(groups), err, groups)
+	}
+	byName := make(map[string]model.ChatGroup, len(groups))
+	for _, g := range groups {
+		if g.WorkspaceID != workspaces[0].ID || g.OwnerID != reg.UserID || g.Visibility != "private" {
+			t.Fatalf("onboarding group ownership/visibility invalid: %+v", g)
+		}
+		if len(g.Members) != 1 || g.Members[0].ID != reg.UserID {
+			t.Fatalf("onboarding group should contain only owner: %+v", g)
+		}
+		if g.UnreadCount != 0 || g.ReadSeq != g.LastSeq || g.LastMessagePreview == "" {
+			t.Fatalf("onboarding group read state or preview invalid: %+v", g)
+		}
+		byName[g.Name] = g
+	}
+	guideGrp, ok := byName["ChatBot 新手指南"]
+	if !ok || !guideGrp.Pinned || guideGrp.IsDirect || guideGrp.Category != "新手引导" || guideGrp.LastSeq != 2 || !strings.HasPrefix(guideGrp.ID, "grp-guide-") {
+		t.Fatalf("guide starter group invalid: %+v", guideGrp)
+	}
+	memoGrp, ok := byName["个人备忘录"]
+	if !ok || memoGrp.Pinned || !memoGrp.IsDirect || memoGrp.Category != "个人工作台" || memoGrp.LastSeq != 1 || !strings.HasPrefix(memoGrp.ID, "grp-memo-") {
+		t.Fatalf("memo starter group invalid: %+v", memoGrp)
+	}
+	sampleGrp, ok := byName["多 Agent 协作示例"]
+	if !ok || sampleGrp.Pinned || sampleGrp.IsDirect || sampleGrp.Category != "使用示例" || sampleGrp.LastSeq != 2 || !strings.HasPrefix(sampleGrp.ID, "grp-sample-") {
+		t.Fatalf("sample starter group invalid: %+v", sampleGrp)
+	}
+
+	guideMsgs, err := svc.ListMessages(ctx, workspaces[0].ID, guideGrp.ID, reg.UserID)
+	if err != nil || len(guideMsgs) != 2 || guideMsgs[0].Seq != 1 || guideMsgs[0].Kind != "system" || !strings.Contains(guideMsgs[0].Text, "欢迎加入 ChatBot") ||
+		guideMsgs[1].Seq != 2 || guideMsgs[1].Kind != "message" || guideMsgs[1].Sender.ID != "chatbot-guide" || guideMsgs[1].Sender.Name != "ChatBot 助手" || guideMsgs[1].Sender.IsSelf || !strings.Contains(guideMsgs[1].Text, "+ 接入 agent") {
+		t.Fatalf("guide onboarding messages invalid: %+v err=%v", guideMsgs, err)
+	}
+	memoMsgs, err := svc.ListMessages(ctx, workspaces[0].ID, memoGrp.ID, reg.UserID)
+	if err != nil || len(memoMsgs) != 1 || memoMsgs[0].Seq != 1 || memoMsgs[0].Kind != "system" || !strings.Contains(memoMsgs[0].Text, "个人备忘录") {
+		t.Fatalf("memo onboarding messages invalid: %+v err=%v", memoMsgs, err)
+	}
+	sampleMsgs, err := svc.ListMessages(ctx, workspaces[0].ID, sampleGrp.ID, reg.UserID)
+	if err != nil || len(sampleMsgs) != 2 || sampleMsgs[0].Seq != 1 || sampleMsgs[0].Kind != "system" ||
+		sampleMsgs[1].Seq != 2 || sampleMsgs[1].Kind != "message" || sampleMsgs[1].Sender.ID != "chatbot-guide" || !strings.Contains(sampleMsgs[1].Text, "@Claude") || !strings.Contains(sampleMsgs[1].Text, "@Codex") || !strings.Contains(sampleMsgs[1].Text, "@Antigravity") {
+		t.Fatalf("sample onboarding messages invalid: %+v err=%v", sampleMsgs, err)
+	}
+
+	// Follow-up message appends after seeded Seq cleanly
+	followUp, err := svc.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: workspaces[0].ID,
+		GroupID:     guideGrp.ID,
+		ActorID:     reg.UserID,
+		Text:        "收到，准备接入本地 Agent",
+		OpKey:       "op-onboarding-followup",
+	})
+	if err != nil || followUp.Seq != 3 {
+		t.Fatalf("follow-up message seq = %d err=%v, want 3", followUp.Seq, err)
+	}
+
+	// Cross-user isolation: second newly registered user & seeded users have zero cross-user leakage
+	reg2, err := svc.RegisterUser(ctx, dao.RegisterUserInput{
+		Username: "bob.dev",
+		Email:    "bob@example.com",
+		Password: "password123",
+	})
+	if err != nil {
+		t.Fatalf("second RegisterUser failed: %v", err)
+	}
+	aliceGlobal, err := svc.ListGroups(ctx, "all", reg.UserID)
+	if err != nil || len(aliceGlobal) != 3 {
+		t.Fatalf("alice global inbox should contain only her 3 onboarding groups, got %d (%v)", len(aliceGlobal), err)
+	}
+	bobGlobal, err := svc.ListGroups(ctx, "all", reg2.UserID)
+	if err != nil || len(bobGlobal) != 3 {
+		t.Fatalf("bob global inbox should contain only his 3 onboarding groups, got %d (%v)", len(bobGlobal), err)
+	}
+	aliceIDs := map[string]bool{guideGrp.ID: true, memoGrp.ID: true, sampleGrp.ID: true}
+	for _, g := range bobGlobal {
+		if aliceIDs[g.ID] || g.WorkspaceID == workspaces[0].ID {
+			t.Fatalf("alice onboarding group leaked into bob global inbox: %+v", g)
+		}
+	}
+	bobInAliceWS, err := svc.ListGroups(ctx, workspaces[0].ID, reg2.UserID)
+	if err != nil || len(bobInAliceWS) != 0 {
+		t.Fatalf("bob should see 0 groups inside alice personal workspace, got %+v err=%v", bobInAliceWS, err)
+	}
+	selfGlobal, err := svc.ListGroups(ctx, "all", "user-self")
+	if err != nil {
+		t.Fatalf("ListGroups(user-self) failed: %v", err)
+	}
+	for _, g := range selfGlobal {
+		if aliceIDs[g.ID] {
+			t.Fatalf("alice onboarding group leaked into user-self global inbox: %+v", g)
+		}
 	}
 
 	// Duplicate username / email -> 409 ALREADY_EXISTS

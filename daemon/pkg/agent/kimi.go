@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -41,6 +42,14 @@ type kimiBackend struct {
 	cfg Config
 }
 
+func buildKimiArgs(opts ExecOptions, logger *slog.Logger) []string {
+	args := []string{"acp"}
+	if !opts.RestrictedMode {
+		args = append(args, filterCustomArgs(opts.CustomArgs, kimiBlockedArgs, logger)...)
+	}
+	return args
+}
+
 func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
 	execPath := b.cfg.ExecutablePath
 	if execPath == "" {
@@ -54,9 +63,15 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	// into the array shape ACP `session/new` expects. Fail closed on
 	// malformed JSON so the launch surfaces the real error instead of
 	// silently dropping all MCP servers.
-	mcpServers, err := buildACPMcpServers(opts.McpConfig, b.cfg.Logger)
-	if err != nil {
-		return nil, fmt.Errorf("kimi: invalid mcp_config: %w", err)
+	var mcpServers []any
+	if opts.RestrictedMode {
+		mcpServers = []any{}
+	} else {
+		var err error
+		mcpServers, err = buildACPMcpServers(opts.McpConfig, b.cfg.Logger)
+		if err != nil {
+			return nil, fmt.Errorf("kimi: invalid mcp_config: %w", err)
+		}
 	}
 
 	timeout := opts.Timeout
@@ -64,10 +79,9 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 
 	// `kimi acp` ignores --yolo / --auto-approve (they're flags on the
 	// root `kimi` command, not on the `acp` subcommand). Instead, the
-	// daemon auto-approves in hermesClient.handleAgentRequest by selecting
-	// a safe granting option the agent offered (see
-	// selectACPApprovalOptionID) for each session/request_permission request.
-	kimiArgs := append([]string{"acp"}, filterCustomArgs(opts.CustomArgs, kimiBlockedArgs, b.cfg.Logger)...)
+	// daemon handles session/request_permission in hermesClient.handleAgentRequest
+	// (rejecting all permission requests when opts.RestrictedMode is true).
+	kimiArgs := buildKimiArgs(opts, b.cfg.Logger)
 	cmd := b.cfg.commandAt(execPath).exec(runCtx, kimiArgs...)
 	hideAgentWindow(cmd)
 	b.cfg.logAgentCommand(cmd, newAgentCommandLogArgs(kimiArgs, trustAgentCommandPositional(0, "acp")))
@@ -143,7 +157,8 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		stdin:           stdin,
 		pending:         make(map[int]*pendingRPC),
 		pendingTools:    make(map[string]*pendingToolCall),
-		terminalEnabled: true,
+		restrictedMode:  opts.RestrictedMode,
+		terminalEnabled: !opts.RestrictedMode,
 		terminalCtx:     runCtx,
 		terminalCwd:     opts.Cwd,
 		terminalEnv:     buildEnv(b.cfg.Env),
@@ -229,7 +244,7 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 				"version": "0.2.0",
 			},
 			"clientCapabilities": map[string]any{
-				"terminal": true,
+				"terminal": !opts.RestrictedMode,
 			},
 		})
 		if err != nil {

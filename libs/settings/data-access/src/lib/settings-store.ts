@@ -37,6 +37,7 @@ export interface HydrateSettingsInput {
 export interface SettingsStoreState {
   readonly initialized: boolean;
   readonly isLoading: boolean;
+  readonly bootstrapError: string | null;
   readonly authStatus: AuthStatus;
   readonly authAccount: AuthAccount | null;
   readonly personalAccessTokens: readonly PersonalAccessToken[];
@@ -91,6 +92,7 @@ export interface SettingsStoreState {
     userId: string
   ) => Promise<RemoveWorkspaceMemberResult>;
   readonly setLoading: (isLoading: boolean) => void;
+  readonly setBootstrapError: (error: string | null) => void;
   readonly updateSettings: (partial: Partial<UserSettings>) => Promise<void>;
   readonly updateUserProfile: (patch: UserProfilePatch) => Promise<void>;
   readonly resetSettingsStore: () => void;
@@ -113,6 +115,7 @@ function normalizeUserSettings(settings: UserSettings): UserSettings {
 const INITIAL_STATE = {
   initialized: false,
   isLoading: false,
+  bootstrapError: null as string | null,
   authStatus: 'checking' as AuthStatus,
   authAccount: null as AuthAccount | null,
   personalAccessTokens: [] as readonly PersonalAccessToken[],
@@ -205,6 +208,7 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
         : state.settings,
       initialized: input.initialized ?? true,
       isLoading: input.isLoading ?? false,
+      bootstrapError: null,
     }));
   },
 
@@ -324,7 +328,12 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
     set({ isLoading });
   },
 
+  setBootstrapError(error: string | null) {
+    set({ bootstrapError: error });
+  },
+
   async updateSettings(partial: Partial<UserSettings>) {
+    const previousSettings = get().settings;
     const normalizedPartial: Partial<UserSettings> =
       partial.theme !== undefined
         ? { ...partial, theme: normalizeThemePreference(partial.theme) }
@@ -348,8 +357,9 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
           }),
         }));
       }
-    } catch {
-      // Preserve optimistic settings when transport rejects
+    } catch (error) {
+      console.error('[settings-store] updateSettings failed:', error);
+      set({ settings: previousSettings });
     }
   },
 
@@ -358,6 +368,7 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
     if (!currentUser) {
       return;
     }
+    const previousAuthAccount = get().authAccount;
 
     const trimmedName =
       patch.name !== undefined ? patch.name.trim() : undefined;
@@ -410,8 +421,15 @@ export const useSettingsStore = create<SettingsStoreState>()((set, get) => ({
       ) {
         domainEventBus.emit({ type: 'user.updated', user: mergedUser });
       }
-    } catch {
-      // Preserve optimistic profile update when transport rejects
+    } catch (error) {
+      console.error('[settings-store] updateUserProfile failed:', error);
+      set((state) => ({
+        currentUser,
+        authAccount: state.authAccount
+          ? { ...state.authAccount, user: currentUser }
+          : previousAuthAccount,
+      }));
+      domainEventBus.emit({ type: 'user.updated', user: currentUser });
     }
   },
 

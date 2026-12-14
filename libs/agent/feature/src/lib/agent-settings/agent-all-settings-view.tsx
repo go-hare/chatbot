@@ -1,20 +1,26 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useAgentStore } from '@chatbot/agent-data-access';
+import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentPermissionMode,
   AgentSender,
   AgentToolDetailsVisibility,
   ConversationStarter,
+  DaemonRuntimeStatus,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, Modal, cn } from '@chatbot/shared-ui';
 import {
   Archive,
   ArrowLeft,
   Check,
+  ChevronDown,
+  Cpu,
+  FolderOpen,
   Loader2,
   Plus,
   RotateCcw,
   Trash2,
+  X,
 } from 'lucide-react';
 
 const THINKING_LEVEL_OPTIONS: readonly {
@@ -40,20 +46,48 @@ interface StatusNotice {
   readonly message: string;
 }
 
+function formatRuntimeHostLabel(daemonId: string): string {
+  const trimmed = daemonId.trim();
+  if (!trimmed) {
+    return '本机运行时';
+  }
+  if (/^daemon-/i.test(trimmed) && trimmed.length > 24) {
+    const withoutPrefix = trimmed.replace(/^daemon-/i, '');
+    const withoutHexSuffix = withoutPrefix.replace(/-[0-9a-f]{8,}$/i, '');
+    const cleanHost = withoutHexSuffix || withoutPrefix;
+    if (cleanHost.length <= 24) {
+      return cleanHost;
+    }
+    const suffixMatch = /-([0-9a-f]{4,})$/i.exec(trimmed);
+    return suffixMatch
+      ? `本机运行时 (${suffixMatch[1].slice(-4)})`
+      : `${cleanHost.slice(0, 21)}…`;
+  }
+  return trimmed;
+}
+
+function formatRuntimeOptionLabel(runtime: DaemonRuntimeStatus): string {
+  const host = formatRuntimeHostLabel(runtime.daemonId);
+  return `${host} · ${runtime.platform} (在线)`;
+}
+
 export interface AgentAllSettingsViewProps {
   readonly initialAgent: AgentSender;
   readonly ownAgents: readonly AgentSender[];
   readonly onBack: () => void;
+  readonly onOpenRuntimes?: () => void;
 }
 
 export function AgentAllSettingsView({
   initialAgent,
   ownAgents,
   onBack,
+  onOpenRuntimes,
 }: AgentAllSettingsViewProps) {
   const updateAgentConfig = useAgentStore((s) => s.updateAgentConfig);
   const getAgentEnv = useAgentStore((s) => s.getAgentEnv);
   const putAgentEnv = useAgentStore((s) => s.putAgentEnv);
+  const loadAvailableRuntimes = useAgentStore((s) => s.loadAvailableRuntimes);
 
   const switcherAgents = useMemo(() => {
     if (ownAgents.some((a) => a.id === initialAgent.id)) {
@@ -82,9 +116,20 @@ export function AgentAllSettingsView({
       .map((s) => ({ ...s }))
   );
   const [model, setModel] = useState(() => activeAgent.model ?? '');
+  const [runtimeId, setRuntimeId] = useState(() => activeAgent.runtimeId ?? '');
+  const [availableRuntimes, setAvailableRuntimes] = useState<
+    readonly DaemonRuntimeStatus[]
+  >([]);
+  const [runtimesLoading, setRuntimesLoading] = useState(false);
   const [thinkingLevel, setThinkingLevel] = useState(
     () => activeAgent.thinkingLevel ?? ''
   );
+  const [workdir, setWorkdir] = useState(() => activeAgent.workdir ?? '');
+  const [defaultDaemonWorkdir, setDefaultDaemonWorkdir] = useState<
+    string | null
+  >(null);
+  const [pickingWorkdir, setPickingWorkdir] = useState(false);
+  const [workdirError, setWorkdirError] = useState<string | null>(null);
   const [maxConcurrentTasks, setMaxConcurrentTasks] = useState<number>(
     () => activeAgent.maxConcurrentTasks ?? 3
   );
@@ -113,6 +158,75 @@ export function AgentAllSettingsView({
   const [saving, setSaving] = useState(false);
   const [saveStatus, setSaveStatus] = useState<StatusNotice | null>(null);
 
+  const daemonBridge = getDesktopBridge().daemon;
+  const canPickWorkdir = Boolean(daemonBridge?.pickWorkdir);
+
+  useEffect(() => {
+    const daemon = getDesktopBridge().daemon;
+    if (!daemon?.getStatus) {
+      setDefaultDaemonWorkdir(null);
+      return;
+    }
+
+    let active = true;
+    void Promise.resolve()
+      .then(() => daemon.getStatus())
+      .then((daemonStatus) => {
+        if (!active) {
+          return;
+        }
+        const trimmed = daemonStatus?.workdir?.trim();
+        setDefaultDaemonWorkdir(trimmed ? trimmed : null);
+      })
+      .catch(() => {
+        if (active) {
+          setDefaultDaemonWorkdir(null);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setRuntimesLoading(true);
+    void loadAvailableRuntimes()
+      .then((list) => {
+        if (active) {
+          setAvailableRuntimes(list);
+        }
+      })
+      .catch(() => {
+        if (active) {
+          setAvailableRuntimes([]);
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setRuntimesLoading(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [loadAvailableRuntimes]);
+
+  const matchingOnlineRuntimes = useMemo(() => {
+    const targetPlatform = activeAgent.platform.trim().toLowerCase();
+    return availableRuntimes.filter((rt) => {
+      if (!rt.online) {
+        return false;
+      }
+      if (!targetPlatform || targetPlatform === 'custom' || targetPlatform === 'other') {
+        return true;
+      }
+      return rt.platform.trim().toLowerCase() === targetPlatform;
+    });
+  }, [availableRuntimes, activeAgent.platform]);
+
   useEffect(() => {
     const target = activeAgentRef.current;
     setInstructions(target.instructions ?? '');
@@ -120,7 +234,10 @@ export function AgentAllSettingsView({
       (target.conversationStarters ?? []).slice(0, 3).map((s) => ({ ...s }))
     );
     setModel(target.model ?? '');
+    setRuntimeId(target.runtimeId ?? '');
     setThinkingLevel(target.thinkingLevel ?? '');
+    setWorkdir(target.workdir ?? '');
+    setWorkdirError(null);
     setMaxConcurrentTasks(target.maxConcurrentTasks ?? 3);
     setCustomArgsText((target.customArgs ?? []).join(' '));
     setMcpConfigJson(target.mcpConfigJson ?? '');
@@ -217,12 +334,46 @@ export function AgentAllSettingsView({
     }
   };
 
+  const handlePickWorkdir = async () => {
+    const daemon = getDesktopBridge().daemon;
+    if (!daemon?.pickWorkdir || pickingWorkdir) {
+      return;
+    }
+    setPickingWorkdir(true);
+    setWorkdirError(null);
+    try {
+      const result = await daemon.pickWorkdir(
+        workdir.trim() || defaultDaemonWorkdir || undefined
+      );
+      if (result.canceled) {
+        return;
+      }
+      if (result.error) {
+        setWorkdirError(result.error);
+        return;
+      }
+      if (result.workdir) {
+        setWorkdir(result.workdir);
+        setWorkdirError(null);
+      }
+    } catch (err) {
+      setWorkdirError(
+        err instanceof Error && err.message
+          ? err.message
+          : '选择目录失败，请稍后重试'
+      );
+    } finally {
+      setPickingWorkdir(false);
+    }
+  };
+
   const handleSaveConfig = async () => {
     if (saving) {
       return;
     }
     setSaving(true);
     setSaveStatus(null);
+    setWorkdirError(null);
     try {
       const cleanedStarters = starters
         .map((s) => ({ label: s.label.trim(), prompt: s.prompt.trim() }))
@@ -235,8 +386,10 @@ export function AgentAllSettingsView({
       await updateAgentConfig(activeAgent.id, {
         instructions: instructions.trim(),
         conversationStarters: cleanedStarters,
+        runtimeId: runtimeId.trim(),
         model: model.trim(),
         thinkingLevel,
+        workdir: workdir.trim(),
         maxConcurrentTasks: Math.max(1, Math.min(20, maxConcurrentTasks || 1)),
         customArgs: parsedArgs,
         mcpConfigJson: mcpConfigJson.trim(),
@@ -421,6 +574,73 @@ export function AgentAllSettingsView({
       <section className="space-y-3 rounded-bubble border border-line bg-surface p-4">
         <h3 className="text-ui-md font-bold text-ink">模型与执行</h3>
 
+        <div className="space-y-1.5">
+          <label
+            htmlFor="agent-cfg-runtime"
+            className="block text-ui-xs font-semibold text-ink-secondary"
+          >
+            绑定运行时
+          </label>
+          {runtimesLoading ? (
+            <div className="ui-card-muted flex items-center gap-2 px-3 py-2 text-ui-xs text-ink-muted">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+              <span>正在检测在线运行时…</span>
+            </div>
+          ) : (
+            <>
+              <div className="relative">
+                <select
+                  id="agent-cfg-runtime"
+                  value={runtimeId}
+                  onChange={(event) => setRuntimeId(event.target.value)}
+                  className="ui-input h-9 w-full cursor-pointer appearance-none truncate pr-8 pl-3 text-ui-sm"
+                >
+                  {matchingOnlineRuntimes.map((runtime) => (
+                    <option key={runtime.runtimeId} value={runtime.runtimeId}>
+                      {formatRuntimeOptionLabel(runtime)}
+                    </option>
+                  ))}
+                  {runtimeId &&
+                  !matchingOnlineRuntimes.some(
+                    (rt) => rt.runtimeId === runtimeId
+                  ) ? (
+                    <option value={runtimeId}>
+                      {`当前已绑定 (${runtimeId}) · 离线`}
+                    </option>
+                  ) : null}
+                  <option value="">暂不绑定（离线）</option>
+                </select>
+                <ChevronDown
+                  className="pointer-events-none absolute top-1/2 right-2.5 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                  aria-hidden="true"
+                />
+              </div>
+              {matchingOnlineRuntimes.length === 0 ? (
+                <div
+                  role="note"
+                  className="ui-card-muted flex flex-wrap items-center justify-between gap-2 border border-line px-3 py-2"
+                >
+                  <div className="flex items-center gap-2 text-2xs text-ink-secondary">
+                    <Cpu className="h-3.5 w-3.5 shrink-0 text-ink-muted" aria-hidden="true" />
+                    <span>
+                      当前没有在线的 {activeAgent.platform} 运行时，请先启动本地守护进程。
+                    </span>
+                  </div>
+                  {onOpenRuntimes ? (
+                    <button
+                      type="button"
+                      onClick={onOpenRuntimes}
+                      className="inline-flex shrink-0 cursor-pointer items-center rounded-chip bg-surface px-2.5 py-1 text-2xs font-semibold text-ink ring-1 ring-line transition-colors hover:bg-surface-hover"
+                    >
+                      去偏好设置 → 运行时 接入
+                    </button>
+                  ) : null}
+                </div>
+              ) : null}
+            </>
+          )}
+        </div>
+
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div>
             <label
@@ -446,18 +666,24 @@ export function AgentAllSettingsView({
             >
               思考深度
             </label>
-            <select
-              id="agent-cfg-thinking"
-              value={thinkingLevel}
-              onChange={(event) => setThinkingLevel(event.target.value)}
-              className="ui-input h-9 w-full px-3 text-ui-sm"
-            >
-              {THINKING_LEVEL_OPTIONS.map((opt) => (
-                <option key={opt.value || 'default'} value={opt.value}>
-                  {opt.label}
-                </option>
-              ))}
-            </select>
+            <div className="relative">
+              <select
+                id="agent-cfg-thinking"
+                value={thinkingLevel}
+                onChange={(event) => setThinkingLevel(event.target.value)}
+                className="ui-input h-9 w-full cursor-pointer appearance-none truncate pr-8 pl-3 text-ui-sm"
+              >
+                {THINKING_LEVEL_OPTIONS.map((opt) => (
+                  <option key={opt.value || 'default'} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute top-1/2 right-2.5 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                aria-hidden="true"
+              />
+            </div>
           </div>
 
           <div>
@@ -495,6 +721,79 @@ export function AgentAllSettingsView({
               placeholder="--verbose --max-turns=8"
               className="ui-input h-9 w-full px-3 font-mono text-ui-xs"
             />
+          </div>
+
+          <div className="space-y-1.5 sm:col-span-2">
+            <label
+              htmlFor="agent-cfg-workdir"
+              className="block text-ui-xs font-semibold text-ink-secondary"
+            >
+              执行目录（可选）
+            </label>
+            <div className="flex items-center gap-2">
+              <div className="relative min-w-0 flex-1">
+                <input
+                  id="agent-cfg-workdir"
+                  type="text"
+                  value={workdir}
+                  onChange={(event) => {
+                    setWorkdir(event.target.value);
+                    if (workdirError) {
+                      setWorkdirError(null);
+                    }
+                  }}
+                  placeholder={
+                    defaultDaemonWorkdir
+                      ? `默认：${defaultDaemonWorkdir}`
+                      : '留空则使用本机 Daemon 默认工作目录'
+                  }
+                  className={cn(
+                    'ui-input h-9 w-full pl-3 font-mono text-ui-xs placeholder:font-sans placeholder:text-ink-subtle',
+                    workdir ? 'pr-8' : 'pr-3'
+                  )}
+                />
+                {workdir ? (
+                  <button
+                    type="button"
+                    aria-label="清除执行目录"
+                    onClick={() => {
+                      setWorkdir('');
+                      setWorkdirError(null);
+                    }}
+                    className="absolute top-1/2 right-2 inline-flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                  >
+                    <X className="h-3 w-3" aria-hidden="true" />
+                  </button>
+                ) : null}
+              </div>
+              {canPickWorkdir ? (
+                <button
+                  type="button"
+                  disabled={pickingWorkdir}
+                  onClick={() => {
+                    void handlePickWorkdir();
+                  }}
+                  className="ui-btn-secondary inline-flex h-9 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-control px-3 text-ui-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  <FolderOpen
+                    className="h-3.5 w-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>{pickingWorkdir ? '选择中…' : '选择目录'}</span>
+                </button>
+              ) : null}
+            </div>
+            {workdirError ? (
+              <p
+                role="alert"
+                className="rounded-item border border-danger/20 bg-danger-bg px-3 py-1.5 text-ui-xs font-medium text-danger"
+              >
+                {workdirError}
+              </p>
+            ) : null}
+            <p className="text-2xs text-ink-muted">
+              绑定后，该 Agent 在单聊/群聊为你执行时默认进入此目录（看板任务可单独覆盖）。
+            </p>
           </div>
         </div>
       </section>

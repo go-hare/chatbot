@@ -81,12 +81,13 @@ var (
 )
 
 type uploadMeta struct {
-	ID         string `json:"id"`
-	Name       string `json:"name"`
-	SafeName   string `json:"safeName"`
-	MimeType   string `json:"mimeType"`
-	Size       int64  `json:"size"`
-	UploaderID string `json:"uploaderId"`
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	SafeName    string `json:"safeName"`
+	MimeType    string `json:"mimeType"`
+	Size        int64  `json:"size"`
+	UploaderID  string `json:"uploaderId"`
+	WorkspaceID string `json:"workspaceId,omitempty"`
 }
 
 type uploadResponse struct {
@@ -107,8 +108,24 @@ func (h *Handler) resolveUploadsDir() string {
 	return defaultUploadsDir
 }
 
+func (h *Handler) isCallerInWorkspace(ctx context.Context, wsID string) (bool, error) {
+	if h == nil || h.client == nil || strings.TrimSpace(wsID) == "" {
+		return false, nil
+	}
+	wsResp, err := h.client.ListWorkspaces(ctx)
+	if err != nil {
+		return false, err
+	}
+	for _, w := range wsResp.GetWorkspaces() {
+		if w != nil && w.Id == wsID {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // UploadFile handles POST /api/v1/uploads (multipart/form-data with field "file").
-func (h *Handler) UploadFile(_ context.Context, c *app.RequestContext) {
+func (h *Handler) UploadFile(ctx context.Context, c *app.RequestContext) {
 	fh, err := c.FormFile("file")
 	if err != nil || fh == nil {
 		response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "缺少上传文件字段 file"))
@@ -117,6 +134,25 @@ func (h *Handler) UploadFile(_ context.Context, c *app.RequestContext) {
 	if fh.Size > maxUploadBytes {
 		response.Reply(c, nil, errno.New(http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "上传文件大小不能超过 20MB"))
 		return
+	}
+
+	uploadWS := strings.TrimSpace(string(c.GetHeader("X-Workspace-ID")))
+	if uploadWS == "" {
+		uploadWS = strings.TrimSpace(c.Query("workspaceId"))
+	}
+	if isGlobalScopeParam(uploadWS) {
+		uploadWS = ""
+	}
+	if uploadWS != "" && h.client != nil {
+		allowed, wsErr := h.isCallerInWorkspace(ctx, uploadWS)
+		if wsErr != nil {
+			response.Reply(c, nil, wsErr)
+			return
+		}
+		if !allowed {
+			response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该工作空间成员"))
+			return
+		}
 	}
 
 	src, err := fh.Open()
@@ -190,12 +226,13 @@ func (h *Handler) UploadFile(_ context.Context, c *app.RequestContext) {
 	}
 
 	meta := uploadMeta{
-		ID:         id,
-		Name:       displayName,
-		SafeName:   safeName,
-		MimeType:   mimeType,
-		Size:       totalSize,
-		UploaderID: actorID(c),
+		ID:          id,
+		Name:        displayName,
+		SafeName:    safeName,
+		MimeType:    mimeType,
+		Size:        totalSize,
+		UploaderID:  actorID(c),
+		WorkspaceID: uploadWS,
 	}
 	metaBytes, err := json.Marshal(meta)
 	if err != nil {
@@ -218,7 +255,7 @@ func (h *Handler) UploadFile(_ context.Context, c *app.RequestContext) {
 }
 
 // GetUpload handles GET /api/v1/uploads/:id/:filename with strict path-traversal and XSS guards.
-func (h *Handler) GetUpload(_ context.Context, c *app.RequestContext) {
+func (h *Handler) GetUpload(ctx context.Context, c *app.RequestContext) {
 	id := strings.TrimSpace(c.Param("id"))
 	filename := c.Param("filename")
 
@@ -253,16 +290,10 @@ func (h *Handler) GetUpload(_ context.Context, c *app.RequestContext) {
 		return
 	}
 
-	data, err := os.ReadFile(targetPath)
-	if err != nil {
-		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "读取文件内容失败"))
-		return
-	}
-
 	mimeType := ""
 	displayName := filename
+	var meta uploadMeta
 	if rawMeta, metaErr := os.ReadFile(filepath.Join(itemDir, uploadMetaFileName)); metaErr == nil {
-		var meta uploadMeta
 		if json.Unmarshal(rawMeta, &meta) == nil {
 			if strings.TrimSpace(meta.MimeType) != "" {
 				mimeType = strings.TrimSpace(meta.MimeType)
@@ -271,6 +302,30 @@ func (h *Handler) GetUpload(_ context.Context, c *app.RequestContext) {
 				displayName = strings.TrimSpace(meta.Name)
 			}
 		}
+	}
+
+	uid := actorID(c)
+	uploaderID := strings.TrimSpace(meta.UploaderID)
+	if uploaderID != "" && uid != "" && uid != uploaderID {
+		allowed := false
+		if wsID := strings.TrimSpace(meta.WorkspaceID); wsID != "" && h.client != nil {
+			ok, wsErr := h.isCallerInWorkspace(ctx, wsID)
+			if wsErr != nil {
+				response.Reply(c, nil, wsErr)
+				return
+			}
+			allowed = ok
+		}
+		if !allowed {
+			response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该上传文件"))
+			return
+		}
+	}
+
+	data, err := os.ReadFile(targetPath)
+	if err != nil {
+		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "读取文件内容失败"))
+		return
 	}
 	if mimeType == "" {
 		head := data

@@ -536,4 +536,46 @@ describe('domain state machines', () => {
       },
     ]);
   });
+
+  it('removes dissolved group on group.dissolved and updates lastMessagePreview when latest message is recalled', () => {
+    const otherGroup: ChatGroup = {
+      ...sampleGroup,
+      id: 'grp-2',
+      name: '保留群',
+      lastSeq: 5,
+      readSeq: 5,
+      lastMessagePreview: 'Claude: 最新回复',
+    };
+
+    const afterDissolve = applyRealtimeEventToGroups(
+      [sampleGroup, otherGroup],
+      { type: 'group.dissolved', workspaceId: 'ws-1', groupId: 'grp-1' },
+      'grp-1'
+    );
+    expect(afterDissolve.map((g) => g.id)).toEqual(['grp-2']);
+
+    // Recalling an older seq leaves lastMessagePreview untouched
+    const afterOlderRecall = applyRealtimeEventToGroups(
+      afterDissolve,
+      { type: 'message.recalled', groupId: 'grp-2', seq: 3 },
+      'grp-2'
+    );
+    expect(afterOlderRecall[0]?.lastMessagePreview).toBe('Claude: 最新回复');
+
+    // Recalling the latest seq updates lastMessagePreview to 消息已撤回
+    const afterLatestRecall = applyRealtimeEventToGroups(
+      afterDissolve,
+      { type: 'message.recalled', groupId: 'grp-2', seq: 5 },
+      'grp-2'
+    );
+    expect(afterLatestRecall[0]?.lastMessagePreview).toBe('消息已撤回');
+
+    // group.dissolved is a no-op for message lists
+    expect(
+      applyRealtimeEventToMessages([], {
+        type: 'group.dissolved',
+        groupId: 'grp-1',
+      })
+    ).toEqual([]);
+  });
 });

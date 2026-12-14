@@ -67,15 +67,56 @@ export type ActiveModal =
 
 const NO_MODAL: ActiveModal = { kind: 'none' };
 
+export function getOnboardingBannerDismissKey(userId: string | null): string {
+  return userId
+    ? `chatbot:onboarding-banner-dismissed:${userId}`
+    : 'chatbot:onboarding-banner-dismissed:anon';
+}
+
+function readOnboardingBannerDismissed(userId: string | null): boolean {
+  if (typeof window === 'undefined') {
+    return false;
+  }
+  try {
+    return (
+      window.localStorage.getItem(getOnboardingBannerDismissKey(userId)) === '1'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function writeOnboardingBannerDismissed(userId: string | null): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    window.localStorage.setItem(getOnboardingBannerDismissKey(userId), '1');
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
 export function useWorkspaceUiState(activeGroupId: string | null) {
   const activeScopeId = resolveSidePanelScopeId(activeGroupId);
+  const currentUserId = useSettingsStore((s) => s.currentUser?.id ?? null);
 
   const [activeView, setActiveView] = useState<ActiveView>('chats');
   const [selectedIdentityId, setSelectedIdentityId] = useState<'self' | string>(
     'self'
   );
   const [activePaneTab, setActivePaneTab] = useState<MainPaneTab>('messages');
-  const [bannerDismissed, setBannerDismissed] = useState(false);
+  const [bannerDismissState, setBannerDismissState] = useState<{
+    readonly userId: string | null;
+    readonly dismissed: boolean;
+  }>(() => ({
+    userId: currentUserId,
+    dismissed: readOnboardingBannerDismissed(currentUserId),
+  }));
+  const bannerDismissed =
+    bannerDismissState.userId === currentUserId
+      ? bannerDismissState.dismissed
+      : readOnboardingBannerDismissed(currentUserId);
   const [membersDrawerOpen, setMembersDrawerOpen] = useState(false);
   const [addMembersAnchor, setAddMembersAnchor] = useState<DOMRect | null>(
     null
@@ -124,6 +165,13 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     setAddMembersAnchor(null);
   }, [activeGroupId, activeView]);
 
+  useEffect(() => {
+    setBannerDismissState({
+      userId: currentUserId,
+      dismissed: readOnboardingBannerDismissed(currentUserId),
+    });
+  }, [currentUserId]);
+
   const closeModal = useCallback(() => setActiveModal(NO_MODAL), []);
   const openCreateGroup = useCallback(
     () => setActiveModal({ kind: 'create-group' }),
@@ -146,16 +194,6 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
         initialMode: 'own-list',
         initialPlatformId: null,
         attachToGroup: true,
-      }),
-    []
-  );
-  const openPairingForAgent = useCallback(
-    (agent: AgentSender) =>
-      setActiveModal({
-        kind: 'pairing',
-        initialMode: 'pick',
-        initialPlatformId: agent.platform,
-        attachToGroup: false,
       }),
     []
   );
@@ -190,7 +228,10 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
       setActiveModal({ kind: 'settings', initialPage }),
     []
   );
-  const dismissBanner = useCallback(() => setBannerDismissed(true), []);
+  const dismissBanner = useCallback(() => {
+    writeOnboardingBannerDismissed(currentUserId);
+    setBannerDismissState({ userId: currentUserId, dismissed: true });
+  }, [currentUserId]);
 
   const openFindPeople = useCallback(() => {
     updateMembersDrawerOpen(false);
@@ -324,7 +365,6 @@ export function useWorkspaceUiState(activeGroupId: string | null) {
     openCreateGroup,
     openPairingPick,
     openPairingOwnList,
-    openPairingForAgent,
     openInviteOthers,
     openAddFriend,
     openAgentSettings,
@@ -383,7 +423,10 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
           ? issues.find((issue) => issue.id === activeGroup.issueId)
           : issues.find((issue) => issue.groupId === activeGroup.id)) ?? null)
       : null;
-    const ownAgents = availableAgents.filter(
+    const activeAvailableAgents = availableAgents.filter(
+      (agent) => !agent.archivedAt
+    );
+    const ownAgents = activeAvailableAgents.filter(
       (agent) =>
         !currentUser || !agent.ownerId || agent.ownerId === currentUser.id
     );
@@ -429,6 +472,7 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
     const chatHeaderTitle = isViewingDirectWithSelf ? '你' : (activeGroup?.name ?? '多 Agent 协作空间');
 
     return {
+      availableAgents: activeAvailableAgents,
       activeGroup,
       activeWorkspace,
       openIssuesCount,
@@ -460,7 +504,6 @@ export function useWorkspaceView(selectedIdentityId: 'self' | string) {
     workspaces,
     activeWorkspaceId,
     workspaceMembers,
-    availableAgents,
     pendingContactsCount,
     groups,
     activeGroupId,

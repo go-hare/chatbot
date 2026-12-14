@@ -1082,7 +1082,9 @@ func buildCursorArgs(opts ExecOptions, logger *slog.Logger) []string {
 	args := []string{
 		"-p",
 		"--output-format", "stream-json",
-		"--yolo",
+	}
+	if !opts.RestrictedMode {
+		args = append(args, "--yolo")
 	}
 	if opts.Cwd != "" {
 		args = append(args, "--workspace", opts.Cwd)
@@ -1095,6 +1097,8 @@ func buildCursorArgs(opts ExecOptions, logger *slog.Logger) []string {
 	if opts.ResumeSessionID != "" {
 		args = append(args, "--resume", opts.ResumeSessionID)
 	}
-	args = append(args, filterCustomArgs(opts.CustomArgs, cursorBlockedArgs, logger)...)
+	if !opts.RestrictedMode {
+		args = append(args, filterCustomArgs(opts.CustomArgs, cursorBlockedArgs, logger)...)
+	}
 	return args
 }

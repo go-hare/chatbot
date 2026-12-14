@@ -16,6 +16,7 @@ import {
   ChevronUp,
   Copy,
   Cpu,
+  FolderOpen,
   KeyRound,
   Loader2,
   Play,
@@ -171,6 +172,7 @@ export function SettingsRuntimesPage({
     ? desktopBridge.daemon
     : undefined;
 
+  const currentUser = useSettingsStore((s) => s.currentUser);
   const daemonRuntimes = useSettingsStore((s) => s.daemonRuntimes);
   const daemonRuntimesLoading = useSettingsStore(
     (s) => s.daemonRuntimesLoading
@@ -182,6 +184,14 @@ export function SettingsRuntimesPage({
 
   const [managedStatus, setManagedStatus] =
     useState<ManagedDaemonStatus | null>(null);
+  const hasOwnerTracking =
+    managedStatus !== null && managedStatus.ownerUserId !== undefined;
+  const isOwnerMismatch = Boolean(
+    hasOwnerTracking &&
+      managedStatus.configured &&
+      currentUser?.id &&
+      managedStatus.ownerUserId !== currentUser.id
+  );
   const [managedLoading, setManagedLoading] = useState(Boolean(daemonBridge));
   const [daemonBusy, setDaemonBusy] = useState(false);
   const [daemonActionError, setDaemonActionError] = useState<string | null>(
@@ -258,6 +268,7 @@ export function SettingsRuntimesPage({
       const nextStatus = await daemonBridge.configureAndStart({
         serverUrl: resolveServerOrigin(),
         token: created.plainToken,
+        ...(currentUser?.id ? { ownerUserId: currentUser.id } : {}),
       });
       prevDaemonStateRef.current = nextStatus.state;
       setManagedStatus(nextStatus);
@@ -277,7 +288,11 @@ export function SettingsRuntimesPage({
   };
 
   const handleDaemonLifecycle = async (action: 'start' | 'stop' | 'restart') => {
-    if (!daemonBridge || daemonBusy) {
+    if (
+      !daemonBridge ||
+      daemonBusy ||
+      (isOwnerMismatch && (action === 'start' || action === 'restart'))
+    ) {
       return;
     }
     setDaemonBusy(true);
@@ -297,6 +312,41 @@ export function SettingsRuntimesPage({
           restart: '重启本机 Daemon 失败。',
         };
       setDaemonActionError(resolveErrorMessage(error, fallbackByAction[action]));
+    } finally {
+      setDaemonBusy(false);
+    }
+  };
+
+  const handleSelectWorkdir = async () => {
+    if (!daemonBridge?.selectWorkdir || daemonBusy) {
+      return;
+    }
+    setDaemonBusy(true);
+    setDaemonActionError(null);
+    try {
+      const result = await daemonBridge.selectWorkdir();
+      if (result.canceled) {
+        return;
+      }
+      if (result.status) {
+        prevDaemonStateRef.current = result.status.state;
+        setManagedStatus(result.status);
+      }
+      if (result.error) {
+        setDaemonActionError(result.error);
+        return;
+      }
+      if (
+        result.status &&
+        (result.status.state === 'running' ||
+          result.status.state === 'external')
+      ) {
+        void loadDaemonRuntimes();
+      }
+    } catch (error: unknown) {
+      setDaemonActionError(
+        resolveErrorMessage(error, '更改工作目录失败，请重试。')
+      );
     } finally {
       setDaemonBusy(false);
     }
@@ -454,6 +504,35 @@ export function SettingsRuntimesPage({
                     </div>
                   ) : null}
 
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="shrink-0 text-ink-muted">工作目录</span>
+                    <div className="flex min-w-0 items-center justify-end gap-2">
+                      <code
+                        data-testid="managed-daemon-workdir"
+                        title={managedStatus.workdir}
+                        className="min-w-0 truncate font-mono text-ink"
+                      >
+                        {managedStatus.workdir}
+                      </code>
+                      {daemonBridge.selectWorkdir ? (
+                        <button
+                          type="button"
+                          disabled={daemonBusy}
+                          onClick={() => {
+                            void handleSelectWorkdir();
+                          }}
+                          className="ui-btn-secondary inline-flex shrink-0 cursor-pointer items-center gap-1 whitespace-nowrap rounded-chip border border-line px-2 py-0.5 text-2xs font-medium text-ink transition-colors hover:bg-surface-hover disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          <FolderOpen
+                            className="h-3 w-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>更改目录</span>
+                        </button>
+                      ) : null}
+                    </div>
+                  </div>
+
                   {managedStatus.detectedClis.length > 0 ? (
                     <div className="flex items-center justify-between gap-2 pt-0.5">
                       <span className="shrink-0 text-ink-muted">检测到的 CLI</span>
@@ -470,6 +549,24 @@ export function SettingsRuntimesPage({
                     </div>
                   ) : null}
                 </div>
+
+                {isOwnerMismatch ? (
+                  <div
+                    role="status"
+                    data-testid="managed-daemon-owner-mismatch"
+                    className="flex items-start gap-2 rounded-item border border-status-warn/25 bg-status-warn-bg px-3 py-2.5 text-ui-xs leading-relaxed text-status-warn-ink"
+                  >
+                    <ShieldAlert
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                    <p>
+                      {managedStatus.ownerUserId
+                        ? '本机 Daemon 当前绑定了其他账号的访问凭据，出于安全考虑已跳过自动启动。请点击下方按钮为当前账号重新授权。'
+                        : '本机 Daemon 当前使用旧版未归属账号的凭据配置，出于安全考虑已跳过自动启动。请点击下方按钮为当前账号重新授权。'}
+                    </p>
+                  </div>
+                ) : null}
 
                 {managedErrorText ? (
                   <div
@@ -490,29 +587,58 @@ export function SettingsRuntimesPage({
                       onClick={() => {
                         void handleConfigureAndStart();
                       }}
-                      className="ui-btn-primary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                      className="ui-btn-primary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
                     >
                       {daemonBusy ? (
                         <Loader2
-                          className="h-3.5 w-3.5 animate-spin"
+                          className="h-3.5 w-3.5 shrink-0 animate-spin"
                           aria-hidden="true"
                         />
                       ) : (
-                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        <KeyRound
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
                       )}
                       <span>一键授权并启动本机 Daemon</span>
                     </button>
                   ) : managedStatus.state === 'running' ? (
                     <>
+                      {isOwnerMismatch ? (
+                        <button
+                          type="button"
+                          disabled={daemonBusy}
+                          onClick={() => {
+                            void handleConfigureAndStart();
+                          }}
+                          className="ui-btn-primary inline-flex h-9 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {daemonBusy ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 shrink-0 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <KeyRound
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>为当前账号重新授权并启动</span>
+                        </button>
+                      ) : null}
                       <button
                         type="button"
-                        disabled={daemonBusy}
+                        disabled={daemonBusy || isOwnerMismatch}
                         onClick={() => {
                           void handleDaemonLifecycle('restart');
                         }}
-                        className="ui-btn-secondary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                        className="ui-btn-secondary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-line px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        <RotateCw className="h-3.5 w-3.5" aria-hidden="true" />
+                        <RotateCw
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
                         <span>重启</span>
                       </button>
                       <button
@@ -521,9 +647,12 @@ export function SettingsRuntimesPage({
                         onClick={() => {
                           void handleDaemonLifecycle('stop');
                         }}
-                        className="ui-btn-danger inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                        className="ui-btn-danger inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        <Square className="h-3 w-3" aria-hidden="true" />
+                        <Square
+                          className="h-3 w-3 shrink-0"
+                          aria-hidden="true"
+                        />
                         <span>停止</span>
                       </button>
                     </>
@@ -531,26 +660,107 @@ export function SettingsRuntimesPage({
                     <button
                       type="button"
                       disabled
-                      className="ui-btn-secondary inline-flex h-9 flex-1 cursor-not-allowed items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-sm font-medium opacity-70"
+                      className="ui-btn-secondary inline-flex h-9 flex-1 cursor-not-allowed items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-line px-3 text-ui-sm font-medium opacity-70"
                     >
                       <Loader2
-                        className="h-3.5 w-3.5 animate-spin"
+                        className="h-3.5 w-3.5 shrink-0 animate-spin"
                         aria-hidden="true"
                       />
                       <span>正在启动 Daemon...</span>
                     </button>
                   ) : managedStatus.state === 'external' ? (
-                    <button
-                      type="button"
-                      disabled={daemonBusy}
-                      onClick={() => {
-                        void handleConfigureAndStart();
-                      }}
-                      className="ui-btn-secondary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
-                    >
-                      <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
-                      <span>重新授权并接管</span>
-                    </button>
+                    isOwnerMismatch ? (
+                      <>
+                        <button
+                          type="button"
+                          disabled={daemonBusy}
+                          onClick={() => {
+                            void handleConfigureAndStart();
+                          }}
+                          className="ui-btn-primary inline-flex h-9 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          {daemonBusy ? (
+                            <Loader2
+                              className="h-3.5 w-3.5 shrink-0 animate-spin"
+                              aria-hidden="true"
+                            />
+                          ) : (
+                            <KeyRound
+                              className="h-3.5 w-3.5 shrink-0"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span>为当前账号重新授权并启动</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={daemonBusy}
+                          onClick={() => {
+                            void handleDaemonLifecycle('stop');
+                          }}
+                          className="ui-btn-danger inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                        >
+                          <Square
+                            className="h-3 w-3 shrink-0"
+                            aria-hidden="true"
+                          />
+                          <span>停止</span>
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={daemonBusy}
+                        onClick={() => {
+                          void handleConfigureAndStart();
+                        }}
+                        className="ui-btn-secondary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-line px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <KeyRound
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>重新授权并接管</span>
+                      </button>
+                    )
+                  ) : isOwnerMismatch ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={daemonBusy}
+                        onClick={() => {
+                          void handleConfigureAndStart();
+                        }}
+                        className="ui-btn-primary inline-flex h-9 w-full shrink-0 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        {daemonBusy ? (
+                          <Loader2
+                            className="h-3.5 w-3.5 shrink-0 animate-spin"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <KeyRound
+                            className="h-3.5 w-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>为当前账号重新授权并启动</span>
+                      </button>
+                      <button
+                        type="button"
+                        disabled={daemonBusy || isOwnerMismatch}
+                        onClick={() => {
+                          void handleDaemonLifecycle('start');
+                        }}
+                        className="ui-btn-secondary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-line px-3 text-ui-sm font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                      >
+                        <Play
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                        <span>启动 Daemon</span>
+                      </button>
+                    </>
                   ) : (
                     <>
                       <button
@@ -559,15 +769,18 @@ export function SettingsRuntimesPage({
                         onClick={() => {
                           void handleDaemonLifecycle('start');
                         }}
-                        className="ui-btn-primary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+                        className="ui-btn-primary inline-flex h-9 flex-1 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control px-3.5 text-ui-sm font-semibold disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {daemonBusy ? (
                           <Loader2
-                            className="h-3.5 w-3.5 animate-spin"
+                            className="h-3.5 w-3.5 shrink-0 animate-spin"
                             aria-hidden="true"
                           />
                         ) : (
-                          <Play className="h-3.5 w-3.5" aria-hidden="true" />
+                          <Play
+                            className="h-3.5 w-3.5 shrink-0"
+                            aria-hidden="true"
+                          />
                         )}
                         <span>启动 Daemon</span>
                       </button>
@@ -577,9 +790,12 @@ export function SettingsRuntimesPage({
                         onClick={() => {
                           void handleConfigureAndStart();
                         }}
-                        className="ui-btn-secondary inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 rounded-control border border-line px-3 text-ui-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
+                        className="ui-btn-secondary inline-flex h-9 cursor-pointer items-center justify-center gap-1.5 whitespace-nowrap rounded-control border border-line px-3 text-ui-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
                       >
-                        <KeyRound className="h-3.5 w-3.5" aria-hidden="true" />
+                        <KeyRound
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
                         <span>重新授权</span>
                       </button>
                     </>

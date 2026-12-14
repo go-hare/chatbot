@@ -44,6 +44,7 @@ type Config struct {
 	Token              string
 	DaemonID           string
 	Workdir            string
+	SessionsPath       string
 	Agents             []string
 	DaemonVersion      string
 	MaxConcurrency     int
@@ -78,6 +79,15 @@ func ConfigPath() (string, error) {
 		return "", err
 	}
 	return filepath.Join(dir, "config.json"), nil
+}
+
+// DefaultSessionsPath returns the path to ~/.chatbot-daemon/sessions.json.
+func DefaultSessionsPath() (string, error) {
+	dir, err := ConfigDir()
+	if err != nil {
+		return "", err
+	}
+	return filepath.Join(dir, "sessions.json"), nil
 }
 
 // LoadSavedConfig reads ~/.chatbot-daemon/config.json. When no explicit config
@@ -186,7 +196,7 @@ func writeConfigAtomic(path string, data []byte) error {
 }
 
 // ResolveConfig merges saved config, environment overrides, and CLI flags.
-// Precedence: CLI flags > env vars (CHATBOT_SERVER_URL, CHATBOT_TOKEN, CHATBOT_WORKDIR) > config.json.
+// Precedence: CLI flags > env vars (CHATBOT_SERVER_URL, CHATBOT_TOKEN, CHATBOT_WORKDIR / CHATBOT_DAEMON_WORKDIR) > config.json.
 func ResolveConfig(overrides ConfigOverrides) (Config, error) {
 	saved, err := LoadSavedConfig()
 	if err != nil {
@@ -210,20 +220,49 @@ func ResolveConfig(overrides ConfigOverrides) (Config, error) {
 		token = v
 	}
 
-	workdir := saved.Workdir
+	explicitWorkdir := false
+	workdir := strings.TrimSpace(saved.Workdir)
+	if workdir != "" {
+		explicitWorkdir = true
+	}
+	if v := strings.TrimSpace(os.Getenv("CHATBOT_DAEMON_WORKDIR")); v != "" {
+		workdir = v
+		explicitWorkdir = true
+	}
 	if v := strings.TrimSpace(os.Getenv("CHATBOT_WORKDIR")); v != "" {
 		workdir = v
+		explicitWorkdir = true
 	}
 	if v := strings.TrimSpace(overrides.Workdir); v != "" {
 		workdir = v
+		explicitWorkdir = true
 	}
-	if workdir == "" {
-		if cwd, cwdErr := os.Getwd(); cwdErr == nil {
-			workdir = cwd
+
+	if explicitWorkdir {
+		safeDir, safeErr := ValidateSafeWorkdir(workdir)
+		if safeErr != nil {
+			return Config{}, fmt.Errorf("invalid workdir %q: %w", workdir, safeErr)
 		}
-	}
-	if abs, absErr := filepath.Abs(workdir); absErr == nil {
-		workdir = abs
+		workdir = safeDir
+	} else {
+		var resolvedWorkdir string
+		if cwd, cwdErr := os.Getwd(); cwdErr == nil {
+			if safeDir, safeErr := ValidateSafeWorkdir(cwd); safeErr == nil {
+				resolvedWorkdir = safeDir
+			}
+		}
+		if resolvedWorkdir == "" {
+			defaultDir := DefaultSafeWorkdir()
+			if mkErr := os.MkdirAll(defaultDir, 0o755); mkErr != nil {
+				return Config{}, fmt.Errorf("create default safe workdir %q: %w", defaultDir, mkErr)
+			}
+			safeDir, safeErr := ValidateSafeWorkdir(defaultDir)
+			if safeErr != nil {
+				return Config{}, fmt.Errorf("default workdir %q failed validation: %w", defaultDir, safeErr)
+			}
+			resolvedWorkdir = safeDir
+		}
+		workdir = resolvedWorkdir
 	}
 
 	agents := saved.Agents
@@ -244,11 +283,14 @@ func ResolveConfig(overrides ConfigOverrides) (Config, error) {
 		maxConc = DefaultMaxConcurrency
 	}
 
+	sessionsPath, _ := DefaultSessionsPath()
+
 	return Config{
 		ServerURL:          serverURL,
 		Token:              token,
 		DaemonID:           daemonID,
 		Workdir:            workdir,
+		SessionsPath:       sessionsPath,
 		Agents:             agents,
 		DaemonVersion:      DefaultDaemonVersion,
 		MaxConcurrency:     maxConc,

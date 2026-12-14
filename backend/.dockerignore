@@ -6,3 +6,6 @@ bin
 *.log
 resources.local
 decisions.tsv
+.data
+.DS_Store
+**/.DS_Store

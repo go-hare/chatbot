@@ -17,7 +17,8 @@ import { fileURLToPath } from 'node:url';
 
 const APP_NAME = 'ChatBot';
 const BUNDLE_IDENTIFIER = 'com.chatbot.desktop';
-const BUNDLE_SIGN_VERSION = 'signed-v1';
+const URL_SCHEME = 'chatbot';
+const BUNDLE_SIGN_VERSION = 'signed-v2';
 const PLIST_BUDDY = '/usr/libexec/PlistBuddy';
 const LSREGISTER =
   '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
@@ -73,6 +74,29 @@ function setPlistString(plistPath, key, value) {
   });
 }
 
+function setPlistUrlScheme(plistPath, urlName, scheme) {
+  spawnSync(PLIST_BUDDY, ['-c', 'Delete :CFBundleURLTypes', plistPath], {
+    stdio: 'ignore',
+  });
+  execFileSync(
+    PLIST_BUDDY,
+    [
+      '-c',
+      'Add :CFBundleURLTypes array',
+      '-c',
+      'Add :CFBundleURLTypes:0 dict',
+      '-c',
+      `Add :CFBundleURLTypes:0:CFBundleURLName string ${urlName}`,
+      '-c',
+      'Add :CFBundleURLTypes:0:CFBundleURLSchemes array',
+      '-c',
+      `Add :CFBundleURLTypes:0:CFBundleURLSchemes:0 string ${scheme}`,
+      plistPath,
+    ],
+    { stdio: 'ignore' }
+  );
+}
+
 function cloneAppBundle(sourceApp, targetApp) {
   rmSync(targetApp, { recursive: true, force: true });
   const cowCopy = spawnSync('cp', ['-Rc', sourceApp, targetApp], {
@@ -125,7 +149,7 @@ function prepareMacAppBundle(binaryPath) {
   const iconMtime = existsSync(iconPngPath)
     ? String(statSync(iconPngPath).mtimeMs)
     : 'none';
-  const expectedStamp = `${binaryPath}\n${iconMtime}\n${APP_NAME}\n${BUNDLE_IDENTIFIER}\n${BUNDLE_SIGN_VERSION}\n`;
+  const expectedStamp = `${binaryPath}\n${iconMtime}\n${APP_NAME}\n${BUNDLE_IDENTIFIER}\n${URL_SCHEME}\n${BUNDLE_SIGN_VERSION}\n`;
 
   const currentStamp = existsSync(stampPath)
     ? readFileSync(stampPath, 'utf8')
@@ -138,6 +162,7 @@ function prepareMacAppBundle(binaryPath) {
     setPlistString(plistPath, 'CFBundleName', APP_NAME);
     setPlistString(plistPath, 'CFBundleDisplayName', APP_NAME);
     setPlistString(plistPath, 'CFBundleIdentifier', BUNDLE_IDENTIFIER);
+    setPlistUrlScheme(plistPath, BUNDLE_IDENTIFIER, URL_SCHEME);
     if (existsSync(iconPngPath)) {
       buildIcnsIcon(iconPngPath, icnsPath);
     }

@@ -19,8 +19,9 @@ import {
   parseSubagentMeta,
   resolveSubagentFinalReport,
 } from '@chatbot/chat-ui';
+import { useContactsStore } from '@chatbot/contacts-data-access';
 import { ContactsPanel } from '@chatbot/contacts-feature';
-import { FindPeopleView, type FindMatchCard } from '@chatbot/discover-feature';
+import { FindPeopleView } from '@chatbot/discover-feature';
 import { useGroupStore, useScheduleStore } from '@chatbot/group-data-access';
 import {
   GroupMembersPanel,
@@ -37,26 +38,33 @@ import {
   useSettingsStore,
 } from '@chatbot/settings-data-access';
 import { AuthView } from '@chatbot/settings-feature';
+import { getChatTransport } from '@chatbot/shared-data-access-api';
 import { AvatarThemeProvider, CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
-import type {
-  AgentSender,
-  ChatGroup,
-  HumanSender,
-  MessageContentPart,
-  PreviewItem,
-  UpdateWorkspaceInput,
+import {
+  parseInviteLink,
+  type AgentSender,
+  type ChatGroup,
+  type HumanSender,
+  type InviteIntent,
+  type MessageContentPart,
+  type PreviewItem,
+  type Sender,
+  type UpdateIssueInput,
+  type UpdateWorkspaceInput,
 } from '@chatbot/shared-util-domain';
 import { AnimatePresence, motion } from 'framer-motion';
-import { Loader2 } from 'lucide-react';
+import { Link2, Loader2, RefreshCw, WifiOff, X } from 'lucide-react';
 import {
   bootstrapAppTransport,
   completeAuthentication,
   logoutCurrentUser,
   refreshGlobalInbox,
+  removeDeletedIssueGroup,
   switchWorkspace,
   syncActiveGroupReadIfVisible,
 } from './bootstrap-workspace';
+import { InviteIntentModal } from './invite-intent-modal';
 import { setChatTimelineVisible } from './notification-dispatcher';
 import { useAppUpdater } from './use-app-updater';
 import { useWorkspaceUiState, useWorkspaceView } from './use-workspace-ui-state';
@@ -69,6 +77,97 @@ interface WorkspaceToastNotice {
 }
 
 const TOAST_AUTO_DISMISS_MS = 2400;
+const PENDING_INVITE_STORAGE_KEY = 'chatbot:pending-invite-intent';
+const DAEMON_SYNC_UNAUTHENTICATED_KEY = '__unauthenticated__';
+
+function parseStoredInviteIntent(raw: string | null): InviteIntent | null {
+  if (!raw) {
+    return null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as Record<string, unknown> | null;
+    if (!parsed || typeof parsed !== 'object') {
+      return null;
+    }
+    if (
+      (parsed['kind'] === 'workspace-invite' ||
+        parsed['kind'] === 'group-invite') &&
+      typeof parsed['code'] === 'string' &&
+      parsed['code'].trim().length > 0
+    ) {
+      return {
+        kind: parsed['kind'],
+        code: parsed['code'].trim().toUpperCase(),
+      };
+    }
+    if (
+      parsed['kind'] === 'card' &&
+      typeof parsed['cardCode'] === 'string' &&
+      parsed['cardCode'].trim().length > 0
+    ) {
+      return {
+        kind: 'card',
+        cardCode: parsed['cardCode'].trim(),
+      };
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
+
+function readStoredPendingInviteIntent(): InviteIntent | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  try {
+    return parseStoredInviteIntent(
+      window.sessionStorage.getItem(PENDING_INVITE_STORAGE_KEY)
+    );
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredPendingInviteIntent(intent: InviteIntent | null): void {
+  if (typeof window === 'undefined') {
+    return;
+  }
+  try {
+    if (intent) {
+      window.sessionStorage.setItem(
+        PENDING_INVITE_STORAGE_KEY,
+        JSON.stringify(intent)
+      );
+    } else {
+      window.sessionStorage.removeItem(PENDING_INVITE_STORAGE_KEY);
+    }
+  } catch {
+    // Ignore storage quota / privacy mode errors
+  }
+}
+
+function readInitialPendingInviteIntent(): InviteIntent | null {
+  if (typeof window === 'undefined') {
+    return null;
+  }
+  const fromUrl = parseInviteLink(window.location.href);
+  if (fromUrl) {
+    return fromUrl;
+  }
+  return readStoredPendingInviteIntent();
+}
+
+function formatPendingInviteBannerText(intent: InviteIntent): string {
+  switch (intent.kind) {
+    case 'workspace-invite':
+      return `已识别邀请链接（${intent.code}），登录后将自动为你打开加入确认`;
+    case 'group-invite':
+      return `已识别群聊邀请链接（${intent.code}），登录后将自动为你打开加入确认`;
+    case 'card':
+      return `已识别名片链接（${intent.cardCode}），登录后将自动为你打开名片确认`;
+  }
+}
 
 export function parseScopeIdFromTabKey(tabKey: string): string | undefined {
   const colonIdx = tabKey.lastIndexOf(':');
@@ -81,8 +180,13 @@ export function parseScopeIdFromTabKey(tabKey: string): string | undefined {
 
 export function App() {
   const authStatus = useSettingsStore((s) => s.authStatus);
+  const currentUser = useSettingsStore((s) => s.currentUser);
   const initialized = useSettingsStore((s) => s.initialized);
+  const isLoading = useSettingsStore((s) => s.isLoading);
+  const bootstrapError = useSettingsStore((s) => s.bootstrapError);
   const theme = useSettingsStore((s) => s.settings.theme);
+  const friendsByMemberId = useContactsStore((s) => s.friendsByMemberId);
+  const allStoreAgents = useAgentStore((s) => s.availableAgents);
 
   useEffect(() => applyThemeToDocument(theme), [theme]);
   const activeGroupId = useGroupStore((s) => s.activeGroupId);
@@ -114,9 +218,13 @@ export function App() {
   const [toastNotice, setToastNotice] = useState<WorkspaceToastNotice | null>(
     null
   );
+  const [pendingInviteIntent, setPendingInviteIntent] =
+    useState<InviteIntent | null>(() => readInitialPendingInviteIntent());
   const toastTimerRef = useRef<number | null>(null);
   const toastSeqRef = useRef<number>(0);
   const prevScopeIdRef = useRef<string>(ui.activeScopeId);
+  const prevAuthStatusRef = useRef(authStatus);
+  const lastSyncedDaemonAccountRef = useRef<string | null>(null);
   const showTrafficLightInset =
     desktopCapabilities.supportsTrafficLightInset && !isFullscreen;
 
@@ -172,6 +280,46 @@ export function App() {
     resetToSelfChat,
   ]);
 
+  useEffect(() => {
+    if (authStatus === 'checking') {
+      return;
+    }
+    if (authStatus === 'authenticated') {
+      const userId = currentUser?.id;
+      if (!userId) {
+        return;
+      }
+      const syncKey = `user:${userId}`;
+      if (lastSyncedDaemonAccountRef.current === syncKey) {
+        return;
+      }
+      lastSyncedDaemonAccountRef.current = syncKey;
+      try {
+        void Promise.resolve(
+          getDesktopBridge().daemon?.syncAccount?.(userId)
+        ).catch(() => undefined);
+      } catch {
+        // Ignore IPC errors so desktop bridge failures never crash the app
+      }
+      return;
+    }
+    if (authStatus === 'unauthenticated') {
+      if (
+        lastSyncedDaemonAccountRef.current === DAEMON_SYNC_UNAUTHENTICATED_KEY
+      ) {
+        return;
+      }
+      lastSyncedDaemonAccountRef.current = DAEMON_SYNC_UNAUTHENTICATED_KEY;
+      try {
+        void Promise.resolve(
+          getDesktopBridge().daemon?.syncAccount?.(null)
+        ).catch(() => undefined);
+      } catch {
+        // Ignore IPC errors so desktop bridge failures never crash the app
+      }
+    }
+  }, [authStatus, currentUser?.id]);
+
   const showToastNotice = useCallback(
     (message: string, tone: 'info' | 'error' = 'info') => {
       if (toastTimerRef.current !== null) {
@@ -199,6 +347,70 @@ export function App() {
   useEffect(() => {
     void bootstrapAppTransport();
   }, []);
+
+  useEffect(() => {
+    const bridge = getDesktopBridge();
+    const unsubscribe = bridge.onDeepLink?.((rawUrl) => {
+      const parsed = parseInviteLink(rawUrl);
+      if (parsed) {
+        setPendingInviteIntent(parsed);
+      }
+    });
+    void bridge
+      .consumePendingDeepLink?.()
+      .then((rawUrl) => {
+        if (!rawUrl) {
+          return;
+        }
+        const parsed = parseInviteLink(rawUrl);
+        if (parsed) {
+          setPendingInviteIntent(parsed);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      unsubscribe?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') {
+      return;
+    }
+    const { protocol, href } = window.location;
+    if (protocol !== 'http:' && protocol !== 'https:') {
+      return;
+    }
+    if (!parseInviteLink(href)) {
+      return;
+    }
+    const basePath = import.meta.env.BASE_URL || '/';
+    try {
+      window.history.replaceState(null, '', basePath);
+    } catch {
+      // Ignore history API restrictions
+    }
+  }, []);
+
+  useEffect(() => {
+    const prevAuthStatus = prevAuthStatusRef.current;
+    prevAuthStatusRef.current = authStatus;
+    if (authStatus === 'authenticated') {
+      if (pendingInviteIntent !== null) {
+        writeStoredPendingInviteIntent(null);
+      }
+      return;
+    }
+    if (
+      authStatus === 'unauthenticated' &&
+      prevAuthStatus === 'authenticated'
+    ) {
+      setPendingInviteIntent(null);
+      writeStoredPendingInviteIntent(null);
+      return;
+    }
+    writeStoredPendingInviteIntent(pendingInviteIntent);
+  }, [authStatus, pendingInviteIntent]);
 
   useEffect(() => {
     const bridge = getDesktopBridge();
@@ -380,6 +592,14 @@ export function App() {
     ui.closeModal();
     ui.closeAddMembersAnchor();
     ui.resetToSelfChat();
+    setPendingInviteIntent(null);
+    writeStoredPendingInviteIntent(null);
+    lastSyncedDaemonAccountRef.current = DAEMON_SYNC_UNAUTHENTICATED_KEY;
+    try {
+      await getDesktopBridge().daemon?.syncAccount?.(null);
+    } catch {
+      // Proceed with logout even if stopping the local daemon fails transiently
+    }
     await logoutCurrentUser();
   };
 
@@ -412,18 +632,60 @@ export function App() {
     [ui]
   );
 
-  const handleStartMatchGroup = async (match: FindMatchCard, selectedAgent: AgentSender) => {
+  const handleStartDirectChat = useCallback(
+    async (target: Sender) => {
+      ui.resetToSelfChat();
+      await useGroupStore
+        .getState()
+        .openDirectChatWith(
+          target,
+          useSettingsStore.getState().currentUser,
+          useAgentStore.getState().availableAgents
+        );
+    },
+    [ui]
+  );
+
+  const handleStartMatchGroup = async (
+    target: Sender,
+    selectedAgent: AgentSender | null
+  ) => {
+    const agentIds = Array.from(
+      new Set([
+        ...(selectedAgent ? [selectedAgent.id] : []),
+        ...(target.kind === 'agent' ? [target.id] : []),
+      ])
+    );
     await useGroupStore.getState().createGroup(
       {
-        name: match.suggestedGroupName,
-        topic: `${match.personName} · ${match.summary}`,
-        agentIds: Array.from(new Set([selectedAgent.id, match.agent.id])),
+        name: `与 ${target.name} 的协作群`,
+        topic: target.intro?.trim() || `与 ${target.name} 开启多 Agent 协作`,
+        agentIds,
+        ...(target.kind === 'human' ? { extraMembers: [target] } : {}),
       },
       useSettingsStore.getState().currentUser,
       useAgentStore.getState().availableAgents
     );
     ui.resetToSelfChat();
   };
+
+  const currentUserFriends = useMemo<readonly Sender[]>(
+    () => (currentUser ? (friendsByMemberId[currentUser.id] ?? []) : []),
+    [currentUser, friendsByMemberId]
+  );
+
+  const chattedMemberIds = useMemo<ReadonlySet<string>>(() => {
+    const ids = new Set<string>();
+    for (const group of view.groups) {
+      for (const member of group.members) {
+        if (currentUser && member.id === currentUser.id) {
+          continue;
+        }
+        ids.add(member.id);
+      }
+    }
+    return ids;
+  }, [view.groups, currentUser]);
 
   const handleOpenIssueChat = (groupId: string) => {
     ui.setSelectedIdentityId('self');
@@ -464,12 +726,113 @@ export function App() {
   const handleCreateWorkspaceInvite = (workspaceId?: string) =>
     useSettingsStore.getState().createWorkspaceInvite(workspaceId);
 
-  const handleJoinWorkspace = async (code: string) => {
+  const handleJoinWorkspace = useCallback(async (code: string) => {
     const joined = await useSettingsStore.getState().joinWorkspace(code);
-    await switchWorkspace(joined.workspace.id);
-    await refreshGlobalInbox();
+    try {
+      await switchWorkspace(joined.workspace.id);
+    } catch {
+      // Keep successful workspace join intact if switching fails transiently
+    }
+    try {
+      await refreshGlobalInbox();
+    } catch {
+      // Transient inbox refresh failure must not mask a successful join
+    }
     return joined;
-  };
+  }, []);
+
+  const handleCreateGroupInvite = useCallback(
+    (groupId: string, reset?: boolean) =>
+      getChatTransport().createGroupInvite(groupId, reset),
+    []
+  );
+
+  const handlePreviewInvite = useCallback(
+    (code: string) => getChatTransport().previewInvite(code),
+    []
+  );
+
+  const handlePreviewCard = useCallback(
+    (cardCode: string) => getChatTransport().previewCard(cardCode),
+    []
+  );
+
+  const handleCloseInviteIntent = useCallback(() => {
+    setPendingInviteIntent(null);
+    writeStoredPendingInviteIntent(null);
+  }, []);
+
+  const handleConfirmJoinWorkspace = useCallback(
+    async (code: string) => {
+      const joined = await useSettingsStore.getState().joinWorkspace(code);
+      setPendingInviteIntent(null);
+      writeStoredPendingInviteIntent(null);
+      try {
+        await switchWorkspace(joined.workspace.id);
+      } catch {
+        // Keep successful workspace join intact if switching fails transiently
+      }
+      try {
+        await refreshGlobalInbox();
+      } catch {
+        // Transient inbox refresh failure must not mask a successful join
+      }
+      showToastNotice(`已加入组织「${joined.workspace.name}」`);
+    },
+    [showToastNotice]
+  );
+
+  const handleJoinGroupByInvite = useCallback(
+    async (code: string) => {
+      const result = await getChatTransport().joinGroupByInvite(code);
+      setPendingInviteIntent(null);
+      writeStoredPendingInviteIntent(null);
+      try {
+        await refreshGlobalInbox();
+      } catch {
+        // Transient inbox refresh failure must not mask a successful join
+      }
+      useGroupStore.getState().upsertGroup(result.group);
+      setSelectedIdentityId('self');
+      setActiveView('chats');
+      setActivePaneTab('messages');
+      closeMembersDrawer();
+      try {
+        await useGroupStore.getState().selectGroup(result.group.id);
+      } catch {
+        // Group is already joined and upserted; keep join completion intact
+      }
+      showToastNotice(
+        result.alreadyMember
+          ? `已在群聊「${result.group.name}」中`
+          : `已加入群聊「${result.group.name}」`
+      );
+    },
+    [
+      setSelectedIdentityId,
+      setActiveView,
+      setActivePaneTab,
+      closeMembersDrawer,
+      showToastNotice,
+    ]
+  );
+
+  const handleSendFriendRequestByCard = useCallback(
+    async (cardCode: string) => {
+      const currentUser = useSettingsStore.getState().currentUser;
+      const result = await useContactsStore.getState().sendFriendRequest({
+        ...(currentUser ? { fromId: currentUser.id } : {}),
+        query: cardCode,
+      });
+      showToastNotice(
+        result.autoAccepted
+          ? `已与「${result.request.to.name}」成为好友`
+          : `已向「${result.request.to.name}」发送好友申请`
+      );
+      return { autoAccepted: result.autoAccepted };
+    },
+    [showToastNotice]
+  );
 
   const handleMountAgent = async (workspaceId: string, agentId: string) => {
     await useAgentStore.getState().mountAgentToWorkspace(workspaceId, agentId);
@@ -537,6 +900,45 @@ export function App() {
     } else {
       ui.openMemberProfile(member);
     }
+  };
+
+  const archivedOwnAgents = useMemo<readonly AgentSender[]>(
+    () =>
+      allStoreAgents.filter(
+        (agent) =>
+          Boolean(agent.archivedAt) &&
+          (!view.currentUser ||
+            !agent.ownerId ||
+            agent.ownerId === view.currentUser.id)
+      ),
+    [allStoreAgents, view.currentUser]
+  );
+
+  const handleRestoreAgent = async (agentId: string) => {
+    await useAgentStore
+      .getState()
+      .updateAgentConfig(agentId, { archived: false });
+    showToastNotice('已恢复启用 Agent');
+  };
+
+  const handleUpdateIssue = async (
+    issueId: string,
+    patch: UpdateIssueInput
+  ) => {
+    await useIssueStore.getState().updateIssue(issueId, patch);
+  };
+
+  const handleDeleteIssue = async (issueId: string) => {
+    const existingGroupId = useIssueStore
+      .getState()
+      .issues.find((item) => item.id === issueId)?.groupId;
+    const result = await useIssueStore.getState().deleteIssue(issueId);
+    const resolvedGroupId = result.groupId ?? existingGroupId;
+    removeDeletedIssueGroup(resolvedGroupId, issueId);
+    if (resolvedGroupId) {
+      handleGroupClosed(resolvedGroupId);
+    }
+    showToastNotice('已删除任务');
   };
 
   const handleUpdateIssueStatus = async (issueId: string, statusKey: string) => {
@@ -616,9 +1018,54 @@ export function App() {
   };
 
   const onboardingBanner =
-    !ui.bannerDismissed && view.activeGroup && view.selectedRailAgent === null ? (
-      <OnboardingBanner availableAgents={view.availableAgents} onOpenPairing={ui.openPairingPick} onDismiss={ui.dismissBanner} />
+    initialized &&
+    !ui.bannerDismissed &&
+    view.railAgents.length < 2 &&
+    view.activeGroup &&
+    view.selectedRailAgent === null ? (
+      <OnboardingBanner
+        availableAgents={view.availableAgents}
+        onOpenPairing={ui.openPairingPick}
+        onDismiss={ui.dismissBanner}
+      />
     ) : null;
+
+  if (bootstrapError && !initialized) {
+    return (
+      <div
+        role="alert"
+        aria-label="无法连接到服务器"
+        className="ui-page-gradient flex h-screen w-screen items-center justify-center px-6 text-ink"
+      >
+        <div className="flex w-full max-w-[380px] flex-col items-center rounded-panel border border-line bg-surface p-7 text-center shadow-card">
+          <span className="flex h-12 w-12 items-center justify-center rounded-full bg-danger-bg text-danger">
+            <WifiOff className="h-5 w-5" aria-hidden="true" />
+          </span>
+          <h1 className="mt-4 text-[18px] font-bold tracking-[-0.015em] text-ink">
+            无法连接到服务器
+          </h1>
+          <p className="mt-2 text-ui-sm leading-relaxed text-ink-secondary">
+            {bootstrapError}
+          </p>
+          <button
+            type="button"
+            disabled={isLoading}
+            onClick={() => {
+              void bootstrapAppTransport();
+            }}
+            className="ui-btn-primary mt-5 inline-flex h-10 cursor-pointer items-center justify-center gap-2 rounded-full px-6 text-ui-base font-semibold disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            {isLoading ? (
+              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+            ) : (
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+            )}
+            <span>{isLoading ? '正在重连…' : '重试连接'}</span>
+          </button>
+        </div>
+      </div>
+    );
+  }
 
   if (authStatus === 'checking' && !initialized) {
     return (
@@ -636,7 +1083,34 @@ export function App() {
   }
 
   if (authStatus === 'unauthenticated') {
-    return <AuthView onAuthenticated={completeAuthentication} />;
+    return (
+      <div className="relative flex min-h-screen w-screen flex-col">
+        {pendingInviteIntent ? (
+          <div
+            role="status"
+            data-testid="pending-invite-auth-banner"
+            className="fixed top-4 left-1/2 z-50 flex max-w-[min(560px,calc(100vw-32px))] -translate-x-1/2 items-center gap-2 rounded-full border border-brand-violet/25 bg-surface/95 py-1.5 pr-2 pl-4 text-ui-xs font-medium text-ink shadow-popover backdrop-blur-md"
+          >
+            <Link2
+              className="h-3.5 w-3.5 shrink-0 text-brand-violet"
+              aria-hidden="true"
+            />
+            <span className="truncate">
+              {formatPendingInviteBannerText(pendingInviteIntent)}
+            </span>
+            <button
+              type="button"
+              aria-label="取消待处理邀请"
+              onClick={handleCloseInviteIntent}
+              className="flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+            >
+              <X className="h-3.5 w-3.5" aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+        <AuthView onAuthenticated={completeAuthentication} />
+      </div>
+    );
   }
 
   return (
@@ -689,7 +1163,15 @@ export function App() {
         />
 
         {ui.activeView === 'find' ? (
-          <FindPeopleView availableAgents={view.availableAgents} onStartMatchGroup={handleStartMatchGroup} onOpenPairingModal={ui.openPairingPick} />
+          <FindPeopleView
+            availableAgents={view.railAgents}
+            existingFriends={currentUserFriends}
+            chattedMemberIds={chattedMemberIds}
+            currentUserId={view.currentUser?.id}
+            onStartMatchGroup={handleStartMatchGroup}
+            onStartDirectChat={handleStartDirectChat}
+            onOpenPairingModal={ui.openPairingPick}
+          />
         ) : ui.activeView === 'issues' ? (
           <IssueBoardView
             workspaceName={view.activeWorkspace?.name}
@@ -701,6 +1183,8 @@ export function App() {
             filterAgentId={view.selectedRailAgent?.id ?? null}
             onSwitchWorkspace={handleSwitchWorkspace}
             onOpenIssueChat={handleOpenIssueChat}
+            onUpdateIssue={handleUpdateIssue}
+            onDeleteIssue={handleDeleteIssue}
           />
         ) : ui.activeView === 'workspace' ? (
           <WorkspaceDetailView
@@ -709,6 +1193,8 @@ export function App() {
             activeWorkspaceId={view.activeWorkspaceId}
             members={view.workspaceMembers}
             agents={view.availableAgents}
+            archivedAgents={archivedOwnAgents}
+            onRestoreAgent={handleRestoreAgent}
             onSwitchWorkspace={handleSwitchWorkspace}
             onCreateWorkspace={handleCreateWorkspace}
             onUpdateWorkspace={handleUpdateWorkspace}
@@ -844,6 +1330,7 @@ export function App() {
                 >
                   <GroupMembersPanel
                     group={activeGroup}
+                    currentUserId={view.currentUser?.id ?? null}
                     ownAgentIds={view.ownAgentIds}
                     onClose={ui.closeMembersDrawer}
                     onMentionAgent={ui.requestMention}
@@ -888,11 +1375,22 @@ export function App() {
           railAgents={view.railAgents}
           activeAgents={view.activeAgents}
           onAgentCreated={handleAgentCreated}
+          onCreateGroupInvite={handleCreateGroupInvite}
           onLogout={handleLogout}
           updateState={updater.updateState}
           onCheckForUpdates={updater.checkForUpdates}
           onDownloadUpdate={updater.downloadUpdate}
           onInstallUpdate={updater.installUpdate}
+        />
+
+        <InviteIntentModal
+          intent={pendingInviteIntent}
+          onClose={handleCloseInviteIntent}
+          onPreviewInvite={handlePreviewInvite}
+          onPreviewCard={handlePreviewCard}
+          onConfirmJoinWorkspace={handleConfirmJoinWorkspace}
+          onConfirmJoinGroup={handleJoinGroupByInvite}
+          onConfirmSendFriendRequest={handleSendFriendRequestByCard}
         />
 
         {toastNotice ? (

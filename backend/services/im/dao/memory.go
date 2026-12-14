@@ -21,6 +21,11 @@ type memoryPATRecord struct {
 	tokenHash string
 }
 
+type groupMemberPref struct {
+	Pinned bool
+	Muted  bool
+}
+
 type MemoryStore struct {
 	mu      sync.RWMutex
 	nowFunc func() time.Time
@@ -45,8 +50,10 @@ type MemoryStore struct {
 
 	groups             map[string]model.ChatGroup
 	groupOrder         map[string][]string // workspaceID -> groupIDs
+	groupInvites       map[string]memoryGroupInviteRecord
 	messages           map[string][]model.ChatMessage
 	readSeqByGroupUser map[string]map[string]int64
+	groupPrefs         map[string]map[string]groupMemberPref
 
 	issueStatuses map[string][]model.IssueStatusEntry // workspaceID -> statuses
 	issues        map[string]model.TeamIssue
@@ -79,8 +86,10 @@ func NewMemoryStore() *MemoryStore {
 		pairCodes:        make(map[string]model.PairingCode),
 		groups:             make(map[string]model.ChatGroup),
 		groupOrder:         make(map[string][]string),
+		groupInvites:       make(map[string]memoryGroupInviteRecord),
 		messages:           make(map[string][]model.ChatMessage),
 		readSeqByGroupUser: make(map[string]map[string]int64),
+		groupPrefs:         make(map[string]map[string]groupMemberPref),
 		issueStatuses:    make(map[string][]model.IssueStatusEntry),
 		issues:           make(map[string]model.TeamIssue),
 		issueOrder:       make(map[string][]string),
@@ -178,6 +187,29 @@ func (s *MemoryStore) setGroupMemberReadLocked(groupID, userID string, readSeq i
 	return readSeq
 }
 
+func (s *MemoryStore) setGroupMemberPrefLocked(groupID, userID string, pinned, muted *bool) {
+	userID = strings.TrimSpace(userID)
+	if groupID == "" || userID == "" || (pinned == nil && muted == nil) {
+		return
+	}
+	if s.groupPrefs == nil {
+		s.groupPrefs = make(map[string]map[string]groupMemberPref)
+	}
+	byUser := s.groupPrefs[groupID]
+	if byUser == nil {
+		byUser = make(map[string]groupMemberPref)
+		s.groupPrefs[groupID] = byUser
+	}
+	pref := byUser[userID]
+	if pinned != nil {
+		pref.Pinned = *pinned
+	}
+	if muted != nil {
+		pref.Muted = *muted
+	}
+	byUser[userID] = pref
+}
+
 func (s *MemoryStore) hydrateGroupLocked(g model.ChatGroup, viewerID string) model.ChatGroup {
 	out := cloneGroup(g, viewerID)
 	for i := range out.Members {
@@ -192,6 +224,16 @@ func (s *MemoryStore) hydrateGroupLocked(g model.ChatGroup, viewerID string) mod
 	}
 
 	trimmedViewer := strings.TrimSpace(viewerID)
+	out.Pinned = false
+	out.Muted = false
+	if trimmedViewer != "" {
+		if byUser, ok := s.groupPrefs[out.ID]; ok {
+			if pref, has := byUser[trimmedViewer]; has {
+				out.Pinned = pref.Pinned
+				out.Muted = pref.Muted
+			}
+		}
+	}
 	var viewerReadSeq int64
 	switch {
 	case out.LastSeq <= 0:
@@ -284,6 +326,14 @@ func isGlobalScope(workspaceID string) bool {
 	return trimmed == "" || strings.EqualFold(trimmed, "all") || trimmed == "*"
 }
 
+type groupAccessMode int
+
+const (
+	groupAccessRead groupAccessMode = iota
+	groupAccessMember
+	groupAccessOwner
+)
+
 func (s *MemoryStore) isWorkspaceMemberLocked(workspaceID, userID string) bool {
 	for _, m := range s.workspaceMembers[workspaceID] {
 		if m.UserID == userID {
@@ -291,6 +341,107 @@ func (s *MemoryStore) isWorkspaceMemberLocked(workspaceID, userID string) bool {
 		}
 	}
 	return false
+}
+
+func (s *MemoryStore) isWorkspaceOwnerLocked(workspaceID, userID string) bool {
+	for _, m := range s.workspaceMembers[workspaceID] {
+		if m.UserID == userID && m.Role == "owner" {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *MemoryStore) requireWorkspaceMemberLocked(workspaceID, actorID string) error {
+	actor := strings.TrimSpace(actorID)
+	if actor == "" {
+		return nil
+	}
+	if !s.isWorkspaceMemberLocked(workspaceID, actor) {
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该工作空间成员")
+	}
+	return nil
+}
+
+func (s *MemoryStore) actorOwnsGroupMemberLocked(g model.ChatGroup, memberID, actorID string) bool {
+	if actorID == "" || memberID == "" {
+		return false
+	}
+	if ag, ok := s.agents[memberID]; ok && ag.OwnerID == actorID {
+		return true
+	}
+	for _, m := range g.Members {
+		if m.ID == memberID && m.OwnerID == actorID {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *MemoryStore) requireGroupAccessLocked(g model.ChatGroup, actorID string, mode groupAccessMode) error {
+	actor := strings.TrimSpace(actorID)
+	if actor == "" {
+		return nil
+	}
+	isOwner := g.OwnerID != "" && g.OwnerID == actor
+	isDirectMember := false
+	ownsGroupAgent := false
+	for _, m := range g.Members {
+		if m.ID == actor {
+			isDirectMember = true
+		}
+		if m.OwnerID == actor {
+			ownsGroupAgent = true
+		} else if ag, ok := s.agents[m.ID]; ok && ag.OwnerID == actor {
+			ownsGroupAgent = true
+		}
+	}
+	hasMembership := isOwner || isDirectMember || ownsGroupAgent
+	switch mode {
+	case groupAccessRead:
+		if hasMembership {
+			return nil
+		}
+		if !g.IsDirect && !strings.EqualFold(strings.TrimSpace(g.Visibility), "private") && s.isWorkspaceMemberLocked(g.WorkspaceID, actor) {
+			return nil
+		}
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该群聊")
+	case groupAccessMember:
+		if hasMembership {
+			return nil
+		}
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该群聊成员")
+	case groupAccessOwner:
+		if g.OwnerID != "" {
+			if isOwner {
+				return nil
+			}
+			return errno.New(http.StatusForbidden, "FORBIDDEN", "仅群主可执行此操作")
+		}
+		if hasMembership || s.isWorkspaceOwnerLocked(g.WorkspaceID, actor) {
+			return nil
+		}
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "仅群主可执行此操作")
+	default:
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该群聊")
+	}
+}
+
+func (s *MemoryStore) canRemoveGroupMemberLocked(g model.ChatGroup, targetMemberID, actorID string) error {
+	if err := s.requireGroupAccessLocked(g, actorID, groupAccessMember); err != nil {
+		return err
+	}
+	actor := strings.TrimSpace(actorID)
+	if actor == "" {
+		return nil
+	}
+	if targetMemberID == actor || s.actorOwnsGroupMemberLocked(g, targetMemberID, actor) {
+		return nil
+	}
+	if g.OwnerID != "" && g.OwnerID != actor {
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "仅群主可移出其他成员")
+	}
+	return nil
 }
 
 func (s *MemoryStore) userWorkspaceIDsLocked(actorID string) []string {
@@ -345,6 +496,15 @@ func (s *MemoryStore) now() time.Time {
 		return s.nowFunc().UTC()
 	}
 	return time.Now().UTC()
+}
+
+func (s *MemoryStore) SetClock(fn func() time.Time) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.nowFunc = fn
 }
 
 func parseTimestamp(ts string) time.Time {
@@ -504,29 +664,49 @@ func (s *MemoryStore) CreateWorkspaceInvite(_ context.Context, workspaceID strin
 	if err != nil {
 		return model.WorkspaceInvite{}, err
 	}
-	code := "INV-" + strings.ToUpper(shortID()[:6])
-	inv := model.WorkspaceInvite{
-		Code:        code,
-		WorkspaceID: ws.ID,
-		ExpiresAt:   s.now().Add(24 * time.Hour).Format(time.RFC3339Nano),
+	if ws.Kind == "personal" {
+		return model.WorkspaceInvite{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "个人空间不支持生成邀请链接")
 	}
-	s.workspaceInvites[code] = inv
-	return inv, nil
+	expiresAt := s.now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	for range inviteCodeMaxRetries {
+		code, err := generateWorkspaceInviteCode()
+		if err != nil {
+			return model.WorkspaceInvite{}, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "生成空间邀请码失败，请重试")
+		}
+		if _, exists := s.workspaceInvites[code]; exists {
+			continue
+		}
+		inv := model.WorkspaceInvite{
+			Code:        code,
+			WorkspaceID: ws.ID,
+			ExpiresAt:   expiresAt,
+		}
+		s.workspaceInvites[code] = inv
+		return inv, nil
+	}
+	return model.WorkspaceInvite{}, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "生成空间邀请码失败，请重试")
 }
 
 func (s *MemoryStore) JoinWorkspace(_ context.Context, actorID, code string) (model.Workspace, model.WorkspaceMember, error) {
+	normalized := strings.ToUpper(strings.TrimSpace(code))
+	if err := validateCodeLength(normalized, "邀请码长度超出限制"); err != nil {
+		return model.Workspace{}, model.WorkspaceMember{}, err
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	inv, ok := s.workspaceInvites[strings.TrimSpace(code)]
+	inv, ok := s.workspaceInvites[normalized]
 	if !ok {
 		return model.Workspace{}, model.WorkspaceMember{}, errno.New(http.StatusNotFound, "NOT_FOUND", "邀请码无效或已过期")
 	}
-	if isExpiredTimestamp(inv.ExpiresAt, s.now()) {
+	if isInviteExpired(inv.ExpiresAt, s.now()) {
 		return model.Workspace{}, model.WorkspaceMember{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "邀请码已过期")
 	}
 	ws, err := s.ensureWorkspaceLocked(inv.WorkspaceID)
 	if err != nil {
 		return model.Workspace{}, model.WorkspaceMember{}, err
+	}
+	if ws.Kind == "personal" {
+		return model.Workspace{}, model.WorkspaceMember{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "个人空间不支持通过邀请链接加入")
 	}
 	user := s.ensureUserLocked(actorID)
 	for _, m := range s.workspaceMembers[ws.ID] {
@@ -630,7 +810,9 @@ func (s *MemoryStore) RemoveWorkspaceMember(_ context.Context, workspaceID, acto
 		removeIDs[id] = true
 	}
 	now := nowISO()
+	wsGroupIDs := make(map[string]bool, len(s.groupOrder[ws.ID]))
 	for _, groupID := range s.groupOrder[ws.ID] {
+		wsGroupIDs[groupID] = true
 		g, exists := s.groups[groupID]
 		if !exists {
 			continue
@@ -648,6 +830,13 @@ func (s *MemoryStore) RemoveWorkspaceMember(_ context.Context, workspaceID, acto
 			g.Members = next
 			g.UpdatedAt = now
 			s.groups[groupID] = g
+		}
+	}
+	revokedAt := s.now().UTC().Format(time.RFC3339)
+	for code, rec := range s.groupInvites {
+		if wsGroupIDs[rec.GroupID] && rec.CreatedBy == targetUserID && strings.TrimSpace(rec.RevokedAt) == "" {
+			rec.RevokedAt = revokedAt
+			s.groupInvites[code] = rec
 		}
 	}
 	return unmountedAgentIDs, nil
@@ -795,9 +984,13 @@ func (s *MemoryStore) ListGroups(_ context.Context, workspaceID, viewerID string
 		return nil, err
 	}
 	ids := s.groupOrder[ws.ID]
+	wsMember := trimmedViewer == "" || s.isWorkspaceMemberLocked(ws.ID, trimmedViewer)
 	out := make([]model.ChatGroup, 0, len(ids))
 	for _, id := range ids {
 		if g, ok := s.groups[id]; ok && isGroupVisibleToViewer(g, trimmedViewer) {
+			if !wsMember && !isGroupMember(g, trimmedViewer) {
+				continue
+			}
 			out = append(out, s.hydrateGroupLocked(g, viewerID))
 		}
 	}
@@ -810,6 +1003,9 @@ func (s *MemoryStore) GetGroup(_ context.Context, workspaceID, groupID, viewerID
 	defer s.mu.RUnlock()
 	g, err := s.resolveGroupLocked(workspaceID, groupID)
 	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessRead); err != nil {
 		return model.ChatGroup{}, err
 	}
 	return s.hydrateGroupLocked(g, viewerID), nil
@@ -869,6 +1065,9 @@ func (s *MemoryStore) CreateGroup(_ context.Context, in CreateGroupInput) (model
 	if err != nil {
 		return model.ChatGroup{}, err
 	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, in.ActorID); err != nil {
+		return model.ChatGroup{}, err
+	}
 	actor := s.ensureUserLocked(in.ActorID)
 	seen := map[string]bool{actor.ID: true}
 	members := []model.Sender{model.SenderFromHuman(actor, actor.ID)}
@@ -920,36 +1119,48 @@ func (s *MemoryStore) UpdateGroup(_ context.Context, workspaceID, groupID, viewe
 	if err != nil {
 		return model.ChatGroup{}, err
 	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessMember); err != nil {
+		return model.ChatGroup{}, err
+	}
+	sharedChanged := false
 	if patch.Name != nil {
 		g.Name = *patch.Name
+		sharedChanged = true
 	}
 	if patch.Topic != nil {
 		g.Topic = *patch.Topic
+		sharedChanged = true
 	}
 	if patch.Rules != nil {
 		g.Rules = *patch.Rules
+		sharedChanged = true
 	}
 	if patch.Category != nil {
 		g.Category = *patch.Category
+		sharedChanged = true
 	}
 	if patch.Visibility != nil {
 		g.Visibility = *patch.Visibility
-	}
-	if patch.Pinned != nil {
-		g.Pinned = *patch.Pinned
-	}
-	if patch.Muted != nil {
-		g.Muted = *patch.Muted
+		sharedChanged = true
 	}
 	if patch.JoinEmails != nil {
 		g.JoinEmails = *patch.JoinEmails
+		sharedChanged = true
 	}
 	if patch.Collab != nil {
 		cp := *patch.Collab
 		g.Collab = &cp
+		sharedChanged = true
 	}
-	g.UpdatedAt = nowISO()
-	s.groups[groupID] = g
+	if patch.Pinned != nil || patch.Muted != nil {
+		if actorID := strings.TrimSpace(viewerID); actorID != "" {
+			s.setGroupMemberPrefLocked(g.ID, actorID, patch.Pinned, patch.Muted)
+		}
+	}
+	if sharedChanged {
+		g.UpdatedAt = nowISO()
+		s.groups[groupID] = g
+	}
 	return s.hydrateGroupLocked(g, viewerID), nil
 }
 
@@ -958,6 +1169,9 @@ func (s *MemoryStore) AddGroupMember(_ context.Context, workspaceID, groupID, me
 	defer s.mu.Unlock()
 	g, err := s.resolveGroupLocked(workspaceID, groupID)
 	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessMember); err != nil {
 		return model.ChatGroup{}, err
 	}
 	sender, ok := s.resolveSenderLocked(memberID, viewerID)
@@ -982,6 +1196,9 @@ func (s *MemoryStore) RemoveGroupMember(_ context.Context, workspaceID, groupID,
 	if err != nil {
 		return model.ChatGroup{}, err
 	}
+	if err := s.canRemoveGroupMemberLocked(g, memberID, viewerID); err != nil {
+		return model.ChatGroup{}, err
+	}
 	next := make([]model.Sender, 0, len(g.Members))
 	for _, m := range g.Members {
 		if m.ID != memberID {
@@ -994,25 +1211,41 @@ func (s *MemoryStore) RemoveGroupMember(_ context.Context, workspaceID, groupID,
 	return s.hydrateGroupLocked(g, viewerID), nil
 }
 
-func (s *MemoryStore) DissolveGroup(_ context.Context, workspaceID, groupID string) error {
+func (s *MemoryStore) deleteGroupCascadeLocked(groupID string) {
+	g, exists := s.groups[groupID]
+	delete(s.groups, groupID)
+	delete(s.messages, groupID)
+	delete(s.readSeqByGroupUser, groupID)
+	delete(s.groupPrefs, groupID)
+	delete(s.knowledgeFiles, groupID)
+	for code, rec := range s.groupInvites {
+		if rec.GroupID == groupID {
+			delete(s.groupInvites, code)
+		}
+	}
+	if exists {
+		order := s.groupOrder[g.WorkspaceID]
+		next := make([]string, 0, len(order))
+		for _, id := range order {
+			if id != groupID {
+				next = append(next, id)
+			}
+		}
+		s.groupOrder[g.WorkspaceID] = next
+	}
+}
+
+func (s *MemoryStore) DissolveGroup(_ context.Context, workspaceID, groupID, actorID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, err := s.resolveGroupLocked(workspaceID, groupID)
 	if err != nil {
 		return err
 	}
-	delete(s.groups, groupID)
-	delete(s.messages, groupID)
-	delete(s.readSeqByGroupUser, groupID)
-	delete(s.knowledgeFiles, groupID)
-	order := s.groupOrder[g.WorkspaceID]
-	next := make([]string, 0, len(order))
-	for _, id := range order {
-		if id != groupID {
-			next = append(next, id)
-		}
+	if err := s.requireGroupAccessLocked(g, actorID, groupAccessOwner); err != nil {
+		return err
 	}
-	s.groupOrder[g.WorkspaceID] = next
+	s.deleteGroupCascadeLocked(groupID)
 	return nil
 }
 
@@ -1037,6 +1270,9 @@ func (s *MemoryStore) MarkGroupRead(_ context.Context, workspaceID, groupID, vie
 	defer s.mu.Unlock()
 	g, err := s.resolveGroupLocked(workspaceID, groupID)
 	if err != nil {
+		return model.ChatGroup{}, err
+	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessRead); err != nil {
 		return model.ChatGroup{}, err
 	}
 	clampedReadSeq := readSeq
@@ -1099,7 +1335,11 @@ func (s *MemoryStore) MarkGroupRead(_ context.Context, workspaceID, groupID, vie
 func (s *MemoryStore) ListMessages(_ context.Context, workspaceID, groupID, viewerID string) ([]model.ChatMessage, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, err := s.resolveGroupLocked(workspaceID, groupID); err != nil {
+	g, err := s.resolveGroupLocked(workspaceID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessRead); err != nil {
 		return nil, err
 	}
 	list := s.messages[groupID]
@@ -1122,11 +1362,22 @@ func previewOf(senderName, text string) string {
 	return senderName + ": " + clean
 }
 
+func recalledPreviewOf(senderName string) string {
+	name := strings.TrimSpace(senderName)
+	if name == "" {
+		return "撤回了一条消息"
+	}
+	return fmt.Sprintf("%s 撤回了一条消息", name)
+}
+
 func (s *MemoryStore) SendMessage(_ context.Context, in SendMessageInput) (model.ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	g, err := s.resolveGroupLocked(in.WorkspaceID, in.GroupID)
 	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	if err := s.requireGroupAccessLocked(g, in.ActorID, groupAccessMember); err != nil {
 		return model.ChatMessage{}, err
 	}
 	// Idempotency by (group_id, op_key)
@@ -1184,6 +1435,9 @@ func (s *MemoryStore) CreateStreamingMessage(ctx context.Context, workspaceID, g
 	if err != nil {
 		return model.ChatMessage{}, err
 	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessMember); err != nil {
+		return model.ChatMessage{}, err
+	}
 	sender, ok := s.resolveSenderLocked(senderID, viewerID)
 	if !ok {
 		return model.ChatMessage{}, errno.New(http.StatusNotFound, "NOT_FOUND", "发送者不存在")
@@ -1226,6 +1480,9 @@ func (s *MemoryStore) FinalizeStreamingMessage(_ context.Context, in FinalizeStr
 	if err != nil {
 		return model.ChatMessage{}, err
 	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessMember); err != nil {
+		return model.ChatMessage{}, err
+	}
 	list := s.messages[in.GroupID]
 	for i := range list {
 		if list[i].ID == in.MessageID {
@@ -1249,7 +1506,11 @@ func (s *MemoryStore) FinalizeStreamingMessage(_ context.Context, in FinalizeStr
 func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, actorID string, seq int64) (model.ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.resolveGroupLocked(workspaceID, groupID); err != nil {
+	g, err := s.resolveGroupLocked(workspaceID, groupID)
+	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	if err := s.requireGroupAccessLocked(g, actorID, groupAccessMember); err != nil {
 		return model.ChatMessage{}, err
 	}
 	list := s.messages[groupID]
@@ -1265,6 +1526,18 @@ func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, act
 			list[i].Parts = nil
 			list[i].Attachments = nil
 			s.messages[groupID] = list
+			hasLaterPreview := false
+			for j := range list {
+				if list[j].Seq > list[i].Seq && (strings.TrimSpace(list[j].Text) != "" || list[j].Status == "recalled") {
+					hasLaterPreview = true
+					break
+				}
+			}
+			if !hasLaterPreview {
+				g.LastMessagePreview = recalledPreviewOf(list[i].Sender.Name)
+				g.UpdatedAt = nowISO()
+				s.groups[groupID] = g
+			}
 			return cloneMessage(list[i], actorID), nil
 		}
 	}
@@ -1274,7 +1547,11 @@ func (s *MemoryStore) RecallMessage(_ context.Context, workspaceID, groupID, act
 func (s *MemoryStore) ToggleReaction(_ context.Context, workspaceID, groupID, actorID string, seq int64, emoji string) (model.ChatMessage, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.resolveGroupLocked(workspaceID, groupID); err != nil {
+	g, err := s.resolveGroupLocked(workspaceID, groupID)
+	if err != nil {
+		return model.ChatMessage{}, err
+	}
+	if err := s.requireGroupAccessLocked(g, actorID, groupAccessMember); err != nil {
 		return model.ChatMessage{}, err
 	}
 	list := s.messages[groupID]
@@ -1313,11 +1590,14 @@ func (s *MemoryStore) ToggleReaction(_ context.Context, workspaceID, groupID, ac
 // Team Issues & Customizable Status Catalog
 // ============================================================================
 
-func (s *MemoryStore) ListIssueStatuses(_ context.Context, workspaceID string, includeArchived bool) ([]model.IssueStatusEntry, error) {
+func (s *MemoryStore) ListIssueStatuses(_ context.Context, workspaceID, actorID string, includeArchived bool) ([]model.IssueStatusEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	all := s.issueStatuses[ws.ID]
@@ -1336,6 +1616,9 @@ func (s *MemoryStore) CreateIssueStatus(_ context.Context, in CreateIssueStatusI
 	defer s.mu.Unlock()
 	ws, err := s.ensureWorkspaceLocked(in.WorkspaceID)
 	if err != nil {
+		return model.IssueStatusEntry{}, err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, in.ActorID); err != nil {
 		return model.IssueStatusEntry{}, err
 	}
 	list := s.issueStatuses[ws.ID]
@@ -1363,11 +1646,14 @@ func (s *MemoryStore) CreateIssueStatus(_ context.Context, in CreateIssueStatusI
 	return entry, nil
 }
 
-func (s *MemoryStore) UpdateIssueStatus(_ context.Context, workspaceID, statusID string, patch UpdateIssueStatusPatch) (model.IssueStatusEntry, error) {
+func (s *MemoryStore) UpdateIssueStatus(_ context.Context, workspaceID, statusID, actorID string, patch UpdateIssueStatusPatch) (model.IssueStatusEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
+		return model.IssueStatusEntry{}, err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
 		return model.IssueStatusEntry{}, err
 	}
 	list := s.issueStatuses[ws.ID]
@@ -1416,11 +1702,14 @@ func (s *MemoryStore) UpdateIssueStatus(_ context.Context, workspaceID, statusID
 	return model.IssueStatusEntry{}, errno.New(http.StatusNotFound, "NOT_FOUND", "状态不存在")
 }
 
-func (s *MemoryStore) ReorderIssueStatuses(_ context.Context, workspaceID string, statusIDs []string) ([]model.IssueStatusEntry, error) {
+func (s *MemoryStore) ReorderIssueStatuses(_ context.Context, workspaceID, actorID string, statusIDs []string) ([]model.IssueStatusEntry, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	list := s.issueStatuses[ws.ID]
@@ -1451,11 +1740,14 @@ func (s *MemoryStore) ReorderIssueStatuses(_ context.Context, workspaceID string
 	return slices.Clone(reordered), nil
 }
 
-func (s *MemoryStore) DeleteIssueStatus(_ context.Context, workspaceID, statusID, fallbackStatusKey string) error {
+func (s *MemoryStore) DeleteIssueStatus(_ context.Context, workspaceID, statusID, actorID, fallbackStatusKey string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
+		return err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
 		return err
 	}
 	list := s.issueStatuses[ws.ID]
@@ -1527,11 +1819,14 @@ func (s *MemoryStore) findActiveStatusLocked(workspaceID, key string) (model.Iss
 	return model.IssueStatusEntry{}, false
 }
 
-func (s *MemoryStore) ListIssues(_ context.Context, workspaceID string) ([]model.TeamIssue, error) {
+func (s *MemoryStore) ListIssues(_ context.Context, workspaceID, actorID string) ([]model.TeamIssue, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	ids := s.issueOrder[ws.ID]
@@ -1549,6 +1844,9 @@ func (s *MemoryStore) CreateIssue(_ context.Context, in CreateIssueInput) (model
 	defer s.mu.Unlock()
 	ws, err := s.ensureWorkspaceLocked(in.WorkspaceID)
 	if err != nil {
+		return model.CreateIssueResult{}, err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, in.ActorID); err != nil {
 		return model.CreateIssueResult{}, err
 	}
 	statusKey := strings.TrimSpace(in.Status)
@@ -1686,6 +1984,9 @@ func (s *MemoryStore) UpdateIssue(_ context.Context, workspaceID, issueID, actor
 	if err != nil {
 		return model.UpdateIssueResult{}, err
 	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
+		return model.UpdateIssueResult{}, err
+	}
 	issue, ok := s.issues[issueID]
 	if !ok || issue.WorkspaceID != ws.ID {
 		return model.UpdateIssueResult{}, errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
@@ -1709,6 +2010,11 @@ func (s *MemoryStore) UpdateIssue(_ context.Context, workspaceID, issueID, actor
 	if patch.Priority != nil {
 		issue.Priority = *patch.Priority
 	}
+	prevAssignees := slices.Clone(issue.AssigneeIDs)
+	var (
+		newAssigneeSet     map[string]bool
+		newAssigneeSenders []model.Sender
+	)
 	if patch.AssigneeIDs != nil {
 		dedup := make([]string, 0, len(*patch.AssigneeIDs))
 		seen := make(map[string]bool)
@@ -1717,27 +2023,20 @@ func (s *MemoryStore) UpdateIssue(_ context.Context, workspaceID, issueID, actor
 			if id == "" || seen[id] {
 				continue
 			}
-			if _, valid := s.resolveSenderLocked(id, actorID); !valid {
+			sender, valid := s.resolveSenderLocked(id, actorID)
+			if !valid {
 				return model.UpdateIssueResult{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "指派成员不存在: "+id)
 			}
 			seen[id] = true
 			dedup = append(dedup, id)
+			newAssigneeSenders = append(newAssigneeSenders, sender)
 		}
+		newAssigneeSet = seen
 		issue.AssigneeIDs = dedup
-		if g, ok := s.groups[issue.GroupID]; ok {
-			existing := make(map[string]bool, len(g.Members))
-			for _, m := range g.Members {
-				existing[m.ID] = true
-			}
-			for _, id := range dedup {
-				if !existing[id] {
-					if sender, ok := s.resolveSenderLocked(id, actorID); ok {
-						g.Members = append(g.Members, sender)
-						existing[id] = true
-					}
-				}
-			}
-			s.groups[issue.GroupID] = g
+		if len(dedup) <= 1 {
+			issue.ChatMode = "direct"
+		} else {
+			issue.ChatMode = "group"
 		}
 	}
 
@@ -1746,29 +2045,84 @@ func (s *MemoryStore) UpdateIssue(_ context.Context, workspaceID, issueID, actor
 	s.issues[issueID] = issue
 
 	var sysMsg *model.ChatMessage
-	if statusChangedTo != nil {
+	needGroupSync := issue.GroupID != "" && (patch.Title != nil || patch.Description != nil || patch.AssigneeIDs != nil || statusChangedTo != nil)
+	if needGroupSync {
 		if g, ok := s.groups[issue.GroupID]; ok {
-			actor := s.ensureUserLocked(actorID)
-			nextSeq := g.LastSeq + 1
-			text := fmt.Sprintf("%s 将 %s 状态更新为「%s」", actor.Name, issue.Identifier, statusChangedTo.Name)
-			msg := model.ChatMessage{
-				ID:        "msg-" + shortID(),
-				GroupID:   g.ID,
-				Seq:       nextSeq,
-				OpKey:     "issue-status-" + shortID(),
-				Kind:      "system",
-				Sender:    model.SenderFromHuman(actor, actor.ID),
-				Text:      text,
-				CreatedAt: now,
-				Status:    "sent",
+			groupDirty := false
+			if patch.Title != nil && g.Name != *patch.Title {
+				g.Name = *patch.Title
+				groupDirty = true
 			}
-			s.messages[g.ID] = append(s.messages[g.ID], msg)
-			g.LastSeq = nextSeq
-			g.LastMessagePreview = text
-			g.UpdatedAt = now
-			s.groups[g.ID] = g
-			cp := cloneMessage(msg, actorID)
-			sysMsg = &cp
+			if patch.Description != nil && g.Topic != *patch.Description {
+				g.Topic = *patch.Description
+				groupDirty = true
+			}
+			if patch.AssigneeIDs != nil {
+				keepOwnerID := strings.TrimSpace(g.OwnerID)
+				if keepOwnerID == "" {
+					keepOwnerID = strings.TrimSpace(actorID)
+				}
+				removeIDs := make(map[string]bool)
+				for _, prevID := range prevAssignees {
+					prevID = strings.TrimSpace(prevID)
+					if prevID != "" && prevID != keepOwnerID && !newAssigneeSet[prevID] {
+						removeIDs[prevID] = true
+					}
+				}
+				if len(removeIDs) > 0 {
+					kept := make([]model.Sender, 0, len(g.Members))
+					for _, m := range g.Members {
+						if removeIDs[m.ID] {
+							groupDirty = true
+							continue
+						}
+						kept = append(kept, m)
+					}
+					g.Members = kept
+				}
+				existing := make(map[string]bool, len(g.Members))
+				for _, m := range g.Members {
+					existing[m.ID] = true
+				}
+				for _, sender := range newAssigneeSenders {
+					if !existing[sender.ID] {
+						g.Members = append(g.Members, sender)
+						existing[sender.ID] = true
+						groupDirty = true
+					}
+				}
+				wantDirect := len(issue.AssigneeIDs) <= 1
+				if g.IsDirect != wantDirect {
+					g.IsDirect = wantDirect
+					groupDirty = true
+				}
+			}
+			if statusChangedTo != nil {
+				actor := s.ensureUserLocked(actorID)
+				nextSeq := g.LastSeq + 1
+				text := fmt.Sprintf("%s 将 %s 状态更新为「%s」", actor.Name, issue.Identifier, statusChangedTo.Name)
+				msg := model.ChatMessage{
+					ID:        "msg-" + shortID(),
+					GroupID:   g.ID,
+					Seq:       nextSeq,
+					OpKey:     "issue-status-" + shortID(),
+					Kind:      "system",
+					Sender:    model.SenderFromHuman(actor, actor.ID),
+					Text:      text,
+					CreatedAt: now,
+					Status:    "sent",
+				}
+				s.messages[g.ID] = append(s.messages[g.ID], msg)
+				g.LastSeq = nextSeq
+				g.LastMessagePreview = text
+				groupDirty = true
+				cp := cloneMessage(msg, actorID)
+				sysMsg = &cp
+			}
+			if groupDirty {
+				g.UpdatedAt = now
+				s.groups[g.ID] = g
+			}
 		}
 	}
 
@@ -1778,11 +2132,14 @@ func (s *MemoryStore) UpdateIssue(_ context.Context, workspaceID, issueID, actor
 	}, nil
 }
 
-func (s *MemoryStore) DeleteIssue(_ context.Context, workspaceID, issueID string) error {
+func (s *MemoryStore) DeleteIssue(_ context.Context, workspaceID, issueID, actorID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
+		return err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
 		return err
 	}
 	issue, ok := s.issues[issueID]
@@ -1798,6 +2155,9 @@ func (s *MemoryStore) DeleteIssue(_ context.Context, workspaceID, issueID string
 		}
 	}
 	s.issueOrder[ws.ID] = next
+	if groupID := strings.TrimSpace(issue.GroupID); groupID != "" {
+		s.deleteGroupCascadeLocked(groupID)
+	}
 	return nil
 }
 
@@ -1841,6 +2201,9 @@ func (s *MemoryStore) ListAgents(_ context.Context, workspaceID, actorID string)
 	}
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	ids := s.agentOrder[ws.ID]
@@ -2332,64 +2695,29 @@ func (s *MemoryStore) PairAgent(_ context.Context, workspaceID, actorID, code, n
 	return cloneAgent(ag), nil
 }
 
-func (s *MemoryStore) ListWorkspaceSkills(_ context.Context, workspaceID string) ([]model.SkillEntry, error) {
+func (s *MemoryStore) ListWorkspaceSkills(_ context.Context, workspaceID, actorID string) ([]model.SkillEntry, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
 	ws, err := s.ensureWorkspaceLocked(workspaceID)
 	if err != nil {
 		return nil, err
 	}
+	if err := s.requireWorkspaceMemberLocked(ws.ID, actorID); err != nil {
+		return nil, err
+	}
 	return slices.Clone(s.workspaceSkills[ws.ID]), nil
 }
 
-func (s *MemoryStore) SyncAgentSkills(_ context.Context, workspaceID, agentID string) ([]model.SkillEntry, []model.SkillEntry, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
+func (s *MemoryStore) SyncAgentSkills(_ context.Context, workspaceID, agentID, actorID string) ([]model.SkillEntry, []model.SkillEntry, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
 	ag, err := s.resolveAgentLocked(workspaceID, agentID)
 	if err != nil {
 		return nil, nil, err
 	}
-	// Phase 1 realistic synced local skills snapshot across provider / universal / plugin roots
-	discovered := []model.SkillEntry{
-		{
-			ID:          "rsk-" + ag.ID + "-provider",
-			Key:         ag.Platform + "-local-runner",
-			Name:        ag.Badge + " 本地命令执行",
-			Description: "通过本地 Daemon 沙箱运行构建与单测",
-			Root:        "provider",
-			Enabled:     true,
-			SourcePath:  fmt.Sprintf("~/.%s/skills/%s-local-runner/SKILL.md", ag.Platform, ag.Platform),
-		},
-		{
-			ID:          "rsk-" + ag.ID + "-universal",
-			Key:         "universal-git-diff",
-			Name:        "通用 Git Diff 审阅",
-			Description: "读取工作区变更并生成风险摘要",
-			Root:        "universal",
-			Enabled:     true,
-			SourcePath:  "~/.agents/skills/universal-git-diff/SKILL.md",
-		},
-		{
-			ID:          "rsk-" + ag.ID + "-plugin",
-			Key:         "pstack-verify",
-			Name:        "PStack 实证验证插件",
-			Description: "运行真实产物验证并输出证据链",
-			Root:        "plugin",
-			Plugin:      "pstack",
-			Enabled:     true,
-			SourcePath:  "~/.agents/plugins/pstack/skills/verify/SKILL.md",
-		},
+	if actor := strings.TrimSpace(actorID); actor != "" && ag.OwnerID != actor {
+		return nil, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "仅 Agent 所有者可执行此操作")
 	}
-	existing := make(map[string]bool, len(ag.RuntimeSkills))
-	for _, sk := range ag.RuntimeSkills {
-		existing[sk.Root+":"+sk.Key] = true
-	}
-	for _, sk := range discovered {
-		if !existing[sk.Root+":"+sk.Key] {
-			ag.RuntimeSkills = append(ag.RuntimeSkills, sk)
-		}
-	}
-	s.agents[agentID] = ag
 	return slices.Clone(ag.Skills), slices.Clone(ag.RuntimeSkills), nil
 }
 
@@ -2583,7 +2911,11 @@ func (s *MemoryStore) RespondGroupInvitation(_ context.Context, workspaceID, act
 func (s *MemoryStore) ListKnowledgeFiles(_ context.Context, workspaceID, groupID, viewerID string) ([]model.KnowledgeFile, error) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	if _, err := s.resolveGroupLocked(workspaceID, groupID); err != nil {
+	g, err := s.resolveGroupLocked(workspaceID, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireGroupAccessLocked(g, viewerID, groupAccessRead); err != nil {
 		return nil, err
 	}
 	files := slices.Clone(s.knowledgeFiles[groupID])
@@ -2598,7 +2930,11 @@ func (s *MemoryStore) ListKnowledgeFiles(_ context.Context, workspaceID, groupID
 func (s *MemoryStore) AddKnowledgeFile(_ context.Context, workspaceID, groupID, actorID, name string, bytes int64, mimeType, url string) (model.KnowledgeFile, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.resolveGroupLocked(workspaceID, groupID); err != nil {
+	g, err := s.resolveGroupLocked(workspaceID, groupID)
+	if err != nil {
+		return model.KnowledgeFile{}, err
+	}
+	if err := s.requireGroupAccessLocked(g, actorID, groupAccessMember); err != nil {
 		return model.KnowledgeFile{}, err
 	}
 	actor := s.ensureUserLocked(actorID)
@@ -2616,10 +2952,14 @@ func (s *MemoryStore) AddKnowledgeFile(_ context.Context, workspaceID, groupID, 
 	return file, nil
 }
 
-func (s *MemoryStore) DeleteKnowledgeFile(_ context.Context, workspaceID, groupID, fileID string) error {
+func (s *MemoryStore) DeleteKnowledgeFile(_ context.Context, workspaceID, groupID, fileID, actorID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, err := s.resolveGroupLocked(workspaceID, groupID); err != nil {
+	g, err := s.resolveGroupLocked(workspaceID, groupID)
+	if err != nil {
+		return err
+	}
+	if err := s.requireGroupAccessLocked(g, actorID, groupAccessMember); err != nil {
 		return err
 	}
 	files := s.knowledgeFiles[groupID]

@@ -7,6 +7,7 @@ import type {
   DesktopBridge,
   DesktopDaemonBridge,
   ManagedDaemonStatus,
+  SelectDaemonWorkdirResult,
 } from '@chatbot/shared-util-desktop';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SettingsRuntimesPage } from './settings-runtimes-page';
@@ -21,8 +22,9 @@ function createDaemonStatus(
     configPath: '/Users/demo/.chatbot/daemon.json',
     configured: false,
     serverUrl: null,
+    ownerUserId: null,
     pid: null,
-    workdir: '/Users/demo',
+    workdir: '/Users/demo/ChatBotWorkspace',
     lastError: null,
     recentLogs: [],
     detectedClis: ['claude', 'codex'],
@@ -30,45 +32,64 @@ function createDaemonStatus(
   };
 }
 
-function installDesktopDaemonBridge(initialStatus: ManagedDaemonStatus) {
+function installDesktopDaemonBridge(
+  initialStatus: ManagedDaemonStatus,
+  options?: {
+    readonly selectWorkdir?: () => Promise<SelectDaemonWorkdirResult>;
+  }
+) {
   let statusListener: ((status: ManagedDaemonStatus) => void) | null = null;
+  let currentOwnerUserId = initialStatus.ownerUserId;
 
   const daemon: DesktopDaemonBridge = {
     getStatus: vi.fn().mockResolvedValue(initialStatus),
-    configureAndStart: vi.fn().mockResolvedValue(
-      createDaemonStatus({
+    configureAndStart: vi.fn(async (options) => {
+      currentOwnerUserId = options.ownerUserId ?? null;
+      return createDaemonStatus({
         state: 'running',
         configured: true,
-        serverUrl: 'http://localhost:3000',
+        serverUrl: options.serverUrl,
+        ownerUserId: currentOwnerUserId,
         pid: 4242,
         recentLogs: ['[daemon] connected to server'],
-      })
-    ),
-    start: vi.fn().mockResolvedValue(
+      });
+    }),
+    start: vi.fn(async () =>
       createDaemonStatus({
         state: 'running',
         configured: true,
         serverUrl: 'http://localhost:3000',
+        ownerUserId: currentOwnerUserId,
         pid: 4343,
       })
     ),
-    stop: vi.fn().mockResolvedValue(
+    stop: vi.fn(async () =>
       createDaemonStatus({
         state: 'stopped',
         configured: true,
         serverUrl: 'http://localhost:3000',
+        ownerUserId: currentOwnerUserId,
         pid: null,
       })
     ),
-    restart: vi.fn().mockResolvedValue(
+    restart: vi.fn(async () =>
       createDaemonStatus({
         state: 'running',
         configured: true,
         serverUrl: 'http://localhost:3000',
+        ownerUserId: currentOwnerUserId,
         pid: 4545,
       })
     ),
     probe: vi.fn().mockResolvedValue(['claude', 'codex']),
+    syncAccount: vi.fn().mockResolvedValue(initialStatus),
+    selectWorkdir: vi.fn(
+      options?.selectWorkdir ??
+        (async () => ({
+          canceled: true,
+          workdir: null,
+        }))
+    ),
     onStatusChange: vi.fn((listener: (status: ManagedDaemonStatus) => void) => {
       statusListener = listener;
       return () => {
@@ -126,6 +147,15 @@ describe('SettingsRuntimesPage', () => {
   });
 
   it('renders managed daemon card, executes one-click PAT authorization + configureAndStart, and controls restart/stop/start', async () => {
+    useSettingsStore.setState({
+      currentUser: {
+        kind: 'human',
+        id: 'user-self',
+        name: '林深',
+        isSelf: true,
+      },
+    });
+
     const loadRuntimesSpy = vi
       .spyOn(useSettingsStore.getState(), 'loadDaemonRuntimes')
       .mockResolvedValue([]);
@@ -181,6 +211,7 @@ describe('SettingsRuntimesPage', () => {
       expect(daemon.configureAndStart).toHaveBeenCalledWith({
         serverUrl: window.location.origin,
         token: 'pat_desk_1_secret',
+        ownerUserId: 'user-self',
       });
       expect(
         screen.getByTestId('managed-daemon-status-pill').textContent
@@ -272,5 +303,246 @@ describe('SettingsRuntimesPage', () => {
       ).toContain('外部运行中');
       expect(loadRuntimesSpy).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('warns on daemon owner mismatch, disables plain start, and re-authorizes for the current account', async () => {
+    useSettingsStore.setState({
+      currentUser: {
+        kind: 'human',
+        id: 'user-self',
+        name: '林深',
+        isSelf: true,
+      },
+    });
+
+    const loadRuntimesSpy = vi
+      .spyOn(useSettingsStore.getState(), 'loadDaemonRuntimes')
+      .mockResolvedValue([]);
+
+    const createPatSpy = vi
+      .spyOn(useSettingsStore.getState(), 'createPersonalAccessToken')
+      .mockResolvedValue({
+        token: {
+          id: 'pat-reauth-1',
+          userId: 'user-self',
+          name: 'desktop-daemon',
+          tokenPrefix: 'pat_reauth',
+          createdAt: '2026-12-11T05:00:00.000Z',
+        },
+        plainToken: 'pat_reauth_secret',
+      });
+
+    const { daemon } = installDesktopDaemonBridge(
+      createDaemonStatus({
+        state: 'stopped',
+        configured: true,
+        serverUrl: 'http://127.0.0.1:7900',
+        ownerUserId: 'user-other',
+      })
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    const mismatchBanner = await screen.findByTestId(
+      'managed-daemon-owner-mismatch'
+    );
+    expect(mismatchBanner.getAttribute('role')).toBe('status');
+    expect(mismatchBanner.textContent).toContain('其他账号');
+    expect(mismatchBanner.textContent).toContain('已跳过自动启动');
+
+    const startButton = screen.getByRole('button', { name: '启动 Daemon' });
+    expect((startButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(startButton);
+    expect(daemon.start).not.toHaveBeenCalled();
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '为当前账号重新授权并启动' })
+    );
+
+    await waitFor(() => {
+      expect(createPatSpy).toHaveBeenCalledWith('desktop-daemon');
+      expect(daemon.configureAndStart).toHaveBeenCalledWith({
+        serverUrl: window.location.origin,
+        token: 'pat_reauth_secret',
+        ownerUserId: 'user-self',
+      });
+      expect(
+        screen.getByTestId('managed-daemon-status-pill').textContent
+      ).toContain('运行中');
+    });
+    expect(screen.queryByTestId('managed-daemon-owner-mismatch')).toBeNull();
+    expect(loadRuntimesSpy).toHaveBeenCalled();
+  });
+
+  it('warns on legacy unattributed external daemon and still allows stopping it', async () => {
+    useSettingsStore.setState({
+      currentUser: {
+        kind: 'human',
+        id: 'user-self',
+        name: '林深',
+        isSelf: true,
+      },
+    });
+
+    const { daemon } = installDesktopDaemonBridge(
+      createDaemonStatus({
+        state: 'external',
+        configured: true,
+        serverUrl: 'http://127.0.0.1:7900',
+        ownerUserId: null,
+        pid: 8888,
+      })
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    const mismatchBanner = await screen.findByTestId(
+      'managed-daemon-owner-mismatch'
+    );
+    expect(mismatchBanner.textContent).toContain('未归属账号');
+
+    expect(
+      screen.getByRole('button', { name: '为当前账号重新授权并启动' })
+    ).toBeTruthy();
+
+    const stopButton = screen.getByRole('button', { name: '停止' });
+    expect((stopButton as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(stopButton);
+
+    await waitFor(() => {
+      expect(daemon.stop).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('does not show false owner mismatch when an older desktop main process omits ownerUserId', async () => {
+    useSettingsStore.setState({
+      currentUser: {
+        kind: 'human',
+        id: 'user-self',
+        name: '林深',
+        isSelf: true,
+      },
+    });
+
+    const { daemon } = installDesktopDaemonBridge(
+      createDaemonStatus({
+        state: 'running',
+        configured: true,
+        serverUrl: 'http://127.0.0.1:7900',
+        ownerUserId: undefined as unknown as null,
+        pid: 7777,
+      })
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('managed-daemon-status-pill').textContent
+      ).toContain('运行中');
+    });
+
+    expect(screen.queryByTestId('managed-daemon-owner-mismatch')).toBeNull();
+    expect(
+      screen.queryByRole('button', { name: '为当前账号重新授权并启动' })
+    ).toBeNull();
+
+    const restartButton = screen.getByRole('button', { name: '重启' });
+    const stopButton = screen.getByRole('button', { name: '停止' });
+    expect((restartButton as HTMLButtonElement).disabled).toBe(false);
+    expect((stopButton as HTMLButtonElement).disabled).toBe(false);
+
+    fireEvent.click(restartButton);
+    await waitFor(() => {
+      expect(daemon.restart).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it('displays 工作目录 and updates it when clicking 更改目录, refreshing runtimes if running', async () => {
+    const loadRuntimesSpy = vi
+      .spyOn(useSettingsStore.getState(), 'loadDaemonRuntimes')
+      .mockResolvedValue([]);
+
+    const updatedStatus = createDaemonStatus({
+      state: 'running',
+      configured: true,
+      serverUrl: 'http://127.0.0.1:7900',
+      pid: 5151,
+      workdir: '/Users/demo/Projects/chatbot-agent',
+    });
+
+    const { daemon } = installDesktopDaemonBridge(
+      createDaemonStatus({
+        state: 'running',
+        configured: true,
+        serverUrl: 'http://127.0.0.1:7900',
+        pid: 5050,
+        workdir: '/Users/demo/ChatBotWorkspace',
+      }),
+      {
+        selectWorkdir: async () => ({
+          canceled: false,
+          workdir: '/Users/demo/Projects/chatbot-agent',
+          status: updatedStatus,
+        }),
+      }
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    const workdirEl = await screen.findByTestId('managed-daemon-workdir');
+    expect(screen.getByText('工作目录')).toBeTruthy();
+    expect(workdirEl.textContent).toBe('/Users/demo/ChatBotWorkspace');
+    expect(workdirEl.getAttribute('title')).toBe('/Users/demo/ChatBotWorkspace');
+
+    const changeBtn = screen.getByRole('button', { name: '更改目录' });
+    fireEvent.click(changeBtn);
+
+    await waitFor(() => {
+      expect(daemon.selectWorkdir).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('managed-daemon-workdir').textContent).toBe(
+        '/Users/demo/Projects/chatbot-agent'
+      );
+      expect(
+        screen.getByTestId('managed-daemon-workdir').getAttribute('title')
+      ).toBe('/Users/demo/Projects/chatbot-agent');
+      expect(loadRuntimesSpy).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.queryByTestId('managed-daemon-error')).toBeNull();
+  });
+
+  it('displays an inline alert when 更改目录 rejects an unsafe path', async () => {
+    const initialStatus = createDaemonStatus({
+      state: 'stopped',
+      configured: true,
+      serverUrl: 'http://127.0.0.1:7900',
+      workdir: '/Users/demo/ChatBotWorkspace',
+    });
+
+    const { daemon } = installDesktopDaemonBridge(initialStatus, {
+      selectWorkdir: async () => ({
+        canceled: false,
+        workdir: null,
+        error:
+          '不能将用户主目录（$HOME）设为 Agent 工作目录，请选择专用子目录（例如 ~/ChatBotWorkspace）',
+        status: initialStatus,
+      }),
+    });
+
+    render(<SettingsRuntimesPage />);
+
+    await screen.findByTestId('managed-daemon-workdir');
+
+    fireEvent.click(screen.getByRole('button', { name: '更改目录' }));
+
+    await waitFor(() => {
+      expect(daemon.selectWorkdir).toHaveBeenCalledTimes(1);
+      const alert = screen.getByTestId('managed-daemon-error');
+      expect(alert.getAttribute('role')).toBe('alert');
+      expect(alert.textContent).toContain('$HOME');
+    });
+    expect(screen.getByTestId('managed-daemon-workdir').textContent).toBe(
+      '/Users/demo/ChatBotWorkspace'
+    );
   });
 });

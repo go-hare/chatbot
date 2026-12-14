@@ -460,3 +460,9 @@ func (s *PostgresStore) DeleteCheckinCursorsForAgent(ctx context.Context, agentI
 		Where("agent_id = ?", agentID).
 		Delete(&agentCheckinCursorRow{}).Error
 }
+
+func (s *PostgresStore) DeleteCheckinCursorsForGroup(ctx context.Context, groupID string) error {
+	return s.db.WithContext(ctx).
+		Where("group_id = ?", groupID).
+		Delete(&agentCheckinCursorRow{}).Error
+}

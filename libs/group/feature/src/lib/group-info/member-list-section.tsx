@@ -14,7 +14,9 @@ export interface MemberListSectionProps {
   readonly membersCount: number;
   readonly humans: readonly HumanSender[];
   readonly agents: readonly AgentSender[];
-  readonly ownerId: string;
+  readonly ownerId?: string;
+  readonly currentUserId?: string;
+  readonly isGroupOwner: boolean;
   readonly ownAgentIdSet: ReadonlySet<string>;
   readonly collabSummary: ResolvedCollabSummary;
   readonly onOpenAddMembers: (anchorRect: DOMRect) => void;
@@ -22,7 +24,6 @@ export interface MemberListSectionProps {
   readonly onMentionAgent: (agent: AgentSender) => void;
   readonly onOpenWakeSettings?: (agent: AgentSender) => void;
   readonly onRemoveMember: (memberId: string) => void;
-  readonly onTransferOwner: (memberId: string) => void;
 }
 
 const MENU_ITEM_CLS =
@@ -83,6 +84,8 @@ export function MemberListSection({
   humans,
   agents,
   ownerId,
+  currentUserId,
+  isGroupOwner,
   ownAgentIdSet,
   collabSummary,
   onOpenAddMembers,
@@ -90,7 +93,6 @@ export function MemberListSection({
   onMentionAgent,
   onOpenWakeSettings,
   onRemoveMember,
-  onTransferOwner,
 }: MemberListSectionProps) {
   const [openMenuMemberId, setOpenMenuMemberId] = useState<string | null>(null);
   const openMenuContainerRef = useRef<HTMLDivElement | null>(null);
@@ -150,7 +152,10 @@ export function MemberListSection({
       <SectionHeader title={`真人 · ${humans.length}`} />
       <div className="space-y-0.5 px-2.5 pb-1">
         {humans.map((human) => {
-          const isOwner = human.id === ownerId;
+          const isOwner = Boolean(ownerId && human.id === ownerId);
+          const isSelfHuman = currentUserId
+            ? human.id === currentUserId
+            : Boolean(human.isSelf);
           const isMenuOpen = openMenuMemberId === human.id;
           return (
             <div
@@ -168,16 +173,11 @@ export function MemberListSection({
                   <span className="truncate text-ui-base font-medium text-ink">{human.name}</span>
                   {isOwner ? <TagPill className="bg-surface-hover text-ink-secondary" label="群主" /> : null}
                   <TagPill className="bg-brand-human text-white" label="真人" />
-                  {human.isSelf ? <TagPill className="bg-surface-inverse text-white" label="你" /> : null}
+                  {isSelfHuman ? <TagPill className="bg-surface-inverse text-white" label="你" /> : null}
                 </div>
               </button>
-              {!human.isSelf ? (
+              {isGroupOwner && !isSelfHuman ? (
                 <MemberActionMenu memberName={human.name} isOpen={isMenuOpen} onToggle={() => toggleMenu(human.id)}>
-                  {!isOwner ? (
-                    <button type="button" role="menuitem" onClick={() => runAction(() => onTransferOwner(human.id))} className={MENU_ITEM_CLS}>
-                      设为群主
-                    </button>
-                  ) : null}
                   <button type="button" role="menuitem" onClick={() => runAction(() => onRemoveMember(human.id))} className={DANGER_ITEM_CLS}>
                     移出
                   </button>
@@ -229,9 +229,11 @@ export function MemberListSection({
                     唤醒设置
                   </button>
                 ) : null}
-                <button type="button" role="menuitem" onClick={() => runAction(() => onRemoveMember(agent.id))} className={DANGER_ITEM_CLS}>
-                  移出
-                </button>
+                {isGroupOwner ? (
+                  <button type="button" role="menuitem" onClick={() => runAction(() => onRemoveMember(agent.id))} className={DANGER_ITEM_CLS}>
+                    移出
+                  </button>
+                ) : null}
               </MemberActionMenu>
             </div>
           );

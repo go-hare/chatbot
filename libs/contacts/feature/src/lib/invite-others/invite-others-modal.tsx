@@ -6,15 +6,20 @@ import {
   useState,
   type FormEvent,
 } from 'react';
+import { useContactsStore } from '@chatbot/contacts-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
-import type { Sender } from '@chatbot/shared-util-domain';
+import {
+  buildGroupInviteUrl,
+  type ContactSearchResult,
+  type GroupInvite,
+  type Sender,
+} from '@chatbot/shared-util-domain';
 import { Modal } from '@chatbot/shared-ui';
 import { ArrowLeft } from 'lucide-react';
 import { InviteContactsStep } from './invite-contacts-step';
 import { InviteEmailStep, type EmailMatchState } from './invite-email-step';
 import {
   buildDeterministicToken,
-  deriveUserFromEmail,
   type InviteOthersStep,
 } from './invite-helpers';
 import { InviteLinkStep } from './invite-link-step';
@@ -27,8 +32,16 @@ export interface InviteOthersModalProps {
   readonly onOpenChange: (isOpen: boolean) => void;
   readonly groupId: string | null;
   readonly groupName: string;
+  readonly currentUserId?: string;
   readonly candidates: readonly Sender[];
   readonly onAddMember: (member: Sender) => Promise<void>;
+  readonly onSearchContacts?: (
+    query: string
+  ) => Promise<readonly ContactSearchResult[]>;
+  readonly onCreateGroupInvite?: (
+    groupId: string,
+    reset?: boolean
+  ) => Promise<GroupInvite>;
 }
 
 export function InviteOthersModal({
@@ -36,9 +49,15 @@ export function InviteOthersModal({
   onOpenChange,
   groupId,
   groupName,
+  currentUserId,
   candidates,
   onAddMember,
+  onSearchContacts,
+  onCreateGroupInvite,
 }: InviteOthersModalProps) {
+  const storeSearchContacts = useContactsStore((s) => s.searchContacts);
+  const searchContacts = onSearchContacts ?? storeSearchContacts;
+
   const [step, setStep] = useState<InviteOthersStep>({ kind: 'ways' });
   const [searchQuery, setSearchQuery] = useState('');
   const [candidateSnapshot, setCandidateSnapshot] = useState<readonly Sender[]>(
@@ -52,10 +71,18 @@ export function InviteOthersModal({
   const [emailInput, setEmailInput] = useState('');
   const [emailError, setEmailError] = useState<string | null>(null);
   const [emailMatch, setEmailMatch] = useState<EmailMatchState | null>(null);
+  const [emailNotFound, setEmailNotFound] = useState(false);
+  const [emailSearching, setEmailSearching] = useState(false);
+  const [emailSending, setEmailSending] = useState(false);
 
   const [linkRevision, setLinkRevision] = useState(0);
+  const [groupInvite, setGroupInvite] = useState<GroupInvite | null>(null);
+  const [linkLoading, setLinkLoading] = useState(false);
+  const [linkError, setLinkError] = useState<string | null>(null);
   const [copiedLink, setCopiedLink] = useState(false);
   const copyTimerRef = useRef<number | null>(null);
+  const linkRequestSeqRef = useRef(0);
+  const lookupRequestSeqRef = useRef(0);
   const candidatesRef = useRef(candidates);
   candidatesRef.current = candidates;
 
@@ -67,7 +94,42 @@ export function InviteOthersModal({
     setCopiedLink(false);
   }, []);
 
+  const loadGroupInvite = useCallback(
+    async (reset = false) => {
+      if (!onCreateGroupInvite || !groupId) {
+        return;
+      }
+      const seq = ++linkRequestSeqRef.current;
+      setLinkLoading(true);
+      setLinkError(null);
+      try {
+        const created = await onCreateGroupInvite(groupId, reset);
+        if (linkRequestSeqRef.current !== seq) {
+          return;
+        }
+        setGroupInvite(created);
+      } catch (err) {
+        if (linkRequestSeqRef.current !== seq) {
+          return;
+        }
+        setGroupInvite(null);
+        setLinkError(
+          err instanceof Error && err.message
+            ? err.message
+            : '生成群邀请链接失败，请稍后重试'
+        );
+      } finally {
+        if (linkRequestSeqRef.current === seq) {
+          setLinkLoading(false);
+        }
+      }
+    },
+    [onCreateGroupInvite, groupId]
+  );
+
   useEffect(() => {
+    linkRequestSeqRef.current += 1;
+    lookupRequestSeqRef.current += 1;
     if (!isOpen) {
       clearCopiedState();
       return;
@@ -80,9 +142,33 @@ export function InviteOthersModal({
     setEmailInput('');
     setEmailError(null);
     setEmailMatch(null);
+    setEmailNotFound(false);
+    setEmailSearching(false);
+    setEmailSending(false);
     setLinkRevision(0);
+    setGroupInvite(null);
+    setLinkLoading(false);
+    setLinkError(null);
     clearCopiedState();
   }, [isOpen, groupId, clearCopiedState]);
+
+  useEffect(() => {
+    if (!isOpen || step.kind !== 'link') {
+      return;
+    }
+    if (onCreateGroupInvite && groupId && !groupInvite && !linkLoading && !linkError) {
+      void loadGroupInvite(false);
+    }
+  }, [
+    isOpen,
+    step.kind,
+    onCreateGroupInvite,
+    groupId,
+    groupInvite,
+    linkLoading,
+    linkError,
+    loadGroupInvite,
+  ]);
 
   useEffect(() => {
     return () => {
@@ -111,12 +197,16 @@ export function InviteOthersModal({
     });
   }, [candidateSnapshot, searchQuery]);
 
-  const inviteToken = useMemo(
+  const fallbackToken = useMemo(
     () => buildDeterministicToken(groupId, linkRevision),
     [groupId, linkRevision]
   );
 
-  const inviteUrl = `https://chatbot.local/join/${groupId ?? 'group'}?invite=${inviteToken}`;
+  const activeInviteCode = onCreateGroupInvite
+    ? (groupInvite?.code ?? null)
+    : fallbackToken;
+
+  const inviteUrl = activeInviteCode ? buildGroupInviteUrl(activeInviteCode) : '';
 
   const handleInviteCandidate = async (member: Sender) => {
     if (invitingId || invitedIds.has(member.id)) {
@@ -135,31 +225,88 @@ export function InviteOthersModal({
     }
   };
 
-  const handleLookupEmail = (event: FormEvent) => {
+  const handleLookupEmail = async (event: FormEvent) => {
     event.preventDefault();
     const trimmed = emailInput.trim();
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(trimmed)) {
-      setEmailError('请输入有效的邮箱地址，例如 alex@team.dev');
+    if (!trimmed) {
+      setEmailError('请输入对方邮箱、昵称或名片码');
       setEmailMatch(null);
+      setEmailNotFound(false);
       return;
     }
+
+    const seq = ++lookupRequestSeqRef.current;
     setEmailError(null);
-    setEmailMatch({
-      email: trimmed,
-      user: deriveUserFromEmail(trimmed),
-      sent: false,
-    });
+    setEmailMatch(null);
+    setEmailNotFound(false);
+    setEmailSearching(true);
+
+    try {
+      const results = await searchContacts(trimmed);
+      if (lookupRequestSeqRef.current !== seq) {
+        return;
+      }
+      const eligible = results.filter((entry) => {
+        if (currentUserId && entry.sender.id === currentUserId) {
+          return false;
+        }
+        if (entry.sender.kind === 'human' && entry.sender.isSelf) {
+          return false;
+        }
+        return true;
+      });
+      const matched =
+        eligible.find((entry) => entry.sender.kind === 'human') ?? eligible[0];
+
+      if (!matched) {
+        setEmailNotFound(true);
+        return;
+      }
+      setEmailMatch({
+        query: trimmed,
+        user: matched.sender,
+        sent: false,
+      });
+    } catch (err) {
+      if (lookupRequestSeqRef.current !== seq) {
+        return;
+      }
+      setEmailError(
+        err instanceof Error && err.message
+          ? err.message
+          : '查找账号失败，请稍后重试'
+      );
+    } finally {
+      if (lookupRequestSeqRef.current === seq) {
+        setEmailSearching(false);
+      }
+    }
   };
 
   const handleSendEmailInvite = async () => {
-    if (!emailMatch || emailMatch.sent) {
+    if (!emailMatch || emailMatch.sent || emailSending) {
       return;
     }
-    await onAddMember(emailMatch.user);
-    setEmailMatch((prev) => (prev ? { ...prev, sent: true } : null));
+    setEmailSending(true);
+    setEmailError(null);
+    try {
+      await onAddMember(emailMatch.user);
+      setEmailMatch((prev) => (prev ? { ...prev, sent: true } : null));
+    } catch (err) {
+      setEmailError(
+        err instanceof Error && err.message
+          ? err.message
+          : '添加到群聊失败，请稍后重试'
+      );
+    } finally {
+      setEmailSending(false);
+    }
   };
 
   const handleCopyInviteLink = async () => {
+    if (!inviteUrl) {
+      return;
+    }
     const ok = await getDesktopBridge().copyText(inviteUrl);
     if (ok) {
       clearCopiedState();
@@ -173,6 +320,10 @@ export function InviteOthersModal({
 
   const handleResetLink = () => {
     clearCopiedState();
+    if (onCreateGroupInvite && groupId) {
+      void loadGroupInvite(true);
+      return;
+    }
     setLinkRevision((prev) => prev + 1);
   };
 
@@ -229,12 +380,19 @@ export function InviteOthersModal({
                 emailInput={emailInput}
                 emailError={emailError}
                 emailMatch={emailMatch}
+                emailNotFound={emailNotFound}
+                isSearching={emailSearching}
+                isSending={emailSending}
                 onEmailInputChange={(value) => {
                   setEmailInput(value);
                   setEmailError(null);
+                  setEmailNotFound(false);
                 }}
-                onSubmitLookup={handleLookupEmail}
+                onSubmitLookup={(event) => {
+                  void handleLookupEmail(event);
+                }}
                 onSendEmailInvite={handleSendEmailInvite}
+                onOpenInviteLink={() => setStep({ kind: 'link' })}
               />
             ) : null}
 
@@ -242,9 +400,19 @@ export function InviteOthersModal({
               <InviteLinkStep
                 groupName={groupName}
                 inviteUrl={inviteUrl}
+                inviteCode={activeInviteCode}
                 copiedLink={copiedLink}
+                isLoading={linkLoading}
+                error={linkError}
                 onCopyInviteLink={handleCopyInviteLink}
                 onResetLink={handleResetLink}
+                onRetry={
+                  onCreateGroupInvite && groupId
+                    ? () => {
+                        void loadGroupInvite(false);
+                      }
+                    : undefined
+                }
               />
             ) : null}
           </Modal.Body>

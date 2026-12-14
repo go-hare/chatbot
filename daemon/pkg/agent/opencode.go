@@ -121,23 +121,99 @@ func openCodeEnvironment(cfg Config, opts ExecOptions) ([]string, error) {
 	// credentials in the agent's own working tree, where the agent can commit
 	// them. Such runs are refused rather than started without their servers —
 	// see ErrOpenCodeV2MCPUnsupported.
+	if opts.RestrictedMode {
+		// Strip OPENCODE_PERMISSION so inherited or custom env cannot auto-allow tools.
+		filtered := make([]string, 0, len(env))
+		for _, entry := range env {
+			key, _, _ := strings.Cut(entry, "=")
+			if strings.EqualFold(key, "OPENCODE_PERMISSION") {
+				continue
+			}
+			filtered = append(filtered, entry)
+		}
+		env = filtered
+	}
 	if opencodeUsesV2Contract(cfg) {
-		if err := opencodeCheckMCPSupport(opts.McpConfig); err != nil {
-			return nil, err
+		if !opts.RestrictedMode {
+			if err := opencodeCheckMCPSupport(opts.McpConfig); err != nil {
+				return nil, err
+			}
 		}
 	} else {
-		mcpContent, err := buildOpenCodeMCPConfigContent(opts.McpConfig)
+		rawMCP := opts.McpConfig
+		if opts.RestrictedMode {
+			rawMCP = json.RawMessage("{}")
+		}
+		mcpContent, err := buildOpenCodeMCPConfigContent(rawMCP)
 		if err != nil {
 			return nil, err
 		}
 		if mcpContent != "" {
-			if _, dup := cfg.Env["OPENCODE_CONFIG_CONTENT"]; dup {
+			if _, dup := cfg.Env["OPENCODE_CONFIG_CONTENT"]; dup && cfg.Logger != nil {
 				cfg.Logger.Warn("agent.custom_env sets OPENCODE_CONFIG_CONTENT but agent.mcp_config takes precedence and overrides it")
 			}
-			env = append(env, "OPENCODE_CONFIG_CONTENT="+mcpContent)
+			env = replaceEnvValue(env, "OPENCODE_CONFIG_CONTENT", mcpContent)
 		}
 	}
 	return env, nil
+}
+
+func buildOpenCodeRunArgs(cfg Config, opts ExecOptions) []string {
+	usesV2 := opencodeUsesV2Contract(cfg)
+
+	args := []string{"run", "--format", "json"}
+	if !opts.RestrictedMode {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	// Anchor OpenCode's project discovery (AGENTS.md walk-up + .opencode/skills/
+	// project config scan) at the task workdir. Without this, OpenCode falls
+	// back to PWD (inherited from the daemon process) or process.cwd(), which
+	// in self-host deployments can resolve to the user's shell working
+	// directory and silently bypass the per-task workdir — agents lose
+	// visibility into their assigned skills and AGENTS.md instructions.
+	// PWD is also overridden below because OpenCode prefers PWD over cwd when
+	// `--dir` is absent and uses it as the starting point for any further
+	// path resolution.
+	//
+	// 2.x removed `--dir` outright and anchors on the process cwd instead, which
+	// cmd.Dir and the PWD override below already provide. Passing it there is
+	// not a no-op: the CLI rejects the unknown flag and the run dies before it
+	// starts (GH #8586).
+	if opts.Cwd != "" && !usesV2 {
+		args = append(args, "--dir", opts.Cwd)
+	}
+	model := opts.Model
+	if usesV2 {
+		// 2.x dropped `--variant` and reads the variant off the model string.
+		folded, ok := opencodeModelArg(model, opts.ThinkingLevel)
+		if !ok && cfg.Logger != nil {
+			cfg.Logger.Warn("opencode: thinking level needs an explicit model on OpenCode 2.x; ignoring",
+				"thinkingLevel", opts.ThinkingLevel)
+		}
+		model = folded
+	}
+	if model != "" {
+		args = append(args, "--model", model)
+	}
+	if opts.ThinkingLevel != "" && !usesV2 {
+		args = append(args, "--variant", opts.ThinkingLevel)
+	}
+	// OpenCode's `run` subcommand has no --prompt flag — passing one makes the
+	// CLI exit 1 with a usage dump before sending anything (checked against
+	// OpenCode 1.17.7). SystemPrompt is therefore never forwarded; the runtime
+	// brief reaches the agent through the per-task AGENTS.md the daemon writes
+	// into the workdir, which OpenCode loads itself (MUL-5392). Same constraint
+	// as the DevEco backend, which was forked from this one.
+	if opts.MaxTurns > 0 && cfg.Logger != nil {
+		cfg.Logger.Warn("opencode does not support --max-turns; ignoring", "maxTurns", opts.MaxTurns)
+	}
+	if opts.ResumeSessionID != "" {
+		args = append(args, "--session", opts.ResumeSessionID)
+	}
+	if !opts.RestrictedMode {
+		args = append(args, filterCustomArgs(opts.CustomArgs, opencodeBlockedArgs, cfg.Logger)...)
+	}
+	return args
 }
 
 func (b *opencodeBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
@@ -160,54 +236,7 @@ func (b *opencodeBackend) Execute(ctx context.Context, prompt string, opts ExecO
 	// See opencode_v2.go for what 2.x changed and why the differences are
 	// handled together rather than one flag at a time.
 	usesV2 := opencodeUsesV2Contract(b.cfg)
-
-	args := []string{"run", "--format", "json", "--dangerously-skip-permissions"}
-	// Anchor OpenCode's project discovery (AGENTS.md walk-up + .opencode/skills/
-	// project config scan) at the task workdir. Without this, OpenCode falls
-	// back to PWD (inherited from the daemon process) or process.cwd(), which
-	// in self-host deployments can resolve to the user's shell working
-	// directory and silently bypass the per-task workdir — agents lose
-	// visibility into their assigned skills and AGENTS.md instructions.
-	// PWD is also overridden below because OpenCode prefers PWD over cwd when
-	// `--dir` is absent and uses it as the starting point for any further
-	// path resolution.
-	//
-	// 2.x removed `--dir` outright and anchors on the process cwd instead, which
-	// cmd.Dir and the PWD override below already provide. Passing it there is
-	// not a no-op: the CLI rejects the unknown flag and the run dies before it
-	// starts (GH #8586).
-	if opts.Cwd != "" && !usesV2 {
-		args = append(args, "--dir", opts.Cwd)
-	}
-	model := opts.Model
-	if usesV2 {
-		// 2.x dropped `--variant` and reads the variant off the model string.
-		folded, ok := opencodeModelArg(model, opts.ThinkingLevel)
-		if !ok {
-			b.cfg.Logger.Warn("opencode: thinking level needs an explicit model on OpenCode 2.x; ignoring",
-				"thinkingLevel", opts.ThinkingLevel)
-		}
-		model = folded
-	}
-	if model != "" {
-		args = append(args, "--model", model)
-	}
-	if opts.ThinkingLevel != "" && !usesV2 {
-		args = append(args, "--variant", opts.ThinkingLevel)
-	}
-	// OpenCode's `run` subcommand has no --prompt flag — passing one makes the
-	// CLI exit 1 with a usage dump before sending anything (checked against
-	// OpenCode 1.17.7). SystemPrompt is therefore never forwarded; the runtime
-	// brief reaches the agent through the per-task AGENTS.md the daemon writes
-	// into the workdir, which OpenCode loads itself (MUL-5392). Same constraint
-	// as the DevEco backend, which was forked from this one.
-	if opts.MaxTurns > 0 {
-		b.cfg.Logger.Warn("opencode does not support --max-turns; ignoring", "maxTurns", opts.MaxTurns)
-	}
-	if opts.ResumeSessionID != "" {
-		args = append(args, "--session", opts.ResumeSessionID)
-	}
-	args = append(args, filterCustomArgs(opts.CustomArgs, opencodeBlockedArgs, b.cfg.Logger)...)
+	args := buildOpenCodeRunArgs(b.cfg, opts)
 	// The task prompt is delivered on stdin, never argv — see the StdinPipe
 	// wiring below. `opencode run` merges its variadic [message..] positional
 	// with whatever is piped in, so an invocation that passes no positional

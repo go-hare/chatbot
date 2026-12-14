@@ -1,11 +1,11 @@
 {
-  "version": "0.0.1",
-  "publishedAt": "2026-12-11T00:00:00Z",
-  "notes": "ChatBot 桌面端当前版本。",
+  "version": "0.0.2",
+  "publishedAt": "2026-12-11T07:30:00Z",
+  "notes": "• 极简模式替换为各平台官方矢量 Logo\n• 新增桌面端版本检查与顶栏更新提醒\n• 修复真人私聊已读回执与跨空间单聊同步",
   "mandatory": false,
   "minSupportedVersion": "0.0.1",
   "downloadUrl": "",
-  "releasePageUrl": "",
+  "releasePageUrl": "https://chatbot.local/releases/v0.0.2",
   "sha256": "",
   "size": 0,
   "assets": {

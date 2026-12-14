@@ -10,15 +10,75 @@ import {
 } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
 
-export function filterMentionCandidates(
-  candidates: readonly Sender[],
+export const ALL_AGENTS_MENTION_ID = '__all_agents__';
+export const ALL_AGENTS_MENTION_NAME = '所有agent';
+
+export interface AllAgentsMentionCandidate {
+  readonly kind: 'all-agents';
+  readonly id: typeof ALL_AGENTS_MENTION_ID;
+  readonly name: typeof ALL_AGENTS_MENTION_NAME;
+  readonly count: number;
+}
+
+export type MentionCandidate = Sender | AllAgentsMentionCandidate;
+
+export interface MentionTokenSpan {
+  readonly start: number;
+  readonly end: number;
+  readonly query: string;
+}
+
+export interface MentionInsertionResult {
+  readonly text: string;
+  readonly caretPos: number;
+}
+
+const ALL_AGENTS_SEARCH_TERMS = [
+  '所有agent',
+  '所有 agent',
+  '全部agent',
+  '全部 agent',
+  'all',
+  'all agents',
+  'agent',
+  'agents',
+  '全体成员',
+  '所有成员',
+] as const;
+
+export function buildMentionCandidates(
+  candidates: readonly Sender[]
+): readonly MentionCandidate[] {
+  const agentCount = candidates.reduce(
+    (count, candidate) => (candidate.kind === 'agent' ? count + 1 : count),
+    0
+  );
+  if (agentCount < 2) {
+    return candidates;
+  }
+  const allAgentsEntry: AllAgentsMentionCandidate = {
+    kind: 'all-agents',
+    id: ALL_AGENTS_MENTION_ID,
+    name: ALL_AGENTS_MENTION_NAME,
+    count: agentCount,
+  };
+  return [allAgentsEntry, ...candidates];
+}
+
+export function filterMentionCandidates<T extends MentionCandidate>(
+  candidates: readonly T[],
   query: string
-): readonly Sender[] {
+): readonly T[] {
   const normalizedQuery = query.trim().toLowerCase();
   if (!normalizedQuery) {
     return candidates;
   }
   return candidates.filter((candidate) => {
+    if (candidate.kind === 'all-agents') {
+      return ALL_AGENTS_SEARCH_TERMS.some((term) =>
+        term.includes(normalizedQuery)
+      );
+    }
     if (candidate.name.toLowerCase().includes(normalizedQuery)) {
       return true;
     }
@@ -32,21 +92,73 @@ export function filterMentionCandidates(
   });
 }
 
+export function findActiveMentionToken(
+  value: string,
+  caretPos: number = value.length
+): MentionTokenSpan | null {
+  const clampedCaret = Math.max(0, Math.min(caretPos, value.length));
+  const prefix = value.slice(0, clampedCaret);
+  const match = /(?:^|\s)@([^\s@]*)$/.exec(prefix);
+  if (!match) {
+    return null;
+  }
+  const query = match[1] ?? '';
+  const start = clampedCaret - query.length - 1;
+  return {
+    start,
+    end: clampedCaret,
+    query,
+  };
+}
+
+export function insertMentionAtSpan(
+  currentText: string,
+  name: string,
+  span?: MentionTokenSpan | null
+): MentionInsertionResult {
+  const insertion = `@${name} `;
+  if (
+    span &&
+    span.start >= 0 &&
+    span.end >= span.start &&
+    span.end <= currentText.length
+  ) {
+    const before = currentText.slice(0, span.start);
+    const after = currentText.slice(span.end);
+    return {
+      text: `${before}${insertion}${after}`,
+      caretPos: before.length + insertion.length,
+    };
+  }
+  const fallbackSpan = findActiveMentionToken(currentText, currentText.length);
+  if (fallbackSpan) {
+    const before = currentText.slice(0, fallbackSpan.start);
+    const after = currentText.slice(fallbackSpan.end);
+    return {
+      text: `${before}${insertion}${after}`,
+      caretPos: before.length + insertion.length,
+    };
+  }
+  const needsSpace = currentText.length > 0 && !/\s$/.test(currentText);
+  const nextText = `${currentText}${needsSpace ? ' ' : ''}${insertion}`;
+  return {
+    text: nextText,
+    caretPos: nextText.length,
+  };
+}
+
 export function insertMentionText(currentText: string, name: string): string {
-  const replaced = currentText.replace(/@[^\s@]*$/, `@${name} `);
-  return replaced === currentText
-    ? `${currentText}${currentText && !currentText.endsWith(' ') ? ' ' : ''}@${name} `
-    : replaced;
+  return insertMentionAtSpan(currentText, name).text;
 }
 
 export interface MentionPopoverProps {
   readonly open: boolean;
   readonly query: string;
-  readonly candidates?: readonly Sender[];
+  readonly candidates?: readonly MentionCandidate[];
   readonly agents?: readonly AgentSender[];
   readonly activeIndex?: number;
   readonly onActiveIndexChange?: (index: number) => void;
-  readonly onSelectCandidate?: (candidate: Sender) => void;
+  readonly onSelectCandidate?: (candidate: MentionCandidate) => void;
   readonly onClose: () => void;
 }
 
@@ -65,8 +177,8 @@ export function MentionPopover({
   const optionRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const [internalActiveIndex, setInternalActiveIndex] = useState(0);
 
-  const sourceCandidates = useMemo<readonly Sender[]>(
-    () => candidates ?? agents ?? [],
+  const sourceCandidates = useMemo<readonly MentionCandidate[]>(
+    () => candidates ?? (agents ? buildMentionCandidates(agents) : []),
     [candidates, agents]
   );
 
@@ -132,7 +244,7 @@ export function MentionPopover({
     }
   }, [isVisible, clampedActiveIndex]);
 
-  const handleSelectCandidate = (candidate: Sender) => {
+  const handleSelectCandidate = (candidate: MentionCandidate) => {
     if (onSelectCandidate) {
       onSelectCandidate(candidate);
       return;
@@ -179,33 +291,59 @@ export function MentionPopover({
                     isSelected ? 'bg-indigo-50/90' : 'hover:bg-indigo-50/70'
                   )}
                 >
-                  <AgentAvatar
-                    sender={candidate}
-                    size="sm"
-                    showStatusDot={candidate.kind === 'agent'}
-                  />
-                  <div className="min-w-0 flex-1">
-                    <div className="flex items-center gap-1.5">
-                      <span className="truncate text-ui font-medium text-ink">
-                        {candidate.name}
+                  {candidate.kind === 'all-agents' ? (
+                    <>
+                      <span
+                        aria-hidden="true"
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-indigo-500/12 text-ui-xs font-semibold text-indigo-600"
+                      >
+                        @
                       </span>
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-ui font-medium text-ink">
+                            @{candidate.name}
+                          </span>
+                          <span className="inline-flex shrink-0 items-center rounded-full bg-indigo-500/12 px-1.5 py-[1px] text-2xs font-semibold text-indigo-600">
+                            {candidate.count} 个 Agent
+                          </span>
+                        </div>
+                        <div className="truncate text-2xs text-ink-faint">
+                          同时提及群内全部 {candidate.count} 个 Agent
+                        </div>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <AgentAvatar
+                        sender={candidate}
+                        size="sm"
+                        showStatusDot={candidate.kind === 'agent'}
+                      />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5">
+                          <span className="truncate text-ui font-medium text-ink">
+                            {candidate.name}
+                          </span>
+                          {candidate.kind === 'agent' ? (
+                            <PlatformBadge label={candidate.badge} />
+                          ) : (
+                            <span className="inline-flex shrink-0 items-center rounded-full bg-brand-human px-1.5 py-[1px] text-2xs font-semibold text-white">
+                              真人
+                            </span>
+                          )}
+                        </div>
+                        <div className="truncate text-2xs text-ink-faint">
+                          {candidate.kind === 'agent'
+                            ? candidate.platform
+                            : candidate.intro || '群成员'}
+                        </div>
+                      </div>
                       {candidate.kind === 'agent' ? (
-                        <PlatformBadge label={candidate.badge} />
-                      ) : (
-                        <span className="inline-flex shrink-0 items-center rounded-full bg-brand-human px-1.5 py-[1px] text-2xs font-semibold text-white">
-                          真人
-                        </span>
-                      )}
-                    </div>
-                    <div className="truncate text-2xs text-ink-faint">
-                      {candidate.kind === 'agent'
-                        ? candidate.platform
-                        : candidate.intro || '群成员'}
-                    </div>
-                  </div>
-                  {candidate.kind === 'agent' ? (
-                    <WakeStateBadge state={candidate.wakeState} />
-                  ) : null}
+                        <WakeStateBadge state={candidate.wakeState} />
+                      ) : null}
+                    </>
+                  )}
                 </button>
               );
             })}

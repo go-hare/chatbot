@@ -21,10 +21,13 @@ import (
 // Team Issues & Customizable Status Catalog
 // ============================================================================
 
-func (s *PostgresStore) ListIssueStatuses(ctx context.Context, workspaceID string, includeArchived bool) ([]model.IssueStatusEntry, error) {
+func (s *PostgresStore) ListIssueStatuses(ctx context.Context, workspaceID, actorID string, includeArchived bool) ([]model.IssueStatusEntry, error) {
 	tx := s.db.WithContext(ctx)
 	ws, err := s.ensureWorkspace(tx, workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	q := tx.Where("workspace_id = ?", ws.ID)
@@ -47,6 +50,9 @@ func (s *PostgresStore) CreateIssueStatus(ctx context.Context, in CreateIssueSta
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ws, err := s.ensureWorkspace(tx, in.WorkspaceID)
 		if err != nil {
+			return err
+		}
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, in.ActorID); err != nil {
 			return err
 		}
 		var dup int64
@@ -84,11 +90,14 @@ func (s *PostgresStore) CreateIssueStatus(ctx context.Context, in CreateIssueSta
 	return created, err
 }
 
-func (s *PostgresStore) UpdateIssueStatus(ctx context.Context, workspaceID, statusID string, patch UpdateIssueStatusPatch) (model.IssueStatusEntry, error) {
+func (s *PostgresStore) UpdateIssueStatus(ctx context.Context, workspaceID, statusID, actorID string, patch UpdateIssueStatusPatch) (model.IssueStatusEntry, error) {
 	var updated model.IssueStatusEntry
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ws, err := s.ensureWorkspace(tx, workspaceID)
 		if err != nil {
+			return err
+		}
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
 			return err
 		}
 		var row issueStatusRow
@@ -140,11 +149,14 @@ func (s *PostgresStore) UpdateIssueStatus(ctx context.Context, workspaceID, stat
 	return updated, err
 }
 
-func (s *PostgresStore) ReorderIssueStatuses(ctx context.Context, workspaceID string, statusIDs []string) ([]model.IssueStatusEntry, error) {
+func (s *PostgresStore) ReorderIssueStatuses(ctx context.Context, workspaceID, actorID string, statusIDs []string) ([]model.IssueStatusEntry, error) {
 	var out []model.IssueStatusEntry
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ws, err := s.ensureWorkspace(tx, workspaceID)
 		if err != nil {
+			return err
+		}
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
 			return err
 		}
 		var rows []issueStatusRow
@@ -187,10 +199,13 @@ func (s *PostgresStore) ReorderIssueStatuses(ctx context.Context, workspaceID st
 	return out, err
 }
 
-func (s *PostgresStore) DeleteIssueStatus(ctx context.Context, workspaceID, statusID, fallbackStatusKey string) error {
+func (s *PostgresStore) DeleteIssueStatus(ctx context.Context, workspaceID, statusID, actorID, fallbackStatusKey string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ws, err := s.ensureWorkspace(tx, workspaceID)
 		if err != nil {
+			return err
+		}
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
 			return err
 		}
 		var rows []issueStatusRow
@@ -278,10 +293,13 @@ func (s *PostgresStore) findActiveStatus(tx *gorm.DB, workspaceID, key string) (
 	return issueStatusRow{}, false, err
 }
 
-func (s *PostgresStore) ListIssues(ctx context.Context, workspaceID string) ([]model.TeamIssue, error) {
+func (s *PostgresStore) ListIssues(ctx context.Context, workspaceID, actorID string) ([]model.TeamIssue, error) {
 	tx := s.db.WithContext(ctx)
 	ws, err := s.ensureWorkspace(tx, workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	var rows []issueRow
@@ -307,6 +325,9 @@ func (s *PostgresStore) CreateIssue(ctx context.Context, in CreateIssueInput) (m
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errno.New(http.StatusNotFound, "NOT_FOUND", "工作空间不存在")
 			}
+			return err
+		}
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, in.ActorID); err != nil {
 			return err
 		}
 
@@ -470,6 +491,9 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 		if err != nil {
 			return err
 		}
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
+			return err
+		}
 		var irow issueRow
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", issueID, ws.ID).First(&irow).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -500,7 +524,12 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 			irow.Priority = *patch.Priority
 		}
 
-		var newAssigneeSenders []model.Sender
+		prevAssignees := unmarshalJSONSlice[string](irow.AssigneeIDsJSON)
+		var (
+			newAssigneeIDs     []string
+			newAssigneeSet     map[string]bool
+			newAssigneeSenders []model.Sender
+		)
 		if patch.AssigneeIDs != nil {
 			dedup := make([]string, 0, len(*patch.AssigneeIDs))
 			seen := make(map[string]bool)
@@ -520,7 +549,14 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 				dedup = append(dedup, id)
 				newAssigneeSenders = append(newAssigneeSenders, sender)
 			}
+			newAssigneeIDs = dedup
+			newAssigneeSet = seen
 			irow.AssigneeIDsJSON = mustJSON(dedup, "[]")
+			if len(dedup) <= 1 {
+				irow.ChatMode = "direct"
+			} else {
+				irow.ChatMode = "group"
+			}
 		}
 
 		now := nowISO()
@@ -530,7 +566,8 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 		}
 
 		var sysMsg *model.ChatMessage
-		if irow.GroupID != "" && (len(newAssigneeSenders) > 0 || statusChangedTo != nil) {
+		needGroupSync := irow.GroupID != "" && (patch.Title != nil || patch.Description != nil || patch.AssigneeIDs != nil || statusChangedTo != nil)
+		if needGroupSync {
 			var grp groupRow
 			err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ?", irow.GroupID).First(&grp).Error
 			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -538,8 +575,37 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 			}
 			if err == nil {
 				groupDirty := false
-				for _, sender := range newAssigneeSenders {
-					if appendMemberToGroupRow(&grp, sender) {
+				if patch.Title != nil && grp.Name != *patch.Title {
+					grp.Name = *patch.Title
+					groupDirty = true
+				}
+				if patch.Description != nil && grp.Topic != *patch.Description {
+					grp.Topic = *patch.Description
+					groupDirty = true
+				}
+				if patch.AssigneeIDs != nil {
+					keepOwnerID := strings.TrimSpace(grp.OwnerID)
+					if keepOwnerID == "" {
+						keepOwnerID = strings.TrimSpace(actorID)
+					}
+					removeIDs := make(map[string]bool)
+					for _, prevID := range prevAssignees {
+						prevID = strings.TrimSpace(prevID)
+						if prevID != "" && prevID != keepOwnerID && !newAssigneeSet[prevID] {
+							removeIDs[prevID] = true
+						}
+					}
+					if len(removeIDs) > 0 && removeMembersFromGroupRow(&grp, removeIDs) {
+						groupDirty = true
+					}
+					for _, sender := range newAssigneeSenders {
+						if appendMemberToGroupRow(&grp, sender) {
+							groupDirty = true
+						}
+					}
+					wantDirect := len(newAssigneeIDs) <= 1
+					if grp.IsDirect != wantDirect {
+						grp.IsDirect = wantDirect
 						groupDirty = true
 					}
 				}
@@ -567,12 +633,12 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 					}
 					grp.LastSeq = nextSeq
 					grp.LastMessagePreview = text
-					grp.UpdatedAt = now
 					groupDirty = true
 					cp := cloneMessage(msg, actorID)
 					sysMsg = &cp
 				}
 				if groupDirty {
+					grp.UpdatedAt = now
 					if err := tx.Save(&grp).Error; err != nil {
 						return err
 					}
@@ -589,18 +655,29 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 	return result, err
 }
 
-func (s *PostgresStore) DeleteIssue(ctx context.Context, workspaceID, issueID string) error {
+func (s *PostgresStore) DeleteIssue(ctx context.Context, workspaceID, issueID, actorID string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ws, err := s.ensureWorkspace(tx, workspaceID)
 		if err != nil {
 			return err
 		}
-		res := tx.Where("id = ? AND workspace_id = ?", issueID, ws.ID).Delete(&issueRow{})
-		if res.Error != nil {
-			return res.Error
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
+			return err
 		}
-		if res.RowsAffected == 0 {
-			return errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+		var irow issueRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id = ? AND workspace_id = ?", issueID, ws.ID).First(&irow).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errno.New(http.StatusNotFound, "NOT_FOUND", "任务不存在")
+			}
+			return err
+		}
+		if err := tx.Where("id = ? AND workspace_id = ?", issueID, ws.ID).Delete(&issueRow{}).Error; err != nil {
+			return err
+		}
+		if groupID := strings.TrimSpace(irow.GroupID); groupID != "" {
+			if err := deleteGroupCascadeTx(tx, groupID); err != nil {
+				return err
+			}
 		}
 		return nil
 	})
@@ -697,6 +774,9 @@ func (s *PostgresStore) ListAgents(ctx context.Context, workspaceID, actorID str
 
 	ws, err := s.ensureWorkspace(tx, workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	var rows []agentRow
@@ -1319,10 +1399,13 @@ func (s *PostgresStore) PairAgent(ctx context.Context, workspaceID, actorID, cod
 	return out, err
 }
 
-func (s *PostgresStore) ListWorkspaceSkills(ctx context.Context, workspaceID string) ([]model.SkillEntry, error) {
+func (s *PostgresStore) ListWorkspaceSkills(ctx context.Context, workspaceID, actorID string) ([]model.SkillEntry, error) {
 	tx := s.db.WithContext(ctx)
 	ws, err := s.ensureWorkspace(tx, workspaceID)
 	if err != nil {
+		return nil, err
+	}
+	if err := s.requireWorkspaceMemberTx(tx, ws.ID, actorID); err != nil {
 		return nil, err
 	}
 	return s.workspaceSkillsByID(tx, ws.ID)
@@ -1353,58 +1436,18 @@ func (s *PostgresStore) workspaceSkillsForScope(tx *gorm.DB, workspaceID string,
 	return s.workspaceSkillsByID(tx, ag.WorkspaceID)
 }
 
-func (s *PostgresStore) SyncAgentSkills(ctx context.Context, workspaceID, agentID string) ([]model.SkillEntry, []model.SkillEntry, error) {
-	var skills, runtimeSkills []model.SkillEntry
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		row, err := s.resolveAgentRow(tx, workspaceID, agentID, true)
-		if err != nil {
-			return err
-		}
-		skills = unmarshalJSONSlice[model.SkillEntry](row.SkillsJSON)
-		runtimeSkills = unmarshalJSONSlice[model.SkillEntry](row.RuntimeSkillsJSON)
-		discovered := []model.SkillEntry{
-			{
-				ID:          "rsk-" + row.ID + "-provider",
-				Key:         row.Platform + "-local-runner",
-				Name:        row.Badge + " 本地命令执行",
-				Description: "通过本地 Daemon 沙箱运行构建与单测",
-				Root:        "provider",
-				Enabled:     true,
-				SourcePath:  fmt.Sprintf("~/.%s/skills/%s-local-runner/SKILL.md", row.Platform, row.Platform),
-			},
-			{
-				ID:          "rsk-" + row.ID + "-universal",
-				Key:         "universal-git-diff",
-				Name:        "通用 Git Diff 审阅",
-				Description: "读取工作区变更并生成风险摘要",
-				Root:        "universal",
-				Enabled:     true,
-				SourcePath:  "~/.agents/skills/universal-git-diff/SKILL.md",
-			},
-			{
-				ID:          "rsk-" + row.ID + "-plugin",
-				Key:         "pstack-verify",
-				Name:        "PStack 实证验证插件",
-				Description: "运行真实产物验证并输出证据链",
-				Root:        "plugin",
-				Plugin:      "pstack",
-				Enabled:     true,
-				SourcePath:  "~/.agents/plugins/pstack/skills/verify/SKILL.md",
-			},
-		}
-		existing := make(map[string]bool, len(runtimeSkills))
-		for _, sk := range runtimeSkills {
-			existing[sk.Root+":"+sk.Key] = true
-		}
-		for _, sk := range discovered {
-			if !existing[sk.Root+":"+sk.Key] {
-				runtimeSkills = append(runtimeSkills, sk)
-			}
-		}
-		row.RuntimeSkillsJSON = mustJSON(runtimeSkills, "[]")
-		return tx.Save(&row).Error
-	})
-	return slices.Clone(skills), slices.Clone(runtimeSkills), err
+func (s *PostgresStore) SyncAgentSkills(ctx context.Context, workspaceID, agentID, actorID string) ([]model.SkillEntry, []model.SkillEntry, error) {
+	tx := s.db.WithContext(ctx)
+	row, err := s.resolveAgentRow(tx, workspaceID, agentID, false)
+	if err != nil {
+		return nil, nil, err
+	}
+	if actor := strings.TrimSpace(actorID); actor != "" && row.OwnerID != actor {
+		return nil, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "仅 Agent 所有者可执行此操作")
+	}
+	skills := unmarshalJSONSlice[model.SkillEntry](row.SkillsJSON)
+	runtimeSkills := unmarshalJSONSlice[model.SkillEntry](row.RuntimeSkillsJSON)
+	return slices.Clone(skills), slices.Clone(runtimeSkills), nil
 }
 
 func (s *PostgresStore) ToggleAgentSkill(ctx context.Context, workspaceID, agentID, skillKey, root string, enabled bool) ([]model.SkillEntry, []model.SkillEntry, error) {
@@ -1658,7 +1701,11 @@ func (s *PostgresStore) RespondGroupInvitation(ctx context.Context, workspaceID,
 
 func (s *PostgresStore) ListKnowledgeFiles(ctx context.Context, workspaceID, groupID, viewerID string) ([]model.KnowledgeFile, error) {
 	tx := s.db.WithContext(ctx)
-	if _, err := s.resolveGroup(tx, workspaceID, groupID, false); err != nil {
+	grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireGroupAccessTx(tx, grp, viewerID, groupAccessRead); err != nil {
 		return nil, err
 	}
 	var rows []knowledgeFileRow
@@ -1677,6 +1724,9 @@ func (s *PostgresStore) AddKnowledgeFile(ctx context.Context, workspaceID, group
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
 		if err != nil {
+			return err
+		}
+		if err := s.requireGroupAccessTx(tx, grp, actorID, groupAccessMember); err != nil {
 			return err
 		}
 		actor, err := s.ensureUser(tx, actorID)
@@ -1703,10 +1753,13 @@ func (s *PostgresStore) AddKnowledgeFile(ctx context.Context, workspaceID, group
 	return out, err
 }
 
-func (s *PostgresStore) DeleteKnowledgeFile(ctx context.Context, workspaceID, groupID, fileID string) error {
+func (s *PostgresStore) DeleteKnowledgeFile(ctx context.Context, workspaceID, groupID, fileID, actorID string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
 		if err != nil {
+			return err
+		}
+		if err := s.requireGroupAccessTx(tx, grp, actorID, groupAccessMember); err != nil {
 			return err
 		}
 		res := tx.Where("id = ? AND group_id = ?", fileID, grp.ID).Delete(&knowledgeFileRow{})

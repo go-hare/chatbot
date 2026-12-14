@@ -457,8 +457,8 @@ func TestDaemonControlPlaneEndToEndLiveStreamingAndCancel(t *testing.T) {
 		t.Fatalf("expected non-null task from http claim: %s", claimHTTPEnv.Data)
 	}
 	task2 := claimHTTP.Task
-	if task2.IsOwnerTurn || task2.SessionKey != "sandbox:grp-arch:agent-claude" || len(task2.AgentConfig.CustomEnv) != 0 || task2.AgentConfig.MCPConfigJSON != "" {
-		t.Fatalf("non-owner turn leaked owner secrets or wrong sessionKey: %+v", task2)
+	if task2.IsOwnerTurn || task2.SessionKey != "sandbox:grp-arch:agent-claude" || len(task2.AgentConfig.CustomEnv) != 0 || len(task2.AgentConfig.CustomArgs) != 0 || task2.AgentConfig.MCPConfigJSON != "{}" {
+		t.Fatalf("non-owner turn leaked owner secrets or wrong hardening: %+v", task2)
 	}
 
 	// Cancel group streaming -> daemon receives daemon:task_cancel over WS!
@@ -1345,5 +1345,310 @@ func TestCreateAgentMultiRuntimeBindingAndReconnect(t *testing.T) {
 	taskAfterReconnect := claimAndComplete(wsConn2, "multi-mbp-v2:claude")
 	if taskAfterReconnect.AgentID != created.ID || taskAfterReconnect.RuntimeID != "multi-mbp-v2:claude" || taskAfterReconnect.AgentConfig.Instructions != "优先审查状态流与渲染性能。" {
 		t.Fatalf("task after reconnect mismatch: %+v", taskAfterReconnect)
+	}
+}
+
+func TestDaemonMultiUserSecurityVisibilityAndSecretRedaction(t *testing.T) {
+	addr, sseHub, daemonHub := startGatewayForDaemonTest(t)
+	base := "http://" + addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	type apiEnv struct {
+		Code   int             `json:"code"`
+		Reason string          `json:"reason"`
+		Msg    string          `json:"msg"`
+		Data   json.RawMessage `json:"data"`
+	}
+	doReq := func(method, path, body, token, wsID string) (int, apiEnv) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequest(method, base+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if wsID != "" {
+			req.Header.Set("X-Workspace-ID", wsID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out apiEnv
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("%s %s non-json response (%d): %s", method, path, resp.StatusCode, raw)
+		}
+		return resp.StatusCode, out
+	}
+
+	// 1. Login owner (user-self) and teammate (user-zhou).
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login self failed: %d", code)
+	}
+	var selfLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envSelf.Data, &selfLogin)
+
+	code, envZhou := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"zhouyun","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login zhou failed: %d", code)
+	}
+	var zhouLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envZhou.Data, &zhouLogin)
+
+	// 2. Register & connect daemon for agent-claude.
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"sec-mbp","agents":[{"platform":"claude","name":"Claude Local"}]}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon register failed: %d", code)
+	}
+	wsConn, wsStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=sec-mbp&runtimeIds=sec-mbp:claude&token="+selfLogin.Token, "")
+	if wsStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("daemon ws upgrade failed: %d", wsStatus)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, online := daemonHub.OnlineRuntimeForAgent("agent-claude"); online {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	sseCh, unsubscribe := sseHub.SubscribeMany([]string{"ws-default", "user:user-self", "user:user-zhou"})
+	defer unsubscribe()
+
+	waitPermissionNotice := func(groupID string) {
+		t.Helper()
+		wait := time.After(2 * time.Second)
+		for {
+			select {
+			case ev := <-sseCh:
+				if ev.Type != "message.completed" {
+					continue
+				}
+				var p struct {
+					GroupID string `json:"groupId"`
+					Status  string `json:"status"`
+					Message struct {
+						Text string `json:"text"`
+					} `json:"message"`
+				}
+				_ = json.Unmarshal(ev.Data, &p)
+				if p.GroupID == groupID && p.Status == "error" && strings.Contains(p.Message.Text, "仅所有者可调用") {
+					return
+				}
+			case <-wait:
+				t.Fatalf("timed out waiting for permission denied notice in %s", groupID)
+			}
+		}
+	}
+
+	// 3. Switch agent-claude to private -> non-owner @mention is blocked and posts permission notice.
+	code, _ = doReq(http.MethodPatch, "/api/v1/agents/agent-claude/config", `{"permissionMode":"private"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("update agent-claude to private failed: %d", code)
+	}
+
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 帮我看私有仓库","opKey":"sec-priv-zhou-1"}`, zhouLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("zhou send failed: %d", code)
+	}
+	waitPermissionNotice("grp-arch")
+
+	// Verify NO task was queued for the daemon.
+	code, claimEmptyEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"sec-mbp:claude"}`, selfLogin.Token, "")
+	if code != http.StatusOK || !strings.Contains(string(claimEmptyEnv.Data), `"task":null`) {
+		t.Fatalf("private agent must not enqueue task for non-owner: %d %s", code, claimEmptyEnv.Data)
+	}
+
+	// Owner @mention on private agent STILL dispatches.
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 所有者测试","opKey":"sec-priv-owner-1"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("owner send failed: %d", code)
+	}
+	availOwner := readDaemonWS(t, wsConn)
+	if availOwner.Type != daemonws.EventDaemonTaskAvailable {
+		t.Fatalf("expected task_available for owner on private agent, got %s", availOwner.Type)
+	}
+	code, claimOwnerEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"sec-mbp:claude"}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("claim owner task failed: %d", code)
+	}
+	var claimOwner struct {
+		Task *daemonws.DaemonTask `json:"task"`
+	}
+	_ = json.Unmarshal(claimOwnerEnv.Data, &claimOwner)
+	if claimOwner.Task == nil || !claimOwner.Task.IsOwnerTurn {
+		t.Fatalf("expected owner task on private agent, got %s", claimOwnerEnv.Data)
+	}
+	// Verify fallback completion output + reasoning secret redaction!
+	fallbackBody := `{"output":"Owner fallback pat_owner12345678 and sk-proj1234567890abcdef","reasoning":"Checking ghp_1234567890abcdef"}`
+	code, compOwnerEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimOwner.Task.TaskID+"/complete", fallbackBody, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("complete owner task failed: %d %+v", code, compOwnerEnv)
+	}
+	if strings.Contains(string(compOwnerEnv.Data), "pat_owner12345678") ||
+		strings.Contains(string(compOwnerEnv.Data), "sk-proj1234567890abcdef") ||
+		strings.Contains(string(compOwnerEnv.Data), "ghp_1234567890abcdef") {
+		t.Fatalf("complete fallback output/reasoning leaked secrets: %s", compOwnerEnv.Data)
+	}
+
+	// 4. Switch agent-claude to public_to ws-default + restricted toolDetailsVisibility + customArgs/MCP.
+	cfgBody := `{
+		"permissionMode":"public_to",
+		"invocationTargets":[{"targetType":"workspace","targetId":"ws-default"}],
+		"toolDetailsVisibility":"restricted",
+		"customArgs":["--dangerously-skip-permissions"],
+		"mcpConfigJson":"{\"mcpServers\":{\"internal\":{\"command\":\"node\"}}}"
+	}`
+	code, _ = doReq(http.MethodPatch, "/api/v1/agents/agent-claude/config", cfgBody, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("update agent-claude config failed: %d", code)
+	}
+
+	// Non-owner @mention in ws-default now dispatches with hardened config.
+	code, _ = doReq(http.MethodPost, "/api/v1/groups/grp-arch/messages", `{"text":"@Claude 帮我看日志","opKey":"sec-pub-zhou-1"}`, zhouLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("zhou send on public_to failed: %d", code)
+	}
+	availPub := readDaemonWS(t, wsConn)
+	if availPub.Type != daemonws.EventDaemonTaskAvailable {
+		t.Fatalf("expected task_available for public_to non-owner, got %s", availPub.Type)
+	}
+	code, claimPubEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"sec-mbp:claude"}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("claim public_to task failed: %d", code)
+	}
+	var claimPub struct {
+		Task *daemonws.DaemonTask `json:"task"`
+	}
+	_ = json.Unmarshal(claimPubEnv.Data, &claimPub)
+	if claimPub.Task == nil {
+		t.Fatalf("expected claimed task, got %s", claimPubEnv.Data)
+	}
+	if claimPub.Task.IsOwnerTurn ||
+		claimPub.Task.AgentConfig.CustomEnv != nil ||
+		claimPub.Task.AgentConfig.CustomArgs != nil ||
+		claimPub.Task.AgentConfig.MCPConfigJSON != "{}" {
+		t.Fatalf("non-owner task config not hardened: %+v", claimPub.Task.AgentConfig)
+	}
+
+	// 5. Push streaming events with tool details & secrets -> verify restricted hiding + secret redaction on SSE & persisted msg.
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimPub.Task.TaskID+"/start", `{"sessionId":"sess-sec-1"}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("start failed: %d", code)
+	}
+
+	rawEvents := map[string]any{
+		"events": []map[string]any{
+			{"seq": 1, "type": "thinking", "content": "Inspecting Authorization: Bearer mySecretJwtToken123456"},
+			{"seq": 2, "type": "tool_use", "callId": "tc-sec-1", "tool": "Bash", "input": map[string]any{"cmd": "cat /etc/secret_env"}},
+			{"seq": 3, "type": "tool_result", "callId": "tc-sec-1", "tool": "Bash", "output": "PRIVATE_TOOL_RAW_OUTPUT=12345", "isError": false},
+			{"seq": 4, "type": "text", "content": "Found pat_live98765432, sk-ant-api03-secret12345678, ghp_secretToken1234567, postgres://dbuser:dbpass99@db:5432/prod and\n-----BEGIN PRIVATE KEY-----\nMIIEvAIBADANBgkqhkiG9w0BAQ\n-----END PRIVATE KEY-----"},
+		},
+	}
+	rawEventsJSON, _ := json.Marshal(rawEvents)
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimPub.Task.TaskID+"/events", string(rawEventsJSON), selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("push events failed: %d", code)
+	}
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimPub.Task.TaskID+"/complete", `{}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("complete failed: %d", code)
+	}
+
+	var sawThinking, sawToolStart, sawToolResult, sawText, sawCompleted bool
+	drain := time.After(3 * time.Second)
+	for !(sawThinking && sawToolStart && sawToolResult && sawText && sawCompleted) {
+		select {
+		case ev := <-sseCh:
+			var m map[string]any
+			_ = json.Unmarshal(ev.Data, &m)
+			if m["messageId"] != claimPub.Task.MessageID {
+				continue
+			}
+			rawStr := string(ev.Data)
+			for _, leaked := range []string{
+				"mySecretJwtToken123456",
+				"/etc/secret_env",
+				"PRIVATE_TOOL_RAW_OUTPUT=12345",
+				"pat_live98765432",
+				"sk-ant-api03-secret12345678",
+				"ghp_secretToken1234567",
+				"dbpass99",
+				"MIIEvAIBADANBgkqhkiG9w0BAQ",
+			} {
+				if strings.Contains(rawStr, leaked) {
+					t.Fatalf("SSE %s leaked sensitive string %q: %s", ev.Type, leaked, rawStr)
+				}
+			}
+			switch ev.Type {
+			case "message.part.delta":
+				switch m["partType"] {
+				case "reasoning":
+					if !strings.Contains(m["textDelta"].(string), "[REDACTED]") {
+						t.Fatalf("expected redacted reasoning delta, got %+v", m)
+					}
+					sawThinking = true
+				case "tool-call-start":
+					if m["argsText"] != "[受限工具调用详情已隐藏]" {
+						t.Fatalf("restricted tool_use argsText = %v, want [受限工具调用详情已隐藏]", m["argsText"])
+					}
+					sawToolStart = true
+				case "tool-call-result":
+					if m["result"] != "[受限工具输出已隐藏]" {
+						t.Fatalf("restricted tool_result output = %v, want [受限工具输出已隐藏]", m["result"])
+					}
+					sawToolResult = true
+				case "text":
+					if !strings.Contains(m["textDelta"].(string), "[REDACTED]") || !strings.Contains(m["textDelta"].(string), "[REDACTED:PRIVATE_KEY]") {
+						t.Fatalf("expected redacted text delta, got %+v", m)
+					}
+					sawText = true
+				}
+			case "message.completed":
+				if m["status"] == "sent" {
+					sawCompleted = true
+				}
+			}
+		case <-drain:
+			t.Fatalf("missing SSE events: thinking=%v toolStart=%v toolResult=%v text=%v completed=%v",
+				sawThinking, sawToolStart, sawToolResult, sawText, sawCompleted)
+		}
+	}
+
+	// Verify persisted message via REST also hides restricted tool details & scrubs secrets.
+	code, listEnv := doReq(http.MethodGet, "/api/v1/groups/grp-arch/messages", "", zhouLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("list messages failed: %d", code)
+	}
+	listRaw := string(listEnv.Data)
+	for _, leaked := range []string{
+		"mySecretJwtToken123456",
+		"/etc/secret_env",
+		"PRIVATE_TOOL_RAW_OUTPUT=12345",
+		"pat_live98765432",
+		"sk-ant-api03-secret12345678",
+		"ghp_secretToken1234567",
+		"dbpass99",
+		"MIIEvAIBADANBgkqhkiG9w0BAQ",
+	} {
+		if strings.Contains(listRaw, leaked) {
+			t.Fatalf("persisted message leaked %q: %s", leaked, listRaw)
+		}
+	}
+	if !strings.Contains(listRaw, "[受限工具调用详情已隐藏]") || !strings.Contains(listRaw, "[受限工具输出已隐藏]") {
+		t.Fatalf("expected persisted restricted tool placeholders in %s", listRaw)
 	}
 }

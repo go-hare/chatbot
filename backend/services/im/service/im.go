@@ -203,7 +203,7 @@ func (h *Handler) RemoveGroupMember(ctx context.Context, req *im.RemoveGroupMemb
 }
 
 func (h *Handler) DissolveGroup(ctx context.Context, req *im.DissolveGroupRequest) error {
-	return h.logic.DissolveGroup(ctx, req.GetWorkspaceId(), req.GetGroupId())
+	return h.logic.DissolveGroup(ctx, req.GetWorkspaceId(), req.GetGroupId(), actorFromContext(ctx))
 }
 
 func (h *Handler) MarkGroupRead(ctx context.Context, req *im.MarkGroupReadRequest) (*im.ChatGroup, error) {
@@ -292,7 +292,7 @@ func (h *Handler) ToggleReaction(ctx context.Context, req *im.ToggleReactionRequ
 // ============================================================================
 
 func (h *Handler) ListIssueStatuses(ctx context.Context, req *im.ListIssueStatusesRequest) (*im.ListIssueStatusesResponse, error) {
-	list, err := h.logic.ListIssueStatuses(ctx, req.GetWorkspaceId(), req.GetIncludeArchived())
+	list, err := h.logic.ListIssueStatuses(ctx, req.GetWorkspaceId(), actorFromContext(ctx), req.GetIncludeArchived())
 	if err != nil {
 		return nil, err
 	}
@@ -306,6 +306,7 @@ func (h *Handler) ListIssueStatuses(ctx context.Context, req *im.ListIssueStatus
 func (h *Handler) CreateIssueStatus(ctx context.Context, req *im.CreateIssueStatusRequest) (*im.IssueStatusEntry, error) {
 	st, err := h.logic.CreateIssueStatus(ctx, dao.CreateIssueStatusInput{
 		WorkspaceID: req.GetWorkspaceId(),
+		ActorID:     actorFromContext(ctx),
 		Key:         req.GetKey(),
 		Name:        req.GetName(),
 		Description: req.GetDescription(),
@@ -320,7 +321,7 @@ func (h *Handler) CreateIssueStatus(ctx context.Context, req *im.CreateIssueStat
 }
 
 func (h *Handler) UpdateIssueStatus(ctx context.Context, req *im.UpdateIssueStatusRequest) (*im.IssueStatusEntry, error) {
-	st, err := h.logic.UpdateIssueStatus(ctx, req.GetWorkspaceId(), req.GetStatusId(), dao.UpdateIssueStatusPatch{
+	st, err := h.logic.UpdateIssueStatus(ctx, req.GetWorkspaceId(), req.GetStatusId(), actorFromContext(ctx), dao.UpdateIssueStatusPatch{
 		Name:        req.Name,
 		Description: req.Description,
 		Color:       req.Color,
@@ -335,7 +336,7 @@ func (h *Handler) UpdateIssueStatus(ctx context.Context, req *im.UpdateIssueStat
 }
 
 func (h *Handler) ReorderIssueStatuses(ctx context.Context, req *im.ReorderIssueStatusesRequest) (*im.ListIssueStatusesResponse, error) {
-	list, err := h.logic.ReorderIssueStatuses(ctx, req.GetWorkspaceId(), req.GetStatusIds())
+	list, err := h.logic.ReorderIssueStatuses(ctx, req.GetWorkspaceId(), actorFromContext(ctx), req.GetStatusIds())
 	if err != nil {
 		return nil, err
 	}
@@ -347,11 +348,11 @@ func (h *Handler) ReorderIssueStatuses(ctx context.Context, req *im.ReorderIssue
 }
 
 func (h *Handler) DeleteIssueStatus(ctx context.Context, req *im.DeleteIssueStatusRequest) error {
-	return h.logic.DeleteIssueStatus(ctx, req.GetWorkspaceId(), req.GetStatusId(), req.GetFallbackStatusKey())
+	return h.logic.DeleteIssueStatus(ctx, req.GetWorkspaceId(), req.GetStatusId(), actorFromContext(ctx), req.GetFallbackStatusKey())
 }
 
 func (h *Handler) ListIssues(ctx context.Context, req *im.ListIssuesRequest) (*im.ListIssuesResponse, error) {
-	list, err := h.logic.ListIssues(ctx, req.GetWorkspaceId())
+	list, err := h.logic.ListIssues(ctx, req.GetWorkspaceId(), actorFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -406,7 +407,7 @@ func (h *Handler) UpdateIssue(ctx context.Context, req *im.UpdateIssueRequest) (
 }
 
 func (h *Handler) DeleteIssue(ctx context.Context, req *im.DeleteIssueRequest) error {
-	return h.logic.DeleteIssue(ctx, req.GetWorkspaceId(), req.GetIssueId())
+	return h.logic.DeleteIssue(ctx, req.GetWorkspaceId(), req.GetIssueId(), actorFromContext(ctx))
 }
 
 // ============================================================================
@@ -536,7 +537,7 @@ func (h *Handler) PairAgent(ctx context.Context, req *im.PairAgentRequest) (*im.
 }
 
 func (h *Handler) ListWorkspaceSkills(ctx context.Context, req *im.ListWorkspaceSkillsRequest) (*im.ListSkillsResponse, error) {
-	skills, err := h.logic.ListWorkspaceSkills(ctx, req.GetWorkspaceId())
+	skills, err := h.logic.ListWorkspaceSkills(ctx, req.GetWorkspaceId(), actorFromContext(ctx))
 	if err != nil {
 		return nil, err
 	}
@@ -691,5 +692,5 @@ func (h *Handler) AddKnowledgeFile(ctx context.Context, req *im.AddKnowledgeFile
 }
 
 func (h *Handler) DeleteKnowledgeFile(ctx context.Context, req *im.DeleteKnowledgeFileRequest) error {
-	return h.logic.DeleteKnowledgeFile(ctx, req.GetWorkspaceId(), req.GetGroupId(), req.GetFileId())
+	return h.logic.DeleteKnowledgeFile(ctx, req.GetWorkspaceId(), req.GetGroupId(), req.GetFileId(), actorFromContext(ctx))
 }

@@ -119,7 +119,7 @@ func opencodeUsesACP(cfg Config, opts ExecOptions) (bool, string) {
 	// custom_args are `opencode run` flags (--agent, --attach, …); `opencode
 	// acp` would reject or ignore them, so honour them on the transport they
 	// were written for.
-	if len(opts.CustomArgs) != 0 {
+	if !opts.RestrictedMode && len(opts.CustomArgs) != 0 {
 		return false, "agent has custom_args for `opencode run`"
 	}
 	return true, ""
@@ -313,9 +313,11 @@ func (b *opencodeBackend) executeACP(ctx context.Context, execPath, prompt strin
 	envOpts := opts
 	mcpServers := []any{}
 	if usesV2 {
-		envOpts = ExecOptions{Cwd: opts.Cwd}
-		if mcpServers, err = opencodeACPMcpServers(opts.McpConfig, b.cfg); err != nil {
-			return nil, err
+		envOpts = ExecOptions{Cwd: opts.Cwd, RestrictedMode: opts.RestrictedMode}
+		if !opts.RestrictedMode {
+			if mcpServers, err = opencodeACPMcpServers(opts.McpConfig, b.cfg); err != nil {
+				return nil, err
+			}
 		}
 	}
 	env, err := openCodeEnvironment(b.cfg, envOpts)
@@ -384,6 +386,7 @@ func (b *opencodeBackend) executeACP(ctx context.Context, execPath, prompt strin
 		stdin:                      stdin,
 		pending:                    make(map[int]*pendingRPC),
 		pendingTools:               make(map[string]*pendingToolCall),
+		restrictedMode:             opts.RestrictedMode,
 		toolInputArrivesInProgress: true,
 		toolOutputFromContent:      true,
 		toolName:                   opencodeACPToolName,

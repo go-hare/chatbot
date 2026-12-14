@@ -49,23 +49,26 @@ type runtimeBinding struct {
 
 // ActiveTask tracks one live daemon task from enqueue through streaming completion.
 type ActiveTask struct {
-	Mu             sync.Mutex
-	Task           DaemonTask
-	OwnerUserID    string
-	ActorID        string
-	RequestID      string
-	AgentName      string
-	EventTopics    []string
-	IsPrivateEvent bool
-	ReasoningBuf   strings.Builder
-	TextBuf        strings.Builder
-	Parts          []*dto.ContentPart
-	ToolCalls      map[string]*dto.ContentPart
-	SessionID      string
-	Started        bool
-	Done           bool
-	OnTerminal     func(status, messageID, errMsg string)
-	termOnce       sync.Once
+	Mu                    sync.Mutex
+	Task                  DaemonTask
+	OwnerUserID           string
+	ActorID               string
+	RequestID             string
+	AgentName             string
+	ToolDetailsVisibility string
+	IsOwnerTurn           bool
+	EventTopics           []string
+	IsPrivateEvent        bool
+	ReasoningBuf          strings.Builder
+	TextBuf               strings.Builder
+	Parts                 []*dto.ContentPart
+	ToolCalls             map[string]*dto.ContentPart
+	SessionID             string
+	Started               bool
+	Done                  bool
+	HandoffDepth          int // 0 for human-initiated turns; incremented on agent-to-agent handoffs
+	OnTerminal            func(status, messageID, errMsg string)
+	termOnce              sync.Once
 }
 
 // NotifyTerminal invokes OnTerminal at most once when the task reaches a terminal state.
@@ -127,6 +130,20 @@ func (c *Conn) allowsRuntime(runtimeID string) bool {
 	return ok
 }
 
+type groupAgentKey struct {
+	groupID string
+	agentID string
+}
+
+func taskGroupAgentKey(t DaemonTask) (groupAgentKey, bool) {
+	gid := strings.TrimSpace(t.GroupID)
+	aid := strings.TrimSpace(t.AgentID)
+	if gid == "" || aid == "" {
+		return groupAgentKey{}, false
+	}
+	return groupAgentKey{groupID: gid, agentID: aid}, true
+}
+
 // Hub manages daemon WebSocket connections, agent->runtime bindings, and task queues.
 type Hub struct {
 	mu           sync.RWMutex
@@ -137,7 +154,6 @@ type Hub struct {
 
 	pending map[string][]*ActiveTask // runtimeID -> FIFO queue
 	running map[string]*ActiveTask   // taskID -> ActiveTask
-	byGroup map[string]string        // groupID -> active taskID
 
 	cbMu             sync.RWMutex
 	onDisconnect     func(orphaned []*ActiveTask)
@@ -154,7 +170,6 @@ func NewHub() *Hub {
 		runtimeOwner: make(map[string]string),
 		pending:      make(map[string][]*ActiveTask),
 		running:      make(map[string]*ActiveTask),
-		byGroup:      make(map[string]string),
 	}
 }
 
@@ -168,7 +183,7 @@ func (h *Hub) SetOnDisconnect(fn func(orphaned []*ActiveTask)) {
 	h.cbMu.Unlock()
 }
 
-// SetOnPendingCancel registers a callback invoked when CancelGroupTask removes an unclaimed pending task.
+// SetOnPendingCancel registers a callback invoked when CancelGroupTask or CancelGroupAgentTask removes an unclaimed pending task.
 func (h *Hub) SetOnPendingCancel(fn func(cancelled *ActiveTask)) {
 	if h == nil {
 		return
@@ -299,7 +314,7 @@ func (h *Hub) ListOnlineAgents() []OnlineAgentRef {
 	return out
 }
 
-// HasActiveGroupTask reports whether groupID currently has a running or pending daemon task.
+// HasActiveGroupTask reports whether groupID currently has any running or pending daemon task across any agent.
 func (h *Hub) HasActiveGroupTask(groupID string) bool {
 	if h == nil {
 		return false
@@ -311,16 +326,42 @@ func (h *Hub) HasActiveGroupTask(groupID string) bool {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
-	id, ok := h.byGroup[groupID]
-	if !ok || id == "" {
-		return false
-	}
-	if _, running := h.running[id]; running {
-		return true
+	for _, t := range h.running {
+		if t != nil && strings.TrimSpace(t.Task.GroupID) == groupID {
+			return true
+		}
 	}
 	for _, queue := range h.pending {
 		for _, t := range queue {
-			if t != nil && t.Task.TaskID == id {
+			if t != nil && strings.TrimSpace(t.Task.GroupID) == groupID {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// HasActiveGroupAgentTask reports whether (groupID, agentID) currently has a running or pending daemon task.
+func (h *Hub) HasActiveGroupAgentTask(groupID, agentID string) bool {
+	if h == nil {
+		return false
+	}
+	groupID = strings.TrimSpace(groupID)
+	agentID = strings.TrimSpace(agentID)
+	if groupID == "" || agentID == "" {
+		return false
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+
+	for _, t := range h.running {
+		if t != nil && strings.TrimSpace(t.Task.GroupID) == groupID && strings.TrimSpace(t.Task.AgentID) == agentID {
+			return true
+		}
+	}
+	for _, queue := range h.pending {
+		for _, t := range queue {
+			if t != nil && strings.TrimSpace(t.Task.GroupID) == groupID && strings.TrimSpace(t.Task.AgentID) == agentID {
 				return true
 			}
 		}
@@ -573,21 +614,13 @@ func (h *Hub) unregister(c *Conn) {
 				}
 			}
 			if q := h.pending[rt]; len(q) > 0 {
-				for _, t := range q {
-					if h.byGroup[t.Task.GroupID] == t.Task.TaskID {
-						delete(h.byGroup, t.Task.GroupID)
-					}
-					orphaned = append(orphaned, t)
-				}
+				orphaned = append(orphaned, q...)
 				delete(h.pending, rt)
 			}
 		}
 		for taskID, t := range h.running {
 			if _, isOffline := offlineSet[t.Task.RuntimeID]; isOffline {
 				delete(h.running, taskID)
-				if h.byGroup[t.Task.GroupID] == taskID {
-					delete(h.byGroup, t.Task.GroupID)
-				}
 				orphaned = append(orphaned, t)
 			}
 		}
@@ -650,9 +683,6 @@ func (h *Hub) EnqueueTask(active *ActiveTask) {
 
 	h.mu.Lock()
 	h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
-	if active.Task.GroupID != "" {
-		h.byGroup[active.Task.GroupID] = active.Task.TaskID
-	}
 	h.mu.Unlock()
 
 	frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
@@ -663,6 +693,73 @@ func (h *Hub) EnqueueTask(active *ActiveTask) {
 		return
 	}
 	h.sendToRuntime(active.Task.RuntimeID, frame)
+}
+
+// EnqueueTaskIfOnline atomically checks runtime connectivity and enqueues active only when online.
+func (h *Hub) EnqueueTaskIfOnline(active *ActiveTask) bool {
+	if h == nil || active == nil || active.Task.RuntimeID == "" || active.Task.TaskID == "" {
+		return false
+	}
+	if active.ToolCalls == nil {
+		active.ToolCalls = make(map[string]*dto.ContentPart)
+	}
+
+	h.mu.Lock()
+	if len(h.byRuntime[active.Task.RuntimeID]) == 0 {
+		h.mu.Unlock()
+		return false
+	}
+	h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
+	h.mu.Unlock()
+
+	if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
+		RuntimeID: active.Task.RuntimeID,
+		TaskID:    active.Task.TaskID,
+	}); err == nil {
+		h.sendToRuntime(active.Task.RuntimeID, frame)
+	}
+	return true
+}
+
+func (h *Hub) isGroupAgentRunningLocked(key groupAgentKey) bool {
+	for _, t := range h.running {
+		if t == nil {
+			continue
+		}
+		if rk, ok := taskGroupAgentKey(t.Task); ok && rk == key {
+			return true
+		}
+	}
+	return false
+}
+
+func (h *Hub) runningCountForAgentLocked(agentID string) int {
+	aid := strings.TrimSpace(agentID)
+	if aid == "" {
+		return 0
+	}
+	count := 0
+	for _, t := range h.running {
+		if t != nil && strings.TrimSpace(t.Task.AgentID) == aid {
+			count++
+		}
+	}
+	return count
+}
+
+func (h *Hub) isTaskClaimableLocked(candidate *ActiveTask) bool {
+	if candidate == nil {
+		return false
+	}
+	if key, ok := taskGroupAgentKey(candidate.Task); ok && h.isGroupAgentRunningLocked(key) {
+		return false
+	}
+	if limit := candidate.Task.AgentConfig.MaxConcurrentTasks; limit > 0 {
+		if h.runningCountForAgentLocked(candidate.Task.AgentID) >= limit {
+			return false
+		}
+	}
+	return true
 }
 
 func (h *Hub) ClaimNextTask(userID, runtimeID string) (*DaemonTask, bool) {
@@ -684,82 +781,155 @@ func (h *Hub) ClaimNextTask(userID, runtimeID string) (*DaemonTask, bool) {
 	if len(queue) == 0 {
 		return nil, false
 	}
-	active := queue[0]
+	claimIdx := -1
+	for i, candidate := range queue {
+		if h.isTaskClaimableLocked(candidate) {
+			claimIdx = i
+			break
+		}
+	}
+	if claimIdx < 0 {
+		return nil, false
+	}
+	active := queue[claimIdx]
 	if len(queue) == 1 {
 		delete(h.pending, runtimeID)
 	} else {
-		h.pending[runtimeID] = queue[1:]
+		next := make([]*ActiveTask, 0, len(queue)-1)
+		next = append(next, queue[:claimIdx]...)
+		next = append(next, queue[claimIdx+1:]...)
+		h.pending[runtimeID] = next
 	}
 	h.running[active.Task.TaskID] = active
 	taskCopy := cloneDaemonTask(active.Task)
 	return &taskCopy, true
 }
 
-func (h *Hub) CancelGroupTask(groupID string) (string, bool) {
-	if h == nil || strings.TrimSpace(groupID) == "" {
-		return "", false
-	}
+type cancelledTaskEntry struct {
+	taskID           string
+	runtimeID        string
+	cancelledPending *ActiveTask
+}
 
-	var (
-		taskID           string
-		runtimeID        string
-		cancelledPending *ActiveTask
-	)
-
-	h.mu.Lock()
-	id, exists := h.byGroup[groupID]
-	if !exists {
-		h.mu.Unlock()
-		return "", false
-	}
-	taskID = id
-	if active, isRunning := h.running[id]; isRunning {
-		runtimeID = active.Task.RuntimeID
-	} else {
-		// Task is still pending and not yet claimed; remove it from queue.
-		for rt, queue := range h.pending {
-			idx := -1
-			for i, t := range queue {
-				if t.Task.TaskID == id {
-					idx = i
-					break
-				}
-			}
-			if idx >= 0 {
-				cancelledPending = queue[idx]
-				runtimeID = rt
-				if len(queue) == 1 {
-					delete(h.pending, rt)
-				} else {
-					h.pending[rt] = append(queue[:idx], queue[idx+1:]...)
-				}
-				break
-			}
-		}
-		delete(h.byGroup, groupID)
-	}
-	h.mu.Unlock()
-
-	if runtimeID != "" {
-		if frame, err := marshalWSMessage(EventDaemonTaskCancel, TaskCancelPayload{
-			RuntimeID: runtimeID,
-			TaskID:    taskID,
-		}); err == nil {
-			h.sendToRuntime(runtimeID, frame)
+func (h *Hub) cancelMatchingLocked(match func(t *ActiveTask) bool) []cancelledTaskEntry {
+	var entries []cancelledTaskEntry
+	for taskID, active := range h.running {
+		if active != nil && match(active) {
+			entries = append(entries, cancelledTaskEntry{
+				taskID:    taskID,
+				runtimeID: active.Task.RuntimeID,
+			})
 		}
 	}
+	for rt, queue := range h.pending {
+		var remaining []*ActiveTask
+		removed := false
+		for _, t := range queue {
+			if t != nil && match(t) {
+				entries = append(entries, cancelledTaskEntry{
+					taskID:           t.Task.TaskID,
+					runtimeID:        rt,
+					cancelledPending: t,
+				})
+				removed = true
+			} else {
+				remaining = append(remaining, t)
+			}
+		}
+		if removed {
+			if len(remaining) == 0 {
+				delete(h.pending, rt)
+			} else {
+				h.pending[rt] = remaining
+			}
+		}
+	}
+	slices.SortFunc(entries, func(a, b cancelledTaskEntry) int {
+		return cmp.Compare(a.taskID, b.taskID)
+	})
+	return entries
+}
 
-	if cancelledPending != nil {
+func (h *Hub) dispatchCancelledEntries(entries []cancelledTaskEntry) {
+	if len(entries) == 0 {
+		return
+	}
+	hasPending := false
+	for _, e := range entries {
+		if e.runtimeID != "" {
+			if frame, err := marshalWSMessage(EventDaemonTaskCancel, TaskCancelPayload{
+				RuntimeID: e.runtimeID,
+				TaskID:    e.taskID,
+			}); err == nil {
+				h.sendToRuntime(e.runtimeID, frame)
+			}
+		}
+		if e.cancelledPending != nil {
+			hasPending = true
+		}
+	}
+	if hasPending {
 		h.cbMu.RLock()
 		cb := h.onPendingCancel
 		h.cbMu.RUnlock()
-		if cb != nil {
-			cb(cancelledPending)
+		for _, e := range entries {
+			if e.cancelledPending == nil {
+				continue
+			}
+			if cb != nil {
+				cb(e.cancelledPending)
+			}
+			e.cancelledPending.NotifyTerminal("failed", e.cancelledPending.Task.MessageID, "任务已取消")
 		}
-		cancelledPending.NotifyTerminal("failed", cancelledPending.Task.MessageID, "任务已取消")
+	}
+}
+
+// CancelGroupAgentTask cancels all running and pending tasks for (groupID, agentID).
+func (h *Hub) CancelGroupAgentTask(groupID, agentID string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	groupID = strings.TrimSpace(groupID)
+	agentID = strings.TrimSpace(agentID)
+	if groupID == "" || agentID == "" {
+		return "", false
 	}
 
-	return taskID, true
+	h.mu.Lock()
+	entries := h.cancelMatchingLocked(func(t *ActiveTask) bool {
+		return strings.TrimSpace(t.Task.GroupID) == groupID && strings.TrimSpace(t.Task.AgentID) == agentID
+	})
+	h.mu.Unlock()
+	if len(entries) == 0 {
+		return "", false
+	}
+
+	h.dispatchCancelledEntries(entries)
+	return entries[0].taskID, true
+}
+
+// CancelGroupTask cancels all active/pending tasks across all agents in groupID.
+func (h *Hub) CancelGroupTask(groupID string) (string, bool) {
+	if h == nil {
+		return "", false
+	}
+	groupID = strings.TrimSpace(groupID)
+	if groupID == "" {
+		return "", false
+	}
+
+	h.mu.Lock()
+	entries := h.cancelMatchingLocked(func(t *ActiveTask) bool {
+		return strings.TrimSpace(t.Task.GroupID) == groupID
+	})
+	h.mu.Unlock()
+
+	if len(entries) == 0 {
+		return "", false
+	}
+
+	h.dispatchCancelledEntries(entries)
+	return entries[0].taskID, true
 }
 
 func (h *Hub) GetRunningTask(taskID string) (*ActiveTask, bool) {
@@ -777,14 +947,64 @@ func (h *Hub) FinishTask(taskID string) (*ActiveTask, bool) {
 		return nil, false
 	}
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	active, ok := h.running[taskID]
 	if !ok {
+		h.mu.Unlock()
 		return nil, false
 	}
 	delete(h.running, taskID)
-	if h.byGroup[active.Task.GroupID] == taskID {
-		delete(h.byGroup, active.Task.GroupID)
+
+	type wakeupEntry struct {
+		runtimeID string
+		taskID    string
+	}
+	var wakeups []wakeupEntry
+
+	rt := active.Task.RuntimeID
+	finishedAgentID := strings.TrimSpace(active.Task.AgentID)
+	if rt != "" {
+		for _, pendingTask := range h.pending[rt] {
+			if h.isTaskClaimableLocked(pendingTask) {
+				wakeups = append(wakeups, wakeupEntry{
+					runtimeID: rt,
+					taskID:    pendingTask.Task.TaskID,
+				})
+				break
+			}
+		}
+	}
+	if finishedAgentID != "" {
+		otherRuntimes := make([]string, 0)
+		for pendingRT := range h.pending {
+			if pendingRT != rt {
+				otherRuntimes = append(otherRuntimes, pendingRT)
+			}
+		}
+		slices.Sort(otherRuntimes)
+		for _, pendingRT := range otherRuntimes {
+			for _, pendingTask := range h.pending[pendingRT] {
+				if pendingTask == nil || strings.TrimSpace(pendingTask.Task.AgentID) != finishedAgentID {
+					continue
+				}
+				if h.isTaskClaimableLocked(pendingTask) {
+					wakeups = append(wakeups, wakeupEntry{
+						runtimeID: pendingRT,
+						taskID:    pendingTask.Task.TaskID,
+					})
+					break
+				}
+			}
+		}
+	}
+	h.mu.Unlock()
+
+	for _, w := range wakeups {
+		if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
+			RuntimeID: w.runtimeID,
+			TaskID:    w.taskID,
+		}); err == nil {
+			h.sendToRuntime(w.runtimeID, frame)
+		}
 	}
 	return active, true
 }
@@ -988,6 +1208,7 @@ func marshalWSMessage(msgType string, payload any) ([]byte, error) {
 func cloneDaemonTask(t DaemonTask) DaemonTask {
 	t.History = slices.Clone(t.History)
 	t.Attachments = slices.Clone(t.Attachments)
+	t.KnowledgeFiles = slices.Clone(t.KnowledgeFiles)
 	t.AgentConfig.CustomArgs = slices.Clone(t.AgentConfig.CustomArgs)
 	t.AgentConfig.CustomEnv = maps.Clone(t.AgentConfig.CustomEnv)
 	return t

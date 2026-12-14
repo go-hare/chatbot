@@ -2,6 +2,12 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetAgentStore, useAgentStore } from '@chatbot/agent-data-access';
 import type {
+  DesktopBridge,
+  DesktopDaemonBridge,
+  ManagedDaemonStatus,
+  SelectDaemonWorkdirResult,
+} from '@chatbot/shared-util-desktop';
+import type {
   AgentSender,
   CreateAgentInput,
   DaemonRuntimeStatus,
@@ -12,6 +18,78 @@ import {
   MORE_PLATFORMS,
   PRIMARY_PLATFORMS,
 } from './agent-pairing-modal';
+
+function createDaemonStatus(
+  overrides: Partial<ManagedDaemonStatus> = {}
+): ManagedDaemonStatus {
+  return {
+    state: 'running',
+    binaryPath: '/usr/local/bin/chatbot-daemon',
+    binaryFound: true,
+    configPath: '/Users/demo/.chatbot/daemon.json',
+    configured: true,
+    serverUrl: 'http://127.0.0.1:7900',
+    ownerUserId: 'human-self',
+    pid: 12345,
+    workdir: '/Users/demo/default-workspace',
+    lastError: null,
+    recentLogs: [],
+    detectedClis: ['claude'],
+    ...overrides,
+  };
+}
+
+function installDesktopBridge(options?: {
+  readonly workdir?: string;
+  readonly pickWorkdir?: (
+    defaultPath?: string
+  ) => Promise<SelectDaemonWorkdirResult>;
+}) {
+  const status = createDaemonStatus(
+    options?.workdir !== undefined ? { workdir: options.workdir } : {}
+  );
+  const pickWorkdirMock = vi.fn(
+    options?.pickWorkdir ??
+      (async () => ({
+        canceled: true,
+        workdir: null,
+      }))
+  );
+  const daemon: DesktopDaemonBridge = {
+    getStatus: vi.fn().mockResolvedValue(status),
+    configureAndStart: vi.fn().mockResolvedValue(status),
+    start: vi.fn().mockResolvedValue(status),
+    stop: vi.fn().mockResolvedValue(status),
+    restart: vi.fn().mockResolvedValue(status),
+    probe: vi.fn().mockResolvedValue(['claude']),
+    syncAccount: vi.fn().mockResolvedValue(status),
+    pickWorkdir: pickWorkdirMock,
+    onStatusChange: vi.fn(() => () => undefined),
+  };
+
+  const bridge: DesktopBridge = {
+    getCapabilities: () => ({
+      isDesktop: true,
+      platform: 'electron-mac',
+      supportsNativeNotifications: true,
+      supportsLocalAgentFallback: true,
+      supportsGlobalShortcut: true,
+      supportsNativeWebView: true,
+      supportsDaemonManager: true,
+      supportsTrafficLightInset: true,
+      isFullscreen: false,
+    }),
+    showNotification: vi.fn().mockResolvedValue(undefined),
+    setBadgeCount: vi.fn().mockResolvedValue(undefined),
+    copyText: vi.fn().mockResolvedValue(true),
+    requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+    openExternal: vi.fn().mockResolvedValue(true),
+    daemon,
+  };
+
+  window.chatbotDesktop = bridge;
+  return { daemon, pickWorkdirMock };
+}
 
 const ONLINE_CLAUDE_RUNTIME: DaemonRuntimeStatus = {
   runtimeId: 'rt-claude-local-1',
@@ -31,6 +109,7 @@ const OFFLINE_CODEX_RUNTIME: DaemonRuntimeStatus = {
 
 describe('AgentPairingModal', () => {
   afterEach(() => {
+    delete window.chatbotDesktop;
     vi.restoreAllMocks();
     resetAgentStore();
   });
@@ -390,5 +469,224 @@ describe('AgentPairingModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '返回已有 agent 列表' }));
     expect(screen.getByText('添加我自己的 agent')).toBeTruthy();
+  });
+
+  it('supports manual custom workdir with clear button on web and hides desktop folder picker', async () => {
+    vi.spyOn(
+      useAgentStore.getState(),
+      'loadAvailableRuntimes'
+    ).mockResolvedValue([ONLINE_CLAUDE_RUNTIME]);
+
+    const createdAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-workdir-manual',
+      name: 'Claude 助手',
+      platform: 'claude',
+      badge: 'Claude',
+      wakeState: 'online',
+      runtimeId: ONLINE_CLAUDE_RUNTIME.runtimeId,
+      workdir: '/Users/dev/repos/chatbot',
+    };
+
+    const createAgentSpy = vi
+      .spyOn(useAgentStore.getState(), 'createAgent')
+      .mockResolvedValue(createdAgent);
+
+    render(
+      <AvatarThemeProvider value="crosspet">
+        <AgentPairingModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          groupId={null}
+          groupName=""
+        />
+      </AvatarThemeProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    await screen.findByLabelText('绑定运行时');
+
+    const workdirInput = screen.getByLabelText('执行目录（可选）');
+    expect(workdirInput).toHaveAttribute(
+      'placeholder',
+      '留空则使用本机 Daemon 默认工作目录'
+    );
+    expect(screen.queryByRole('button', { name: '选择目录' })).toBeNull();
+    expect(
+      screen.getByText(
+        '绑定后，该 Agent 在单聊/群聊为你执行时默认进入此目录（看板任务可单独覆盖）。'
+      )
+    ).toBeTruthy();
+
+    fireEvent.change(workdirInput, {
+      target: { value: '  /Users/dev/repos/chatbot  ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '清除执行目录' }));
+    expect(workdirInput).toHaveValue('');
+
+    fireEvent.change(workdirInput, {
+      target: { value: '  /Users/dev/repos/chatbot  ' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建 Agent' }));
+
+    await waitFor(() => {
+      expect(createAgentSpy).toHaveBeenCalledWith({
+        name: 'Claude 助手',
+        platform: 'claude',
+        runtimeId: ONLINE_CLAUDE_RUNTIME.runtimeId,
+        workdir: '/Users/dev/repos/chatbot',
+      });
+    });
+  });
+
+  it('populates default daemon workdir placeholder, fills workdir via desktop pickWorkdir, and surfaces unsafe-path error without overwriting input', async () => {
+    vi.spyOn(
+      useAgentStore.getState(),
+      'loadAvailableRuntimes'
+    ).mockResolvedValue([ONLINE_CLAUDE_RUNTIME]);
+
+    const { pickWorkdirMock } = installDesktopBridge({
+      workdir: '/Users/demo/default-workspace',
+      pickWorkdir: async () => ({
+        canceled: false,
+        workdir: '/Users/demo/repos/frontend-app',
+      }),
+    });
+
+    const createdAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-workdir-picked',
+      name: 'Claude 助手',
+      platform: 'claude',
+      badge: 'Claude',
+      wakeState: 'online',
+      runtimeId: ONLINE_CLAUDE_RUNTIME.runtimeId,
+      workdir: '/Users/demo/repos/frontend-app',
+    };
+
+    const createAgentSpy = vi
+      .spyOn(useAgentStore.getState(), 'createAgent')
+      .mockResolvedValue(createdAgent);
+
+    render(
+      <AvatarThemeProvider value="crosspet">
+        <AgentPairingModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          groupId={null}
+          groupName=""
+        />
+      </AvatarThemeProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    await screen.findByLabelText('绑定运行时');
+
+    const workdirInput = screen.getByLabelText('执行目录（可选）');
+    await waitFor(() => {
+      expect(workdirInput).toHaveAttribute(
+        'placeholder',
+        '默认：/Users/demo/default-workspace'
+      );
+    });
+
+    const pickButton = screen.getByRole('button', { name: '选择目录' });
+    fireEvent.click(pickButton);
+
+    await waitFor(() => {
+      expect(workdirInput).toHaveValue('/Users/demo/repos/frontend-app');
+    });
+    expect(pickWorkdirMock).toHaveBeenCalledWith(
+      '/Users/demo/default-workspace'
+    );
+
+    pickWorkdirMock.mockResolvedValueOnce({
+      canceled: false,
+      workdir: null,
+      error: '不能选择系统根目录或敏感目录作为工作目录',
+    });
+
+    fireEvent.click(pickButton);
+
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '不能选择系统根目录或敏感目录作为工作目录'
+      );
+    });
+    expect(pickWorkdirMock).toHaveBeenLastCalledWith(
+      '/Users/demo/repos/frontend-app'
+    );
+    expect(workdirInput).toHaveValue('/Users/demo/repos/frontend-app');
+
+    fireEvent.click(screen.getByRole('button', { name: '创建 Agent' }));
+
+    await waitFor(() => {
+      expect(createAgentSpy).toHaveBeenCalledWith({
+        name: 'Claude 助手',
+        platform: 'claude',
+        runtimeId: ONLINE_CLAUDE_RUNTIME.runtimeId,
+        workdir: '/Users/demo/repos/frontend-app',
+      });
+    });
+  });
+
+  it('compacts long daemon runtime IDs while keeping short daemon IDs readable', async () => {
+    vi.spyOn(
+      useAgentStore.getState(),
+      'loadAvailableRuntimes'
+    ).mockResolvedValue([
+      {
+        runtimeId: 'rt-claude-long-1',
+        agentId: 'agent-claude-1',
+        platform: 'claude',
+        daemonId: 'daemon-appledemacbook-pro-local-a00bfa4a8b73',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-claude-very-long-2',
+        agentId: 'agent-claude-2',
+        platform: 'claude',
+        daemonId:
+          'daemon-very-long-corporate-workstation-hostname-local-a00bfa4a8b73',
+        online: true,
+      },
+      {
+        runtimeId: 'rt-claude-short-3',
+        agentId: 'agent-claude-3',
+        platform: 'claude',
+        daemonId: 'daemon-mac-01',
+        online: true,
+      },
+    ]);
+
+    render(
+      <AvatarThemeProvider value="crosspet">
+        <AgentPairingModal
+          isOpen={true}
+          onOpenChange={vi.fn()}
+          groupId={null}
+          groupName=""
+        />
+      </AvatarThemeProvider>
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: 'Claude Code' }));
+    await screen.findByLabelText('绑定运行时');
+
+    expect(
+      screen.getByRole('option', {
+        name: 'appledemacbook-pro-local · claude (在线)',
+      })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('option', {
+        name: '本机运行时 (8b73) · claude (在线)',
+      })
+    ).toBeTruthy();
+    expect(
+      screen.getByRole('option', {
+        name: 'daemon-mac-01 · claude (在线)',
+      })
+    ).toBeTruthy();
   });
 });

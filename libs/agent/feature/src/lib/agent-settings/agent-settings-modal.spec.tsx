@@ -1,8 +1,86 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { resetAgentStore, useAgentStore } from '@chatbot/agent-data-access';
+import type {
+  DesktopBridge,
+  DesktopDaemonBridge,
+  ManagedDaemonStatus,
+  SelectDaemonWorkdirResult,
+} from '@chatbot/shared-util-desktop';
 import type { AgentSender } from '@chatbot/shared-util-domain';
 import { AgentSettingsModal } from './agent-settings-modal';
+
+function createDaemonStatus(
+  overrides: Partial<ManagedDaemonStatus> = {}
+): ManagedDaemonStatus {
+  return {
+    state: 'running',
+    binaryPath: '/usr/local/bin/chatbot-daemon',
+    binaryFound: true,
+    configPath: '/Users/demo/.chatbot/daemon.json',
+    configured: true,
+    serverUrl: 'http://127.0.0.1:7900',
+    ownerUserId: 'human-self',
+    pid: 12345,
+    workdir: '/Users/demo/default-workspace',
+    lastError: null,
+    recentLogs: [],
+    detectedClis: ['claude'],
+    ...overrides,
+  };
+}
+
+function installDesktopBridge(options?: {
+  readonly workdir?: string;
+  readonly pickWorkdir?: (
+    defaultPath?: string
+  ) => Promise<SelectDaemonWorkdirResult>;
+}) {
+  const status = createDaemonStatus(
+    options?.workdir !== undefined ? { workdir: options.workdir } : {}
+  );
+  const pickWorkdirMock = vi.fn(
+    options?.pickWorkdir ??
+      (async () => ({
+        canceled: true,
+        workdir: null,
+      }))
+  );
+  const daemon: DesktopDaemonBridge = {
+    getStatus: vi.fn().mockResolvedValue(status),
+    configureAndStart: vi.fn().mockResolvedValue(status),
+    start: vi.fn().mockResolvedValue(status),
+    stop: vi.fn().mockResolvedValue(status),
+    restart: vi.fn().mockResolvedValue(status),
+    probe: vi.fn().mockResolvedValue(['claude']),
+    syncAccount: vi.fn().mockResolvedValue(status),
+    pickWorkdir: pickWorkdirMock,
+    onStatusChange: vi.fn(() => () => undefined),
+  };
+
+  const bridge: DesktopBridge = {
+    getCapabilities: () => ({
+      isDesktop: true,
+      platform: 'electron-mac',
+      supportsNativeNotifications: true,
+      supportsLocalAgentFallback: true,
+      supportsGlobalShortcut: true,
+      supportsNativeWebView: true,
+      supportsDaemonManager: true,
+      supportsTrafficLightInset: true,
+      isFullscreen: false,
+    }),
+    showNotification: vi.fn().mockResolvedValue(undefined),
+    setBadgeCount: vi.fn().mockResolvedValue(undefined),
+    copyText: vi.fn().mockResolvedValue(true),
+    requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
+    openExternal: vi.fn().mockResolvedValue(true),
+    daemon,
+  };
+
+  window.chatbotDesktop = bridge;
+  return { daemon, pickWorkdirMock };
+}
 
 const CLAUDE_AGENT: AgentSender = {
   kind: 'agent',
@@ -44,15 +122,24 @@ const GLM_AGENT: AgentSender = {
   wakeMode: { kind: 'oncall' },
 };
 
+const INITIAL_AGENT_STORE_ACTIONS = {
+  updateAgentConfig: useAgentStore.getState().updateAgentConfig,
+  putAgentEnv: useAgentStore.getState().putAgentEnv,
+  toggleAgentSkill: useAgentStore.getState().toggleAgentSkill,
+  importAgentSkill: useAgentStore.getState().importAgentSkill,
+  loadAvailableRuntimes: useAgentStore.getState().loadAvailableRuntimes,
+};
+
 describe('AgentSettingsModal', () => {
   afterEach(() => {
+    delete window.chatbotDesktop;
     vi.useRealTimers();
     vi.restoreAllMocks();
+    useAgentStore.setState(INITIAL_AGENT_STORE_ACTIONS);
     resetAgentStore();
   });
 
-  it('renders centered header, standalone platform card, and switches primary platform inline', () => {
-    const onUpdateAgentPlatform = vi.fn();
+  it('renders centered header and read-only platform card without fake local platform switcher', () => {
     const { rerender } = render(
       <AgentSettingsModal
         isOpen={true}
@@ -60,8 +147,6 @@ describe('AgentSettingsModal', () => {
         agent={CLAUDE_AGENT}
         groupCount={1}
         onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
-        onUpdateAgentPlatform={onUpdateAgentPlatform}
       />
     );
 
@@ -70,75 +155,9 @@ describe('AgentSettingsModal', () => {
     expect(screen.getByText('平台')).toBeTruthy();
     expect(screen.getByText('Claude Code')).toBeTruthy();
     expect(screen.getByText('克劳德·科德')).toBeTruthy();
+    expect(screen.getByText('由运行时绑定')).toBeTruthy();
+    expect(screen.queryByRole('button', { name: '修改' })).toBeNull();
 
-    fireEvent.click(screen.getByRole('button', { name: '修改' }));
-    expect(screen.getByRole('group', { name: '选择 Agent 平台' })).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: 'DeepSeek' }));
-    expect(onUpdateAgentPlatform).toHaveBeenCalledWith(
-      'agent-claude',
-      'deepseek',
-      'DeepSeek'
-    );
-    expect(screen.queryByRole('group', { name: '选择 Agent 平台' })).toBeNull();
-
-    rerender(
-      <AgentSettingsModal
-        isOpen={true}
-        onOpenChange={vi.fn()}
-        agent={{ ...CLAUDE_AGENT, platform: 'deepseek', badge: 'DeepSeek' }}
-        groupCount={1}
-        onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
-        onUpdateAgentPlatform={onUpdateAgentPlatform}
-      />
-    );
-
-    expect(screen.getByText('DeepSeek · 在 1 个群里')).toBeTruthy();
-    expect(screen.getByText('深度求索')).toBeTruthy();
-  });
-
-  it('expands 更多平台 drawer, selects secondary and 未列出 / 其他平台 options, auto-expands for secondary platforms, and cancels without changing', () => {
-    const onUpdateAgentPlatform = vi.fn();
-    const { rerender } = render(
-      <AgentSettingsModal
-        isOpen={true}
-        onOpenChange={vi.fn()}
-        agent={CLAUDE_AGENT}
-        groupCount={2}
-        onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
-        onUpdateAgentPlatform={onUpdateAgentPlatform}
-      />
-    );
-
-    fireEvent.click(screen.getByRole('button', { name: '修改' }));
-    expect(screen.queryByRole('button', { name: 'GLM' })).toBeNull();
-
-    // Cancel closes without invoking callback
-    fireEvent.click(screen.getByRole('button', { name: '取消' }));
-    expect(screen.queryByRole('group', { name: '选择 Agent 平台' })).toBeNull();
-    expect(onUpdateAgentPlatform).not.toHaveBeenCalled();
-
-    // Expand 更多平台 drawer and pick GLM
-    fireEvent.click(screen.getByRole('button', { name: '修改' }));
-    fireEvent.click(screen.getByRole('button', { name: '更多平台' }));
-    expect(screen.getByRole('button', { name: 'GLM' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'Grok' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: '豆包' })).toBeTruthy();
-    expect(screen.getByRole('button', { name: 'MiniMax' })).toBeTruthy();
-    expect(
-      screen.getByRole('button', { name: '未列出 / 其他平台' })
-    ).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '未列出 / 其他平台' }));
-    expect(onUpdateAgentPlatform).toHaveBeenCalledWith(
-      'agent-claude',
-      'other',
-      'Agent'
-    );
-
-    // Secondary platform agent auto-expands 更多平台 when picker opens
     rerender(
       <AgentSettingsModal
         isOpen={true}
@@ -146,37 +165,34 @@ describe('AgentSettingsModal', () => {
         agent={GLM_AGENT}
         groupCount={2}
         onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
-        onUpdateAgentPlatform={onUpdateAgentPlatform}
       />
     );
 
+    expect(screen.getByText('GLM · 在 2 个群里')).toBeTruthy();
     expect(screen.getByText('智谱清言')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '修改' }));
-    expect(screen.getByRole('button', { name: 'GLM' })).toBeTruthy();
-    expect(
-      screen.getByRole('button', { name: 'GLM' }).getAttribute('aria-pressed')
-    ).toBe('true');
-
-    fireEvent.click(screen.getByRole('button', { name: '豆包' }));
-    expect(onUpdateAgentPlatform).toHaveBeenCalledWith(
-      'agent-glm',
-      'doubao',
-      '豆包'
-    );
+    expect(screen.queryByRole('button', { name: '修改' })).toBeNull();
   });
 
-  it('reports honest runtime status on 测试叫醒 for online and offline/paused agents without opening wake modal', () => {
+  it('performs live daemon status probe on 测试叫醒 for online, stale-offline, paused, and error states without opening wake modal', async () => {
     const onOpenWakeModal = vi.fn();
+    const loadRuntimesSpy = vi.fn().mockResolvedValue([
+      {
+        runtimeId: 'rt-claude-live',
+        agentId: 'agent-claude',
+        platform: 'claude',
+        daemonId: 'daemon-macbook',
+        online: true,
+      },
+    ]);
+    useAgentStore.setState({ loadAvailableRuntimes: loadRuntimesSpy });
 
     const { rerender } = render(
       <AgentSettingsModal
         isOpen={true}
         onOpenChange={vi.fn()}
-        agent={CLAUDE_AGENT}
+        agent={{ ...CLAUDE_AGENT, runtimeId: 'rt-claude-live' }}
         groupCount={3}
         onOpenWakeModal={onOpenWakeModal}
-        onReconnectAgent={vi.fn()}
       />
     );
 
@@ -185,12 +201,27 @@ describe('AgentSettingsModal', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '测试叫醒' }));
     expect(onOpenWakeModal).not.toHaveBeenCalled();
-    expect(screen.getByRole('status')).toHaveTextContent(
-      '运行时当前在线，随时待命'
-    );
+    await waitFor(() => {
+      expect(loadRuntimesSpy).toHaveBeenCalledTimes(1);
+      expect(screen.getByRole('status')).toHaveTextContent(
+        '运行时当前在线，随时待命'
+      );
+    });
     expect(screen.queryByText(/280ms/)).toBeNull();
 
+    // Even if local wakeState says online, empty live daemon status must report offline alert
+    loadRuntimesSpy.mockResolvedValueOnce([]);
+    fireEvent.click(screen.getByRole('button', { name: '测试叫醒' }));
+    await waitFor(() => {
+      expect(loadRuntimesSpy).toHaveBeenCalledTimes(2);
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(/离线/);
+      expect(alert).toHaveTextContent(/本地守护进程/);
+      expect(alert.className).toContain('text-danger');
+    });
+
     // Offline + paused agent must honestly report unavailable with role="alert"
+    loadRuntimesSpy.mockResolvedValueOnce([]);
     rerender(
       <AgentSettingsModal
         isOpen={true}
@@ -198,16 +229,24 @@ describe('AgentSettingsModal', () => {
         agent={PAUSED_AGENT}
         groupCount={1}
         onOpenWakeModal={onOpenWakeModal}
-        onReconnectAgent={vi.fn()}
       />
     );
 
     fireEvent.click(screen.getByRole('button', { name: '测试叫醒' }));
-    const alert = screen.getByRole('alert');
-    expect(alert).toHaveTextContent(/离线|暂停/);
-    expect(alert).toHaveTextContent(/本地守护进程/);
-    expect(alert.className).toContain('text-danger');
+    await waitFor(() => {
+      const alert = screen.getByRole('alert');
+      expect(alert).toHaveTextContent(/离线|暂停/);
+      expect(alert).toHaveTextContent(/本地守护进程/);
+      expect(alert.className).toContain('text-danger');
+    });
     expect(screen.queryByText(/280ms/)).toBeNull();
+
+    // Network error during live probe reports failure alert
+    loadRuntimesSpy.mockRejectedValueOnce(new Error('network down'));
+    fireEvent.click(screen.getByRole('button', { name: '测试叫醒' }));
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(/检测运行时状态失败/);
+    });
 
     fireEvent.click(screen.getByRole('button', { name: '状态' }));
     expect(onOpenWakeModal).toHaveBeenCalledWith(PAUSED_AGENT);
@@ -221,7 +260,6 @@ describe('AgentSettingsModal', () => {
         agent={DEEPSEEK_CHECKIN_AGENT}
         groupCount={2}
         onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
       />
     );
 
@@ -234,7 +272,6 @@ describe('AgentSettingsModal', () => {
         agent={PAUSED_AGENT}
         groupCount={1}
         onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
       />
     );
 
@@ -242,33 +279,114 @@ describe('AgentSettingsModal', () => {
     expect(screen.getByText('月之暗面')).toBeTruthy();
   });
 
-  it('hands off 身份卡 row to onOpenProfileCard, triggers reconnect, and toggles delete notice', () => {
+  it('hands off 身份卡 row, rebinds runtime on existing agent via 重新接入, and archives agent via 归档停用 Agent', async () => {
     const onOpenProfileCard = vi.fn();
-    const onReconnectAgent = vi.fn();
+    const onOpenChange = vi.fn();
+    const onOpenRuntimes = vi.fn();
+
+    const updateAgentConfigSpy = vi.fn().mockResolvedValue({
+      ...CLAUDE_AGENT,
+      runtimeId: 'rt-claude-2',
+    });
+    useAgentStore.getState().hydrateAgents([CLAUDE_AGENT]);
+    useAgentStore.setState({
+      updateAgentConfig: updateAgentConfigSpy,
+      loadAvailableRuntimes: vi.fn().mockResolvedValue([
+        {
+          runtimeId: 'rt-claude-2',
+          daemonId: 'macbook-pro',
+          platform: 'claude',
+          online: true,
+        },
+        {
+          runtimeId: 'rt-codex-1',
+          daemonId: 'macbook-pro',
+          platform: 'codex',
+          online: true,
+        },
+      ]),
+    });
 
     render(
       <AgentSettingsModal
         isOpen={true}
-        onOpenChange={vi.fn()}
+        onOpenChange={onOpenChange}
         agent={CLAUDE_AGENT}
         groupCount={2}
         onOpenWakeModal={vi.fn()}
         onOpenProfileCard={onOpenProfileCard}
-        onReconnectAgent={onReconnectAgent}
+        onOpenRuntimes={onOpenRuntimes}
       />
     );
 
     fireEvent.click(screen.getByRole('button', { name: /身份卡/ }));
     expect(onOpenProfileCard).toHaveBeenCalledWith(CLAUDE_AGENT);
 
+    // Clicking "重新接入" switches to AgentAllSettingsView to rebind runtimeId on the EXISTING agent
     fireEvent.click(screen.getByRole('button', { name: /重新接入/ }));
-    expect(onReconnectAgent).toHaveBeenCalledWith(CLAUDE_AGENT);
+    expect(
+      screen.getByRole('heading', { name: '我的全部 Agent 设置' })
+    ).toBeTruthy();
 
-    fireEvent.click(screen.getByRole('button', { name: /删除 agent/ }));
-    expect(screen.getByText(/当前处于演示环境/)).toBeTruthy();
+    const runtimeSelect = await screen.findByLabelText('绑定运行时');
+    expect(runtimeSelect).toBeTruthy();
+    fireEvent.change(runtimeSelect, { target: { value: 'rt-claude-2' } });
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
 
-    fireEvent.click(screen.getByRole('button', { name: '知道了' }));
+    await waitFor(() => {
+      expect(updateAgentConfigSpy).toHaveBeenCalledWith(
+        'agent-claude',
+        expect.objectContaining({ runtimeId: 'rt-claude-2' })
+      );
+    });
+
+    // Return to main screen and archive via 归档停用 Agent (no fake demo text!)
+    fireEvent.click(screen.getByRole('button', { name: '返回' }));
+    fireEvent.click(screen.getByRole('button', { name: /归档停用 Agent/ }));
+    expect(
+      screen.getByText(
+        '归档后该 Agent 将从侧栏隐藏且不再响应群消息，可随时在空间设置中恢复'
+      )
+    ).toBeTruthy();
     expect(screen.queryByText(/当前处于演示环境/)).toBeNull();
+
+    updateAgentConfigSpy.mockResolvedValueOnce({
+      ...CLAUDE_AGENT,
+      archivedAt: '2026-12-13T00:00:00.000Z',
+    });
+    fireEvent.click(screen.getByRole('button', { name: '确认归档' }));
+    await waitFor(() => {
+      expect(updateAgentConfigSpy).toHaveBeenCalledWith('agent-claude', {
+        archived: true,
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    });
+  });
+
+  it('shows 去偏好设置 → 运行时 接入 action in AgentAllSettingsView when no matching online runtime exists', async () => {
+    const onOpenRuntimes = vi.fn();
+    useAgentStore.getState().hydrateAgents([CLAUDE_AGENT]);
+    useAgentStore.setState({
+      loadAvailableRuntimes: vi.fn().mockResolvedValue([]),
+    });
+
+    render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={CLAUDE_AGENT}
+        groupCount={1}
+        onOpenWakeModal={vi.fn()}
+        onOpenRuntimes={onOpenRuntimes}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /重新接入/ }));
+    const openRuntimesBtn = await screen.findByRole('button', {
+      name: '去偏好设置 → 运行时 接入',
+    });
+    fireEvent.click(openRuntimesBtn);
+    expect(onOpenRuntimes).toHaveBeenCalledTimes(1);
   });
 
   it('drills into 技能与插件 view, syncs local skills, toggles enablement, and imports to workspace', async () => {
@@ -317,7 +435,6 @@ describe('AgentSettingsModal', () => {
         groupCount={2}
         currentUserId="human-self"
         onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
       />
     );
 
@@ -404,7 +521,6 @@ describe('AgentSettingsModal', () => {
         groupCount={2}
         currentUserId="human-self"
         onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
       />
     );
 
@@ -529,7 +645,6 @@ describe('AgentSettingsModal', () => {
         groupCount={2}
         currentUserId="human-self"
         onOpenWakeModal={vi.fn()}
-        onReconnectAgent={vi.fn()}
       />
     );
 
@@ -576,5 +691,111 @@ describe('AgentSettingsModal', () => {
       expect(alert.className).toContain('bg-danger-bg');
       expect(alert.className).toContain('text-danger');
     });
+  });
+
+  it('views, picks via desktop pickWorkdir, updates, and clears agent workdir in AgentAllSettingsView', async () => {
+    const ownClaude: AgentSender = {
+      ...CLAUDE_AGENT,
+      ownerId: 'human-self',
+      workdir: '/Users/demo/repos/existing-app',
+    };
+    const ownDeepSeek: AgentSender = {
+      ...DEEPSEEK_CHECKIN_AGENT,
+      ownerId: 'human-self',
+    };
+
+    const { pickWorkdirMock } = installDesktopBridge({
+      workdir: '/Users/demo/default-workspace',
+      pickWorkdir: async () => ({
+        canceled: false,
+        workdir: '/Users/demo/repos/next-app',
+      }),
+    });
+
+    useAgentStore.getState().hydrateAgents([ownClaude, ownDeepSeek]);
+
+    render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={ownClaude}
+        groupCount={2}
+        currentUserId="human-self"
+        onOpenWakeModal={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+
+    const workdirInput = screen.getByLabelText('执行目录（可选）');
+    expect(workdirInput).toHaveValue('/Users/demo/repos/existing-app');
+    await waitFor(() => {
+      expect(workdirInput).toHaveAttribute(
+        'placeholder',
+        '默认：/Users/demo/default-workspace'
+      );
+    });
+
+    // Desktop pickWorkdir updates input and preserves value on unsafe-path error
+    const pickButton = screen.getByRole('button', { name: '选择目录' });
+    fireEvent.click(pickButton);
+    await waitFor(() => {
+      expect(workdirInput).toHaveValue('/Users/demo/repos/next-app');
+    });
+    expect(pickWorkdirMock).toHaveBeenCalledWith(
+      '/Users/demo/repos/existing-app'
+    );
+
+    pickWorkdirMock.mockResolvedValueOnce({
+      canceled: false,
+      workdir: null,
+      error: '不能选择系统根目录或敏感目录作为工作目录',
+    });
+    fireEvent.click(pickButton);
+    await waitFor(() => {
+      expect(screen.getByRole('alert')).toHaveTextContent(
+        '不能选择系统根目录或敏感目录作为工作目录'
+      );
+    });
+    expect(workdirInput).toHaveValue('/Users/demo/repos/next-app');
+
+    // Save persists the updated workdir
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        '已保存 Claude 的配置'
+      );
+    });
+    expect(
+      useAgentStore
+        .getState()
+        .availableAgents.find((a) => a.id === 'agent-claude')?.workdir
+    ).toBe('/Users/demo/repos/next-app');
+
+    // Switching agents syncs workdir state to the selected agent
+    fireEvent.click(screen.getByRole('tab', { name: 'DeepSeek 调研员' }));
+    await waitFor(() => {
+      expect(workdirInput).toHaveValue('');
+    });
+
+    // Switch back to Claude, clear workdir, and save to persist clearing
+    fireEvent.click(screen.getByRole('tab', { name: /Claude/ }));
+    await waitFor(() => {
+      expect(workdirInput).toHaveValue('/Users/demo/repos/next-app');
+    });
+    fireEvent.click(screen.getByRole('button', { name: '清除执行目录' }));
+    expect(workdirInput).toHaveValue('');
+
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+    await waitFor(() => {
+      expect(screen.getByRole('status')).toHaveTextContent(
+        /已保存 Claude.* 的配置/
+      );
+    });
+    expect(
+      useAgentStore
+        .getState()
+        .availableAgents.find((a) => a.id === 'agent-claude')?.workdir
+    ).toBeUndefined();
   });
 });

@@ -16,11 +16,12 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 		Platform:    "claude",
 		WorkspaceID: "ws-1",
 		GroupID:     "grp-1",
-		GroupName:   "Engineering",
-		GroupTopic:  "Backend architecture",
-		MessageID:   "msg-42",
-		Prompt:      "Review the API contract",
-		SessionKey:  "grp-1:agent-1",
+		GroupName:  "Engineering",
+		GroupTopic: "Backend architecture",
+		GroupRules: "Always answer in Chinese and cite file paths.",
+		MessageID:  "msg-42",
+		Prompt:     "Review the API contract",
+		SessionKey: "grp-1:agent-1",
 		IsOwnerTurn: true,
 		SenderName:  "Alice",
 		History: []HistoryMessage{
@@ -44,13 +45,28 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 				URL:      "/api/v1/uploads/upl-2/notes.txt",
 			},
 		},
+		KnowledgeFiles: []TaskKnowledgeFile{
+			{
+				ID:          "kb-1",
+				Name:        "architecture.md",
+				MimeType:    "text/markdown",
+				Size:        2048,
+				URL:         "/api/v1/uploads/kb-1/architecture.md",
+				AddedByName: "Alice",
+			},
+			{
+				ID:   "kb-2",
+				Name: "index-only.pdf",
+			},
+		},
 		AgentConfig: TaskAgentConfig{
-			Instructions:  "Be concise",
-			Model:         "claude-sonnet-4-6",
-			ThinkingLevel: "high",
-			MCPConfigJSON: `{"mcpServers":{}}`,
-			CustomArgs:    []string{"--max-turns", "3"},
-			CustomEnv:     map[string]string{"FOO": "bar"},
+			Instructions:       "Be concise",
+			Model:              "claude-sonnet-4-6",
+			ThinkingLevel:      "high",
+			MCPConfigJSON:      `{"mcpServers":{}}`,
+			CustomArgs:         []string{"--max-turns", "3"},
+			CustomEnv:          map[string]string{"FOO": "bar"},
+			MaxConcurrentTasks: 2,
 		},
 	}
 
@@ -66,11 +82,33 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 	}
 	for _, key := range []string{
 		"taskId", "runtimeId", "agentId", "platform", "workspaceId",
-		"groupId", "groupName", "groupTopic", "messageId", "prompt",
-		"sessionKey", "isOwnerTurn", "senderName", "history", "attachments", "agentConfig",
+		"groupId", "groupName", "groupTopic", "groupRules", "messageId", "prompt",
+		"sessionKey", "isOwnerTurn", "senderName", "history", "attachments", "knowledgeFiles", "agentConfig",
 	} {
 		if _, ok := wire[key]; !ok {
 			t.Errorf("missing expected wire key %q in %s", key, string(raw))
+		}
+	}
+
+	rawAgentCfg, _ := wire["agentConfig"].(map[string]any)
+	if rawAgentCfg["maxConcurrentTasks"] != float64(2) {
+		t.Errorf("agentConfig.maxConcurrentTasks = %#v, want 2", rawAgentCfg["maxConcurrentTasks"])
+	}
+
+	rawKB, ok := wire["knowledgeFiles"].([]any)
+	if !ok || len(rawKB) != 2 {
+		t.Fatalf("expected 2 wire knowledgeFiles, got %#v", wire["knowledgeFiles"])
+	}
+	firstKB, _ := rawKB[0].(map[string]any)
+	for _, key := range []string{"id", "name", "mimeType", "size", "url", "addedByName"} {
+		if _, ok := firstKB[key]; !ok {
+			t.Errorf("first knowledge file missing wire key %q in %s", key, string(raw))
+		}
+	}
+	secondKB, _ := rawKB[1].(map[string]any)
+	for _, omitted := range []string{"mimeType", "size", "url", "addedByName"} {
+		if _, exists := secondKB[omitted]; exists {
+			t.Errorf("index-only knowledge file should omit %q: %#v", omitted, secondKB)
 		}
 	}
 
@@ -100,7 +138,7 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 		t.Fatalf("round-trip mismatch:\ngot:  %+v\nwant: %+v", decoded, orig)
 	}
 
-	// Verify attachments field is omitted when empty.
+	// Verify optional fields are omitted when empty.
 	noAttTask := DaemonTask{TaskID: "task-2"}
 	noAttRaw, err := json.Marshal(noAttTask)
 	if err != nil {
@@ -110,8 +148,10 @@ func TestDaemonTaskJSONRoundTrip(t *testing.T) {
 	if err := json.Unmarshal(noAttRaw, &noAttWire); err != nil {
 		t.Fatalf("unmarshal empty-attachment wire: %v", err)
 	}
-	if _, exists := noAttWire["attachments"]; exists {
-		t.Errorf("expected attachments to be omitted when empty, got %s", string(noAttRaw))
+	for _, omitted := range []string{"attachments", "groupRules", "knowledgeFiles"} {
+		if _, exists := noAttWire[omitted]; exists {
+			t.Errorf("expected %s to be omitted when empty, got %s", omitted, string(noAttRaw))
+		}
 	}
 }
 

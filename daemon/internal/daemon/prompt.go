@@ -16,6 +16,8 @@ const (
 
 	attachmentReadReminder = "请使用本地文件读取工具直接读取上述路径中的附件内容后再回答用户问题。"
 
+	knowledgeReadReminder = "以上标注了本地路径的知识库文件已下载到本地，可使用本地文件读取工具直接查阅。"
+
 	sidebarBrowserCapabilitySection = `Sidebar Browser Tools (MCP server: chatbot_browser):
 - You have native access to ChatBot's right-hand sidebar browser via the chatbot_browser MCP tools: chatbot_browser_open_tab, chatbot_browser_list_tabs, chatbot_browser_action, chatbot_browser_webmcp_list, chatbot_browser_webmcp_call, and chatbot_browser_release.
 - When the user asks to open, view, search, or interact with a web page in the sidebar browser, call chatbot_browser_open_tab directly (do NOT search local source code or run Bash to find a browser entry).
@@ -34,6 +36,7 @@ const (
 // BuildChatPromptOptions configures optional prompt sections for a daemon task turn.
 type BuildChatPromptOptions struct {
 	LocalAttachments      []LocalAttachment
+	StagedKnowledgeFiles  []StagedKnowledgeFile
 	SidebarBrowserEnabled bool
 	AskOptionsEnabled     bool
 	ScheduleToolsEnabled  bool
@@ -89,6 +92,18 @@ func BuildChatPromptWithOptions(task protocol.DaemonTask, opts BuildChatPromptOp
 
 	if !task.IsOwnerTurn {
 		sections = append(sections, nonOwnerSafetyReminder)
+	}
+
+	if rules := strings.TrimSpace(task.GroupRules); rules != "" {
+		sections = append(sections, "## 群聊规则\n"+rules)
+	}
+
+	knowledgeFiles := opts.StagedKnowledgeFiles
+	if len(knowledgeFiles) == 0 && len(task.KnowledgeFiles) > 0 {
+		knowledgeFiles = knowledgeFilesIndexOnly(task.KnowledgeFiles)
+	}
+	if kbSection := formatKnowledgeFilesSection(knowledgeFiles); kbSection != "" {
+		sections = append(sections, kbSection)
 	}
 
 	if len(task.History) > 0 {
@@ -159,4 +174,88 @@ func formatLocalAttachmentsSection(localAttachments []LocalAttachment) string {
 	return "## 附件文件（已下载到本地，可直接读取分析）\n" +
 		strings.Join(lines, "\n") +
 		"\n\n" + attachmentReadReminder
+}
+
+func knowledgeFilesIndexOnly(files []protocol.TaskKnowledgeFile) []StagedKnowledgeFile {
+	out := make([]StagedKnowledgeFile, 0, len(files))
+	for _, f := range files {
+		out = append(out, StagedKnowledgeFile{
+			Name:        f.Name,
+			MimeType:    f.MimeType,
+			Size:        f.Size,
+			AddedByName: f.AddedByName,
+		})
+	}
+	return out
+}
+
+func formatKnowledgeFilesSection(files []StagedKnowledgeFile) string {
+	if len(files) == 0 {
+		return ""
+	}
+	lines := make([]string, 0, len(files))
+	hasLocal := false
+	for _, f := range files {
+		localPath := strings.TrimSpace(f.LocalPath)
+		name := sanitizePromptInlineText(f.Name)
+		if name == "" && localPath != "" {
+			name = filepath.Base(localPath)
+		}
+		if name == "" {
+			continue
+		}
+
+		var meta []string
+		if sizeStr := formatHumanSize(f.Size); sizeStr != "" {
+			meta = append(meta, sizeStr)
+		}
+		if addedBy := sanitizePromptInlineText(f.AddedByName); addedBy != "" {
+			meta = append(meta, fmt.Sprintf("添加人: %s", addedBy))
+		}
+
+		var b strings.Builder
+		fmt.Fprintf(&b, "- `%s`", name)
+		if len(meta) > 0 {
+			fmt.Fprintf(&b, " (%s)", strings.Join(meta, ", "))
+		}
+		if localPath != "" {
+			hasLocal = true
+			fmt.Fprintf(&b, "，本地路径: %s", localPath)
+		}
+		lines = append(lines, b.String())
+	}
+	if len(lines) == 0 {
+		return ""
+	}
+	section := "## 群知识库文件\n" + strings.Join(lines, "\n")
+	if hasLocal {
+		section += "\n\n" + knowledgeReadReminder
+	}
+	return section
+}
+
+func sanitizePromptInlineText(raw string) string {
+	cleaned := strings.NewReplacer("\r", " ", "\n", " ", "`", "'").Replace(strings.TrimSpace(raw))
+	return strings.TrimSpace(cleaned)
+}
+
+func formatHumanSize(size int64) string {
+	if size <= 0 {
+		return ""
+	}
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case size >= gb:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(size)/float64(gb)), ".0") + " GB"
+	case size >= mb:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(size)/float64(mb)), ".0") + " MB"
+	case size >= kb:
+		return strings.TrimSuffix(fmt.Sprintf("%.1f", float64(size)/float64(kb)), ".0") + " KB"
+	default:
+		return fmt.Sprintf("%d B", size)
+	}
 }

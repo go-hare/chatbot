@@ -12,6 +12,7 @@ import type {
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ChatThread } from '../chat-thread';
 import { buildMessageCustomMetadata } from '../message-metadata';
+import { resolveReadReceipts } from './message-bubble';
 
 if (typeof window !== 'undefined' && !window.ResizeObserver) {
   class ResizeObserverStub {
@@ -49,6 +50,16 @@ const AGENT_CLAUDE: AgentSender = {
   name: 'Claude 架构师',
   platform: 'claude',
   badge: 'Claude',
+  wakeState: 'online',
+};
+
+const AGENT_CODEX: AgentSender = {
+  kind: 'agent',
+  id: 'agent-codex',
+  ownerId: 'human-yun',
+  name: 'Codex 工程师',
+  platform: 'codex',
+  badge: 'Codex',
   wakeState: 'online',
 };
 
@@ -222,5 +233,118 @@ describe('MessageBubble surface differentiation', () => {
     const claudeBubble = getBubbleForText('Claude 消息在 Agent 视角下在右侧');
     expect(claudeBubble.className).toContain('bg-bubble-claude');
     expect(claudeBubble.className).not.toContain('bg-bubble-self');
+  });
+});
+
+describe('resolveReadReceipts', () => {
+  const buildMessage = (overrides: Partial<ChatMessage>): ChatMessage => ({
+    id: 'msg-rr',
+    groupId: 'grp-rr',
+    seq: 1,
+    opKey: 'op-rr',
+    sender: SELF_HUMAN,
+    text: 'hello',
+    attachments: [],
+    createdAt: '2026-12-11T05:00:00.000Z',
+    status: 'sent',
+    ...overrides,
+  });
+
+  it('excludes idle agents in a 1-human + 2-agents group and reports accurate human receipts on agent replies', () => {
+    const members = [SELF_HUMAN, AGENT_CLAUDE, AGENT_CODEX] as const;
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: SELF_HUMAN,
+          readByIds: [AGENT_CLAUDE.id],
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [], unreadMembers: [] });
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: SELF_HUMAN,
+          readByIds: undefined,
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [], unreadMembers: [] });
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: AGENT_CLAUDE,
+          readByIds: [SELF_HUMAN.id, AGENT_CODEX.id],
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [SELF_HUMAN], unreadMembers: [] });
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: AGENT_CLAUDE,
+          readByIds: [AGENT_CODEX.id],
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [], unreadMembers: [SELF_HUMAN] });
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: AGENT_CLAUDE,
+          readByIds: undefined,
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [SELF_HUMAN], unreadMembers: [] });
+  });
+
+  it('counts only peer humans in a 2-humans + 2-agents group without letting agents pollute the denominator', () => {
+    const members = [SELF_HUMAN, PEER_HUMAN, AGENT_CLAUDE, AGENT_CODEX] as const;
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: SELF_HUMAN,
+          readByIds: [AGENT_CLAUDE.id, AGENT_CODEX.id],
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [], unreadMembers: [PEER_HUMAN] });
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: SELF_HUMAN,
+          readByIds: [PEER_HUMAN.id, AGENT_CLAUDE.id],
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [PEER_HUMAN], unreadMembers: [] });
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: SELF_HUMAN,
+          readByIds: undefined,
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [], unreadMembers: [PEER_HUMAN] });
+
+    expect(
+      resolveReadReceipts(
+        buildMessage({
+          sender: AGENT_CLAUDE,
+          readByIds: [SELF_HUMAN.id, AGENT_CODEX.id],
+        }),
+        members
+      )
+    ).toEqual({ readMembers: [SELF_HUMAN], unreadMembers: [PEER_HUMAN] });
   });
 });

@@ -822,4 +822,68 @@ describe('useGroupStore', () => {
         .groups.find((g) => g.id === 'grp-net-fail')?.readSeq
     ).toBe(8);
   });
+
+  it('rolls back updateGroupSettings, removeMemberFromGroup, leaveGroup, and dissolveGroup on transport failure', async () => {
+    const transport = await hydrateFromTransport();
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    try {
+      const archBefore = useGroupStore
+        .getState()
+        .groups.find((g) => g.id === 'grp-arch');
+      expect(archBefore).toBeDefined();
+      if (!archBefore) {
+        return;
+      }
+      const activeBefore = useGroupStore.getState().activeGroupId;
+
+      vi.spyOn(transport, 'updateGroup').mockRejectedValueOnce(
+        new Error('update denied')
+      );
+      await useGroupStore.getState().updateGroupSettings('grp-arch', {
+        name: '不应该保留的群名',
+        pinned: !archBefore.pinned,
+      });
+      expect(
+        useGroupStore.getState().groups.find((g) => g.id === 'grp-arch')
+      ).toEqual(archBefore);
+
+      vi.spyOn(transport, 'removeGroupMember').mockRejectedValueOnce(
+        new Error('remove denied')
+      );
+      await useGroupStore
+        .getState()
+        .removeMemberFromGroup('grp-arch', 'agent-claude');
+      expect(
+        useGroupStore
+          .getState()
+          .groups.find((g) => g.id === 'grp-arch')
+          ?.members.some((m) => m.id === 'agent-claude')
+      ).toBe(true);
+
+      vi.spyOn(transport, 'removeGroupMember').mockRejectedValueOnce(
+        new Error('leave denied')
+      );
+      await useGroupStore.getState().leaveGroup('grp-arch');
+      expect(
+        useGroupStore.getState().groups.some((g) => g.id === 'grp-arch')
+      ).toBe(true);
+      expect(useGroupStore.getState().activeGroupId).toBe(activeBefore);
+      expect(emitted.some((e) => e.type === 'group.removed')).toBe(false);
+
+      vi.spyOn(transport, 'dissolveGroup').mockRejectedValueOnce(
+        new Error('dissolve denied')
+      );
+      await useGroupStore.getState().dissolveGroup('grp-arch');
+      expect(
+        useGroupStore.getState().groups.some((g) => g.id === 'grp-arch')
+      ).toBe(true);
+      expect(useGroupStore.getState().activeGroupId).toBe(activeBefore);
+      expect(emitted.some((e) => e.type === 'group.removed')).toBe(false);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

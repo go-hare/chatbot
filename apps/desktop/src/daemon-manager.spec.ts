@@ -5,6 +5,8 @@ import {
   mkdirSync,
   readFileSync,
   rmSync,
+  statSync,
+  symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
@@ -14,9 +16,14 @@ import {
   DaemonManager,
   parseProbeOutput,
   readDaemonConfigSummary,
+  readDaemonOwnerUserId,
   resolveDaemonBinaryPath,
   resolveDaemonConfigPath,
+  resolveDaemonOwnerMetaPath,
+  resolveDefaultDaemonWorkdir,
   stripAnsiAndRedactSecrets,
+  validateSafeDaemonWorkdir,
+  writeDaemonOwnerUserId,
 } from './daemon-manager';
 
 describe('daemon-manager helpers', () => {
@@ -179,6 +186,144 @@ describe('daemon-manager helpers', () => {
       parseProbeOutput('No supported local agent CLIs detected on PATH.\n')
     ).toEqual([]);
   });
+
+  it('round-trips daemon owner metadata and tolerates missing or corrupt files', () => {
+    const dir = makeTempDir('chatbot-owner-');
+    const cfgPath = path.join(dir, 'nested', 'config.json');
+    const metaPath = resolveDaemonOwnerMetaPath(cfgPath);
+
+    expect(metaPath).toBe(path.join(dir, 'nested', 'desktop-owner.json'));
+    expect(readDaemonOwnerUserId(cfgPath)).toBeNull();
+
+    writeDaemonOwnerUserId(cfgPath, '  user-alice  ');
+    expect(existsSync(metaPath)).toBe(true);
+    expect(readDaemonOwnerUserId(cfgPath)).toBe('user-alice');
+
+    const parsed = JSON.parse(readFileSync(metaPath, 'utf8')) as {
+      ownerUserId?: unknown;
+      updatedAt?: unknown;
+    };
+    expect(parsed.ownerUserId).toBe('user-alice');
+    expect(typeof parsed.updatedAt).toBe('string');
+
+    if (process.platform !== 'win32') {
+      expect(statSync(metaPath).mode & 0o777).toBe(0o600);
+    }
+
+    writeFileSync(metaPath, '{not-valid-json', 'utf8');
+    expect(readDaemonOwnerUserId(cfgPath)).toBeNull();
+
+    writeFileSync(metaPath, JSON.stringify({ ownerUserId: '   ' }), 'utf8');
+    expect(readDaemonOwnerUserId(cfgPath)).toBeNull();
+
+    writeFileSync(metaPath, JSON.stringify({ ownerUserId: 12345 }), 'utf8');
+    expect(readDaemonOwnerUserId(cfgPath)).toBeNull();
+
+    writeFileSync(metaPath, 'null', 'utf8');
+    expect(readDaemonOwnerUserId(cfgPath)).toBeNull();
+  });
+
+  it('resolves default daemon workdir to ~/ChatBotWorkspace', () => {
+    expect(resolveDefaultDaemonWorkdir('/Users/alice')).toBe(
+      path.join('/Users/alice', 'ChatBotWorkspace')
+    );
+  });
+
+  it('validates safe daemon workdirs and blocks root, $HOME, symlinks to $HOME, and sensitive system dirs', () => {
+    const tempRoot = makeTempDir('chatbot-workdir-val-');
+    const fakeHome = path.join(tempRoot, 'home');
+    mkdirSync(fakeHome, { recursive: true });
+    const homeSymlink = path.join(tempRoot, 'home-link');
+    symlinkSync(fakeHome, homeSymlink);
+
+    // Reject empty and whitespace strings
+    expect(validateSafeDaemonWorkdir('', fakeHome, process.platform).valid).toBe(
+      false
+    );
+    expect(
+      validateSafeDaemonWorkdir('   ', fakeHome, process.platform).valid
+    ).toBe(false);
+
+    // Reject filesystem roots (POSIX and Windows)
+    expect(validateSafeDaemonWorkdir('/', fakeHome, 'darwin').valid).toBe(false);
+    expect(validateSafeDaemonWorkdir('/', fakeHome, 'linux').valid).toBe(false);
+    expect(
+      validateSafeDaemonWorkdir('C:\\', 'C:\\Users\\alice', 'win32').valid
+    ).toBe(false);
+    expect(
+      validateSafeDaemonWorkdir('C:/', 'C:\\Users\\alice', 'win32').valid
+    ).toBe(false);
+
+    // Reject $HOME itself, trailing slash, ~, and symlinks pointing to $HOME
+    expect(
+      validateSafeDaemonWorkdir(fakeHome, fakeHome, process.platform).valid
+    ).toBe(false);
+    expect(
+      validateSafeDaemonWorkdir(`${fakeHome}${path.sep}`, fakeHome, process.platform)
+        .valid
+    ).toBe(false);
+    expect(validateSafeDaemonWorkdir('~', fakeHome, process.platform).valid).toBe(
+      false
+    );
+    expect(
+      validateSafeDaemonWorkdir(homeSymlink, fakeHome, process.platform).valid
+    ).toBe(false);
+
+    // Reject sensitive system directories
+    for (const sysDir of [
+      '/etc',
+      '/etc/nginx',
+      '/private/etc',
+      '/usr',
+      '/usr/local',
+      '/bin',
+      '/sbin',
+      '/System',
+      '/System/Library',
+      '/Library',
+      '/root',
+      '/proc',
+      '/sys',
+      '/dev',
+    ]) {
+      expect(validateSafeDaemonWorkdir(sysDir, fakeHome, 'darwin').valid).toBe(
+        false
+      );
+    }
+    expect(
+      validateSafeDaemonWorkdir(
+        'C:\\Windows\\System32',
+        'C:\\Users\\alice',
+        'win32'
+      ).valid
+    ).toBe(false);
+
+    // Allow ~/ChatBotWorkspace, nested project dirs, /tmp, and /var/folders
+    const defaultWorkspace = resolveDefaultDaemonWorkdir(fakeHome);
+    const defaultResult = validateSafeDaemonWorkdir(
+      defaultWorkspace,
+      fakeHome,
+      process.platform
+    );
+    expect(defaultResult.valid).toBe(true);
+    expect(defaultResult.resolvedPath).toBe(path.resolve(defaultWorkspace));
+
+    const tempWorkspace = path.join(tempRoot, 'my-project');
+    expect(
+      validateSafeDaemonWorkdir(tempWorkspace, fakeHome, process.platform).valid
+    ).toBe(true);
+    expect(
+      validateSafeDaemonWorkdir('/tmp/chatbot-test-ws', '/Users/alice', 'darwin')
+        .valid
+    ).toBe(true);
+    expect(
+      validateSafeDaemonWorkdir(
+        '/var/folders/ab/cd/T/chatbot-test-ws',
+        '/Users/alice',
+        'darwin'
+      ).valid
+    ).toBe(true);
+  });
 });
 
 describe('DaemonManager lifecycle', () => {
@@ -252,6 +397,7 @@ if (cmd === 'start') {
     tempDirs.push(dir);
     const binPath = createFakeDaemonScript(dir);
     const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
 
     const manager = new DaemonManager({
       env: {
@@ -260,7 +406,7 @@ if (cmd === 'start') {
         CHATBOT_DAEMON_HOME: daemonHome,
       },
       homeDir: dir,
-      defaultWorkdir: dir,
+      defaultWorkdir: workdir,
       detectExternalPid: async () => null,
     });
     managers.push(manager);
@@ -276,7 +422,7 @@ if (cmd === 'start') {
     const running = await manager.configureAndStart({
       serverUrl: 'http://127.0.0.1:7900',
       token: 'pat_real_secret_abc987',
-      workdir: dir,
+      workdir,
     });
     expect(running.state).toBe('running');
     expect(running.configured).toBe(true);
@@ -303,6 +449,7 @@ if (cmd === 'start') {
     tempDirs.push(dir);
     const binPath = createFakeDaemonScript(dir);
     const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
     mkdirSync(daemonHome, { recursive: true });
     writeFileSync(
       path.join(daemonHome, 'config.json'),
@@ -320,7 +467,7 @@ if (cmd === 'start') {
         CHATBOT_DAEMON_HOME: daemonHome,
       },
       homeDir: dir,
-      defaultWorkdir: dir,
+      defaultWorkdir: workdir,
       detectExternalPid: async () => 999_999,
     });
     managers.push(manager);
@@ -331,5 +478,275 @@ if (cmd === 'start') {
 
     // dispose() must not throw or attempt to kill external daemon
     await expect(manager.dispose()).resolves.toBeUndefined();
+  });
+
+  it('persists ownerUserId via configureAndStart, stops managed daemon on logout, and ignores external daemons on logout', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-acct-logout-'));
+    tempDirs.push(dir);
+    const binPath = createFakeDaemonScript(dir);
+    const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => null,
+    });
+    managers.push(manager);
+
+    const running = await manager.configureAndStart({
+      serverUrl: 'http://127.0.0.1:7900',
+      token: 'pat_user_a_token',
+      workdir,
+      ownerUserId: 'user-a',
+    });
+    expect(running.state).toBe('running');
+    expect(running.ownerUserId).toBe('user-a');
+    expect(running.pid).toBeTypeOf('number');
+    expect(readDaemonOwnerUserId(running.configPath)).toBe('user-a');
+
+    const loggedOut = await manager.syncAccount(null);
+    expect(loggedOut.state).toBe('stopped');
+    expect(loggedOut.pid).toBeNull();
+    expect(loggedOut.ownerUserId).toBe('user-a');
+    expect(
+      loggedOut.recentLogs.some((line) =>
+        line.includes('stopped managed chatbot-daemon on logout')
+      )
+    ).toBe(true);
+
+    // External terminal-started daemon must never be killed on logout
+    const externalManager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => 888_888,
+    });
+    managers.push(externalManager);
+
+    const externalOnLogout = await externalManager.syncAccount(null);
+    expect(externalOnLogout.state).toBe('external');
+    expect(externalOnLogout.pid).toBe(888_888);
+  });
+
+  it('prepares on boot without auto-starting, auto-starts only for matching owner, and stops on account switch', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-acct-switch-'));
+    tempDirs.push(dir);
+    const binPath = createFakeDaemonScript(dir);
+    const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
+    const configPath = path.join(daemonHome, 'config.json');
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        serverUrl: 'http://127.0.0.1:7900',
+        token: 'pat_owner_a_token',
+      }),
+      'utf8'
+    );
+    writeDaemonOwnerUserId(configPath, 'user-a');
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => null,
+    });
+    managers.push(manager);
+
+    // Cold boot prepares status/probe WITHOUT auto-starting previous user's daemon
+    const booted = await manager.prepareOnBoot();
+    expect(booted.state).toBe('stopped');
+    expect(booted.configured).toBe(true);
+    expect(booted.ownerUserId).toBe('user-a');
+    expect(booted.pid).toBeNull();
+
+    // Matching account auto-starts the daemon
+    const started = await manager.syncAccount('user-a');
+    expect(started.state).toBe('running');
+    expect(started.ownerUserId).toBe('user-a');
+    expect(started.pid).toBeTypeOf('number');
+
+    // Re-syncing the same account is idempotent and keeps the running child
+    const resynced = await manager.syncAccount('user-a');
+    expect(resynced.state).toBe('running');
+    expect(resynced.pid).toBe(started.pid);
+
+    // Switching to another account stops user-a's managed daemon and does NOT start user-a's config
+    const switched = await manager.syncAccount('user-b');
+    expect(switched.state).toBe('stopped');
+    expect(switched.pid).toBeNull();
+    expect(switched.ownerUserId).toBe('user-a');
+    expect(
+      switched.recentLogs.some((line) =>
+        line.includes('stopped managed chatbot-daemon due to account switch')
+      )
+    ).toBe(true);
+  });
+
+  it('does not auto-start a legacy config with no owner metadata', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-legacy-owner-'));
+    tempDirs.push(dir);
+    const binPath = createFakeDaemonScript(dir);
+    const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
+    const configPath = path.join(daemonHome, 'config.json');
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        serverUrl: 'http://127.0.0.1:7900',
+        token: 'pat_legacy_unowned_token',
+      }),
+      'utf8'
+    );
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => null,
+    });
+    managers.push(manager);
+
+    const synced = await manager.syncAccount('user-b');
+    expect(synced.state).toBe('stopped');
+    expect(synced.configured).toBe(true);
+    expect(synced.ownerUserId).toBeNull();
+    expect(synced.pid).toBeNull();
+  });
+
+  it('defaults to ~/ChatBotWorkspace, auto-creates it on start, and falls back when config.json has an unsafe workdir', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-default-wd-'));
+    tempDirs.push(dir);
+    const binPath = createFakeDaemonScript(dir);
+    const daemonHome = path.join(dir, 'daemon-home');
+    const configPath = path.join(daemonHome, 'config.json');
+    const expectedDefault = resolveDefaultDaemonWorkdir(dir);
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        serverUrl: 'http://127.0.0.1:7900',
+        token: 'pat_safe_default_token',
+        workdir: dir, // unsafe $HOME in existing config
+      }),
+      'utf8'
+    );
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      detectExternalPid: async () => null,
+    });
+    managers.push(manager);
+
+    expect(manager.getSnapshot().workdir).toBe(expectedDefault);
+    expect(existsSync(expectedDefault)).toBe(false);
+
+    const started = await manager.start();
+    expect(started.state).toBe('running');
+    expect(started.workdir).toBe(expectedDefault);
+    expect(existsSync(expectedDefault)).toBe(true);
+  });
+
+  it('validates workdir in start() and setWorkdir(), persists config.json atomically, and restarts running daemon', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-set-wd-'));
+    tempDirs.push(dir);
+    const binPath = createFakeDaemonScript(dir);
+    const daemonHome = path.join(dir, 'daemon-home');
+    const configPath = path.join(daemonHome, 'config.json');
+    const initialWorkdir = path.join(dir, 'initial-ws');
+    const nextWorkdir = path.join(dir, 'next-ws');
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({
+        serverUrl: 'http://127.0.0.1:7900',
+        token: 'pat_workdir_secret',
+        daemonId: 'd_keep_me',
+      }),
+      'utf8'
+    );
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: binPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: initialWorkdir,
+      detectExternalPid: async () => null,
+    });
+    managers.push(manager);
+
+    // Rejects unsafe workdir in start() without spawning
+    const failedStart = await manager.start({ workdir: dir });
+    expect(failedStart.state).toBe('error');
+    expect(failedStart.pid).toBeNull();
+    expect(failedStart.lastError).toBeTruthy();
+
+    // Rejects unsafe workdir in setWorkdir() without mutating state or config.json
+    const rejected = await manager.setWorkdir('/');
+    expect(rejected.ok).toBe(false);
+    expect(rejected.error).toBeTruthy();
+    expect(rejected.status.workdir).toBe(initialWorkdir);
+    expect(readDaemonConfigSummary(configPath).workdir).toBeNull();
+
+    // Start normally with safe workdir
+    const started = await manager.start({ workdir: initialWorkdir });
+    expect(started.state).toBe('running');
+    expect(started.pid).toBeTypeOf('number');
+    const firstPid = started.pid;
+
+    // Update workdir while running: creates dir, persists config preserving keys & 0o600 perms, restarts daemon
+    expect(existsSync(nextWorkdir)).toBe(false);
+    const updated = await manager.setWorkdir(nextWorkdir);
+    expect(updated.ok).toBe(true);
+    expect(updated.error).toBeUndefined();
+    expect(updated.status.state).toBe('running');
+    expect(updated.status.workdir).toBe(nextWorkdir);
+    expect(updated.status.pid).toBeTypeOf('number');
+    expect(updated.status.pid).not.toBe(firstPid);
+    expect(existsSync(nextWorkdir)).toBe(true);
+
+    const persisted = JSON.parse(readFileSync(configPath, 'utf8')) as Record<
+      string,
+      unknown
+    >;
+    expect(persisted.workdir).toBe(nextWorkdir);
+    expect(persisted.serverUrl).toBe('http://127.0.0.1:7900');
+    expect(persisted.token).toBe('pat_workdir_secret');
+    expect(persisted.daemonId).toBe('d_keep_me');
+    if (process.platform !== 'win32') {
+      expect(statSync(configPath).mode & 0o777).toBe(0o600);
+    }
   });
 });

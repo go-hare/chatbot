@@ -12,6 +12,7 @@ import {
   type AgentSkillsBundle,
   type AuthAccount,
   type AuthSessionPayload,
+  type CardPreview,
   type ChatGroup,
   type ChatMessage,
   type ContactRelationStatus,
@@ -28,9 +29,12 @@ import {
   type DaemonRuntimeStatus,
   type FriendRequest,
   type GroupInvitation,
+  type GroupInvite,
   type GroupSettingsPatch,
   type HumanSender,
+  type InvitePreview,
   type IssueStatusEntry,
+  type JoinGroupByInviteResult,
   type JoinWorkspaceResponse,
   type KnowledgeFile,
   type PersonalAccessToken,
@@ -299,6 +303,8 @@ export class MockChatTransport implements ChatTransport {
   private schedulesByGroup: Record<string, ScheduledJob[]>;
   private scheduleRunsByJob: Record<string, ScheduledJobRun[]>;
   private invitesByCode: Record<string, WorkspaceInvite>;
+  private groupInvitesByCode: Record<string, GroupInvite>;
+  private activeGroupInviteByGroupId: Record<string, string>;
   private idCounter = 100;
 
   constructor(options: MockChatTransportOptions = {}) {
@@ -370,6 +376,8 @@ export class MockChatTransport implements ChatTransport {
     this.schedulesByGroup = {};
     this.scheduleRunsByJob = {};
     this.invitesByCode = {};
+    this.groupInvitesByCode = {};
+    this.activeGroupInviteByGroupId = {};
   }
 
   getWorkspaceId(): string {
@@ -702,12 +710,18 @@ export class MockChatTransport implements ChatTransport {
   }
 
   async joinWorkspace(code: string): Promise<JoinWorkspaceResponse> {
-    const invite = this.invitesByCode[code.trim()];
-    const ws =
-      this.workspaces.find((w) => w.id === invite?.workspaceId) ??
-      this.workspaces[0];
+    const normalized = code.trim().toUpperCase();
+    const invite =
+      this.invitesByCode[normalized] ?? this.invitesByCode[code.trim()];
+    if (!invite) {
+      throw new Error('邀请链接不存在或已失效');
+    }
+    if (Date.parse(invite.expiresAt) <= Date.now()) {
+      throw new Error('邀请链接已过期');
+    }
+    const ws = this.workspaces.find((w) => w.id === invite.workspaceId);
     if (!ws) {
-      throw new Error(`Invalid invite code: ${code}`);
+      throw new Error('对应组织空间不存在');
     }
     const now = new Date().toISOString();
     const member: WorkspaceMember = {
@@ -724,6 +738,83 @@ export class MockChatTransport implements ChatTransport {
       this.membersByWorkspace[ws.id] = [...existing, member];
     }
     return { workspace: { ...ws }, member };
+  }
+
+  async previewInvite(code: string): Promise<InvitePreview> {
+    const normalized = code.trim().toUpperCase();
+    if (!normalized) {
+      throw new Error('邀请链接无效或已失效');
+    }
+
+    const wsInvite = this.invitesByCode[normalized];
+    if (wsInvite) {
+      const ws = this.workspaces.find((w) => w.id === wsInvite.workspaceId);
+      if (!ws) {
+        throw new Error('对应组织空间不存在');
+      }
+      const expired = Date.parse(wsInvite.expiresAt) <= Date.now();
+      return {
+        kind: 'workspace',
+        code: wsInvite.code,
+        valid: !expired,
+        expired,
+        expiresAt: wsInvite.expiresAt,
+        workspaceId: ws.id,
+        name: ws.name,
+        description: ws.description,
+        ...(ws.avatarUrl ? { avatar: ws.avatarUrl } : {}),
+        memberCount: (this.membersByWorkspace[ws.id] ?? []).length,
+      };
+    }
+
+    const grpInvite = this.groupInvitesByCode[normalized];
+    if (grpInvite) {
+      const group = this.groups.find((g) => g.id === grpInvite.groupId);
+      if (!group) {
+        throw new Error('对应群聊不存在');
+      }
+      const expired = Date.parse(grpInvite.expiresAt) <= Date.now();
+      return {
+        kind: 'group',
+        code: grpInvite.code,
+        valid: !expired,
+        expired,
+        expiresAt: grpInvite.expiresAt,
+        ...(group.workspaceId ? { workspaceId: group.workspaceId } : {}),
+        groupId: group.id,
+        name: group.name,
+        description: group.topic,
+        memberCount: group.members.length,
+      };
+    }
+
+    throw new Error('邀请链接不存在或已失效');
+  }
+
+  async previewCard(cardCode: string): Promise<CardPreview> {
+    const trimmed = cardCode.trim();
+    if (!trimmed) {
+      throw new Error('名片不存在或已失效');
+    }
+    const lower = trimmed.toLowerCase();
+    const match = this.getContactDirectory().find(
+      (sender) =>
+        typeof sender.cardCode === 'string' &&
+        sender.cardCode.trim().toLowerCase() === lower
+    );
+    if (!match || !match.cardCode) {
+      throw new Error('名片不存在或已失效');
+    }
+    return {
+      cardCode: match.cardCode,
+      valid: true,
+      kind: match.kind,
+      name: match.name,
+      ...(match.avatar ? { avatar: match.avatar } : {}),
+      ...(match.kind === 'agent'
+        ? { badge: match.badge, platform: match.platform }
+        : {}),
+    };
   }
 
   // ============================================================================
@@ -1015,6 +1106,78 @@ export class MockChatTransport implements ChatTransport {
       readSeq,
       readerId: this.currentUser.id,
     });
+  }
+
+  async createGroupInvite(
+    groupId: string,
+    reset?: boolean
+  ): Promise<GroupInvite> {
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) {
+      throw new Error(`Unknown group: ${groupId}`);
+    }
+    if (group.isDirect) {
+      throw new Error('私聊不支持生成群邀请链接');
+    }
+
+    const existingCode = this.activeGroupInviteByGroupId[groupId];
+    if (!reset && existingCode) {
+      const existing = this.groupInvitesByCode[existingCode];
+      if (existing && Date.parse(existing.expiresAt) > Date.now()) {
+        return { ...existing };
+      }
+    }
+
+    if (existingCode) {
+      delete this.groupInvitesByCode[existingCode];
+    }
+
+    const code = `GRP-${String(++this.idCounter).padStart(6, '0')}`;
+    const invite: GroupInvite = {
+      code,
+      groupId: group.id,
+      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000).toISOString(),
+    };
+    this.groupInvitesByCode[code] = invite;
+    this.activeGroupInviteByGroupId[groupId] = code;
+    return { ...invite };
+  }
+
+  async joinGroupByInvite(code: string): Promise<JoinGroupByInviteResult> {
+    const normalized = code.trim().toUpperCase();
+    const invite = this.groupInvitesByCode[normalized];
+    if (!invite) {
+      throw new Error('邀请链接不存在或已失效');
+    }
+    if (Date.parse(invite.expiresAt) <= Date.now()) {
+      throw new Error('邀请链接已过期');
+    }
+    const group = this.groups.find((g) => g.id === invite.groupId);
+    if (!group) {
+      throw new Error('对应群聊不存在');
+    }
+
+    const alreadyMember = group.members.some(
+      (member) => member.id === this.currentUser.id
+    );
+    if (alreadyMember) {
+      return {
+        group: { ...group, members: [...group.members] },
+        alreadyMember: true,
+      };
+    }
+
+    const updated: ChatGroup = {
+      ...group,
+      members: [...group.members, { ...this.currentUser }],
+      updatedAt: new Date().toISOString(),
+    };
+    this.groups = this.groups.map((g) => (g.id === group.id ? updated : g));
+    this.emit({ type: 'group.updated', group: updated });
+    return {
+      group: { ...updated, members: [...updated.members] },
+      alreadyMember: false,
+    };
   }
 
   // ============================================================================
@@ -1355,6 +1518,7 @@ export class MockChatTransport implements ChatTransport {
       issueIdentifier: identifier,
     };
 
+    const trimmedWorkdir = input.workdir?.trim();
     const issue: TeamIssue = {
       id: issueId,
       workspaceId: this.workspaceId,
@@ -1366,6 +1530,7 @@ export class MockChatTransport implements ChatTransport {
       assigneeIds,
       groupId,
       chatMode,
+      ...(trimmedWorkdir ? { workdir: trimmedWorkdir } : {}),
       createdAt: now,
       updatedAt: now,
     };
@@ -1402,8 +1567,14 @@ export class MockChatTransport implements ChatTransport {
       patch.assigneeIds !== undefined
         ? Array.from(new Set(patch.assigneeIds))
         : current.assigneeIds;
+    const nextWorkdir =
+      patch.workdir !== undefined
+        ? patch.workdir.trim() || undefined
+        : current.workdir;
     const updated: TeamIssue = {
-      ...current,
+      id: current.id,
+      workspaceId: current.workspaceId,
+      identifier: current.identifier,
       title:
         patch.title !== undefined
           ? patch.title.trim() || current.title
@@ -1415,7 +1586,10 @@ export class MockChatTransport implements ChatTransport {
       status: patch.status !== undefined ? patch.status : current.status,
       priority: patch.priority !== undefined ? patch.priority : current.priority,
       assigneeIds: nextAssigneeIds,
+      groupId: current.groupId,
       chatMode: nextAssigneeIds.length <= 1 ? 'direct' : 'group',
+      ...(nextWorkdir ? { workdir: nextWorkdir } : {}),
+      createdAt: current.createdAt,
       updatedAt: now,
     };
     this.issuesByWorkspace[this.workspaceId] = list.map((item) =>
@@ -1454,9 +1628,23 @@ export class MockChatTransport implements ChatTransport {
 
   async deleteIssue(issueId: string): Promise<void> {
     const list = this.issuesByWorkspace[this.workspaceId] ?? [];
+    const target = list.find((item) => item.id === issueId);
+    if (!target) {
+      return;
+    }
     this.issuesByWorkspace[this.workspaceId] = list.filter(
       (item) => item.id !== issueId
     );
+    if (target.groupId) {
+      delete this.messagesByGroup[target.groupId];
+      delete this.knowledgeByGroup[target.groupId];
+    }
+    this.emit({
+      type: 'issue.deleted',
+      workspaceId: target.workspaceId,
+      issueId: target.id,
+      ...(target.groupId ? { groupId: target.groupId } : {}),
+    });
   }
 
   // ============================================================================
@@ -1569,8 +1757,14 @@ export class MockChatTransport implements ChatTransport {
     if (!target) {
       throw new Error(`Unknown agent: ${agentId}`);
     }
+    const { workdir: existingWorkdir, ...restTarget } = target;
+    const nextWorkdir =
+      patch.workdir !== undefined
+        ? patch.workdir.trim() || undefined
+        : existingWorkdir;
     const updated: AgentSender = {
-      ...target,
+      ...restTarget,
+      ...(nextWorkdir !== undefined ? { workdir: nextWorkdir } : {}),
       ...(patch.instructions !== undefined ? { instructions: patch.instructions } : {}),
       ...(patch.conversationStarters !== undefined
         ? { conversationStarters: [...patch.conversationStarters] }
@@ -1670,6 +1864,7 @@ export class MockChatTransport implements ChatTransport {
     const intro = input.intro?.trim() || undefined;
     const instructions = input.instructions?.trim() || undefined;
     const model = input.model?.trim() || undefined;
+    const workdir = input.workdir?.trim() || undefined;
     const platformBadges: Readonly<Record<string, string>> = {
       claude: 'Claude',
       codex: 'Codex',
@@ -1701,6 +1896,7 @@ export class MockChatTransport implements ChatTransport {
       ...(intro ? { intro } : {}),
       ...(instructions ? { instructions } : {}),
       ...(model ? { model } : {}),
+      ...(workdir ? { workdir } : {}),
       permissionMode: 'public_to',
       toolDetailsVisibility: 'everyone',
       acceptFriendRequests: true,

@@ -128,6 +128,7 @@ type AgentSender struct {
 	RuntimeID             string                `json:"runtimeId,omitempty"`
 	Model                 string                `json:"model,omitempty"`
 	ThinkingLevel         string                `json:"thinkingLevel,omitempty"`
+	Workdir               string                `json:"workdir,omitempty"`
 	MaxConcurrentTasks    int32                 `json:"maxConcurrentTasks"`
 	CustomArgs            []string              `json:"customArgs"`
 	HasCustomEnv          bool                  `json:"hasCustomEnv"`
@@ -318,6 +319,7 @@ type TeamIssue struct {
 	AssigneeIDs []string `json:"assigneeIds"`
 	GroupID     string   `json:"groupId"`
 	ChatMode    string   `json:"chatMode"`
+	Workdir     string   `json:"workdir,omitempty"`
 	CreatedAt   string   `json:"createdAt"`
 	UpdatedAt   string   `json:"updatedAt"`
 }

@@ -74,19 +74,7 @@ func (s *MemoryStore) RegisterUser(_ context.Context, in RegisterUserInput) (mod
 		CreatedAt:   now,
 	}
 	statuses := personalDefaultStatusesForWorkspace(wsID, now)
-	memoGroup := model.ChatGroup{
-		ID:          "grp-memo-" + shortID(),
-		WorkspaceID: wsID,
-		Name:        "个人备忘录",
-		Topic:       "个人笔记、灵感记录与日常备忘",
-		Category:    "个人工作台",
-		Members:     []model.Sender{model.SenderFromHuman(user, uid)},
-		Visibility:  "private",
-		CreatedAt:   now,
-		OwnerID:     uid,
-		IsDirect:    true,
-		UpdatedAt:   now,
-	}
+	onboarding := buildNewUserOnboarding(wsID, user, now)
 
 	s.users[uid] = user
 	s.settings[uid] = defaultUserSettings()
@@ -96,8 +84,18 @@ func (s *MemoryStore) RegisterUser(_ context.Context, in RegisterUserInput) (mod
 	s.workspaceMembers[wsID] = []model.WorkspaceMember{member}
 	s.issueStatuses[wsID] = statuses
 	s.workspaceSkills[wsID] = defaultWorkspaceSkills(wsID)
-	s.groups[memoGroup.ID] = memoGroup
-	s.groupOrder[wsID] = append(s.groupOrder[wsID], memoGroup.ID)
+	for _, seed := range onboarding {
+		s.groups[seed.Group.ID] = seed.Group
+		s.groupOrder[wsID] = append(s.groupOrder[wsID], seed.Group.ID)
+		s.messages[seed.Group.ID] = seed.Messages
+		if seed.Group.LastSeq > 0 {
+			s.setGroupMemberReadLocked(seed.Group.ID, uid, seed.Group.LastSeq)
+		}
+		if seed.Group.Pinned || seed.Group.Muted {
+			pinned, muted := seed.Group.Pinned, seed.Group.Muted
+			s.setGroupMemberPrefLocked(seed.Group.ID, uid, &pinned, &muted)
+		}
+	}
 
 	return model.AuthAccount{
 		UserID:   uid,

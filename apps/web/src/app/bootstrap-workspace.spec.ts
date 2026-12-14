@@ -7,6 +7,7 @@ import { useIssueStore } from '@chatbot/issue-data-access';
 import { useKnowledgeStore } from '@chatbot/knowledge-data-access';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import {
+  HttpChatTransport,
   MockChatTransport,
   PERSONAL_WORKSPACE_ID,
   TEAMMATE_YUN,
@@ -14,6 +15,7 @@ import {
 } from '@chatbot/shared-data-access-api';
 import type { ChatMessage, RealtimeEvent } from '@chatbot/shared-util-domain';
 import {
+  bootstrapAppTransport,
   bootstrapWorkspace,
   completeAuthentication,
   logoutCurrentUser,
@@ -529,5 +531,190 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
 
     hasFocusSpy.mockRestore();
     markGroupReadSpy.mockRestore();
+  });
+
+  it('reloads active group messages and refreshes global inbox when stream.reconnected arrives after a gateway drop', async () => {
+    const transport = new MockChatTransport();
+    const listeners = new Set<(event: RealtimeEvent) => void>();
+    const originalSubscribe = transport.subscribe.bind(transport);
+    vi.spyOn(transport, 'subscribe').mockImplementation((listener) => {
+      listeners.add(listener);
+      const unsub = originalSubscribe(listener);
+      return () => {
+        listeners.delete(listener);
+        unsub();
+      };
+    });
+    const emitIncoming = (event: RealtimeEvent) => {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    };
+
+    await bootstrapWorkspace(transport);
+
+    const activeGroupId = useGroupStore.getState().activeGroupId;
+    expect(activeGroupId).toBeTruthy();
+    if (!activeGroupId) {
+      return;
+    }
+
+    const existingMessages =
+      useMessageStore.getState().messagesByGroup[activeGroupId] ?? [];
+    const lastSeq = existingMessages.at(-1)?.seq ?? 0;
+
+    // Simulate a message persisted on the server while SSE was dead/disconnected
+    const missedMessage: ChatMessage = {
+      id: 'msg-missed-during-restart',
+      groupId: activeGroupId,
+      seq: lastSeq + 1,
+      opKey: 'op-missed-during-restart',
+      sender: TEAMMATE_YUN,
+      text: '网关重启期间持久化的消息',
+      attachments: [],
+      readByIds: [TEAMMATE_YUN.id],
+      createdAt: '2026-12-12T06:00:00.000Z',
+      status: 'sent',
+    };
+
+    const listMessagesSpy = vi
+      .spyOn(transport, 'listMessages')
+      .mockResolvedValue([...existingMessages, missedMessage]);
+    const listGroupsSpy = vi.spyOn(transport, 'listGroups');
+
+    // Emit stream.reconnected twice in rapid succession -> guarded against backend storms
+    emitIncoming({ type: 'stream.reconnected' });
+    emitIncoming({ type: 'stream.reconnected' });
+
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    expect(listMessagesSpy).toHaveBeenCalledTimes(1);
+    expect(listMessagesSpy).toHaveBeenCalledWith(activeGroupId);
+    expect(listGroupsSpy).toHaveBeenCalledTimes(1);
+
+    const syncedMessages =
+      useMessageStore.getState().messagesByGroup[activeGroupId] ?? [];
+    expect(
+      syncedMessages.some((msg) => msg.id === 'msg-missed-during-restart')
+    ).toBe(true);
+    expect(
+      syncedMessages.find((msg) => msg.id === 'msg-missed-during-restart')?.text
+    ).toBe('网关重启期间持久化的消息');
+
+    listMessagesSpy.mockRestore();
+    listGroupsSpy.mockRestore();
+  });
+
+  it('does NOT fall back to MockChatTransport in real mode when /api/health fails, and connects cleanly on retry', async () => {
+    vi.stubEnv('MODE', 'production');
+    vi.stubEnv('VITE_API_MODE', 'http');
+
+    const fetchSpy = vi
+      .spyOn(globalThis, 'fetch')
+      .mockRejectedValueOnce(new Error('ECONNREFUSED'));
+
+    try {
+      await bootstrapAppTransport();
+
+      const settingsAfterFail = useSettingsStore.getState();
+      expect(settingsAfterFail.initialized).toBe(false);
+      expect(settingsAfterFail.isLoading).toBe(false);
+      expect(settingsAfterFail.authStatus).toBe('checking');
+      expect(settingsAfterFail.bootstrapError).toBeTruthy();
+      expect(useGroupStore.getState().groups).toEqual([]);
+      expect(useAgentStore.getState().availableAgents).toEqual([]);
+
+      // Retry when backend recovers -> transitions to HttpChatTransport and clears bootstrapError
+      fetchSpy
+        .mockResolvedValueOnce(new Response('ok', { status: 200 }))
+        .mockResolvedValueOnce(
+          new Response(JSON.stringify({ code: 'UNAUTHORIZED' }), {
+            status: 401,
+            headers: { 'Content-Type': 'application/json' },
+          })
+        );
+
+      await bootstrapAppTransport();
+
+      const settingsAfterRetry = useSettingsStore.getState();
+      expect(getChatTransport()).toBeInstanceOf(HttpChatTransport);
+      expect(settingsAfterRetry.bootstrapError).toBeNull();
+      expect(settingsAfterRetry.isLoading).toBe(false);
+      expect(settingsAfterRetry.authStatus).toBe('unauthenticated');
+    } finally {
+      fetchSpy.mockRestore();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('handles group.dissolved SSE by removing group, clearing messages & knowledge, and switching to the next visible group', async () => {
+    const transport = new MockChatTransport();
+    const listeners = new Set<(event: RealtimeEvent) => void>();
+    const originalSubscribe = transport.subscribe.bind(transport);
+    vi.spyOn(transport, 'subscribe').mockImplementation((listener) => {
+      listeners.add(listener);
+      const unsub = originalSubscribe(listener);
+      return () => {
+        listeners.delete(listener);
+        unsub();
+      };
+    });
+    const emitIncoming = (event: RealtimeEvent) => {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    };
+
+    await bootstrapWorkspace(transport);
+
+    const groupsBefore = useGroupStore.getState().groups;
+    expect(groupsBefore.length).toBeGreaterThanOrEqual(2);
+    const activeGroupId = useGroupStore.getState().activeGroupId;
+    expect(activeGroupId).toBeTruthy();
+    if (!activeGroupId) {
+      return;
+    }
+
+    expect(useMessageStore.getState().messagesByGroup[activeGroupId]).toBeDefined();
+    expect(
+      useKnowledgeStore.getState().knowledgeFilesByGroup[activeGroupId]
+    ).toBeDefined();
+
+    const expectedNextId =
+      groupsBefore.find((group) => group.id !== activeGroupId)?.id ?? null;
+
+    emitIncoming({
+      type: 'group.dissolved',
+      workspaceId: transport.getWorkspaceId(),
+      groupId: activeGroupId,
+    });
+
+    expect(
+      useGroupStore.getState().groups.some((group) => group.id === activeGroupId)
+    ).toBe(false);
+    expect(useGroupStore.getState().activeGroupId).toBe(expectedNextId);
+    expect(useMessageStore.getState().messagesByGroup[activeGroupId]).toBeUndefined();
+    expect(
+      useKnowledgeStore.getState().knowledgeFilesByGroup[activeGroupId]
+    ).toBeUndefined();
+
+    // Unloaded group message.recalled for lastSeq updates sidebar preview fallback
+    const remainingGroup = useGroupStore.getState().groups.at(-1);
+    if (remainingGroup) {
+      delete (
+        useMessageStore.getState().messagesByGroup as Record<string, unknown>
+      )[remainingGroup.id];
+      emitIncoming({
+        type: 'message.recalled',
+        groupId: remainingGroup.id,
+        seq: remainingGroup.lastSeq,
+      });
+      expect(
+        useGroupStore
+          .getState()
+          .groups.find((group) => group.id === remainingGroup.id)
+          ?.lastMessagePreview
+      ).toBe('消息已撤回');
+    }
   });
 });

@@ -35,7 +35,7 @@ describe('AgentProfileCardModal', () => {
     expect(screen.getByText('别人看到的样子')).toBeTruthy();
     expect(screen.getByText('你的 agent')).toBeTruthy();
     expect(screen.getByText('Claude Code')).toBeTruthy();
-    expect(screen.getByText('chatbot.local/c/ag-cl9x')).toBeTruthy();
+    expect(screen.getByText('localhost:3000/c/ag-cl9x')).toBeTruthy();
 
     const saveButton = screen.getByRole('button', { name: '保存' });
     expect(saveButton).toBeDisabled();
@@ -92,7 +92,7 @@ describe('AgentProfileCardModal', () => {
     fireEvent.click(screen.getByRole('button', { name: '复制链接' }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
-        'https://chatbot.local/c/ag-cl9x'
+        'http://localhost:3000/c/ag-cl9x'
       );
     });
     expect(screen.getByText('已复制')).toBeTruthy();
@@ -153,5 +153,26 @@ describe('AgentProfileCardModal', () => {
       'agent-claude',
       expect.objectContaining({ avatar: undefined })
     );
+  });
+
+  it('disables share action and shows unavailable notice when agent has no cardCode instead of falling back to id or agent', () => {
+    const agentWithoutCardCode: AgentSender = {
+      ...SAMPLE_AGENT,
+      cardCode: undefined,
+    };
+
+    render(
+      <AgentProfileCardModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={agentWithoutCardCode}
+        onSaveAgentProfile={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('名片码暂不可用')).toBeTruthy();
+    expect(screen.queryByText(/agent-claude/)).toBeNull();
+    expect(screen.queryByText(/\/c\/agent/)).toBeNull();
+    expect(screen.getByRole('button', { name: '分享' })).toBeDisabled();
   });
 });

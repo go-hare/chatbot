@@ -1,12 +1,14 @@
 package router_test
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 
 	imhandler "chatbot/backend/gateway/handlers/im"
 	"chatbot/backend/gateway/router"
@@ -246,5 +248,100 @@ func TestAuthCookieJWTAndPATMiddleware(t *testing.T) {
 	logoutCookie := wLogout.Header().Get("Set-Cookie")
 	if !strings.Contains(logoutCookie, "chatbot_session=;") {
 		t.Fatalf("logout should clear chatbot_session cookie, got %q", logoutCookie)
+	}
+}
+
+func TestSSEStreamInitialPingFrame(t *testing.T) {
+	addr, sseHub, _ := startGatewayForDaemonTest(t)
+
+	httpClient := &http.Client{}
+	defer httpClient.CloseIdleConnections()
+
+	loginResp, err := httpClient.Post(
+		"http://"+addr+"/api/v1/auth/login",
+		"application/json",
+		strings.NewReader(`{"identifier":"lin@chatbot.local","password":"password123"}`),
+	)
+	if err != nil {
+		t.Fatalf("login request failed: %v", err)
+	}
+	defer loginResp.Body.Close()
+	if loginResp.StatusCode != http.StatusOK {
+		t.Fatalf("login status = %d, want 200", loginResp.StatusCode)
+	}
+	var loginEnv struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(loginResp.Body).Decode(&loginEnv); err != nil || loginEnv.Data.Token == "" {
+		t.Fatalf("decode login token failed: %v", err)
+	}
+
+	reqCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodGet, "http://"+addr+"/api/v1/events/stream?workspaceId=ws-default", nil)
+	if err != nil {
+		t.Fatalf("new SSE request failed: %v", err)
+	}
+	req.Header.Set("Authorization", "Bearer "+loginEnv.Data.Token)
+
+	resp, err := httpClient.Do(req)
+	if err != nil {
+		t.Fatalf("SSE stream request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("SSE status = %d, want 200", resp.StatusCode)
+	}
+	if ct := resp.Header.Get("Content-Type"); !strings.Contains(ct, "text/event-stream") {
+		t.Fatalf("SSE Content-Type = %q, want text/event-stream", ct)
+	}
+
+	dataLines := make(chan string, 8)
+	scanErr := make(chan error, 1)
+	go func() {
+		scanner := bufio.NewScanner(resp.Body)
+		for scanner.Scan() {
+			line := scanner.Text()
+			if strings.HasPrefix(line, "data: ") {
+				select {
+				case dataLines <- line:
+				case <-reqCtx.Done():
+					return
+				}
+			}
+		}
+		scanErr <- scanner.Err()
+	}()
+
+	select {
+	case first := <-dataLines:
+		if first != `data: {"type":"ping"}` {
+			t.Fatalf("initial SSE data frame = %q, want %q", first, `data: {"type":"ping"}`)
+		}
+	case err := <-scanErr:
+		t.Fatalf("SSE stream closed before initial ping frame: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for initial SSE ping frame")
+	}
+
+	sseHub.Publish("ws-default", "heartbeat.check", map[string]string{"type": "heartbeat.check", "status": "ok"})
+	select {
+	case next := <-dataLines:
+		var ev struct {
+			Type string `json:"type"`
+		}
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(next, "data: ")), &ev); err != nil {
+			t.Fatalf("unmarshal subsequent SSE event %q: %v", next, err)
+		}
+		if ev.Type != "heartbeat.check" {
+			t.Fatalf("subsequent SSE event type = %q, want %q (raw=%q)", ev.Type, "heartbeat.check", next)
+		}
+	case err := <-scanErr:
+		t.Fatalf("SSE stream closed before subsequent event: %v", err)
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for subsequent SSE event after initial ping")
 	}
 }

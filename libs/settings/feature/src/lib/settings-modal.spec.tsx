@@ -50,9 +50,12 @@ describe('SettingsModal', () => {
     expect(screen.getAllByText('林深').length).toBeGreaterThanOrEqual(1);
     expect(screen.getByText('个人账号 · 所有群聊')).toBeTruthy();
     expect(screen.getByText(/宿主环境：/)).toBeTruthy();
+    expect(screen.getByRole('heading', { name: '通知' })).toBeTruthy();
+    expect(screen.queryByRole('heading', { name: '通知与语音' })).toBeNull();
+    expect(screen.getByText('ChatBot v0.0.1')).toBeTruthy();
     expect(
       screen.getByText(
-        'ChatBot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）'
+        'ChatBot 0.0.1 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）'
       )
     ).toBeTruthy();
 
@@ -103,11 +106,20 @@ describe('SettingsModal', () => {
       screen.getByRole('radio', { name: '简体中文' }).getAttribute('aria-checked')
     ).toBe('true');
 
-    fireEvent.click(screen.getByRole('radio', { name: 'English' }));
-    expect(onUpdateSettings).toHaveBeenCalledWith({ locale: 'en' });
+    const englishOption = screen.getByRole('radio', {
+      name: /English.*敬请期待/,
+    }) as HTMLButtonElement;
+    const japaneseOption = screen.getByRole('radio', {
+      name: /日本語.*敬请期待/,
+    }) as HTMLButtonElement;
+    expect(englishOption.disabled).toBe(true);
+    expect(englishOption).toHaveAttribute('aria-disabled', 'true');
+    expect(japaneseOption.disabled).toBe(true);
+    expect(japaneseOption).toHaveAttribute('aria-disabled', 'true');
 
-    fireEvent.click(screen.getByRole('radio', { name: '日本語' }));
-    expect(onUpdateSettings).toHaveBeenCalledWith({ locale: 'ja' });
+    fireEvent.click(englishOption);
+    fireEvent.click(japaneseOption);
+    expect(onUpdateSettings).not.toHaveBeenCalled();
 
     // Back to main
     fireEvent.click(screen.getByRole('button', { name: '返回偏好设置' }));

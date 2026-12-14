@@ -25,6 +25,11 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
+export interface DeleteIssueResult {
+  readonly deleted: true;
+  readonly groupId?: string;
+}
+
 export interface IssueStoreState {
   readonly activeWorkspaceId: string | null;
   readonly statuses: readonly IssueStatusEntry[];
@@ -32,6 +37,7 @@ export interface IssueStoreState {
   readonly loading: boolean;
   readonly error: string | null;
   readonly hydrate: (workspaceId?: string) => Promise<void>;
+  readonly listArchivedStatuses: () => Promise<readonly IssueStatusEntry[]>;
   readonly createIssue: (
     input: CreateIssueInput
   ) => Promise<CreateIssueResponse>;
@@ -39,7 +45,7 @@ export interface IssueStoreState {
     issueId: string,
     patch: UpdateIssueInput
   ) => Promise<UpdateIssueResponse>;
-  readonly deleteIssue: (issueId: string) => Promise<void>;
+  readonly deleteIssue: (issueId: string) => Promise<DeleteIssueResult>;
   readonly createStatus: (
     input: CreateIssueStatusInput
   ) => Promise<IssueStatusEntry>;
@@ -66,7 +72,7 @@ const INITIAL_STATE = {
   error: null as string | null,
 };
 
-export const useIssueStore = create<IssueStoreState>()((set) => ({
+export const useIssueStore = create<IssueStoreState>()((set, get) => ({
   ...INITIAL_STATE,
 
   async hydrate(workspaceId?: string) {
@@ -79,7 +85,7 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
     set({ activeWorkspaceId: resolvedWorkspaceId, loading: true, error: null });
     try {
       const [statuses, issues] = await Promise.all([
-        transport.listIssueStatuses(),
+        transport.listIssueStatuses(true),
         transport.listIssues(),
       ]);
       set({
@@ -91,6 +97,19 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
       });
     } catch (error) {
       set({ loading: false, error: errorMessage(error) });
+      throw error;
+    }
+  },
+
+  async listArchivedStatuses() {
+    set({ error: null });
+    try {
+      const allStatuses = await getChatTransport().listIssueStatuses(true);
+      const sorted = sortStatuses(allStatuses);
+      set({ statuses: sorted });
+      return sorted.filter((st) => Boolean(st.archivedAt));
+    } catch (error) {
+      set({ error: errorMessage(error) });
       throw error;
     }
   },
@@ -163,11 +182,16 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
 
   async deleteIssue(issueId: string) {
     set({ error: null });
+    const existing = get().issues.find((item) => item.id === issueId);
     try {
       await getChatTransport().deleteIssue(issueId);
       set((state) => ({
         issues: state.issues.filter((item) => item.id !== issueId),
       }));
+      return {
+        deleted: true,
+        ...(existing?.groupId ? { groupId: existing.groupId } : {}),
+      };
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -217,9 +241,16 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
       const reordered = await getChatTransport().reorderIssueStatuses(
         statusIds
       );
-      const sorted = sortStatuses(reordered);
-      set({ statuses: sorted });
-      return sorted;
+      let nextStatuses: readonly IssueStatusEntry[] = sortStatuses(reordered);
+      set((state) => {
+        const reorderedIds = new Set(reordered.map((st) => st.id));
+        const preservedArchived = state.statuses.filter(
+          (st) => Boolean(st.archivedAt) && !reorderedIds.has(st.id)
+        );
+        nextStatuses = sortStatuses([...reordered, ...preservedArchived]);
+        return { statuses: nextStatuses };
+      });
+      return nextStatuses;
     } catch (error) {
       set({ error: errorMessage(error) });
       throw error;
@@ -232,7 +263,7 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
       const transport = getChatTransport();
       await transport.deleteIssueStatus(statusId, fallbackStatusKey);
       const [statuses, issues] = await Promise.all([
-        transport.listIssueStatuses(),
+        transport.listIssueStatuses(true),
         transport.listIssues(),
       ]);
       set({
@@ -293,6 +324,25 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
         break;
       }
 
+      case 'issue.deleted': {
+        set((state) => {
+          if (
+            state.activeWorkspaceId &&
+            event.workspaceId &&
+            event.workspaceId !== state.activeWorkspaceId
+          ) {
+            return state;
+          }
+          if (!state.issues.some((item) => item.id === event.issueId)) {
+            return state;
+          }
+          return {
+            issues: state.issues.filter((item) => item.id !== event.issueId),
+          };
+        });
+        break;
+      }
+
       case 'issue.statuses.updated': {
         set((state) => {
           const eventWorkspaceId = event.statuses[0]?.workspaceId;
@@ -303,7 +353,22 @@ export const useIssueStore = create<IssueStoreState>()((set) => ({
           ) {
             return state;
           }
-          return { statuses: sortStatuses(event.statuses) };
+          const incomingHasArchived = event.statuses.some((st) =>
+            Boolean(st.archivedAt)
+          );
+          if (incomingHasArchived) {
+            return { statuses: sortStatuses(event.statuses) };
+          }
+          const incomingIds = new Set(event.statuses.map((st) => st.id));
+          const preservedArchived = state.statuses.filter(
+            (st) =>
+              Boolean(st.archivedAt) &&
+              !incomingIds.has(st.id) &&
+              (!eventWorkspaceId || st.workspaceId === eventWorkspaceId)
+          );
+          return {
+            statuses: sortStatuses([...event.statuses, ...preservedArchived]),
+          };
         });
         break;
       }

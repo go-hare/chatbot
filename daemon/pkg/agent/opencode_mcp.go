@@ -87,20 +87,23 @@ type opencodeMCPOAuth struct {
 // the user happened to put in their project file — which matches the
 // semantics of agent.mcp_config being the authoritative daemon-managed
 // field.
+// buildOpenCodeMCPConfigContent translates an agent.mcp_config payload into
+// a JSON string carrying just the `mcp` slice of OpenCode's config schema,
+// suitable for the OPENCODE_CONFIG_CONTENT environment variable. Follows the
+// three-state contract of hasManagedMcpConfig: nil / empty / JSON null returns
+// ("", nil) so callers skip the env entry and allow inheritance; any explicit
+// JSON object — including `{}` — emits `{"mcp":{...}}` (e.g. `{"mcp":{}}`) so
+// restricted or managed empty configs explicitly override host MCP servers.
 func buildOpenCodeMCPConfigContent(raw json.RawMessage) (string, error) {
-	if len(raw) == 0 {
+	if !hasManagedMcpConfig(raw) {
 		return "", nil
 	}
 	servers, err := translateMCPConfigForOpenCode(raw)
 	if err != nil {
 		return "", err
 	}
-	// Empty result (no servers after translation) is observably the same as
-	// raw being nil — return "" so the caller skips the env entry, and a
-	// JSON null / empty object never clobbers what the user put in
-	// agent.custom_env.OPENCODE_CONFIG_CONTENT.
-	if len(servers) == 0 {
-		return "", nil
+	if servers == nil {
+		servers = map[string]any{}
 	}
 	data, err := json.Marshal(map[string]any{"mcp": servers})
 	if err != nil {

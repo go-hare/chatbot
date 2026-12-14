@@ -1,0 +1,148 @@
+---
+title: 本地守护进程与后端服务
+description: 构建、配置与运行 chatbot-daemon 及 Go Hertz / Kitex 后端服务
+---
+
+除前端与 Electron 桌面端外，ChatBot 仓库还包含 Go 实现的本地守护进程（`daemon`）与后端服务（`backend`）。`chatbot-daemon` 运行在用户本机，通过 WebSocket 与 HTTP 接口连接网关，将本机安装的 CLI Agent 接入群聊与任务看板。
+
+## 构建 `chatbot-daemon`
+
+桌面端构建默认将 `daemon:build` 作为前置依赖，也可以单独构建守护进程二进制：
+
+```bash
+pnpm nx build daemon
+```
+
+也可以在 `daemon` 目录直接使用 Makefile：
+
+```bash
+cd daemon
+make build
+```
+
+产物位于 `daemon/bin/chatbot-daemon`。
+
+## 支持的本机 CLI 后端
+
+`chatbot-daemon` 支持探测并桥接以下 10 种本机 CLI 工具：
+
+- `claude`
+- `codex`
+- `antigravity`
+- `opencode`
+- `cursor`
+- `copilot`
+- `qwen`
+- `kimi`
+- `grok`
+- `pi`
+
+运行 `probe` 可扫描本机 `PATH` 中可用的 CLI 及其本地三根目录技能（`provider`、`universal`、`plugin`）：
+
+```bash
+./daemon/bin/chatbot-daemon probe
+```
+
+## 登录、运行与状态检查
+
+`chatbot-daemon` 的配置保存在 `~/.chatbot-daemon/config.json`（权限 `0600`），也支持通过 `CHATBOT_DAEMON_HOME`、`CHATBOT_DAEMON_CONFIG`、`CHATBOT_SERVER_URL`、`CHATBOT_TOKEN`、`CHATBOT_WORKDIR`（或 `CHATBOT_DAEMON_WORKDIR`）环境变量以及 CLI 参数覆盖，优先级为：`CLI 参数 > 环境变量 > config.json`。
+
+### 1. 登录并保存网关凭据
+
+在 ChatBot Web 或桌面端生成个人访问令牌（PAT，`pat_...`）后执行登录：
+
+```bash
+./daemon/bin/chatbot-daemon login \
+  --server http://127.0.0.1:7900 \
+  --token pat_your_token_here
+```
+
+连接远程 Docker 部署的服务端时，将 `--server` 指向配置好 HTTPS 与反代的公网地址（例如 `https://chat.example.com`）。反向代理与 `CORS_ALLOWED_ORIGINS` 配置细节见 [Docker 生产部署](/docs/docker-deploy)。
+
+### 2. 启动守护进程
+
+```bash
+./daemon/bin/chatbot-daemon start \
+  --workdir ~/ChatBotWorkspace \
+  --concurrency 4
+```
+
+常用启动选项：
+
+- `--server`：覆盖保存的网关地址
+- `--token`：覆盖保存的 PAT 或 Bearer JWT
+- `--agents`：逗号分隔的后端列表，例如 `claude,codex,opencode,antigravity`
+- `--workdir`：守护进程默认工作目录
+- `--concurrency`：最大并发任务数（默认 `4`）
+- `--debug`：开启调试日志
+
+### 3. 查看配置状态
+
+```bash
+./daemon/bin/chatbot-daemon status
+```
+
+## 核心运行机制
+
+### 会话持久化
+
+CLI 的续聊会话 ID 持久化到 `~/.chatbot-daemon/sessions.json`（原子写入，`0600` 权限，默认保留最近 500 条 LRU 记录）。守护进程重启后，Agent 仍可按已保存的会话 ID 恢复上下文。
+
+### 群规则与群知识库注入
+
+执行群聊任务前，守护进程会自动组装上下文提示词，将当前群聊的**群规则**与**群知识库**内容注入 Agent 提示词，使不同 CLI 后端都能遵循相同的群协作约定与项目背景。
+
+### 工作目录级联与路径安全校验
+
+每次执行任务时，工作目录按以下优先级级联解析：
+
+1. 任务（issue）绑定的工作目录
+2. Agent 配置的工作目录
+3. 守护进程默认工作目录（未配置时回退到 `~/ChatBotWorkspace`）
+
+解析后的目录会经过符号链接展开与安全校验，明确拒绝文件系统根目录、敏感系统目录（如 `/etc`、`/usr`、`/bin`、`/sbin`、`/System`、`/Library`、`/var`、`/root`、`/proc`、`/sys`、`/dev`）以及用户 `$HOME` 目录本身。
+
+### 非所有者 `RestrictedMode` 沙箱与密钥脱敏
+
+- **全 10 后端 fail-closed `RestrictedMode`**：当群聊中非 Agent 所有者触发任务时，守护进程会为该任务强制启用 `RestrictedMode`。所有 10 个 CLI 后端均按 fail-closed 策略在受限沙箱目录中执行，防止外部协作者越权读写宿主机敏感目录或执行危险操作。
+- **输出密钥脱敏**：守护进程在将任务流式输出与结果回传到网关前，会对常见凭据与密钥模式执行脱敏处理。
+
+## 本地 Go 源码启动后端服务
+
+若不通过 Docker 运行后端，可以直接使用 Go 1.26+ 启动 `backend` 目录中的 **Kitex** 内部 RPC 服务（`services/im`）与 **Hertz** HTTP 网关（`gateway`）。默认示例配置使用内存存储。
+
+### 1. 构建二进制产物
+
+```bash
+cd backend
+make build
+```
+
+产物位于 `gateway/bin/gateway`、`services/im/bin/im` 与 `cmd/devtoken/bin/devtoken`。
+
+### 2. 启动 `im` RPC 服务
+
+```bash
+go run -buildvcs=false ./services/im/cmd -c services/im/resources/config.example.yaml
+```
+
+RPC 服务默认监听 `127.0.0.1:8810`，内部健康检查端口监听 `127.0.0.1:8811`。
+
+### 3. 启动 `gateway` HTTP 网关
+
+在另一个终端中生成至少 32 字节的随机 `JWT_SECRET` 并启动网关：
+
+```bash
+export JWT_SECRET="$(openssl rand -base64 36)"
+go run -buildvcs=false ./gateway -c gateway/resources/config.example.yaml
+```
+
+网关默认监听 `127.0.0.1:7900`。通过以下公开探针验证连通性：
+
+```bash
+curl -sS http://127.0.0.1:7900/api/health
+curl -sS http://127.0.0.1:7900/ready
+curl -sS http://127.0.0.1:7900/api/v1/ping
+```
+
+如需连接持久化 PostgreSQL 数据库或使用已发布的 Docker 镜像部署，请参阅 [Docker 生产部署](/docs/docker-deploy)。

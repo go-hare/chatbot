@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"os/exec"
 	"sort"
 	"strings"
@@ -185,6 +186,21 @@ func (s *grokMessageStream) close() {
 	close(s.ch)
 }
 
+func buildGrokArgs(opts ExecOptions, logger *slog.Logger) []string {
+	args := []string{"--no-auto-update", "agent"}
+	if !opts.RestrictedMode {
+		args = append(args, "--always-approve")
+	}
+	if opts.ThinkingLevel != "" {
+		args = append(args, "--effort", opts.ThinkingLevel)
+	}
+	if !opts.RestrictedMode {
+		args = append(args, filterCustomArgs(opts.CustomArgs, grokBlockedArgs, logger)...)
+	}
+	args = append(args, "stdio")
+	return args
+}
+
 func (b *grokBackend) Execute(ctx context.Context, prompt string, opts ExecOptions) (*Session, error) {
 	execPath := b.cfg.ExecutablePath
 	if execPath == "" {
@@ -198,9 +214,15 @@ func (b *grokBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	// the array shape ACP session/new and session/load expect. Fail closed on
 	// malformed JSON so the launch surfaces the real error instead of silently
 	// dropping every MCP server.
-	mcpServers, err := buildACPMcpServers(opts.McpConfig, b.cfg.Logger)
-	if err != nil {
-		return nil, fmt.Errorf("grok: invalid mcp_config: %w", err)
+	var mcpServers []any
+	if opts.RestrictedMode {
+		mcpServers = []any{}
+	} else {
+		var err error
+		mcpServers, err = buildACPMcpServers(opts.McpConfig, b.cfg.Logger)
+		if err != nil {
+			return nil, fmt.Errorf("grok: invalid mcp_config: %w", err)
+		}
 	}
 
 	timeout := opts.Timeout
@@ -214,12 +236,7 @@ func (b *grokBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	// xAI recommends it for headless/ACP/CI runs so a background update check
 	// never interferes with an unattended daemon task. It is daemon-owned
 	// (grokBlockedArgs) so user custom_args cannot double it or strip it.
-	grokArgs := []string{"--no-auto-update", "agent", "--always-approve"}
-	if opts.ThinkingLevel != "" {
-		grokArgs = append(grokArgs, "--effort", opts.ThinkingLevel)
-	}
-	grokArgs = append(grokArgs, filterCustomArgs(opts.CustomArgs, grokBlockedArgs, b.cfg.Logger)...)
-	grokArgs = append(grokArgs, "stdio")
+	grokArgs := buildGrokArgs(opts, b.cfg.Logger)
 
 	cmd := b.cfg.commandAt(execPath).exec(runCtx, grokArgs...)
 	hideAgentWindow(cmd)
@@ -281,10 +298,11 @@ func (b *grokBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	activity := make(chan struct{}, 1)
 
 	c := &hermesClient{
-		cfg:          b.cfg,
-		stdin:        stdin,
-		pending:      make(map[int]*pendingRPC),
-		pendingTools: make(map[string]*pendingToolCall),
+		cfg:            b.cfg,
+		stdin:          stdin,
+		pending:        make(map[int]*pendingRPC),
+		pendingTools:   make(map[string]*pendingToolCall),
+		restrictedMode: opts.RestrictedMode,
 		acceptNotification: func(string) bool {
 			return streamingCurrentTurn.Load()
 		},

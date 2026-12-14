@@ -41,24 +41,24 @@ export function resolveReadReceipts(
   readonly readMembers: readonly Sender[];
   readonly unreadMembers: readonly Sender[];
 } {
-  const otherMembers = members.filter((m) => m.id !== message.sender.id);
-  if (otherMembers.length === 0) {
+  const otherHumans = members.filter(
+    (m) => m.id !== message.sender.id && m.kind === 'human'
+  );
+  if (otherHumans.length === 0) {
     return { readMembers: [], unreadMembers: [] };
   }
   if (message.readByIds !== undefined) {
     const readSet = new Set(message.readByIds);
     return {
-      readMembers: otherMembers.filter((m) => readSet.has(m.id)),
-      unreadMembers: otherMembers.filter((m) => !readSet.has(m.id)),
+      readMembers: otherHumans.filter((m) => readSet.has(m.id)),
+      unreadMembers: otherHumans.filter((m) => !readSet.has(m.id)),
     };
   }
   const readMembers: Sender[] = [];
   const unreadMembers: Sender[] = [];
   const senderIsSelf = isSelfSender(message.sender);
-  for (const member of otherMembers) {
-    const assumedRead =
-      (member.kind === 'agent' && member.wakeState !== 'offline') ||
-      (!senderIsSelf && isSelfSender(member));
+  for (const member of otherHumans) {
+    const assumedRead = !senderIsSelf && isSelfSender(member);
     (assumedRead ? readMembers : unreadMembers).push(member);
   }
   return { readMembers, unreadMembers };

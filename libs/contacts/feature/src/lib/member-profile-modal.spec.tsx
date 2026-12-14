@@ -161,7 +161,7 @@ describe('MemberProfileModal', () => {
     fireEvent.click(screen.getByRole('button', { name: '复制名片链接' }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith(
-        'https://chatbot.local/c/zy4k9m'
+        'http://localhost:3000/c/zy4k9m'
       );
     });
 
@@ -396,5 +396,42 @@ describe('MemberProfileModal', () => {
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByRole('button', { name: '加好友' })).toBeEnabled();
+  });
+
+  it('hides the copy card link button when member has no cardCode instead of falling back to internal id', () => {
+    const memberWithoutCardCode: HumanSender = {
+      kind: 'human',
+      id: 'human-no-card',
+      name: '无名片成员',
+      intro: '还没有名片码',
+      acceptFriendRequests: true,
+    };
+
+    const { rerender } = render(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={memberWithoutCardCode}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: '复制名片链接' })).toBeNull();
+
+    const agentWithoutCardCode: AgentSender = {
+      ...OWN_AGENT,
+      id: 'agent-no-card',
+      cardCode: undefined,
+    };
+
+    rerender(
+      <MemberProfileModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        member={agentWithoutCardCode}
+        isOwnAgent={true}
+      />
+    );
+
+    expect(screen.queryByRole('button', { name: '复制名片链接' })).toBeNull();
   });
 });

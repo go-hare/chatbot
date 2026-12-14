@@ -8,17 +8,20 @@ import type {
   IssueStatusEntry,
   Sender,
   TeamIssue,
+  UpdateIssueInput,
   UpdateIssueStatusInput,
   Workspace,
   WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, cn } from '@chatbot/shared-ui';
 import {
+  Archive,
   ArrowLeft,
   ArrowRight,
   Building2,
   ChevronDown,
   Filter,
+  Folder,
   MessageSquare,
   Pencil,
   Plus,
@@ -27,6 +30,7 @@ import {
   Users,
 } from 'lucide-react';
 import { CreateIssueModal } from './create-issue-modal';
+import { EditIssueModal } from './edit-issue-modal';
 import { StatusEditorModal } from './status-editor-modal';
 import { IssueStatusIconBadge } from './status-icon';
 
@@ -52,6 +56,16 @@ const PRIORITY_BADGE_MAP: Record<
   },
 };
 
+function formatWorkdirBasename(workdir: string): string {
+  const trimmed = workdir.trim();
+  const normalized = trimmed.replace(/[\\/]+$/, '');
+  if (!normalized) {
+    return trimmed;
+  }
+  const segments = normalized.split(/[\\/]/).filter(Boolean);
+  return segments[segments.length - 1] ?? trimmed;
+}
+
 export interface IssueBoardViewProps {
   readonly workspaceName?: string;
   readonly workspaces?: readonly Workspace[];
@@ -62,6 +76,11 @@ export interface IssueBoardViewProps {
   readonly filterAgentId?: string | null;
   readonly onSwitchWorkspace?: (workspaceId: string) => void | Promise<void>;
   readonly onOpenIssueChat: (groupId: string) => void;
+  readonly onUpdateIssue?: (
+    issueId: string,
+    patch: UpdateIssueInput
+  ) => Promise<void>;
+  readonly onDeleteIssue?: (issueId: string) => Promise<void>;
 }
 
 export function IssueBoardView({
@@ -74,6 +93,8 @@ export function IssueBoardView({
   filterAgentId = null,
   onSwitchWorkspace,
   onOpenIssueChat,
+  onUpdateIssue,
+  onDeleteIssue,
 }: IssueBoardViewProps) {
   const statuses = useIssueStore((s) => s.statuses);
   const issues = useIssueStore((s) => s.issues);
@@ -81,6 +102,7 @@ export function IssueBoardView({
   const error = useIssueStore((s) => s.error);
   const createIssue = useIssueStore((s) => s.createIssue);
   const updateIssue = useIssueStore((s) => s.updateIssue);
+  const deleteIssue = useIssueStore((s) => s.deleteIssue);
   const createStatus = useIssueStore((s) => s.createStatus);
   const updateStatus = useIssueStore((s) => s.updateStatus);
   const reorderStatuses = useIssueStore((s) => s.reorderStatuses);
@@ -92,6 +114,7 @@ export function IssueBoardView({
   const [createDefaultStatusKey, setCreateDefaultStatusKey] = useState<
     string | undefined
   >(undefined);
+  const [editingIssueId, setEditingIssueId] = useState<string | null>(null);
   const [statusModalOpen, setStatusModalOpen] = useState(false);
   const [editingStatus, setEditingStatus] = useState<IssueStatusEntry | null>(
     null
@@ -107,6 +130,19 @@ export function IssueBoardView({
         .filter((st) => !st.archivedAt)
         .sort((a, b) => a.position - b.position),
     [statuses]
+  );
+
+  const archivedStatusesCount = useMemo(
+    () => statuses.filter((st) => Boolean(st.archivedAt)).length,
+    [statuses]
+  );
+
+  const editingIssue = useMemo(
+    () =>
+      editingIssueId
+        ? (issues.find((item) => item.id === editingIssueId) ?? null)
+        : null,
+    [editingIssueId, issues]
   );
 
   const orderedWorkspaces = useMemo(() => {
@@ -238,6 +274,25 @@ export function IssueBoardView({
 
   const handleCreateIssueSubmit = async (input: CreateIssueInput) => {
     await createIssue(input);
+  };
+
+  const handleUpdateIssueSubmit = async (
+    issueId: string,
+    patch: UpdateIssueInput
+  ) => {
+    if (onUpdateIssue) {
+      await onUpdateIssue(issueId, patch);
+      return;
+    }
+    await updateIssue(issueId, patch);
+  };
+
+  const handleDeleteIssueSubmit = async (issueId: string) => {
+    if (onDeleteIssue) {
+      await onDeleteIssue(issueId);
+      return;
+    }
+    await deleteIssue(issueId);
   };
 
   const handleCreateStatusSubmit = async (input: CreateIssueStatusInput) => {
@@ -403,6 +458,16 @@ export function IssueBoardView({
         </div>
 
         <div className="desktop-no-drag flex items-center gap-2">
+          {archivedStatusesCount > 0 ? (
+            <button
+              type="button"
+              onClick={handleOpenCreateStatus}
+              className="desktop-no-drag ui-btn-secondary inline-flex h-9 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui font-medium"
+            >
+              <Archive className="h-3.5 w-3.5" aria-hidden="true" />
+              <span>已归档列 ({archivedStatusesCount})</span>
+            </button>
+          ) : null}
           <button
             type="button"
             onClick={handleOpenCreateStatus}
@@ -558,6 +623,21 @@ export function IssueBoardView({
                                   </>
                                 )}
                               </span>
+                              <button
+                                type="button"
+                                aria-label={`编辑任务 ${issue.identifier}`}
+                                title="编辑任务"
+                                onClick={(event) => {
+                                  event.stopPropagation();
+                                  setEditingIssueId(issue.id);
+                                }}
+                                className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-chip text-ink-muted transition-colors hover:bg-surface-muted hover:text-ink"
+                              >
+                                <Pencil
+                                  className="h-3 w-3"
+                                  aria-hidden="true"
+                                />
+                              </button>
                             </div>
                           </div>
 
@@ -573,6 +653,24 @@ export function IssueBoardView({
                             <p className="mt-1 line-clamp-2 text-ui-xs leading-relaxed text-ink-muted">
                               {issue.description}
                             </p>
+                          ) : null}
+
+                          {issue.workdir?.trim() ? (
+                            <div className="mt-2 flex items-center">
+                              <span
+                                data-testid={`issue-workdir-${issue.identifier}`}
+                                title={issue.workdir}
+                                className="inline-flex max-w-full items-center gap-1 rounded-chip bg-surface-muted px-2 py-0.5 font-mono text-2xs text-ink-muted"
+                              >
+                                <Folder
+                                  className="h-3 w-3 shrink-0 text-ink-subtle"
+                                  aria-hidden="true"
+                                />
+                                <span className="truncate">
+                                  {formatWorkdirBasename(issue.workdir)}
+                                </span>
+                              </span>
+                            </div>
                           ) : null}
 
                           <div className="mt-3 flex items-center justify-between gap-2 border-t border-line-subtle pt-2.5">
@@ -663,6 +761,22 @@ export function IssueBoardView({
             : []
         }
         onCreateIssue={handleCreateIssueSubmit}
+      />
+
+      <EditIssueModal
+        isOpen={editingIssue !== null}
+        onOpenChange={(open) => {
+          if (!open) {
+            setEditingIssueId(null);
+          }
+        }}
+        issue={editingIssue}
+        statuses={statuses}
+        members={members}
+        availableAgents={boardAvailableAgents}
+        isPersonalSpace={activeWorkspace?.kind === 'personal'}
+        onUpdateIssue={handleUpdateIssueSubmit}
+        onDeleteIssue={handleDeleteIssueSubmit}
       />
 
       <StatusEditorModal

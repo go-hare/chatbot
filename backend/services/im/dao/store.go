@@ -85,6 +85,7 @@ type FinalizeStreamingInput struct {
 
 type CreateIssueStatusInput struct {
 	WorkspaceID string
+	ActorID     string
 	Key         string
 	Name        string
 	Description string
@@ -198,7 +199,7 @@ type Store interface {
 	UpdateGroup(ctx context.Context, workspaceID, groupID, viewerID string, patch UpdateGroupPatch) (model.ChatGroup, error)
 	AddGroupMember(ctx context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error)
 	RemoveGroupMember(ctx context.Context, workspaceID, groupID, memberID, viewerID string) (model.ChatGroup, error)
-	DissolveGroup(ctx context.Context, workspaceID, groupID string) error
+	DissolveGroup(ctx context.Context, workspaceID, groupID, actorID string) error
 	MarkGroupRead(ctx context.Context, workspaceID, groupID, viewerID string, readSeq int64) (model.ChatGroup, error)
 
 	// Messages
@@ -210,15 +211,15 @@ type Store interface {
 	ToggleReaction(ctx context.Context, workspaceID, groupID, actorID string, seq int64, emoji string) (model.ChatMessage, error)
 
 	// Team Issues & Statuses
-	ListIssueStatuses(ctx context.Context, workspaceID string, includeArchived bool) ([]model.IssueStatusEntry, error)
+	ListIssueStatuses(ctx context.Context, workspaceID, actorID string, includeArchived bool) ([]model.IssueStatusEntry, error)
 	CreateIssueStatus(ctx context.Context, in CreateIssueStatusInput) (model.IssueStatusEntry, error)
-	UpdateIssueStatus(ctx context.Context, workspaceID, statusID string, patch UpdateIssueStatusPatch) (model.IssueStatusEntry, error)
-	ReorderIssueStatuses(ctx context.Context, workspaceID string, statusIDs []string) ([]model.IssueStatusEntry, error)
-	DeleteIssueStatus(ctx context.Context, workspaceID, statusID, fallbackStatusKey string) error
-	ListIssues(ctx context.Context, workspaceID string) ([]model.TeamIssue, error)
+	UpdateIssueStatus(ctx context.Context, workspaceID, statusID, actorID string, patch UpdateIssueStatusPatch) (model.IssueStatusEntry, error)
+	ReorderIssueStatuses(ctx context.Context, workspaceID, actorID string, statusIDs []string) ([]model.IssueStatusEntry, error)
+	DeleteIssueStatus(ctx context.Context, workspaceID, statusID, actorID, fallbackStatusKey string) error
+	ListIssues(ctx context.Context, workspaceID, actorID string) ([]model.TeamIssue, error)
 	CreateIssue(ctx context.Context, in CreateIssueInput) (model.CreateIssueResult, error)
 	UpdateIssue(ctx context.Context, workspaceID, issueID, actorID string, patch UpdateIssuePatch) (model.UpdateIssueResult, error)
-	DeleteIssue(ctx context.Context, workspaceID, issueID string) error
+	DeleteIssue(ctx context.Context, workspaceID, issueID, actorID string) error
 
 	// Agents & Skills
 	ListAgents(ctx context.Context, workspaceID, actorID string) ([]model.AgentSender, error)
@@ -235,8 +236,8 @@ type Store interface {
 	UnmountAgentFromWorkspace(ctx context.Context, workspaceID, agentID string) (model.AgentSender, error)
 	RegisterDaemonAgent(ctx context.Context, in RegisterDaemonAgentInput) (model.AgentSender, error)
 	UpdateAgentRuntimeSkills(ctx context.Context, agentID string, runtimeSkills []model.SkillEntry) (model.AgentSender, error)
-	ListWorkspaceSkills(ctx context.Context, workspaceID string) ([]model.SkillEntry, error)
-	SyncAgentSkills(ctx context.Context, workspaceID, agentID string) ([]model.SkillEntry, []model.SkillEntry, error)
+	ListWorkspaceSkills(ctx context.Context, workspaceID, actorID string) ([]model.SkillEntry, error)
+	SyncAgentSkills(ctx context.Context, workspaceID, agentID, actorID string) ([]model.SkillEntry, []model.SkillEntry, error)
 	ToggleAgentSkill(ctx context.Context, workspaceID, agentID, skillKey, root string, enabled bool) ([]model.SkillEntry, []model.SkillEntry, error)
 	ImportAgentSkill(ctx context.Context, workspaceID, agentID, skillKey, root string) ([]model.SkillEntry, []model.SkillEntry, error)
 
@@ -246,5 +247,5 @@ type Store interface {
 	RespondGroupInvitation(ctx context.Context, workspaceID, actorID, invitationID string, accept bool) (*model.ChatGroup, error)
 	ListKnowledgeFiles(ctx context.Context, workspaceID, groupID, viewerID string) ([]model.KnowledgeFile, error)
 	AddKnowledgeFile(ctx context.Context, workspaceID, groupID, actorID, name string, bytes int64, mimeType, url string) (model.KnowledgeFile, error)
-	DeleteKnowledgeFile(ctx context.Context, workspaceID, groupID, fileID string) error
+	DeleteKnowledgeFile(ctx context.Context, workspaceID, groupID, fileID, actorID string) error
 }

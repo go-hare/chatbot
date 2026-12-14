@@ -1,0 +1,44 @@
+---
+title: 欢迎使用 ChatBot
+description: 原生多 Agent 协作桌面工作台，将本地 CLI Agent 与人类成员接入同一群聊、知识库与任务看板
+---
+
+ChatBot 将本地 CLI Agent（`claude`、`codex`、`antigravity`、`opencode`、`cursor`、`copilot`、`qwen`、`kimi`、`grok`、`pi`）与人类成员接入同一个工作台。各方共享群聊上下文、群规则、群知识库、任务看板与右侧原生画布，围绕真实工程与日常任务持续协作。
+
+## 核心能力
+
+- **多 Agent 并发与协作路由**：按 `(groupID, agentID)` 并发执行任务，支持多 `@提及`、`@所有agent` 广播、`replyToSeq` 回复路由，以及 `none`、`only`、`pair`（Doer 到 Checker 自动交接）、`lead` 与 `own`（自定义规则）协作模式（`MaxAgentHandoffDepth = 3`）。
+- **人机群聊与多工作空间隔离**：支持按用户隔离的群聊置顶与免打扰、仅统计真人的已读回执、归档状态与已归档 Agent 恢复，以及覆盖群成员、工作空间成员、上传文件下载与邀请链接的访问控制。
+- **群规则、群知识库与任务看板**：自动将群规则与群知识库注入 Agent 提示词；任务看板支持卡片编辑、删除以及与绑定群聊的状态同步，同时保留持久化定时巡检能力。
+- **右侧原生多标签画布与浏览器接管**：基于 Electron `WebContentsView` 与三层视图栈构建原生多标签画布，支持网页浏览、Agent 自动化接管、PDF.js 文档阅读，以及 Markdown、Mermaid 图表与代码预览。
+- **本机守护进程与安全沙箱**：Go 编写的 `chatbot-daemon` 将会话持久化到 `~/.chatbot-daemon/sessions.json`，支持任务、Agent、守护进程三级工作目录级联校验、全 10 个后端的非所有者 fail-closed `RestrictedMode` 沙箱与输出密钥脱敏。
+
+## 从这里开始
+
+<Cards>
+  <Card
+    title="快速开始"
+    description="安装 pnpm 工作区依赖，启动 Web、Electron 桌面端、文档站点与本地后端。"
+    href="/docs/quick-start"
+  />
+  <Card
+    title="Docker 生产部署"
+    description="拉取多架构 Docker 镜像，通过 Docker Compose 一键部署后端与 PostgreSQL。"
+    href="/docs/docker-deploy"
+  />
+  <Card
+    title="系统架构"
+    description="了解 apps 与 libs 的 Nx 模块边界及 chatbot-daemon 守护进程职责。"
+    href="/docs/architecture"
+  />
+  <Card
+    title="桌面端侧边栏浏览器"
+    description="深入 WebContentsView 视图池、三层 Z 序栈与 Agent 浏览器自动化。"
+    href="/docs/desktop-browser"
+  />
+  <Card
+    title="守护进程与后端服务"
+    description="配置与启动 chatbot-daemon、Hertz HTTP 网关和 Kitex RPC 服务。"
+    href="/docs/daemon"
+  />
+</Cards>

@@ -15,6 +15,7 @@ import (
 	"chatbot/backend/pkg/boot"
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/services/im/model"
+	sqlschema "chatbot/backend/services/im/model/sql"
 )
 
 const pgSeedAdvisoryLockID int64 = 70421001
@@ -30,6 +31,20 @@ CREATE TABLE IF NOT EXISTS group_member_reads (
 
 CREATE INDEX IF NOT EXISTS idx_group_member_reads_user_id
     ON group_member_reads (user_id);
+`
+
+const groupMemberPrefsDDL = `
+CREATE TABLE IF NOT EXISTS group_member_prefs (
+    group_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    pinned BOOLEAN NOT NULL DEFAULT FALSE,
+    muted BOOLEAN NOT NULL DEFAULT FALSE,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (group_id, user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_group_member_prefs_user_id
+    ON group_member_prefs (user_id);
 `
 
 type PostgresStore struct {
@@ -64,8 +79,14 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 		if err := tx.Exec("SELECT pg_advisory_xact_lock(?)", pgSeedAdvisoryLockID).Error; err != nil {
 			return fmt.Errorf("获取初始化锁失败: %w", err)
 		}
+		if err := tx.Exec(sqlschema.SchemaSQL).Error; err != nil {
+			return fmt.Errorf("初始化 PostgreSQL schema 失败: %w", err)
+		}
 		if err := tx.Exec(groupMemberReadsDDL).Error; err != nil {
 			return fmt.Errorf("初始化 group_member_reads 表失败: %w", err)
+		}
+		if err := tx.Exec(groupMemberPrefsDDL).Error; err != nil {
+			return fmt.Errorf("初始化 group_member_prefs 表失败: %w", err)
 		}
 		var count int64
 		if err := tx.Model(&workspaceRow{}).Count(&count).Error; err != nil {
@@ -75,7 +96,16 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 			if err := s.ensureSeedCredentials(tx); err != nil {
 				return err
 			}
-			return ensureContactsGraphTablesTx(tx)
+			if err := ensureContactsGraphTablesTx(tx); err != nil {
+				return err
+			}
+			if err := ensureGroupInvitesTableTx(tx); err != nil {
+				return err
+			}
+			if err := ensureIssueWorkdirsTableTx(tx); err != nil {
+				return err
+			}
+			return ensureAgentWorkdirsTableTx(tx)
 		}
 
 		ds := buildSeedDataset()
@@ -177,6 +207,12 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 					return err
 				}
 			}
+			if g.OwnerID != "" && (g.Pinned || g.Muted) {
+				pinned, muted := g.Pinned, g.Muted
+				if err := s.upsertGroupMemberPref(tx, g.ID, g.OwnerID, &pinned, &muted); err != nil {
+					return err
+				}
+			}
 		}
 
 		for _, issue := range ds.issues {
@@ -231,7 +267,16 @@ func (s *PostgresStore) seedIfEmpty(ctx context.Context) error {
 		if err := s.ensureSeedCredentials(tx); err != nil {
 			return err
 		}
-		return ensureContactsGraphTablesTx(tx)
+		if err := ensureContactsGraphTablesTx(tx); err != nil {
+			return err
+		}
+		if err := ensureGroupInvitesTableTx(tx); err != nil {
+			return err
+		}
+		if err := ensureIssueWorkdirsTableTx(tx); err != nil {
+			return err
+		}
+		return ensureAgentWorkdirsTableTx(tx)
 	})
 }
 
@@ -351,6 +396,150 @@ func (s *PostgresStore) userWorkspaceIDs(tx *gorm.DB, actorID string) ([]string,
 	return ids, nil
 }
 
+func (s *PostgresStore) isWorkspaceMemberTx(tx *gorm.DB, workspaceID, userID string) (bool, error) {
+	var count int64
+	if err := tx.Model(&workspaceMemberRow{}).Where("workspace_id = ? AND user_id = ?", workspaceID, userID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (s *PostgresStore) isWorkspaceOwnerTx(tx *gorm.DB, workspaceID, userID string) (bool, error) {
+	var count int64
+	if err := tx.Model(&workspaceMemberRow{}).Where("workspace_id = ? AND user_id = ? AND role = 'owner'", workspaceID, userID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (s *PostgresStore) requireWorkspaceMemberTx(tx *gorm.DB, workspaceID, actorID string) error {
+	actor := strings.TrimSpace(actorID)
+	if actor == "" {
+		return nil
+	}
+	ok, err := s.isWorkspaceMemberTx(tx, workspaceID, actor)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该工作空间成员")
+	}
+	return nil
+}
+
+func (s *PostgresStore) actorOwnsGroupMemberTx(tx *gorm.DB, row groupRow, memberID, actorID string) (bool, error) {
+	if actorID == "" || memberID == "" {
+		return false, nil
+	}
+	for _, sn := range unmarshalJSONSlice[model.Sender](row.MemberSnapshotsJSON) {
+		if sn.ID == memberID && sn.OwnerID == actorID {
+			return true, nil
+		}
+	}
+	var count int64
+	if err := tx.Model(&agentRow{}).Where("id = ? AND owner_id = ?", memberID, actorID).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
+}
+
+func (s *PostgresStore) requireGroupAccessTx(tx *gorm.DB, row groupRow, actorID string, mode groupAccessMode) error {
+	actor := strings.TrimSpace(actorID)
+	if actor == "" {
+		return nil
+	}
+	ids := unmarshalJSONSlice[string](row.MemberIDsJSON)
+	snaps := unmarshalJSONSlice[model.Sender](row.MemberSnapshotsJSON)
+	if len(ids) == 0 && len(snaps) > 0 {
+		ids = make([]string, len(snaps))
+		for i, sn := range snaps {
+			ids[i] = sn.ID
+		}
+	}
+	isOwner := row.OwnerID != "" && row.OwnerID == actor
+	isDirectMember := slices.Contains(ids, actor)
+	ownsGroupAgent := false
+	for _, sn := range snaps {
+		if sn.OwnerID == actor {
+			ownsGroupAgent = true
+			break
+		}
+	}
+	if !isOwner && !isDirectMember && !ownsGroupAgent && len(ids) > 0 {
+		var cnt int64
+		if err := tx.Model(&agentRow{}).Where("id IN ? AND owner_id = ?", ids, actor).Count(&cnt).Error; err != nil {
+			return err
+		}
+		ownsGroupAgent = cnt > 0
+	}
+	hasMembership := isOwner || isDirectMember || ownsGroupAgent
+	switch mode {
+	case groupAccessRead:
+		if hasMembership {
+			return nil
+		}
+		if !row.IsDirect && !strings.EqualFold(strings.TrimSpace(row.Visibility), "private") {
+			ok, err := s.isWorkspaceMemberTx(tx, row.WorkspaceID, actor)
+			if err != nil {
+				return err
+			}
+			if ok {
+				return nil
+			}
+		}
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该群聊")
+	case groupAccessMember:
+		if hasMembership {
+			return nil
+		}
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "您不是该群聊成员")
+	case groupAccessOwner:
+		if row.OwnerID != "" {
+			if isOwner {
+				return nil
+			}
+			return errno.New(http.StatusForbidden, "FORBIDDEN", "仅群主可执行此操作")
+		}
+		if hasMembership {
+			return nil
+		}
+		isWSOwner, err := s.isWorkspaceOwnerTx(tx, row.WorkspaceID, actor)
+		if err != nil {
+			return err
+		}
+		if isWSOwner {
+			return nil
+		}
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "仅群主可执行此操作")
+	default:
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "无权访问该群聊")
+	}
+}
+
+func (s *PostgresStore) canRemoveGroupMemberTx(tx *gorm.DB, row groupRow, targetMemberID, actorID string) error {
+	if err := s.requireGroupAccessTx(tx, row, actorID, groupAccessMember); err != nil {
+		return err
+	}
+	actor := strings.TrimSpace(actorID)
+	if actor == "" {
+		return nil
+	}
+	if targetMemberID == actor {
+		return nil
+	}
+	ownsTarget, err := s.actorOwnsGroupMemberTx(tx, row, targetMemberID, actor)
+	if err != nil {
+		return err
+	}
+	if ownsTarget {
+		return nil
+	}
+	if row.OwnerID != "" && row.OwnerID != actor {
+		return errno.New(http.StatusForbidden, "FORBIDDEN", "仅群主可移出其他成员")
+	}
+	return nil
+}
+
 func (s *PostgresStore) resolveGroup(tx *gorm.DB, workspaceID, groupID string, forUpdate bool) (groupRow, error) {
 	if !isGlobalScope(workspaceID) {
 		ws, err := s.ensureWorkspace(tx, workspaceID)
@@ -401,6 +590,49 @@ func (s *PostgresStore) upsertGroupMemberRead(tx *gorm.DB, groupID, userID strin
 	return effective, nil
 }
 
+func (s *PostgresStore) upsertGroupMemberPref(tx *gorm.DB, groupID, userID string, pinned, muted *bool) error {
+	userID = strings.TrimSpace(userID)
+	if groupID == "" || userID == "" || (pinned == nil && muted == nil) {
+		return nil
+	}
+	now := s.now().UTC().Format(time.RFC3339Nano)
+	initPinned := pinned != nil && *pinned
+	initMuted := muted != nil && *muted
+	switch {
+	case pinned != nil && muted != nil:
+		return tx.Exec(
+			`INSERT INTO group_member_prefs (group_id, user_id, pinned, muted, updated_at)
+			 VALUES (?, ?, ?, ?, ?)
+			 ON CONFLICT (group_id, user_id)
+			 DO UPDATE SET
+			     pinned = EXCLUDED.pinned,
+			     muted = EXCLUDED.muted,
+			     updated_at = EXCLUDED.updated_at`,
+			groupID, userID, initPinned, initMuted, now,
+		).Error
+	case pinned != nil:
+		return tx.Exec(
+			`INSERT INTO group_member_prefs (group_id, user_id, pinned, muted, updated_at)
+			 VALUES (?, ?, ?, FALSE, ?)
+			 ON CONFLICT (group_id, user_id)
+			 DO UPDATE SET
+			     pinned = EXCLUDED.pinned,
+			     updated_at = EXCLUDED.updated_at`,
+			groupID, userID, initPinned, now,
+		).Error
+	default:
+		return tx.Exec(
+			`INSERT INTO group_member_prefs (group_id, user_id, pinned, muted, updated_at)
+			 VALUES (?, ?, FALSE, ?, ?)
+			 ON CONFLICT (group_id, user_id)
+			 DO UPDATE SET
+			     muted = EXCLUDED.muted,
+			     updated_at = EXCLUDED.updated_at`,
+			groupID, userID, initMuted, now,
+		).Error
+	}
+}
+
 func (s *PostgresStore) legacyMaxReadSeqs(tx *gorm.DB, groupIDs []string, viewerID string) (map[string]int64, error) {
 	out := make(map[string]int64, len(groupIDs))
 	trimmedViewer := strings.TrimSpace(viewerID)
@@ -436,8 +668,10 @@ func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID str
 	idSet := make(map[string]struct{})
 	memberIDLists := make([][]string, len(rows))
 	snapshotMaps := make([]map[string]model.Sender, len(rows))
+	allGroupIDs := make([]string, len(rows))
 	nonEmptyGroupIDs := make([]string, 0, len(rows))
 	for i, r := range rows {
+		allGroupIDs[i] = r.ID
 		if r.LastSeq > 0 {
 			nonEmptyGroupIDs = append(nonEmptyGroupIDs, r.ID)
 		}
@@ -484,6 +718,16 @@ func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID str
 	}
 
 	trimmedViewer := strings.TrimSpace(viewerID)
+	prefsByGroup := make(map[string]groupMemberPrefRow)
+	if trimmedViewer != "" && len(allGroupIDs) > 0 {
+		var prefRows []groupMemberPrefRow
+		if err := tx.Where("user_id = ? AND group_id IN ?", trimmedViewer, allGroupIDs).Find(&prefRows).Error; err != nil {
+			return nil, err
+		}
+		for _, pr := range prefRows {
+			prefsByGroup[pr.GroupID] = pr
+		}
+	}
 	cursorByGroup := make(map[string]int64)
 	fallbackByGroup := make(map[string]int64)
 	if trimmedViewer != "" && len(nonEmptyGroupIDs) > 0 {
@@ -527,6 +771,12 @@ func (s *PostgresStore) hydrateGroups(tx *gorm.DB, rows []groupRow, viewerID str
 			}
 		}
 		g := r.toModel(members)
+		g.Pinned = false
+		g.Muted = false
+		if pr, ok := prefsByGroup[r.ID]; ok {
+			g.Pinned = pr.Pinned
+			g.Muted = pr.Muted
+		}
 		var viewerReadSeq int64
 		switch {
 		case r.LastSeq <= 0:
@@ -771,34 +1021,58 @@ func (s *PostgresStore) CreateWorkspaceInvite(ctx context.Context, workspaceID s
 	if err != nil {
 		return model.WorkspaceInvite{}, err
 	}
-	inv := workspaceInviteRow{
-		Code:        "INV-" + strings.ToUpper(shortID()[:6]),
-		WorkspaceID: ws.ID,
-		ExpiresAt:   s.now().Add(24 * time.Hour).Format(time.RFC3339Nano),
+	if ws.Kind == "personal" {
+		return model.WorkspaceInvite{}, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "个人空间不支持生成邀请链接")
 	}
-	if err := tx.Create(&inv).Error; err != nil {
-		return model.WorkspaceInvite{}, err
+	expiresAt := s.now().UTC().Add(24 * time.Hour).Format(time.RFC3339)
+	for range inviteCodeMaxRetries {
+		code, err := generateWorkspaceInviteCode()
+		if err != nil {
+			return model.WorkspaceInvite{}, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "生成空间邀请码失败，请重试")
+		}
+		inv := workspaceInviteRow{
+			Code:        code,
+			WorkspaceID: ws.ID,
+			ExpiresAt:   expiresAt,
+		}
+		res := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "code"}},
+			DoNothing: true,
+		}).Create(&inv)
+		if res.Error != nil {
+			return model.WorkspaceInvite{}, res.Error
+		}
+		if res.RowsAffected > 0 {
+			return inv.toModel(), nil
+		}
 	}
-	return inv.toModel(), nil
+	return model.WorkspaceInvite{}, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "生成空间邀请码失败，请重试")
 }
 
 func (s *PostgresStore) JoinWorkspace(ctx context.Context, actorID, code string) (model.Workspace, model.WorkspaceMember, error) {
 	var outWS model.Workspace
 	var outMember model.WorkspaceMember
+	normalized := strings.ToUpper(strings.TrimSpace(code))
+	if err := validateCodeLength(normalized, "邀请码长度超出限制"); err != nil {
+		return model.Workspace{}, model.WorkspaceMember{}, err
+	}
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var inv workspaceInviteRow
-		if err := tx.Where("code = ?", strings.TrimSpace(code)).First(&inv).Error; err != nil {
+		if err := tx.Where("code = ?", normalized).First(&inv).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return errno.New(http.StatusNotFound, "NOT_FOUND", "邀请码无效或已过期")
 			}
 			return err
 		}
-		if isExpiredTimestamp(inv.ExpiresAt, s.now()) {
+		if isInviteExpired(inv.ExpiresAt, s.now()) {
 			return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "邀请码已过期")
 		}
 		ws, err := s.ensureWorkspace(tx, inv.WorkspaceID)
 		if err != nil {
 			return err
+		}
+		if ws.Kind == "personal" {
+			return errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "个人空间不支持通过邀请链接加入")
 		}
 		user, err := s.ensureUser(tx, actorID)
 		if err != nil {
@@ -823,8 +1097,20 @@ func (s *PostgresStore) JoinWorkspace(ctx context.Context, actorID, code string)
 			Role:        "member",
 			CreatedAt:   nowISO(),
 		}
-		if err := tx.Create(&member).Error; err != nil {
-			return err
+		res := tx.Clauses(clause.OnConflict{
+			Columns:   []clause.Column{{Name: "workspace_id"}, {Name: "user_id"}},
+			DoNothing: true,
+		}).Create(&member)
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			if err := tx.Where("workspace_id = ? AND user_id = ?", ws.ID, user.ID).First(&existing).Error; err != nil {
+				return err
+			}
+			outWS = ws.toModel()
+			outMember = existing.toModel()
+			return nil
 		}
 		outWS = ws.toModel()
 		outMember = member.toModel()
@@ -914,12 +1200,22 @@ func RemoveWorkspaceMemberWithDB(ctx context.Context, db *gorm.DB, workspaceID, 
 			return err
 		}
 		now := nowISO()
+		groupIDs := make([]string, 0, len(groupRows))
 		for i := range groupRows {
+			groupIDs = append(groupIDs, groupRows[i].ID)
 			if removeMembersFromGroupRow(&groupRows[i], removeIDs) {
 				groupRows[i].UpdatedAt = now
 				if err := tx.Save(&groupRows[i]).Error; err != nil {
 					return err
 				}
+			}
+		}
+		if len(groupIDs) > 0 && tx.Migrator().HasTable("group_invites") {
+			revokedAt := time.Now().UTC().Format(time.RFC3339)
+			if err := tx.Model(&groupInviteRow{}).
+				Where("group_id IN ? AND created_by = ? AND revoked_at = ''", groupIDs, targetUserID).
+				Update("revoked_at", revokedAt).Error; err != nil {
+				return err
 			}
 		}
 		return nil
@@ -1073,11 +1369,24 @@ func (s *PostgresStore) ListGroups(ctx context.Context, workspaceID, viewerID st
 			}
 		} else {
 			viewerJSON := mustJSON([]string{trimmedViewer}, "[]")
-			if err := tx.Where(
-				"workspace_id = ? AND ((is_direct = FALSE AND LOWER(visibility) <> 'private') OR member_ids_json @> CAST(? AS jsonb))",
-				ws.ID, viewerJSON,
-			).Find(&rows).Error; err != nil {
+			wsMember, err := s.isWorkspaceMemberTx(tx, ws.ID, trimmedViewer)
+			if err != nil {
 				return nil, err
+			}
+			if wsMember {
+				if err := tx.Where(
+					"workspace_id = ? AND ((is_direct = FALSE AND LOWER(visibility) <> 'private') OR member_ids_json @> CAST(? AS jsonb))",
+					ws.ID, viewerJSON,
+				).Find(&rows).Error; err != nil {
+					return nil, err
+				}
+			} else {
+				if err := tx.Where(
+					"workspace_id = ? AND member_ids_json @> CAST(? AS jsonb)",
+					ws.ID, viewerJSON,
+				).Find(&rows).Error; err != nil {
+					return nil, err
+				}
 			}
 		}
 	}
@@ -1095,6 +1404,9 @@ func (s *PostgresStore) GetGroup(ctx context.Context, workspaceID, groupID, view
 	if err != nil {
 		return model.ChatGroup{}, err
 	}
+	if err := s.requireGroupAccessTx(tx, row, viewerID, groupAccessRead); err != nil {
+		return model.ChatGroup{}, err
+	}
 	return s.hydrateGroup(tx, row, viewerID)
 }
 
@@ -1103,6 +1415,9 @@ func (s *PostgresStore) CreateGroup(ctx context.Context, in CreateGroupInput) (m
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		ws, err := s.ensureWorkspace(tx, in.WorkspaceID)
 		if err != nil {
+			return err
+		}
+		if err := s.requireWorkspaceMemberTx(tx, ws.ID, in.ActorID); err != nil {
 			return err
 		}
 		actor, err := s.ensureUser(tx, in.ActorID)
@@ -1180,37 +1495,51 @@ func (s *PostgresStore) UpdateGroup(ctx context.Context, workspaceID, groupID, v
 		if err != nil {
 			return err
 		}
+		if err := s.requireGroupAccessTx(tx, row, viewerID, groupAccessMember); err != nil {
+			return err
+		}
+		sharedChanged := false
 		if patch.Name != nil {
 			row.Name = *patch.Name
+			sharedChanged = true
 		}
 		if patch.Topic != nil {
 			row.Topic = *patch.Topic
+			sharedChanged = true
 		}
 		if patch.Rules != nil {
 			row.Rules = *patch.Rules
+			sharedChanged = true
 		}
 		if patch.Category != nil {
 			row.Category = *patch.Category
+			sharedChanged = true
 		}
 		if patch.Visibility != nil {
 			row.Visibility = *patch.Visibility
-		}
-		if patch.Pinned != nil {
-			row.Pinned = *patch.Pinned
-		}
-		if patch.Muted != nil {
-			row.Muted = *patch.Muted
+			sharedChanged = true
 		}
 		if patch.JoinEmails != nil {
 			row.JoinEmails = *patch.JoinEmails
+			sharedChanged = true
 		}
 		if patch.Collab != nil {
 			raw := mustJSON(patch.Collab, "{}")
 			row.CollabJSON = &raw
+			sharedChanged = true
 		}
-		row.UpdatedAt = nowISO()
-		if err := tx.Save(&row).Error; err != nil {
-			return err
+		if patch.Pinned != nil || patch.Muted != nil {
+			if actorID := strings.TrimSpace(viewerID); actorID != "" {
+				if err := s.upsertGroupMemberPref(tx, row.ID, actorID, patch.Pinned, patch.Muted); err != nil {
+					return err
+				}
+			}
+		}
+		if sharedChanged {
+			row.UpdatedAt = nowISO()
+			if err := tx.Save(&row).Error; err != nil {
+				return err
+			}
 		}
 		out, err = s.hydrateGroup(tx, row, viewerID)
 		return err
@@ -1223,6 +1552,9 @@ func (s *PostgresStore) AddGroupMember(ctx context.Context, workspaceID, groupID
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
 		if err != nil {
+			return err
+		}
+		if err := s.requireGroupAccessTx(tx, row, viewerID, groupAccessMember); err != nil {
 			return err
 		}
 		sender, ok, err := s.resolveSender(tx, memberID, viewerID)
@@ -1251,6 +1583,9 @@ func (s *PostgresStore) RemoveGroupMember(ctx context.Context, workspaceID, grou
 		if err != nil {
 			return err
 		}
+		if err := s.canRemoveGroupMemberTx(tx, row, memberID, viewerID); err != nil {
+			return err
+		}
 		removeMemberFromGroupRow(&row, memberID)
 		row.UpdatedAt = nowISO()
 		if err := tx.Save(&row).Error; err != nil {
@@ -1262,22 +1597,52 @@ func (s *PostgresStore) RemoveGroupMember(ctx context.Context, workspaceID, grou
 	return out, err
 }
 
-func (s *PostgresStore) DissolveGroup(ctx context.Context, workspaceID, groupID string) error {
+func deleteGroupCascadeTx(tx *gorm.DB, groupID string) error {
+	if err := tx.Where("group_id = ?", groupID).Delete(&messageRow{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("group_id = ?", groupID).Delete(&groupMemberReadRow{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("group_id = ?", groupID).Delete(&groupMemberPrefRow{}).Error; err != nil {
+		return err
+	}
+	if err := tx.Where("group_id = ?", groupID).Delete(&knowledgeFileRow{}).Error; err != nil {
+		return err
+	}
+	if tx.Migrator().HasTable("group_invites") {
+		if err := tx.Where("group_id = ?", groupID).Delete(&groupInviteRow{}).Error; err != nil {
+			return err
+		}
+	}
+	if tx.Migrator().HasTable("scheduled_jobs") {
+		if err := tx.Exec("DELETE FROM scheduled_jobs WHERE group_id = ?", groupID).Error; err != nil {
+			return err
+		}
+	}
+	if tx.Migrator().HasTable("agent_checkin_cursors") {
+		if err := tx.Exec("DELETE FROM agent_checkin_cursors WHERE group_id = ?", groupID).Error; err != nil {
+			return err
+		}
+	}
+	if tx.Migrator().HasTable("issue_workdirs") {
+		if err := tx.Exec("DELETE FROM issue_workdirs WHERE group_id = ?", groupID).Error; err != nil {
+			return err
+		}
+	}
+	return tx.Where("id = ?", groupID).Delete(&groupRow{}).Error
+}
+
+func (s *PostgresStore) DissolveGroup(ctx context.Context, workspaceID, groupID, actorID string) error {
 	return s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
 		if err != nil {
 			return err
 		}
-		if err := tx.Where("group_id = ?", row.ID).Delete(&messageRow{}).Error; err != nil {
+		if err := s.requireGroupAccessTx(tx, row, actorID, groupAccessOwner); err != nil {
 			return err
 		}
-		if err := tx.Where("group_id = ?", row.ID).Delete(&groupMemberReadRow{}).Error; err != nil {
-			return err
-		}
-		if err := tx.Where("group_id = ?", row.ID).Delete(&knowledgeFileRow{}).Error; err != nil {
-			return err
-		}
-		return tx.Where("id = ?", row.ID).Delete(&groupRow{}).Error
+		return deleteGroupCascadeTx(tx, row.ID)
 	})
 }
 
@@ -1300,6 +1665,9 @@ func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID,
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		row, err := s.resolveGroup(tx, workspaceID, groupID, true)
 		if err != nil {
+			return err
+		}
+		if err := s.requireGroupAccessTx(tx, row, viewerID, groupAccessRead); err != nil {
 			return err
 		}
 		clampedReadSeq := readSeq
@@ -1368,7 +1736,11 @@ func (s *PostgresStore) MarkGroupRead(ctx context.Context, workspaceID, groupID,
 
 func (s *PostgresStore) ListMessages(ctx context.Context, workspaceID, groupID, viewerID string) ([]model.ChatMessage, error) {
 	tx := s.db.WithContext(ctx)
-	if _, err := s.resolveGroup(tx, workspaceID, groupID, false); err != nil {
+	row, err := s.resolveGroup(tx, workspaceID, groupID, false)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.requireGroupAccessTx(tx, row, viewerID, groupAccessRead); err != nil {
 		return nil, err
 	}
 	var rows []messageRow
@@ -1387,6 +1759,9 @@ func (s *PostgresStore) SendMessage(ctx context.Context, in SendMessageInput) (m
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		grp, err := s.resolveGroup(tx, in.WorkspaceID, in.GroupID, true)
 		if err != nil {
+			return err
+		}
+		if err := s.requireGroupAccessTx(tx, grp, in.ActorID, groupAccessMember); err != nil {
 			return err
 		}
 		if in.OpKey != "" {
@@ -1456,6 +1831,9 @@ func (s *PostgresStore) CreateStreamingMessage(ctx context.Context, workspaceID,
 		if err != nil {
 			return err
 		}
+		if err := s.requireGroupAccessTx(tx, grp, viewerID, groupAccessMember); err != nil {
+			return err
+		}
 		sender, ok, err := s.resolveSender(tx, senderID, viewerID)
 		if err != nil {
 			return err
@@ -1505,6 +1883,9 @@ func (s *PostgresStore) FinalizeStreamingMessage(ctx context.Context, in Finaliz
 		if err != nil {
 			return err
 		}
+		if err := s.requireGroupAccessTx(tx, grp, viewerID, groupAccessMember); err != nil {
+			return err
+		}
 		var mrow messageRow
 		if err := tx.Where("id = ? AND group_id = ?", in.MessageID, grp.ID).First(&mrow).Error; err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -1537,8 +1918,11 @@ func (s *PostgresStore) FinalizeStreamingMessage(ctx context.Context, in Finaliz
 func (s *PostgresStore) RecallMessage(ctx context.Context, workspaceID, groupID, actorID string, seq int64) (model.ChatMessage, error) {
 	var out model.ChatMessage
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
+		grp, err := s.resolveGroup(tx, workspaceID, groupID, true)
 		if err != nil {
+			return err
+		}
+		if err := s.requireGroupAccessTx(tx, grp, actorID, groupAccessMember); err != nil {
 			return err
 		}
 		var mrow messageRow
@@ -1561,6 +1945,19 @@ func (s *PostgresStore) RecallMessage(ctx context.Context, workspaceID, groupID,
 		if err := tx.Save(&mrow).Error; err != nil {
 			return err
 		}
+		var laterPreviewCount int64
+		if err := tx.Model(&messageRow{}).
+			Where("group_id = ? AND seq > ? AND (BTRIM(text) <> '' OR status = 'recalled')", grp.ID, mrow.Seq).
+			Count(&laterPreviewCount).Error; err != nil {
+			return err
+		}
+		if laterPreviewCount == 0 {
+			grp.LastMessagePreview = recalledPreviewOf(existing.Sender.Name)
+			grp.UpdatedAt = nowISO()
+			if err := tx.Save(&grp).Error; err != nil {
+				return err
+			}
+		}
 		out = mrow.toModel(actorID)
 		return nil
 	})
@@ -1572,6 +1969,9 @@ func (s *PostgresStore) ToggleReaction(ctx context.Context, workspaceID, groupID
 	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		grp, err := s.resolveGroup(tx, workspaceID, groupID, false)
 		if err != nil {
+			return err
+		}
+		if err := s.requireGroupAccessTx(tx, grp, actorID, groupAccessMember); err != nil {
 			return err
 		}
 		var mrow messageRow

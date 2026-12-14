@@ -3,8 +3,10 @@ package im
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"chatbot/backend/gateway/daemonws"
@@ -24,6 +26,9 @@ type WorkspaceMemberRemover interface {
 }
 
 type ContactsGraphStore = imdao.ContactsGraphStore
+type InviteStore = imdao.InviteStore
+type IssueWorkdirStore = imdao.IssueWorkdirStore
+type AgentWorkdirStore = imdao.AgentWorkdirStore
 
 type Handler struct {
 	client                 imservice.Client
@@ -33,6 +38,12 @@ type Handler struct {
 	scheduler              *scheduler.Engine
 	workspaceMemberRemover WorkspaceMemberRemover
 	contactsStore          ContactsGraphStore
+	inviteMu               sync.Mutex
+	inviteStore            InviteStore
+	workdirMu              sync.Mutex
+	workdirStore           IssueWorkdirStore
+	agentWorkdirMu         sync.Mutex
+	agentWorkdirStore      AgentWorkdirStore
 	jwtSecret              []byte
 	uploadsDir             string
 }
@@ -48,6 +59,8 @@ func New(client imservice.Client, hub *sse.EventHub, responder *sse.AgentRespond
 	h.SetDaemonHub(dh)
 	if responder != nil {
 		responder.SetDaemonHub(dh)
+		responder.SetWorkdirResolver(h.resolveGroupWorkdir)
+		responder.SetAgentWorkdirResolver(h.resolveAgentWorkdir)
 	}
 	return h
 }
@@ -142,6 +155,98 @@ func (h *Handler) SetContactsGraphStore(s ContactsGraphStore) {
 	h.contactsStore = s
 }
 
+func (h *Handler) SetInviteStore(s InviteStore) {
+	if h == nil {
+		return
+	}
+	h.inviteMu.Lock()
+	defer h.inviteMu.Unlock()
+	h.inviteStore = s
+}
+
+func (h *Handler) getInviteStore() InviteStore {
+	h.inviteMu.Lock()
+	defer h.inviteMu.Unlock()
+	if h.inviteStore == nil {
+		h.inviteStore = imdao.NewMemoryInviteStore()
+	}
+	return h.inviteStore
+}
+
+func (h *Handler) SetIssueWorkdirStore(s IssueWorkdirStore) {
+	if h == nil {
+		return
+	}
+	h.workdirMu.Lock()
+	h.workdirStore = s
+	h.workdirMu.Unlock()
+	if h.responder != nil {
+		h.responder.SetWorkdirResolver(h.resolveGroupWorkdir)
+	}
+}
+
+func (h *Handler) getIssueWorkdirStore() IssueWorkdirStore {
+	h.workdirMu.Lock()
+	defer h.workdirMu.Unlock()
+	if h.workdirStore == nil {
+		h.workdirStore = imdao.NewMemoryIssueWorkdirStore()
+	}
+	return h.workdirStore
+}
+
+func (h *Handler) resolveGroupWorkdir(ctx context.Context, groupID string) string {
+	if h == nil {
+		return ""
+	}
+	store := h.getIssueWorkdirStore()
+	if store == nil {
+		return ""
+	}
+	dir, err := store.GetWorkdirByGroupID(ctx, groupID)
+	if err != nil {
+		slog.Warn("查询任务执行目录失败", "group_id", groupID, "error", err)
+		return ""
+	}
+	return dir
+}
+
+func (h *Handler) SetAgentWorkdirStore(s AgentWorkdirStore) {
+	if h == nil {
+		return
+	}
+	h.agentWorkdirMu.Lock()
+	h.agentWorkdirStore = s
+	h.agentWorkdirMu.Unlock()
+	if h.responder != nil {
+		h.responder.SetAgentWorkdirResolver(h.resolveAgentWorkdir)
+	}
+}
+
+func (h *Handler) getAgentWorkdirStore() AgentWorkdirStore {
+	h.agentWorkdirMu.Lock()
+	defer h.agentWorkdirMu.Unlock()
+	if h.agentWorkdirStore == nil {
+		h.agentWorkdirStore = imdao.NewMemoryAgentWorkdirStore()
+	}
+	return h.agentWorkdirStore
+}
+
+func (h *Handler) resolveAgentWorkdir(ctx context.Context, agentID string) string {
+	if h == nil {
+		return ""
+	}
+	store := h.getAgentWorkdirStore()
+	if store == nil {
+		return ""
+	}
+	dir, err := store.GetWorkdirByAgentID(ctx, agentID)
+	if err != nil {
+		slog.Warn("查询 Agent 执行目录失败", "agent_id", agentID, "error", err)
+		return ""
+	}
+	return dir
+}
+
 func workspaceID(c *app.RequestContext) string {
 	if ws := strings.TrimSpace(string(c.GetHeader("X-Workspace-ID"))); ws != "" {
 		return ws
@@ -205,6 +310,10 @@ func (h *Handler) Ping(ctx context.Context, c *app.RequestContext) {
 	})
 }
 
+const sseHeartbeatInterval = 20 * time.Second
+
+var ssePingFrame = []byte("data: {\"type\":\"ping\"}\n\n")
+
 func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 	scope := scopedWorkspaceID(c)
 	uid := actorID(c)
@@ -265,7 +374,10 @@ func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 		if _, err := pw.Write([]byte(": connected\n\n")); err != nil {
 			return
 		}
-		ticker := time.NewTicker(25 * time.Second)
+		if _, err := pw.Write(ssePingFrame); err != nil {
+			return
+		}
+		ticker := time.NewTicker(sseHeartbeatInterval)
 		defer ticker.Stop()
 		for {
 			select {
@@ -285,7 +397,7 @@ func (h *Handler) StreamEvents(ctx context.Context, c *app.RequestContext) {
 					return
 				}
 			case <-ticker.C:
-				if _, err := pw.Write([]byte(": ping\n\n")); err != nil {
+				if _, err := pw.Write(ssePingFrame); err != nil {
 					return
 				}
 			}

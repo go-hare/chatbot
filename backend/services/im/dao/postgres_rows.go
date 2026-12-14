@@ -342,6 +342,16 @@ type groupMemberReadRow struct {
 
 func (groupMemberReadRow) TableName() string { return "group_member_reads" }
 
+type groupMemberPrefRow struct {
+	GroupID   string `gorm:"column:group_id;primaryKey"`
+	UserID    string `gorm:"column:user_id;primaryKey"`
+	Pinned    bool   `gorm:"column:pinned"`
+	Muted     bool   `gorm:"column:muted"`
+	UpdatedAt string `gorm:"column:updated_at"`
+}
+
+func (groupMemberPrefRow) TableName() string { return "group_member_prefs" }
+
 func groupRowFromModel(g model.ChatGroup) groupRow {
 	memberIDs := make([]string, 0, len(g.Members))
 	for _, m := range g.Members {

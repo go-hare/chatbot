@@ -1356,4 +1356,690 @@ describe('HttpChatTransport', () => {
       },
     });
   });
+
+  it('previews invites and cards, creates/resets group invites, and joins groups by invite code', async () => {
+    const calls: CapturedCall[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, headers, credentials: init?.credentials, body });
+
+      if (url.endsWith('/api/v1/invites/INV-AB12CD') && method === 'GET') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            kind: 'workspace',
+            code: 'INV-AB12CD',
+            valid: true,
+            expired: false,
+            workspaceId: 'ws-default',
+            name: '核心研发空间',
+            memberCount: 4,
+          },
+        });
+      }
+      if (url.endsWith('/api/v1/cards/u-ls8x2k') && method === 'GET') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            cardCode: 'u-ls8x2k',
+            valid: true,
+            kind: 'human',
+            name: '林深',
+          },
+        });
+      }
+      if (url.endsWith('/api/v1/groups/grp-arch/invites') && method === 'POST') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            code: 'GRP-99AA88',
+            groupId: 'grp-arch',
+            expiresAt: '2026-12-18T00:00:00.000Z',
+          },
+        });
+      }
+      if (url.endsWith('/api/v1/groups/join') && method === 'POST') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            group: {
+              id: 'grp-arch',
+              name: '产品设计与架构评审',
+              topic: '架构评审',
+              unreadCount: 0,
+              lastSeq: 0,
+              readSeq: 0,
+              members: [],
+              updatedAt: '2026-12-11T00:00:00.000Z',
+            },
+            alreadyMember: false,
+          },
+        });
+      }
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-default',
+      fetchImpl: fetchMock,
+    });
+
+    const invPreview = await transport.previewInvite('INV-AB12CD');
+    expect(invPreview.kind).toBe('workspace');
+    expect(invPreview.name).toBe('核心研发空间');
+
+    const cardPreview = await transport.previewCard('u-ls8x2k');
+    expect(cardPreview.valid).toBe(true);
+    expect(cardPreview.name).toBe('林深');
+
+    const grpInvite = await transport.createGroupInvite('grp-arch', true);
+    expect(grpInvite.code).toBe('GRP-99AA88');
+
+    const joined = await transport.joinGroupByInvite('GRP-99AA88');
+    expect(joined.group.id).toBe('grp-arch');
+    expect(joined.alreadyMember).toBe(false);
+
+    expect(calls.map((c) => `${c.method} ${c.url}`)).toEqual([
+      'GET http://127.0.0.1:7900/api/v1/invites/INV-AB12CD',
+      'GET http://127.0.0.1:7900/api/v1/cards/u-ls8x2k',
+      'POST http://127.0.0.1:7900/api/v1/groups/grp-arch/invites',
+      'POST http://127.0.0.1:7900/api/v1/groups/join',
+    ]);
+    expect(calls[2]?.body).toEqual({ reset: true });
+    expect(calls[3]?.body).toEqual({ code: 'GRP-99AA88' });
+  });
+
+  it('suppresses onUnauthorized on 401 for previewInvite/previewCard, encodes special chars, and reconnects active SSE on joinGroupByInvite', async () => {
+    const onUnauthorized = vi.fn();
+    const calls: CapturedCall[] = [];
+    const createdSources: FakeEventSource[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, headers, credentials: init?.credentials, body });
+
+      if (url.includes('/api/v1/invites/') || url.includes('/api/v1/cards/')) {
+        return createJsonResponse(
+          { code: 401, reason: 'UNAUTHORIZED', msg: '需要认证' },
+          401
+        );
+      }
+      if (url.endsWith('/api/v1/groups/join') && method === 'POST') {
+        return createJsonResponse({
+          code: 200,
+          data: {
+            group: {
+              id: 'grp-joined',
+              name: '新加入群聊',
+              topic: '',
+              unreadCount: 0,
+              lastSeq: 0,
+              readSeq: 0,
+              members: [],
+              updatedAt: '2026-12-11T00:00:00.000Z',
+            },
+            alreadyMember: false,
+          },
+        });
+      }
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-default',
+      fetchImpl: fetchMock,
+      onUnauthorized,
+      eventSourceFactory: (url) => {
+        const src = new FakeEventSource(url);
+        createdSources.push(src);
+        return src;
+      },
+    });
+
+    const unsubscribe = transport.subscribe(() => undefined);
+    expect(createdSources).toHaveLength(1);
+    expect(createdSources[0]?.closed).toBe(false);
+
+    // 1. Public preview endpoints suppress onUnauthorized on 401 and keep SSE alive, while encoding special chars
+    await expect(transport.previewInvite('INV/A B?c')).rejects.toMatchObject({
+      name: 'HttpTransportError',
+      httpStatus: 401,
+    });
+    await expect(transport.previewCard('u/foo+bar?x=1')).rejects.toMatchObject({
+      name: 'HttpTransportError',
+      httpStatus: 401,
+    });
+    expect(onUnauthorized).not.toHaveBeenCalled();
+    expect(createdSources[0]?.closed).toBe(false);
+    expect(calls[0]?.url).toBe(
+      'http://127.0.0.1:7900/api/v1/invites/INV%2FA%20B%3Fc'
+    );
+    expect(calls[1]?.url).toBe(
+      'http://127.0.0.1:7900/api/v1/cards/u%2Ffoo%2Bbar%3Fx%3D1'
+    );
+
+    // 2. joinGroupByInvite reconnects the active SSE stream
+    const joined = await transport.joinGroupByInvite('GRP-NEW123');
+    expect(joined.group.id).toBe('grp-joined');
+    expect(createdSources).toHaveLength(2);
+    expect(createdSources[0]?.closed).toBe(true);
+    expect(createdSources[1]?.closed).toBe(false);
+
+    unsubscribe();
+    expect(createdSources[1]?.closed).toBe(true);
+  });
+
+  it('forwards trimmed workdir on createIssue, omits blank workdir, and preserves workdir updates/clears on updateIssue', async () => {
+    const calls: CapturedCall[] = [];
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined;
+      calls.push({ url, method, headers, credentials: init?.credentials, body });
+
+      if (url.endsWith('/api/v1/issues') && method === 'POST') {
+        const sentBody = (body ?? {}) as Record<string, unknown>;
+        return createJsonResponse({
+          code: 200,
+          data: {
+            issue: {
+              id: 'iss-wd-1',
+              workspaceId: 'ws-alpha',
+              identifier: 'TASK-9',
+              title: String(sentBody['title'] ?? ''),
+              description: '',
+              status: 'todo',
+              priority: 'medium',
+              assigneeIds: ['agent-claude'],
+              groupId: 'grp-iss-wd-1',
+              chatMode: 'direct',
+              ...(typeof sentBody['workdir'] === 'string'
+                ? { workdir: sentBody['workdir'] }
+                : {}),
+              createdAt: '2026-12-12T00:00:00Z',
+              updatedAt: '2026-12-12T00:00:00Z',
+            },
+            group: {
+              id: 'grp-iss-wd-1',
+              name: 'TASK-9',
+              topic: '',
+              unreadCount: 0,
+              lastSeq: 1,
+              readSeq: 1,
+              members: [],
+              updatedAt: '2026-12-12T00:00:00Z',
+            },
+            openingMessage: {
+              id: 'm-wd-1',
+              groupId: 'grp-iss-wd-1',
+              seq: 1,
+              opKey: 'op-wd-1',
+              sender: { kind: 'human', id: 'user-self', name: '林深' },
+              text: '创建任务 TASK-9',
+              attachments: [],
+              createdAt: '2026-12-12T00:00:00Z',
+              status: 'sent',
+            },
+          },
+        });
+      }
+
+      if (url.endsWith('/api/v1/issues/iss-wd-1') && method === 'PATCH') {
+        const sentBody = (body ?? {}) as Record<string, unknown>;
+        return createJsonResponse({
+          code: 200,
+          data: {
+            issue: {
+              id: 'iss-wd-1',
+              workspaceId: 'ws-alpha',
+              identifier: 'TASK-9',
+              title: '带目录任务',
+              description: '',
+              status: 'todo',
+              priority: 'medium',
+              assigneeIds: ['agent-claude'],
+              groupId: 'grp-iss-wd-1',
+              chatMode: 'direct',
+              ...(typeof sentBody['workdir'] === 'string' &&
+              sentBody['workdir'].length > 0
+                ? { workdir: sentBody['workdir'] }
+                : {}),
+              createdAt: '2026-12-12T00:00:00Z',
+              updatedAt: '2026-12-12T00:01:00Z',
+            },
+          },
+        });
+      }
+
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-alpha',
+      fetchImpl: fetchMock,
+    });
+
+    const createdWithWorkdir = await transport.createIssue({
+      title: '带目录任务',
+      assigneeIds: ['agent-claude'],
+      workdir: '  /Users/dev/repos/chatbot  ',
+    });
+    expect(createdWithWorkdir.issue.workdir).toBe('/Users/dev/repos/chatbot');
+    expect(calls[0]?.body).toEqual({
+      title: '带目录任务',
+      description: '',
+      status: '',
+      priority: 'medium',
+      assigneeIds: ['agent-claude'],
+      workdir: '/Users/dev/repos/chatbot',
+    });
+
+    await transport.createIssue({
+      title: '空白目录任务',
+      assigneeIds: ['agent-claude'],
+      workdir: '   ',
+    });
+    expect(calls[1]?.body).toEqual({
+      title: '空白目录任务',
+      description: '',
+      status: '',
+      priority: 'medium',
+      assigneeIds: ['agent-claude'],
+    });
+    expect('workdir' in ((calls[1]?.body ?? {}) as Record<string, unknown>)).toBe(
+      false
+    );
+
+    const updatedWorkdir = await transport.updateIssue('iss-wd-1', {
+      workdir: '/Users/dev/repos/other-repo',
+    });
+    expect(updatedWorkdir.issue.workdir).toBe('/Users/dev/repos/other-repo');
+    expect(calls[2]?.body).toEqual({ workdir: '/Users/dev/repos/other-repo' });
+
+    const clearedWorkdir = await transport.updateIssue('iss-wd-1', {
+      workdir: '',
+    });
+    expect(clearedWorkdir.issue.workdir).toBeUndefined();
+    expect(calls[3]?.body).toEqual({ workdir: '' });
+
+    await transport.updateIssue('iss-wd-1', { status: 'done' });
+    expect(calls[4]?.body).toEqual({ status: 'done' });
+    expect('workdir' in ((calls[4]?.body ?? {}) as Record<string, unknown>)).toBe(
+      false
+    );
+  });
+
+  it('forwards optional workdir on createAgent and updateAgentConfig including explicit clear', async () => {
+    const calls: CapturedCall[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input, init) => {
+      const url = typeof input === 'string' ? input : input.toString();
+      const method = init?.method ?? 'GET';
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      const body =
+        typeof init?.body === 'string'
+          ? (JSON.parse(init.body) as unknown)
+          : undefined;
+      calls.push({ url, method, headers, credentials: init?.credentials, body });
+
+      if (url.endsWith('/api/v1/agents') && method === 'POST') {
+        const sentBody = (body ?? {}) as Record<string, unknown>;
+        return createJsonResponse({
+          code: 200,
+          data: {
+            kind: 'agent',
+            id: 'agent-wd-1',
+            name: String(sentBody['name'] ?? ''),
+            platform: String(sentBody['platform'] ?? 'claude'),
+            badge: 'Claude',
+            wakeState: 'online',
+            ...(typeof sentBody['workdir'] === 'string'
+              ? { workdir: sentBody['workdir'] }
+              : {}),
+          },
+        });
+      }
+
+      if (url.endsWith('/api/v1/agents/agent-wd-1/config') && method === 'PATCH') {
+        const sentBody = (body ?? {}) as Record<string, unknown>;
+        return createJsonResponse({
+          code: 200,
+          data: {
+            kind: 'agent',
+            id: 'agent-wd-1',
+            name: '带目录 Agent',
+            platform: 'claude',
+            badge: 'Claude',
+            wakeState: 'online',
+            ...(typeof sentBody['workdir'] === 'string' &&
+            sentBody['workdir'].length > 0
+              ? { workdir: sentBody['workdir'] }
+              : {}),
+          },
+        });
+      }
+
+      return createJsonResponse({ code: 200, data: {} });
+    });
+
+    const transport = new HttpChatTransport({
+      baseUrl: 'http://127.0.0.1:7900',
+      workspaceId: 'ws-alpha',
+      fetchImpl: fetchMock,
+    });
+
+    const createdWithWorkdir = await transport.createAgent({
+      name: '带目录 Agent',
+      platform: 'claude',
+      workdir: '  /Users/dev/repos/chatbot  ',
+    });
+    expect(createdWithWorkdir.workdir).toBe('/Users/dev/repos/chatbot');
+    expect(calls[0]?.body).toEqual({
+      name: '带目录 Agent',
+      platform: 'claude',
+      workdir: '/Users/dev/repos/chatbot',
+    });
+
+    await transport.createAgent({
+      name: '空白目录 Agent',
+      platform: 'claude',
+      workdir: '   ',
+    });
+    expect(calls[1]?.body).toEqual({
+      name: '空白目录 Agent',
+      platform: 'claude',
+    });
+    expect('workdir' in ((calls[1]?.body ?? {}) as Record<string, unknown>)).toBe(
+      false
+    );
+
+    const updatedWorkdir = await transport.updateAgentConfig('agent-wd-1', {
+      workdir: '/Users/dev/repos/backend',
+    });
+    expect(updatedWorkdir.workdir).toBe('/Users/dev/repos/backend');
+    expect(calls[2]?.body).toEqual({ workdir: '/Users/dev/repos/backend' });
+
+    const clearedWorkdir = await transport.updateAgentConfig('agent-wd-1', {
+      workdir: '',
+    });
+    expect(clearedWorkdir.workdir).toBeUndefined();
+    expect(calls[3]?.body).toEqual({ workdir: '' });
+
+    await transport.updateAgentConfig('agent-wd-1', { model: 'claude-sonnet-4-6' });
+    expect(calls[4]?.body).toEqual({ model: 'claude-sonnet-4-6' });
+    expect('workdir' in ((calls[4]?.body ?? {}) as Record<string, unknown>)).toBe(
+      false
+    );
+  });
+
+  it('keeps SSE alive on ping heartbeats without emitting ping to domain listeners', () => {
+    vi.useFakeTimers();
+    try {
+      const createdSources: FakeEventSource[] = [];
+      const transport = new HttpChatTransport({
+        baseUrl: 'http://localhost:8888',
+        sseHeartbeatTimeoutMs: 500,
+        eventSourceFactory: (url) => {
+          const src = new FakeEventSource(url);
+          createdSources.push(src);
+          return src;
+        },
+      });
+
+      const received: RealtimeEvent[] = [];
+      const unsubscribe = transport.subscribe((event) => {
+        received.push(event);
+      });
+
+      expect(createdSources).toHaveLength(1);
+      createdSources[0]?.emitOpen();
+      expect(received).toEqual([]);
+
+      // Periodic ping heartbeats keep the same EventSource alive well past 500ms
+      for (let i = 0; i < 4; i += 1) {
+        vi.advanceTimersByTime(350);
+        createdSources[0]?.emit({ type: 'ping' });
+      }
+
+      expect(createdSources).toHaveLength(1);
+      expect(createdSources[0]?.closed).toBe(false);
+      expect(received).toEqual([]);
+
+      unsubscribe();
+      expect(createdSources[0]?.closed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('tears down zombie SSE streams on heartbeat timeout, reconnects, and emits stream.reconnected on subsequent open', () => {
+    vi.useFakeTimers();
+    try {
+      const createdSources: FakeEventSource[] = [];
+      const transport = new HttpChatTransport({
+        baseUrl: 'http://localhost:8888',
+        sseHeartbeatTimeoutMs: 500,
+        eventSourceFactory: (url) => {
+          const src = new FakeEventSource(url);
+          createdSources.push(src);
+          return src;
+        },
+      });
+
+      const received: RealtimeEvent[] = [];
+      const unsubscribe = transport.subscribe((event) => {
+        received.push(event);
+      });
+
+      expect(createdSources).toHaveLength(1);
+      createdSources[0]?.emitOpen();
+      expect(received).toEqual([]);
+
+      // Silence for 499ms keeps the stream open; at 500ms watchdog tears down zombie stream
+      vi.advanceTimersByTime(499);
+      expect(createdSources[0]?.closed).toBe(false);
+      vi.advanceTimersByTime(1);
+      expect(createdSources[0]?.closed).toBe(true);
+      expect(createdSources).toHaveLength(1);
+
+      // Reconnect timer opens fresh EventSource after 1000ms backoff
+      vi.advanceTimersByTime(1000);
+      expect(createdSources).toHaveLength(2);
+      expect(createdSources[1]?.closed).toBe(false);
+
+      // Second open notifies listeners with stream.reconnected
+      createdSources[1]?.emitOpen();
+      expect(received).toEqual([{ type: 'stream.reconnected' }]);
+
+      // Unsubscribing resets session state so a fresh subscribe does not emit stream.reconnected on first open
+      unsubscribe();
+      expect(createdSources[1]?.closed).toBe(true);
+
+      const unsubscribeAgain = transport.subscribe((event) => {
+        received.push(event);
+      });
+      expect(createdSources).toHaveLength(3);
+      createdSources[2]?.emitOpen();
+      expect(received).toEqual([{ type: 'stream.reconnected' }]);
+
+      unsubscribeAgain();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('recovers a dead SSE connection on sendMessage and reconnects immediately on browser online event', async () => {
+    vi.useFakeTimers();
+    const onlineListeners = new Set<() => void>();
+    const originalWindow = globalThis.window;
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        addEventListener: (event: string, fn: () => void) => {
+          if (event === 'online') {
+            onlineListeners.add(fn);
+          }
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          if (event === 'online') {
+            onlineListeners.delete(fn);
+          }
+        },
+      },
+    });
+
+    try {
+      const createdSources: FakeEventSource[] = [];
+      const fetchMock = vi.fn<typeof fetch>(async () =>
+        createJsonResponse({
+          code: 200,
+          data: {
+            id: 'msg-sent-1',
+            groupId: 'grp-1',
+            seq: 2,
+            opKey: 'op-1',
+            sender: { kind: 'human', id: 'user-self', name: '林深' },
+            text: 'hello',
+            attachments: [],
+            createdAt: '2026-12-12T00:00:00Z',
+            status: 'sent',
+          },
+        })
+      );
+
+      const transport = new HttpChatTransport({
+        baseUrl: 'http://localhost:8888',
+        sseHeartbeatTimeoutMs: 500,
+        fetchImpl: fetchMock,
+        eventSourceFactory: (url) => {
+          const src = new FakeEventSource(url);
+          createdSources.push(src);
+          return src;
+        },
+      });
+
+      const unsubscribe = transport.subscribe(() => undefined);
+      expect(createdSources).toHaveLength(1);
+      expect(onlineListeners.size).toBe(1);
+
+      // Force a CLOSED error so transport enters reconnect backoff
+      createdSources[0]?.emitError(2);
+      expect(createdSources[0]?.closed).toBe(true);
+      expect(createdSources).toHaveLength(1);
+
+      // Firing browser 'online' bypasses remaining backoff and reconnects immediately
+      for (const listener of [...onlineListeners]) {
+        listener();
+      }
+      expect(createdSources).toHaveLength(2);
+      expect(createdSources[1]?.closed).toBe(false);
+
+      // Simulate silently closed EventSource (readyState === 2) -> sendMessage recovers it
+      const secondSource = createdSources[1];
+      expect(secondSource).toBeDefined();
+      if (secondSource) {
+        secondSource.readyState = 2;
+      }
+      await transport.sendMessage({ groupId: 'grp-1', text: 'hello' });
+      expect(createdSources).toHaveLength(3);
+
+      unsubscribe();
+      expect(onlineListeners.size).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: originalWindow,
+      });
+      vi.useRealTimers();
+    }
+  });
+
+  it('parses issue.deleted SSE payloads with optional workspaceId and groupId and rejects missing issueId', () => {
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'issue.deleted',
+          workspaceId: 'ws-default',
+          issueId: 'issue-42',
+          groupId: 'grp-issue-42',
+        })
+      )
+    ).toEqual({
+      type: 'issue.deleted',
+      workspaceId: 'ws-default',
+      issueId: 'issue-42',
+      groupId: 'grp-issue-42',
+    });
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'issue.deleted',
+          issueId: 'issue-99',
+        })
+      )
+    ).toEqual({
+      type: 'issue.deleted',
+      issueId: 'issue-99',
+    });
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'issue.deleted',
+          issueId: '   ',
+        })
+      )
+    ).toBeNull();
+  });
+
+  it('parses group.dissolved SSE payloads with optional workspaceId and rejects missing groupId', () => {
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'group.dissolved',
+          workspaceId: 'ws-default',
+          groupId: 'grp-arch',
+        })
+      )
+    ).toEqual({
+      type: 'group.dissolved',
+      workspaceId: 'ws-default',
+      groupId: 'grp-arch',
+    });
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'group.dissolved',
+          groupId: 'grp-solo',
+        })
+      )
+    ).toEqual({
+      type: 'group.dissolved',
+      groupId: 'grp-solo',
+    });
+
+    expect(
+      parseRealtimeEventPayload(
+        JSON.stringify({
+          type: 'group.dissolved',
+          groupId: '   ',
+        })
+      )
+    ).toBeNull();
+  });
 });

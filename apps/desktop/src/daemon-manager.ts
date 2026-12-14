@@ -37,6 +37,229 @@ export interface DaemonConfigSummary {
   readonly workdir: string | null;
 }
 
+export interface DaemonWorkdirValidationResult {
+  readonly valid: boolean;
+  readonly resolvedPath?: string;
+  readonly error?: string;
+}
+
+export interface SetDaemonWorkdirResult {
+  readonly ok: boolean;
+  readonly error?: string;
+  readonly status: ManagedDaemonStatus;
+}
+
+const DEFAULT_DAEMON_WORKSPACE_DIRNAME = 'ChatBotWorkspace';
+
+const POSIX_SENSITIVE_SYSTEM_DIRS = [
+  '/etc',
+  '/usr',
+  '/bin',
+  '/sbin',
+  '/System',
+  '/Library',
+  '/private/etc',
+  '/root',
+  '/proc',
+  '/sys',
+  '/dev',
+] as const;
+
+const WINDOWS_SENSITIVE_SYSTEM_DIR_REGEX =
+  /^[a-z]:\\(windows|program files|program files \(x86\)|programdata)(\\.*)?$/;
+
+function getPathApi(platform: NodeJS.Platform): typeof path.posix | typeof path.win32 {
+  return platform === 'win32' ? path.win32 : path.posix;
+}
+
+function normalizePathForCompare(
+  rawPath: string,
+  platform: NodeJS.Platform
+): string {
+  const pathApi = getPathApi(platform);
+  const parsed = pathApi.parse(rawPath);
+  let normalized = rawPath;
+  const sep = platform === 'win32' ? '\\' : '/';
+  while (normalized.length > parsed.root.length && normalized.endsWith(sep)) {
+    normalized = normalized.slice(0, -1);
+  }
+  return platform === 'win32' || platform === 'darwin'
+    ? normalized.toLowerCase()
+    : normalized;
+}
+
+function resolveRealPathWithAncestors(targetPath: string): string | null {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    // Walk up until an existing ancestor is found so symlinks in parent segments are still caught.
+  }
+  const tailSegments: string[] = [];
+  let cursor = targetPath;
+  while (true) {
+    const parent = path.dirname(cursor);
+    if (parent === cursor) {
+      return null;
+    }
+    tailSegments.unshift(path.basename(cursor));
+    cursor = parent;
+    try {
+      const realAncestor = fs.realpathSync(cursor);
+      return path.join(realAncestor, ...tailSegments);
+    } catch {
+      // Keep walking up.
+    }
+  }
+}
+
+function isFilesystemRoot(
+  targetPath: string,
+  platform: NodeJS.Platform
+): boolean {
+  const pathApi = getPathApi(platform);
+  const parsed = pathApi.parse(targetPath);
+  return (
+    parsed.root.length > 0 &&
+    normalizePathForCompare(targetPath, platform) ===
+      normalizePathForCompare(parsed.root, platform)
+  );
+}
+
+function isSensitiveSystemDir(
+  targetPath: string,
+  platform: NodeJS.Platform
+): boolean {
+  const normalized = normalizePathForCompare(targetPath, platform);
+  if (platform === 'win32') {
+    return WINDOWS_SENSITIVE_SYSTEM_DIR_REGEX.test(normalized);
+  }
+  for (const blocked of POSIX_SENSITIVE_SYSTEM_DIRS) {
+    const normalizedBlocked = normalizePathForCompare(blocked, platform);
+    if (
+      normalized === normalizedBlocked ||
+      normalized.startsWith(`${normalizedBlocked}/`)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function resolveDefaultDaemonWorkdir(
+  homeDir: string = os.homedir()
+): string {
+  return path.join(homeDir, DEFAULT_DAEMON_WORKSPACE_DIRNAME);
+}
+
+export function validateSafeDaemonWorkdir(
+  candidate: string,
+  homeDir: string = os.homedir(),
+  platform: NodeJS.Platform = process.platform
+): DaemonWorkdirValidationResult {
+  const trimmed = candidate.trim();
+  if (!trimmed || trimmed.includes('\0')) {
+    return {
+      valid: false,
+      error: '工作目录不能为空，请选择专用的项目目录',
+    };
+  }
+
+  const pathApi = getPathApi(platform);
+  const trimmedHome = homeDir.trim();
+  const expandedCandidate =
+    trimmed === '~' && trimmedHome
+      ? trimmedHome
+      : (trimmed.startsWith('~/') ||
+            (platform === 'win32' && trimmed.startsWith('~\\'))) &&
+          trimmedHome
+        ? pathApi.join(trimmedHome, trimmed.slice(2))
+        : trimmed;
+
+  const resolvedCandidate = pathApi.resolve(expandedCandidate);
+  const resolvedHome = trimmedHome ? pathApi.resolve(trimmedHome) : '';
+
+  const candidateVariants = [resolvedCandidate];
+  const homeVariants = resolvedHome ? [resolvedHome] : [];
+
+  if (platform === process.platform) {
+    const realCandidate = resolveRealPathWithAncestors(resolvedCandidate);
+    if (realCandidate && realCandidate !== resolvedCandidate) {
+      candidateVariants.push(realCandidate);
+    }
+    if (resolvedHome) {
+      const realHome = resolveRealPathWithAncestors(resolvedHome);
+      if (realHome && realHome !== resolvedHome) {
+        homeVariants.push(realHome);
+      }
+    }
+  }
+
+  const normalizedHomeSet = new Set(
+    homeVariants.map((variant) => normalizePathForCompare(variant, platform))
+  );
+
+  for (const variant of candidateVariants) {
+    if (isFilesystemRoot(variant, platform)) {
+      return {
+        valid: false,
+        error: '不能将系统根目录设为 Agent 工作目录，请选择专用项目目录',
+      };
+    }
+    if (normalizedHomeSet.has(normalizePathForCompare(variant, platform))) {
+      return {
+        valid: false,
+        error:
+          '不能将用户主目录（$HOME）设为 Agent 工作目录，请选择专用子目录（例如 ~/ChatBotWorkspace）',
+      };
+    }
+    if (isSensitiveSystemDir(variant, platform)) {
+      return {
+        valid: false,
+        error: '不能将系统敏感目录设为 Agent 工作目录，请选择专用项目目录',
+      };
+    }
+  }
+
+  return {
+    valid: true,
+    resolvedPath: resolvedCandidate,
+  };
+}
+
+function persistDaemonConfigWorkdir(
+  configPath: string,
+  workdir: string,
+  platform: NodeJS.Platform
+): void {
+  if (!fs.existsSync(configPath)) {
+    return;
+  }
+  const raw = fs.readFileSync(configPath, 'utf8');
+  const parsed: unknown = JSON.parse(raw);
+  if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+    return;
+  }
+  const nextPayload = JSON.stringify(
+    {
+      ...(parsed as Record<string, unknown>),
+      workdir,
+    },
+    null,
+    2
+  );
+  const tempPath = `${configPath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(36)
+    .slice(2, 8)}.tmp`;
+  fs.writeFileSync(tempPath, `${nextPayload}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  if (platform !== 'win32' && process.platform !== 'win32') {
+    fs.chmodSync(tempPath, 0o600);
+  }
+  fs.renameSync(tempPath, configPath);
+}
+
 export interface ResolveBinaryOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly resourcesPath?: string;
@@ -114,6 +337,59 @@ export function resolveDaemonConfigPath(
     }
   }
   return canonicalPath;
+}
+
+export function resolveDaemonOwnerMetaPath(configPath: string): string {
+  return path.join(path.dirname(configPath), 'desktop-owner.json');
+}
+
+export function readDaemonOwnerUserId(configPath: string): string | null {
+  try {
+    const raw = fs.readFileSync(resolveDaemonOwnerMetaPath(configPath), 'utf8');
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null) {
+      return null;
+    }
+    const record = parsed as Record<string, unknown>;
+    if (typeof record.ownerUserId !== 'string') {
+      return null;
+    }
+    const trimmed = record.ownerUserId.trim();
+    return trimmed.length > 0 ? trimmed : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeDaemonOwnerUserId(
+  configPath: string,
+  ownerUserId: string
+): void {
+  const normalizedOwner = ownerUserId.trim();
+  if (!normalizedOwner) {
+    return;
+  }
+  const metaPath = resolveDaemonOwnerMetaPath(configPath);
+  fs.mkdirSync(path.dirname(metaPath), { recursive: true, mode: 0o700 });
+  const payload = JSON.stringify(
+    {
+      ownerUserId: normalizedOwner,
+      updatedAt: new Date().toISOString(),
+    },
+    null,
+    2
+  );
+  const tempPath = `${metaPath}.${process.pid}.${Date.now()}.${Math.random()
+    .toString(36)
+    .slice(2, 8)}.tmp`;
+  fs.writeFileSync(tempPath, `${payload}\n`, {
+    encoding: 'utf8',
+    mode: 0o600,
+  });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(tempPath, 0o600);
+  }
+  fs.renameSync(tempPath, metaPath);
 }
 
 export function readDaemonConfigSummary(
@@ -329,6 +605,7 @@ export class DaemonManager {
   private extraEnv: Readonly<Record<string, string>> = {};
   private detectedClis: string[] = [];
   private recentLogs: string[] = [];
+  private syncQueue: Promise<void> = Promise.resolve();
   private readonly listeners = new Set<(status: ManagedDaemonStatus) => void>();
 
   constructor(options: DaemonManagerOptions = {}) {
@@ -341,12 +618,37 @@ export class DaemonManager {
 
     const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
     const summary = readDaemonConfigSummary(configPath);
-    this.workdir =
-      options.defaultWorkdir ??
-      summary.workdir ??
-      this.workspaceRoot ??
-      this.homeDir;
+    const fallbackWorkdir = this.resolveFallbackWorkdir();
+    if (options.defaultWorkdir?.trim()) {
+      this.workdir = path.resolve(options.defaultWorkdir.trim());
+    } else if (summary.workdir) {
+      const validation = validateSafeDaemonWorkdir(
+        summary.workdir,
+        this.homeDir,
+        this.platform
+      );
+      this.workdir =
+        validation.valid && validation.resolvedPath
+          ? validation.resolvedPath
+          : fallbackWorkdir;
+    } else {
+      this.workdir = fallbackWorkdir;
+    }
     this.state = summary.configured ? 'stopped' : 'not_configured';
+  }
+
+  private resolveFallbackWorkdir(): string {
+    if (this.workspaceRoot?.trim()) {
+      const validation = validateSafeDaemonWorkdir(
+        this.workspaceRoot,
+        this.homeDir,
+        this.platform
+      );
+      if (validation.valid && validation.resolvedPath) {
+        return validation.resolvedPath;
+      }
+    }
+    return resolveDefaultDaemonWorkdir(this.homeDir);
   }
 
   onStatusChange(listener: (status: ManagedDaemonStatus) => void): () => void {
@@ -365,6 +667,7 @@ export class DaemonManager {
     });
     const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
     const config = readDaemonConfigSummary(configPath);
+    const ownerUserId = readDaemonOwnerUserId(configPath);
     const pid =
       this.child && this.child.exitCode === null && this.child.pid
         ? this.child.pid
@@ -379,6 +682,7 @@ export class DaemonManager {
       configPath,
       configured: config.configured,
       serverUrl: config.serverUrl,
+      ownerUserId,
       pid,
       workdir: this.workdir,
       lastError: this.lastError,
@@ -504,8 +808,32 @@ export class DaemonManager {
       return this.getSnapshot();
     }
 
+    const ownerUserId = options.ownerUserId?.trim();
+    if (ownerUserId) {
+      try {
+        writeDaemonOwnerUserId(configPath, ownerUserId);
+      } catch (error) {
+        const message = stripAnsiAndRedactSecrets(
+          error instanceof Error ? error.message : String(error)
+        );
+        this.appendLog(`failed to persist daemon owner metadata: ${message}`);
+      }
+    }
+
     if (options.workdir?.trim()) {
-      this.workdir = path.resolve(options.workdir.trim());
+      const workdirValidation = validateSafeDaemonWorkdir(
+        options.workdir,
+        this.homeDir,
+        this.platform
+      );
+      if (!workdirValidation.valid || !workdirValidation.resolvedPath) {
+        this.state = 'error';
+        this.lastError =
+          workdirValidation.error ?? '工作目录不安全，请选择专用的项目目录';
+        this.emitStatus();
+        return this.getSnapshot();
+      }
+      this.workdir = workdirValidation.resolvedPath;
     }
 
     if (this.child || this.state === 'external') {
@@ -518,12 +846,94 @@ export class DaemonManager {
     this.extraEnv = { ...env };
   }
 
+  async setWorkdir(candidate: string): Promise<SetDaemonWorkdirResult> {
+    const validation = validateSafeDaemonWorkdir(
+      candidate,
+      this.homeDir,
+      this.platform
+    );
+    if (!validation.valid || !validation.resolvedPath) {
+      return {
+        ok: false,
+        error: validation.error ?? '工作目录不安全，请选择专用的项目目录',
+        status: this.getSnapshot(),
+      };
+    }
+
+    const nextWorkdir = validation.resolvedPath;
+    try {
+      fs.mkdirSync(nextWorkdir, { recursive: true });
+      if (!fs.statSync(nextWorkdir).isDirectory()) {
+        return {
+          ok: false,
+          error: '所选路径不是有效的目录',
+          status: this.getSnapshot(),
+        };
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error: `无法创建工作目录：${stripAnsiAndRedactSecrets(
+          error instanceof Error ? error.message : String(error)
+        )}`,
+        status: this.getSnapshot(),
+      };
+    }
+
+    const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
+    try {
+      persistDaemonConfigWorkdir(configPath, nextWorkdir, this.platform);
+    } catch (error) {
+      return {
+        ok: false,
+        error: `保存工作目录配置失败：${stripAnsiAndRedactSecrets(
+          error instanceof Error ? error.message : String(error)
+        )}`,
+        status: this.getSnapshot(),
+      };
+    }
+
+    this.workdir = nextWorkdir;
+    this.appendLog(`updated daemon workdir to ${nextWorkdir}`);
+
+    if (
+      this.child &&
+      this.child.exitCode === null &&
+      this.state === 'running'
+    ) {
+      const restarted = await this.restart({ workdir: nextWorkdir });
+      if (restarted.state === 'error') {
+        return {
+          ok: false,
+          error: restarted.lastError ?? '重启本机 Daemon 失败',
+          status: restarted,
+        };
+      }
+      return {
+        ok: true,
+        status: restarted,
+      };
+    }
+
+    if (this.state === 'error') {
+      const summary = readDaemonConfigSummary(configPath);
+      this.state = summary.configured ? 'stopped' : 'not_configured';
+      this.lastError = null;
+    }
+
+    this.emitStatus();
+    return {
+      ok: true,
+      status: this.getSnapshot(),
+    };
+  }
+
   async start(options?: {
     readonly workdir?: string;
   }): Promise<ManagedDaemonStatus> {
-    if (options?.workdir?.trim()) {
-      this.workdir = path.resolve(options.workdir.trim());
-    }
+    const candidateWorkdir = options?.workdir?.trim()
+      ? options.workdir.trim()
+      : this.workdir;
 
     if (this.child && this.child.exitCode === null) {
       return this.getSnapshot();
@@ -562,6 +972,37 @@ export class DaemonManager {
       this.emitStatus();
       return this.getSnapshot();
     }
+
+    const workdirValidation = validateSafeDaemonWorkdir(
+      candidateWorkdir,
+      this.homeDir,
+      this.platform
+    );
+    if (!workdirValidation.valid || !workdirValidation.resolvedPath) {
+      this.state = 'error';
+      this.lastError =
+        workdirValidation.error ?? '工作目录不安全，请选择专用的项目目录';
+      this.appendLog(`refused unsafe workdir: ${this.lastError}`);
+      this.emitStatus();
+      return this.getSnapshot();
+    }
+
+    const safeWorkdir = workdirValidation.resolvedPath;
+    try {
+      fs.mkdirSync(safeWorkdir, { recursive: true });
+      if (!fs.statSync(safeWorkdir).isDirectory()) {
+        throw new Error('目标路径不是目录');
+      }
+    } catch (error) {
+      this.state = 'error';
+      this.lastError = `无法准备 Agent 工作目录：${stripAnsiAndRedactSecrets(
+        error instanceof Error ? error.message : String(error)
+      )}`;
+      this.appendLog(`failed to prepare workdir: ${this.lastError}`);
+      this.emitStatus();
+      return this.getSnapshot();
+    }
+    this.workdir = safeWorkdir;
 
     this.state = 'starting';
     this.lastError = null;
@@ -666,6 +1107,64 @@ export class DaemonManager {
   }): Promise<ManagedDaemonStatus> {
     await this.stop();
     return this.start(options);
+  }
+
+  async prepareOnBoot(): Promise<ManagedDaemonStatus> {
+    const status = await this.getStatus();
+    if (status.binaryFound) {
+      void this.probe();
+    }
+    this.emitStatus();
+    return status;
+  }
+
+  syncAccount(userId: string | null): Promise<ManagedDaemonStatus> {
+    const run = this.syncQueue.then(() => this.runSyncAccount(userId));
+    this.syncQueue = run.then(
+      () => undefined,
+      () => undefined
+    );
+    return run;
+  }
+
+  private async runSyncAccount(
+    userId: string | null
+  ): Promise<ManagedDaemonStatus> {
+    const normalizedUserId = userId?.trim() || null;
+    const status = await this.getStatus();
+    if (status.binaryFound && this.detectedClis.length === 0) {
+      void this.probe();
+    }
+
+    if (normalizedUserId === null) {
+      if (this.child) {
+        await this.stopManagedChild();
+        this.appendLog('stopped managed chatbot-daemon on logout');
+      }
+      this.emitStatus();
+      return this.getSnapshot();
+    }
+
+    const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
+    const ownerUserId = readDaemonOwnerUserId(configPath);
+    if (ownerUserId === normalizedUserId) {
+      if (
+        status.binaryFound &&
+        status.configured &&
+        status.state === 'stopped'
+      ) {
+        return this.start();
+      }
+      this.emitStatus();
+      return this.getSnapshot();
+    }
+
+    if (this.child) {
+      await this.stopManagedChild();
+      this.appendLog('stopped managed chatbot-daemon due to account switch');
+    }
+    this.emitStatus();
+    return this.getSnapshot();
   }
 
   async autoStartIfConfigured(): Promise<ManagedDaemonStatus> {

@@ -246,6 +246,7 @@ function seedIssueStore(): void {
       const identifier = `TASK-${issueCounter}`;
       const groupId = `grp-issue-${issueCounter}`;
       issueCounter += 1;
+      const trimmedWorkdir = input.workdir?.trim();
       const issue: TeamIssue = {
         id,
         workspaceId: 'ws-core',
@@ -257,6 +258,7 @@ function seedIssueStore(): void {
         assigneeIds: [...input.assigneeIds],
         groupId,
         chatMode: input.assigneeIds.length >= 2 ? 'group' : 'direct',
+        ...(trimmedWorkdir ? { workdir: trimmedWorkdir } : {}),
         createdAt: FIXTURE_TIMESTAMP,
         updatedAt: FIXTURE_TIMESTAMP,
       };
@@ -323,6 +325,24 @@ function seedIssueStore(): void {
         error: null,
       }));
       return { issue: updated };
+    }
+  );
+
+  const deleteIssue = vi.fn(
+    async (
+      issueId: string
+    ): Promise<{ readonly deleted: true; readonly groupId?: string }> => {
+      const existing = useIssueStore
+        .getState()
+        .issues.find((item) => item.id === issueId);
+      useIssueStore.setState((state) => ({
+        issues: state.issues.filter((item) => item.id !== issueId),
+        error: null,
+      }));
+      return {
+        deleted: true,
+        ...(existing?.groupId ? { groupId: existing.groupId } : {}),
+      };
     }
   );
 
@@ -439,6 +459,7 @@ function seedIssueStore(): void {
     error: null,
     createIssue,
     updateIssue,
+    deleteIssue,
     createStatus,
     updateStatus,
     reorderStatuses,
@@ -819,5 +840,194 @@ describe('IssueBoardView', () => {
       );
     });
     expect(createStatusSpy).toHaveBeenCalledTimes(1);
+  });
+
+  it('renders a compact workdir badge with basename and full-path tooltip when issue.workdir is set', async () => {
+    useIssueStore.setState((state) => ({
+      issues: state.issues.map((item) =>
+        item.identifier === 'TASK-1'
+          ? { ...item, workdir: '/Users/dev/projects/chatbot-core/' }
+          : item
+      ),
+    }));
+
+    render(
+      <IssueBoardView
+        workspaceName="核心研发空间"
+        members={FIXTURE_MEMBERS}
+        availableAgents={FIXTURE_AGENTS}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    const task1Badge = screen.getByTestId('issue-workdir-TASK-1');
+    expect(task1Badge).toHaveTextContent('chatbot-core');
+    expect(task1Badge).toHaveAttribute(
+      'title',
+      '/Users/dev/projects/chatbot-core/'
+    );
+    expect(screen.queryByTestId('issue-workdir-TASK-2')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: '新建任务' }));
+    const dialog = await screen.findByRole('dialog');
+    fireEvent.change(within(dialog).getByLabelText('任务标题'), {
+      target: { value: '独立仓库任务' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('执行目录（可选）'), {
+      target: { value: '/Users/dev/repos/payments-api' },
+    });
+    fireEvent.click(within(dialog).getByRole('button', { name: '创建任务' }));
+
+    await waitFor(() => {
+      const createdBadge = screen.getByTestId('issue-workdir-TASK-3');
+      expect(createdBadge).toHaveTextContent('payments-api');
+      expect(createdBadge).toHaveAttribute(
+        'title',
+        '/Users/dev/repos/payments-api'
+      );
+    });
+  });
+
+  it('edits an existing issue title, priority, assignees, and workdir via EditIssueModal and submits onUpdateIssue', async () => {
+    const onUpdateIssue = vi.fn(
+      async (issueId: string, patch: UpdateIssueInput) => {
+        await useIssueStore.getState().updateIssue(issueId, patch);
+      }
+    );
+
+    render(
+      <IssueBoardView
+        workspaceName="核心研发空间"
+        members={FIXTURE_MEMBERS}
+        availableAgents={FIXTURE_AGENTS}
+        onOpenIssueChat={vi.fn()}
+        onUpdateIssue={onUpdateIssue}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑任务 TASK-1' }));
+    const dialog = await screen.findByRole('dialog');
+
+    expect(within(dialog).getByLabelText('任务标题')).toHaveValue(
+      '完成 HttpChatTransport 与 SSE 事件流联调'
+    );
+    expect(within(dialog).getByLabelText('任务状态')).toHaveValue('in_progress');
+    expect(
+      within(dialog).getByRole('button', { name: /Claude 架构师/ })
+    ).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.change(within(dialog).getByLabelText('任务标题'), {
+      target: { value: '联调 SSE 断线重连与删除事件' },
+    });
+    fireEvent.change(within(dialog).getByLabelText('执行目录（可选）'), {
+      target: { value: '/Users/dev/repos/chatbot-web' },
+    });
+    fireEvent.click(within(dialog).getByRole('radio', { name: '紧急' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: /Codex 工程师/ }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '保存修改' }));
+
+    await waitFor(() => {
+      expect(onUpdateIssue).toHaveBeenCalledWith('issue-1', {
+        title: '联调 SSE 断线重连与删除事件',
+        description: '验证重连、事件回放与多端同步',
+        status: 'in_progress',
+        priority: 'urgent',
+        assigneeIds: ['human-self', 'agent-claude', 'agent-codex'],
+        workdir: '/Users/dev/repos/chatbot-web',
+      });
+    });
+
+    await waitFor(() => {
+      expect(
+        screen.getByText('联调 SSE 断线重连与删除事件')
+      ).toBeInTheDocument();
+      expect(screen.getByTestId('issue-workdir-TASK-1')).toHaveTextContent(
+        'chatbot-web'
+      );
+    });
+  });
+
+  it('requires inline two-step confirmation before deleting an issue and submits onDeleteIssue', async () => {
+    const onDeleteIssue = vi.fn(async (issueId: string) => {
+      await useIssueStore.getState().deleteIssue(issueId);
+    });
+
+    render(
+      <IssueBoardView
+        workspaceName="核心研发空间"
+        members={FIXTURE_MEMBERS}
+        availableAgents={FIXTURE_AGENTS}
+        onOpenIssueChat={vi.fn()}
+        onDeleteIssue={onDeleteIssue}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '编辑任务 TASK-2' }));
+    const dialog = await screen.findByRole('dialog');
+
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除任务' }));
+    expect(onDeleteIssue).not.toHaveBeenCalled();
+    expect(
+      within(dialog).getByText('删除任务将同时移除其绑定的任务会话，确认删除？')
+    ).toBeInTheDocument();
+
+    // Canceling deletion keeps the issue intact
+    fireEvent.click(within(dialog).getByRole('button', { name: '取消删除' }));
+    expect(onDeleteIssue).not.toHaveBeenCalled();
+    expect(screen.getByTestId('issue-card-TASK-2')).toBeInTheDocument();
+
+    // Confirming deletion calls onDeleteIssue and removes the card
+    fireEvent.click(within(dialog).getByRole('button', { name: '删除任务' }));
+    fireEvent.click(within(dialog).getByRole('button', { name: '确认删除' }));
+
+    await waitFor(() => {
+      expect(onDeleteIssue).toHaveBeenCalledWith('issue-2');
+      expect(screen.queryByTestId('issue-card-TASK-2')).toBeNull();
+    });
+  });
+
+  it('shows archived statuses in StatusEditorModal and restores them back onto the board', async () => {
+    useIssueStore.setState((state) => ({
+      statuses: state.statuses.map((st) =>
+        st.key === 'backlog' ? { ...st, archivedAt: FIXTURE_TIMESTAMP } : st
+      ),
+    }));
+    const updateStatusSpy = vi.spyOn(useIssueStore.getState(), 'updateStatus');
+
+    render(
+      <IssueBoardView
+        workspaceName="核心研发空间"
+        members={FIXTURE_MEMBERS}
+        availableAgents={FIXTURE_AGENTS}
+        onOpenIssueChat={vi.fn()}
+      />
+    );
+
+    // Archived column is hidden from the active board
+    expect(screen.queryByTestId('issue-column-backlog')).toBeNull();
+    const archivedHeaderBtn = screen.getByRole('button', {
+      name: '已归档列 (1)',
+    });
+    expect(archivedHeaderBtn).toBeInTheDocument();
+    expect(archivedHeaderBtn).toHaveClass('desktop-no-drag');
+
+    fireEvent.click(archivedHeaderBtn);
+    const dialog = await screen.findByRole('dialog');
+    const archivedSection = within(dialog).getByTestId(
+      'archived-statuses-section'
+    );
+    expect(archivedSection).toHaveTextContent('已归档列 (1)');
+    expect(archivedSection).toHaveTextContent('待规划');
+
+    fireEvent.click(
+      within(archivedSection).getByRole('button', { name: '恢复状态 待规划' })
+    );
+
+    await waitFor(() => {
+      expect(updateStatusSpy).toHaveBeenCalledWith('st-backlog', {
+        archived: false,
+      });
+      expect(screen.getByTestId('issue-column-backlog')).toBeInTheDocument();
+    });
   });
 });

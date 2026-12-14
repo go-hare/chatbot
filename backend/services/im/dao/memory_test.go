@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 
@@ -616,5 +617,195 @@ func TestMemoryStoreLegacyMarkGroupReadDoesNotRegress(t *testing.T) {
 	}
 	if after.ReadSeq != 4 || after.UnreadCount != 1 {
 		t.Fatalf("MarkGroupRead(2) regressed legacy read cursor: got (readSeq=%d unread=%d), want (4, 1)", after.ReadSeq, after.UnreadCount)
+	}
+}
+
+func TestMemoryStoreUpdateAndDeleteIssueSyncsBoundGroup(t *testing.T) {
+	ctx := context.Background()
+	store := dao.NewMemoryStore()
+
+	created, err := store.CreateIssue(ctx, dao.CreateIssueInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Title:       "初始任务标题",
+		Description: "初始任务说明",
+		Priority:    "high",
+		AssigneeIDs: []string{"agent-claude", "user-zhou"},
+	})
+	if err != nil {
+		t.Fatalf("CreateIssue failed: %v", err)
+	}
+	if created.Issue.ChatMode != "group" || created.Group.IsDirect {
+		t.Fatalf("initial multi-assignee issue expected group chatMode/IsDirect=false, got mode=%q isDirect=%v", created.Issue.ChatMode, created.Group.IsDirect)
+	}
+
+	// Update title, description, and assignees (removing user-zhou, keeping agent-claude + owner user-self).
+	newTitle := "更新后的任务标题"
+	newDesc := "更新后的任务说明"
+	nextAssignees := []string{"agent-claude"}
+	updated, err := store.UpdateIssue(ctx, "ws-default", created.Issue.ID, "user-self", dao.UpdateIssuePatch{
+		Title:       &newTitle,
+		Description: &newDesc,
+		AssigneeIDs: &nextAssignees,
+	})
+	if err != nil {
+		t.Fatalf("UpdateIssue failed: %v", err)
+	}
+	if updated.Issue.ChatMode != "direct" {
+		t.Fatalf("expected ChatMode=direct for 1 assignee, got %q", updated.Issue.ChatMode)
+	}
+
+	grp, err := store.GetGroup(ctx, "ws-default", created.Group.ID, "user-self")
+	if err != nil {
+		t.Fatalf("GetGroup after UpdateIssue failed: %v", err)
+	}
+	if grp.Name != newTitle || grp.Topic != newDesc || !grp.IsDirect {
+		t.Fatalf("bound group not synced: name=%q topic=%q isDirect=%v", grp.Name, grp.Topic, grp.IsDirect)
+	}
+	memberIDs := make(map[string]bool, len(grp.Members))
+	for _, m := range grp.Members {
+		memberIDs[m.ID] = true
+	}
+	if !memberIDs["user-self"] || !memberIDs["agent-claude"] || memberIDs["user-zhou"] {
+		t.Fatalf("bound group members mismatch after assignee removal: %v", memberIDs)
+	}
+
+	// Attach a knowledge file to bound group, then delete issue -> bound group and knowledge must be removed.
+	if _, err := store.AddKnowledgeFile(ctx, "ws-default", created.Group.ID, "user-self", "notes.md", 12, "text/markdown", "https://example.com/notes.md"); err != nil {
+		t.Fatalf("AddKnowledgeFile failed: %v", err)
+	}
+	if err := store.DeleteIssue(ctx, "ws-default", created.Issue.ID, "user-self"); err != nil {
+		t.Fatalf("DeleteIssue failed: %v", err)
+	}
+	if _, err := store.GetGroup(ctx, "ws-default", created.Group.ID, "user-self"); err == nil {
+		t.Fatalf("expected bound group %s to be deleted with issue, but GetGroup still succeeded", created.Group.ID)
+	}
+}
+
+func TestMemoryStorePerUserGroupPrefsAndRecallPreview(t *testing.T) {
+	ctx := context.Background()
+	store := dao.NewMemoryStore()
+
+	// Create a shared group containing user-self and user-zhou.
+	grp, err := store.CreateGroup(ctx, dao.CreateGroupInput{
+		WorkspaceID: "ws-default",
+		ActorID:     "user-self",
+		Name:        "偏好与撤回验证群",
+		MemberIDs:   []string{"user-zhou"},
+	})
+	if err != nil {
+		t.Fatalf("CreateGroup failed: %v", err)
+	}
+
+	// 1. User A pins and mutes -> only User A sees Pinned=true, Muted=true; User B still sees false/false.
+	pinnedTrue := true
+	mutedTrue := true
+	updatedA, err := store.UpdateGroup(ctx, "all", grp.ID, "user-self", dao.UpdateGroupPatch{
+		Pinned: &pinnedTrue,
+		Muted:  &mutedTrue,
+	})
+	if err != nil || !updatedA.Pinned || !updatedA.Muted {
+		t.Fatalf("UpdateGroup(user-self pin+mute) = (%+v, %v), want pinned=true muted=true", updatedA, err)
+	}
+	viewB, err := store.GetGroup(ctx, "all", grp.ID, "user-zhou")
+	if err != nil {
+		t.Fatalf("GetGroup(user-zhou) failed: %v", err)
+	}
+	if viewB.Pinned || viewB.Muted {
+		t.Fatalf("user-zhou leaked user-self prefs: pinned=%v muted=%v, want false/false", viewB.Pinned, viewB.Muted)
+	}
+
+	// ListGroups must also isolate per-user prefs.
+	listA, err := store.ListGroups(ctx, "ws-default", "user-self")
+	if err != nil {
+		t.Fatalf("ListGroups(user-self) failed: %v", err)
+	}
+	listB, err := store.ListGroups(ctx, "ws-default", "user-zhou")
+	if err != nil {
+		t.Fatalf("ListGroups(user-zhou) failed: %v", err)
+	}
+	var foundA, foundB bool
+	for _, g := range listA {
+		if g.ID == grp.ID {
+			foundA = true
+			if !g.Pinned || !g.Muted {
+				t.Fatalf("ListGroups(user-self) prefs = (%v,%v), want (true,true)", g.Pinned, g.Muted)
+			}
+		}
+	}
+	for _, g := range listB {
+		if g.ID == grp.ID {
+			foundB = true
+			if g.Pinned || g.Muted {
+				t.Fatalf("ListGroups(user-zhou) prefs = (%v,%v), want (false,false)", g.Pinned, g.Muted)
+			}
+		}
+	}
+	if !foundA || !foundB {
+		t.Fatalf("shared group missing from ListGroups: foundA=%v foundB=%v", foundA, foundB)
+	}
+
+	// Partial pref update (only Muted=false) must preserve Pinned=true for User A.
+	mutedFalse := false
+	updatedA2, err := store.UpdateGroup(ctx, "all", grp.ID, "user-self", dao.UpdateGroupPatch{
+		Muted: &mutedFalse,
+	})
+	if err != nil || !updatedA2.Pinned || updatedA2.Muted {
+		t.Fatalf("partial UpdateGroup(muted=false) = (pinned=%v muted=%v err=%v), want (true, false, nil)", updatedA2.Pinned, updatedA2.Muted, err)
+	}
+
+	// 2. RecallMessage updates LastMessagePreview when recalling latest message and leaves preview intact for older message.
+	msg1, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		ActorID:     "user-self",
+		Text:        "第一条普通消息",
+		OpKey:       "recall-prev-1",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage 1 failed: %v", err)
+	}
+	msg2, err := store.SendMessage(ctx, dao.SendMessageInput{
+		WorkspaceID: "ws-default",
+		GroupID:     grp.ID,
+		ActorID:     "user-self",
+		Text:        "机密敏感文本",
+		OpKey:       "recall-prev-2",
+	})
+	if err != nil {
+		t.Fatalf("SendMessage 2 failed: %v", err)
+	}
+
+	// Recalling older msg1 must NOT overwrite latest msg2 preview.
+	if _, err := store.RecallMessage(ctx, "all", grp.ID, "user-self", msg1.Seq); err != nil {
+		t.Fatalf("RecallMessage(msg1) failed: %v", err)
+	}
+	afterOlderRecall, err := store.GetGroup(ctx, "all", grp.ID, "user-self")
+	if err != nil || !strings.Contains(afterOlderRecall.LastMessagePreview, "机密敏感文本") {
+		t.Fatalf("recalling older msg altered preview unexpectedly: %q (err=%v)", afterOlderRecall.LastMessagePreview, err)
+	}
+
+	// Recalling latest msg2 must replace LastMessagePreview with "<senderName> 撤回了一条消息".
+	if _, err := store.RecallMessage(ctx, "all", grp.ID, "user-self", msg2.Seq); err != nil {
+		t.Fatalf("RecallMessage(msg2) failed: %v", err)
+	}
+	afterLatestRecall, err := store.GetGroup(ctx, "all", grp.ID, "user-zhou")
+	if err != nil {
+		t.Fatalf("GetGroup after recall failed: %v", err)
+	}
+	wantPreview := msg2.Sender.Name + " 撤回了一条消息"
+	if afterLatestRecall.LastMessagePreview != wantPreview {
+		t.Fatalf("LastMessagePreview after recalling latest = %q, want %q", afterLatestRecall.LastMessagePreview, wantPreview)
+	}
+	if strings.Contains(afterLatestRecall.LastMessagePreview, "机密敏感文本") {
+		t.Fatalf("recalled text leaked into LastMessagePreview: %q", afterLatestRecall.LastMessagePreview)
+	}
+
+	// DissolveGroup succeeds for owner and removes group cleanly.
+	if err := store.DissolveGroup(ctx, "all", grp.ID, "user-self"); err != nil {
+		t.Fatalf("DissolveGroup failed: %v", err)
+	}
+	if _, err := store.GetGroup(ctx, "all", grp.ID, "user-self"); err == nil {
+		t.Fatalf("expected group to be dissolved")
 	}
 }

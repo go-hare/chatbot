@@ -20,4 +20,5 @@ type Store interface {
 	GetCheckinCursor(ctx context.Context, agentID, groupID string) (AgentCheckinCursor, bool, error)
 	UpsertCheckinCursor(ctx context.Context, cursor AgentCheckinCursor) (AgentCheckinCursor, error)
 	DeleteCheckinCursorsForAgent(ctx context.Context, agentID string) error
+	DeleteCheckinCursorsForGroup(ctx context.Context, groupID string) error
 }

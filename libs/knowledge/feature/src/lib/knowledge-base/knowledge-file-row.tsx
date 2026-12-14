@@ -47,40 +47,23 @@ function formatShortTime(iso: string): string {
   return `${date.getFullYear()}/${month}/${day}`;
 }
 
+function hasDownloadUrl(file: KnowledgeFile): boolean {
+  return Boolean(file.url?.trim());
+}
+
 function triggerFileDownload(file: KnowledgeFile): void {
-  if (typeof document === 'undefined') {
+  const url = file.url?.trim();
+  if (typeof document === 'undefined' || !url) {
     return;
   }
 
   const anchor = document.createElement('a');
-  let ephemeralUrl: string | null = null;
-
-  if (file.url) {
-    anchor.href = file.url;
-  } else if (
-    typeof Blob !== 'undefined' &&
-    typeof URL !== 'undefined' &&
-    typeof URL.createObjectURL === 'function'
-  ) {
-    ephemeralUrl = URL.createObjectURL(
-      new Blob([file.name], {
-        type: file.mimeType || 'application/octet-stream',
-      })
-    );
-    anchor.href = ephemeralUrl;
-  } else {
-    return;
-  }
-
+  anchor.href = url;
   anchor.download = file.name;
   anchor.rel = 'noopener';
   document.body.appendChild(anchor);
   anchor.click();
   document.body.removeChild(anchor);
-
-  if (ephemeralUrl && typeof URL.revokeObjectURL === 'function') {
-    URL.revokeObjectURL(ephemeralUrl);
-  }
 }
 
 function buildKnowledgeFileMenuItems(
@@ -99,12 +82,16 @@ function buildKnowledgeFileMenuItems(
           },
         ]
       : []),
-    {
-      id: 'download',
-      label: '下载',
-      icon: <Download className="h-3.5 w-3.5" />,
-      onAction: () => triggerFileDownload(file),
-    },
+    ...(hasDownloadUrl(file)
+      ? [
+          {
+            id: 'download',
+            label: '下载',
+            icon: <Download className="h-3.5 w-3.5" />,
+            onAction: () => triggerFileDownload(file),
+          },
+        ]
+      : []),
     {
       id: 'delete',
       label: '删除',
@@ -127,6 +114,7 @@ export function KnowledgeFileRow({
   onPreviewFile,
 }: KnowledgeFileRowProps) {
   const shortTime = formatShortTime(file.uploadedAt);
+  const canDownload = hasDownloadUrl(file);
 
   const handleOpenPreview = () => {
     onPreviewFile?.(toKnowledgePreviewItem(file));
@@ -189,8 +177,11 @@ export function KnowledgeFileRow({
         <button
           type="button"
           aria-label={`下载 ${file.name}`}
+          aria-disabled={!canDownload}
+          disabled={!canDownload}
+          title={canDownload ? `下载 ${file.name}` : '文件暂无可下载地址'}
           onClick={() => triggerFileDownload(file)}
-          className="kb-dl flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted opacity-0 transition-opacity hover:bg-line-subtle hover:text-ink group-hover:opacity-100 focus-visible:opacity-100"
+          className="kb-dl flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted opacity-0 transition-opacity hover:bg-line-subtle hover:text-ink group-hover:opacity-100 focus-visible:opacity-100 disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Download className="h-3.5 w-3.5" />
         </button>
@@ -216,6 +207,7 @@ export function KnowledgeFileCard({
   onPreviewFile,
 }: KnowledgeFileRowProps) {
   const shortTime = formatShortTime(file.uploadedAt);
+  const canDownload = hasDownloadUrl(file);
 
   const handleOpenPreview = () => {
     onPreviewFile?.(toKnowledgePreviewItem(file));
@@ -281,8 +273,11 @@ export function KnowledgeFileCard({
         <button
           type="button"
           aria-label={`下载 ${file.name}`}
+          aria-disabled={!canDownload}
+          disabled={!canDownload}
+          title={canDownload ? `下载 ${file.name}` : '文件暂无可下载地址'}
           onClick={() => triggerFileDownload(file)}
-          className="kb-dl flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink"
+          className="kb-dl flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
         >
           <Download className="h-3.5 w-3.5" />
         </button>

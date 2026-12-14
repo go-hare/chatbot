@@ -64,6 +64,7 @@ export function CollabModeModal({
     group.collab?.checkerAgentId ?? agents[1]?.id ?? agents[0]?.id ?? ''
   );
   const [draftRules, setDraftRules] = useState(group.collab?.rules ?? '');
+  const [rulesError, setRulesError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!isOpen) {
@@ -75,6 +76,7 @@ export function CollabModeModal({
     setDraftDoerId(current.doerAgentId ?? agents[0]?.id ?? '');
     setDraftCheckerId(current.checkerAgentId ?? agents[1]?.id ?? agents[0]?.id ?? '');
     setDraftRules(current.rules ?? '');
+    setRulesError(null);
   }, [isOpen, group.id, group.collab, agents]);
 
   const visibleOptions = COLLAB_MODES.filter(
@@ -98,6 +100,11 @@ export function CollabModeModal({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault();
+    if (draftMode === 'own' && draftRules.trim() === '') {
+      setRulesError('请输入自定义协作规则');
+      return;
+    }
+    setRulesError(null);
     const nextConfig: GroupCollabConfig =
       draftMode === 'lead'
         ? { mode: 'lead', leadAgentId: draftLeadId || agents[0]?.id }
@@ -149,7 +156,10 @@ export function CollabModeModal({
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      onClick={() => setDraftMode(option.mode)}
+                      onClick={() => {
+                        setDraftMode(option.mode);
+                        setRulesError(null);
+                      }}
                       className={cn(
                         'flex w-full cursor-pointer flex-col rounded-card border-[1.5px] px-3.5 py-3 text-left transition-all',
                         selected
@@ -214,10 +224,21 @@ export function CollabModeModal({
                     id="collab-custom-rules"
                     rows={3}
                     value={draftRules}
-                    onChange={(event) => setDraftRules(event.target.value)}
+                    aria-invalid={Boolean(rulesError)}
+                    onChange={(event) => {
+                      setDraftRules(event.target.value);
+                      if (rulesError) {
+                        setRulesError(null);
+                      }
+                    }}
                     placeholder="在这里写规则"
                     className="ui-input w-full resize-none px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle focus:ring-2 focus:ring-line-ink/15"
                   />
+                  {rulesError ? (
+                    <p role="alert" className="text-ui-xs font-medium text-danger">
+                      {rulesError}
+                    </p>
+                  ) : null}
                 </div>
               ) : null}
 

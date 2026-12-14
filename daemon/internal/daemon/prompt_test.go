@@ -251,3 +251,116 @@ func TestBuildChatPromptWithScheduleTools(t *testing.T) {
 		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
 	}
 }
+
+func TestBuildChatPromptWithGroupRules(t *testing.T) {
+	t.Parallel()
+
+	ownerTask := protocol.DaemonTask{
+		GroupName:   "Platform",
+		SenderName:  "Alice",
+		Prompt:      "Summarize the release checklist.",
+		GroupRules:  "1. 统一使用中文回复。\n2. 引用文档需给出文件名。",
+		IsOwnerTurn: true,
+	}
+
+	ownerPrompt := BuildChatPrompt(ownerTask)
+	wantRules := "## 群聊规则\n1. 统一使用中文回复。\n2. 引用文档需给出文件名。"
+	if !strings.Contains(ownerPrompt, wantRules) {
+		t.Fatalf("owner prompt missing group rules section:\n%s", ownerPrompt)
+	}
+
+	// Non-owner turn must keep host safety disclaimer strictly ABOVE group rules.
+	nonOwnerTask := ownerTask
+	nonOwnerTask.IsOwnerTurn = false
+	nonOwnerPrompt := BuildChatPrompt(nonOwnerTask)
+	safetyIdx := strings.Index(nonOwnerPrompt, "Security Notice:")
+	rulesIdx := strings.Index(nonOwnerPrompt, "## 群聊规则")
+	if safetyIdx < 0 || rulesIdx < 0 {
+		t.Fatalf("non-owner prompt must contain both Security Notice and ## 群聊规则:\n%s", nonOwnerPrompt)
+	}
+	if safetyIdx >= rulesIdx {
+		t.Fatalf("Security Notice (idx=%d) must appear above ## 群聊规则 (idx=%d):\n%s", safetyIdx, rulesIdx, nonOwnerPrompt)
+	}
+
+	// Empty or whitespace-only rules must omit the section.
+	emptyRulesTask := ownerTask
+	emptyRulesTask.GroupRules = "   \n\t  "
+	emptyPrompt := BuildChatPrompt(emptyRulesTask)
+	if strings.Contains(emptyPrompt, "## 群聊规则") {
+		t.Fatalf("prompt with empty GroupRules must omit ## 群聊规则:\n%s", emptyPrompt)
+	}
+}
+
+func TestBuildChatPromptWithKnowledgeFiles(t *testing.T) {
+	t.Parallel()
+
+	baseTask := protocol.DaemonTask{
+		GroupName:   "Knowledge",
+		SenderName:  "Alice",
+		Prompt:      "What is our deployment policy?",
+		IsOwnerTurn: true,
+	}
+
+	// Empty knowledge files must omit section.
+	emptyPrompt := BuildChatPromptWithOptions(baseTask, BuildChatPromptOptions{})
+	if strings.Contains(emptyPrompt, "## 群知识库文件") {
+		t.Fatalf("prompt without knowledge files must omit ## 群知识库文件:\n%s", emptyPrompt)
+	}
+
+	// Mix of locally staged and index-only knowledge files.
+	got := BuildChatPromptWithOptions(baseTask, BuildChatPromptOptions{
+		StagedKnowledgeFiles: []StagedKnowledgeFile{
+			{
+				Name:        "deploy-policy.md",
+				MimeType:    "text/markdown",
+				Size:        1536,
+				AddedByName: "Alice",
+				LocalPath:   "/tmp/kb-123/01-deploy-policy.md",
+			},
+			{
+				Name:        "architecture-diagram.pdf",
+				MimeType:    "application/pdf",
+				Size:        3670016, // 3.5 MB
+				AddedByName: "Bob",
+				LocalPath:   "",
+			},
+			{
+				Name: "tiny-note.txt",
+				Size: 512,
+			},
+		},
+	})
+
+	for _, want := range []string{
+		"## 群知识库文件",
+		"- `deploy-policy.md` (1.5 KB, 添加人: Alice)，本地路径: /tmp/kb-123/01-deploy-policy.md",
+		"- `architecture-diagram.pdf` (3.5 MB, 添加人: Bob)",
+		"- `tiny-note.txt` (512 B)",
+		knowledgeReadReminder,
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("prompt missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "architecture-diagram.pdf` (3.5 MB, 添加人: Bob)，本地路径:") {
+		t.Errorf("index-only knowledge file must not include 本地路径:\n%s", got)
+	}
+
+	// Fallback to index-only rendering when task.KnowledgeFiles is populated without StagedKnowledgeFiles.
+	indexOnlyTask := baseTask
+	indexOnlyTask.KnowledgeFiles = []protocol.TaskKnowledgeFile{
+		{
+			ID:          "kb-1",
+			Name:        "runbook.md",
+			Size:        2048,
+			AddedByName: "Carol",
+		},
+	}
+	indexOnlyPrompt := BuildChatPrompt(indexOnlyTask)
+	if !strings.Contains(indexOnlyPrompt, "## 群知识库文件\n- `runbook.md` (2 KB, 添加人: Carol)") {
+		t.Fatalf("expected index-only knowledge section, got:\n%s", indexOnlyPrompt)
+	}
+	if strings.Contains(indexOnlyPrompt, "本地路径:") || strings.Contains(indexOnlyPrompt, knowledgeReadReminder) {
+		t.Fatalf("index-only prompt must not mention local paths:\n%s", indexOnlyPrompt)
+	}
+}

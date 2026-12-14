@@ -300,4 +300,38 @@ describe('useSettingsStore', () => {
         .workspaces.some((ws) => ws.id === DEFAULT_WORKSPACE_ID)
     ).toBe(false);
   });
+
+  it('rolls back updateSettings and updateUserProfile when transport rejects', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    try {
+      useSettingsStore.getState().hydrateSettings({ currentUser: SELF_USER });
+      const initialSettings = useSettingsStore.getState().settings;
+
+      vi.spyOn(transport, 'updateUserSettings').mockRejectedValueOnce(
+        new Error('settings save failed')
+      );
+      await useSettingsStore.getState().updateSettings({
+        density: 'compact',
+        soundEnabled: true,
+      });
+      expect(useSettingsStore.getState().settings).toEqual(initialSettings);
+
+      vi.spyOn(transport, 'updateUserProfile').mockRejectedValueOnce(
+        new Error('profile save failed')
+      );
+      await useSettingsStore.getState().updateUserProfile({
+        name: '失败的新名字',
+        intro: '失败的新简介',
+      });
+      expect(useSettingsStore.getState().currentUser).toEqual(SELF_USER);
+      expect(emitted.at(-1)).toEqual({ type: 'user.updated', user: SELF_USER });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });

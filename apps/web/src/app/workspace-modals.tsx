@@ -16,13 +16,14 @@ import { useGroupStore } from '@chatbot/group-data-access';
 import { AddMembersPopover, CreateGroupModal } from '@chatbot/group-feature';
 import { useSettingsStore } from '@chatbot/settings-data-access';
 import { ProfileCardModal, SettingsModal } from '@chatbot/settings-feature';
-import { SEED_HUMAN_CONTACTS } from '@chatbot/shared-data-access-api';
 import type { AppUpdateState } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
   ChatGroup,
   ContactRelationStatus,
   CreateGroupInput,
+  GroupInvite,
+  HumanSender,
   Sender,
 } from '@chatbot/shared-util-domain';
 import type { ActiveModal, WorkspaceUiState } from './use-workspace-ui-state';
@@ -34,6 +35,10 @@ export interface WorkspaceModalsProps {
   readonly railAgents: readonly AgentSender[];
   readonly activeAgents: readonly AgentSender[];
   readonly onAgentCreated?: (agent: AgentSender) => Promise<void> | void;
+  readonly onCreateGroupInvite?: (
+    groupId: string,
+    reset?: boolean
+  ) => Promise<GroupInvite>;
   readonly onLogout?: () => Promise<void> | void;
   readonly updateState?: AppUpdateState | null;
   readonly onCheckForUpdates?: () => Promise<void> | void;
@@ -48,6 +53,7 @@ export function WorkspaceModals({
   railAgents,
   activeAgents,
   onAgentCreated,
+  onCreateGroupInvite,
   onLogout,
   updateState,
   onCheckForUpdates,
@@ -55,6 +61,7 @@ export function WorkspaceModals({
   onInstallUpdate,
 }: WorkspaceModalsProps) {
   const currentUser = useSettingsStore((s) => s.currentUser);
+  const workspaceMembers = useSettingsStore((s) => s.workspaceMembers);
   const availableAgents = useAgentStore((s) => s.availableAgents);
   const groups = useGroupStore((s) => s.groups);
   const friendsByMemberId = useContactsStore((s) => s.friendsByMemberId);
@@ -83,11 +90,50 @@ export function WorkspaceModals({
 
   const inviteCandidates = useMemo<readonly Sender[]>(() => {
     if (!activeGroup) return [];
-    const memberIds = new Set(activeGroup.members.map((m) => m.id));
-    return [...SEED_HUMAN_CONTACTS, ...availableAgents].filter(
-      (candidate) => !memberIds.has(candidate.id)
-    );
-  }, [activeGroup, availableAgents]);
+    const excludedIds = new Set(activeGroup.members.map((m) => m.id));
+    if (currentUser?.id) {
+      excludedIds.add(currentUser.id);
+    }
+
+    const byId = new Map<string, Sender>();
+    for (const member of workspaceMembers) {
+      if (excludedIds.has(member.userId) || byId.has(member.userId)) {
+        continue;
+      }
+      const human: HumanSender = {
+        kind: 'human',
+        id: member.userId,
+        name: member.name,
+        ...(member.avatar ? { avatar: member.avatar } : {}),
+      };
+      byId.set(human.id, human);
+    }
+
+    const realFriends = currentUser
+      ? (friendsByMemberId[currentUser.id] ?? [])
+      : [];
+    for (const friend of realFriends) {
+      if (excludedIds.has(friend.id) || byId.has(friend.id)) {
+        continue;
+      }
+      byId.set(friend.id, friend);
+    }
+
+    for (const agent of availableAgents) {
+      if (agent.archivedAt || excludedIds.has(agent.id) || byId.has(agent.id)) {
+        continue;
+      }
+      byId.set(agent.id, agent);
+    }
+
+    return Array.from(byId.values());
+  }, [
+    activeGroup,
+    currentUser,
+    workspaceMembers,
+    friendsByMemberId,
+    availableAgents,
+  ]);
 
   const agentSettingsAgent = findAgent(
     activeModal.kind === 'agent-settings' ? activeModal.agentId : null
@@ -303,10 +349,12 @@ export function WorkspaceModals({
       <InviteOthersModal
         isOpen={activeModal.kind === 'invite-others'}
         onOpenChange={closeWhen('invite-others')}
-        groupId={activeGroup?.id ?? null}
-        groupName={activeGroup?.name ?? ''}
+        groupId={activeGroup && !activeGroup.isDirect ? activeGroup.id : null}
+        groupName={activeGroup && !activeGroup.isDirect ? activeGroup.name : ''}
+        currentUserId={currentUser?.id}
         candidates={inviteCandidates}
         onAddMember={handleAddMember}
+        onCreateGroupInvite={onCreateGroupInvite}
       />
 
       <AddFriendModal
@@ -329,7 +377,7 @@ export function WorkspaceModals({
         ownAgents={railAgents}
         onOpenWakeModal={(agent) => ui.openAgentWake(agent.id)}
         onOpenProfileCard={(agent) => ui.openAgentCard(agent.id)}
-        onReconnectAgent={ui.openPairingForAgent}
+        onOpenRuntimes={() => ui.openSettings('runtimes')}
       />
 
       <AgentProfileCardModal

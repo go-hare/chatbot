@@ -126,22 +126,28 @@ func (s *PostgresStore) RegisterUser(ctx context.Context, in RegisterUserInput) 
 			}
 		}
 
-		memoGroup := model.ChatGroup{
-			ID:          "grp-memo-" + shortID(),
-			WorkspaceID: wsID,
-			Name:        "个人备忘录",
-			Topic:       "个人笔记、灵感记录与日常备忘",
-			Category:    "个人工作台",
-			Members:     []model.Sender{model.SenderFromHuman(user, uid)},
-			Visibility:  "private",
-			CreatedAt:   now,
-			OwnerID:     uid,
-			IsDirect:    true,
-			UpdatedAt:   now,
-		}
-		gRow := groupRowFromModel(memoGroup)
-		if err := tx.Create(&gRow).Error; err != nil {
-			return err
+		for _, seed := range buildNewUserOnboarding(wsID, user, now) {
+			gRow := groupRowFromModel(seed.Group)
+			if err := tx.Create(&gRow).Error; err != nil {
+				return err
+			}
+			for _, msg := range seed.Messages {
+				mRow := messageRowFromModel(wsID, msg)
+				if err := tx.Create(&mRow).Error; err != nil {
+					return err
+				}
+			}
+			if seed.Group.LastSeq > 0 {
+				if _, err := s.upsertGroupMemberRead(tx, seed.Group.ID, uid, seed.Group.LastSeq); err != nil {
+					return err
+				}
+			}
+			if seed.Group.Pinned || seed.Group.Muted {
+				pinned, muted := seed.Group.Pinned, seed.Group.Muted
+				if err := s.upsertGroupMemberPref(tx, seed.Group.ID, uid, &pinned, &muted); err != nil {
+					return err
+				}
+			}
 		}
 
 		account = model.AuthAccount{

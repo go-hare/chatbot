@@ -1540,25 +1540,34 @@ var claudeBlockedArgs = map[string]blockedArgMode{
 }
 
 func buildClaudeArgs(opts ExecOptions, logger *slog.Logger) []string {
+	permissionMode := "bypassPermissions"
+	disallowedTools := "AskUserQuestion"
+	if opts.RestrictedMode {
+		permissionMode = "plan"
+		disallowedTools = "AskUserQuestion,Bash,Edit,Write,NotebookEdit,MultiEdit"
+	}
+
 	args := []string{
 		"-p",
 		"--output-format", "stream-json",
 		"--input-format", "stream-json",
 		"--verbose",
 		"--include-partial-messages",
-		"--permission-mode", "bypassPermissions",
+		"--permission-mode", permissionMode,
 		// AskUserQuestion is Claude Code's built-in interactive question tool.
 		// The daemon runs Claude in non-interactive stream-json mode and has
 		// no UI for the prompt to render in, so a call returns an empty
 		// answer and the agent ends up "inferring" silently — the user
 		// never sees the question (see GitHub #2588). User-facing
 		// clarification belongs in an issue comment instead.
-		"--disallowedTools", "AskUserQuestion",
+		"--disallowedTools", disallowedTools,
 	}
-	if hasManagedMcpConfig(opts.McpConfig) {
+	if opts.RestrictedMode || hasManagedMcpConfig(opts.McpConfig) {
 		// A saved agent-level config is authoritative, including an explicitly
-		// empty object. With no managed config, omit strict mode so Claude can
-		// inherit the user's local runtime MCP servers.
+		// empty object. RestrictedMode always forces strict mode so non-owner
+		// turns cannot inherit host ~/.claude.json MCP servers. With no managed
+		// config in owner mode, omit strict mode so Claude can inherit the
+		// user's local runtime MCP servers.
 		args = append(args, "--strict-mcp-config")
 	}
 	if opts.Model != "" {
@@ -1582,18 +1591,28 @@ func buildClaudeArgs(opts ExecOptions, logger *slog.Logger) []string {
 		args = append(args, "--resume", opts.ResumeSessionID)
 	}
 	blockedArgs := claudeBlockedArgs
-	if opts.ClaudeSettingsPath != "" {
-		// The daemon-owned --settings file is the enforcement layer for disabled
-		// inherited skills. Drop competing per-agent/default flags only while that
-		// policy is active, then append the managed file last.
-		blockedArgs = make(map[string]blockedArgMode, len(claudeBlockedArgs)+1)
+	if opts.ClaudeSettingsPath != "" || opts.RestrictedMode {
+		blockedArgs = make(map[string]blockedArgMode, len(claudeBlockedArgs)+5)
 		for key, mode := range claudeBlockedArgs {
 			blockedArgs[key] = mode
 		}
-		blockedArgs["--settings"] = blockedWithValue
+		if opts.ClaudeSettingsPath != "" {
+			// The daemon-owned --settings file is the enforcement layer for disabled
+			// inherited skills. Drop competing per-agent/default flags only while that
+			// policy is active, then append the managed file last.
+			blockedArgs["--settings"] = blockedWithValue
+		}
+		if opts.RestrictedMode {
+			blockedArgs["--dangerously-skip-permissions"] = blockedStandalone
+			blockedArgs["--disallowedTools"] = blockedWithValue
+			blockedArgs["--allowedTools"] = blockedWithValue
+			blockedArgs["--strict-mcp-config"] = blockedStandalone
+		}
 	}
 	args = append(args, filterCustomArgs(opts.ExtraArgs, blockedArgs, logger)...)
-	args = append(args, filterCustomArgs(opts.CustomArgs, blockedArgs, logger)...)
+	if !opts.RestrictedMode {
+		args = append(args, filterCustomArgs(opts.CustomArgs, blockedArgs, logger)...)
+	}
 	if opts.ClaudeSettingsPath != "" {
 		args = append(args, "--settings", opts.ClaudeSettingsPath)
 	}

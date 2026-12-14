@@ -786,15 +786,19 @@ func copilotUsageFileSupported(cfg Config) bool {
 func buildCopilotArgs(opts ExecOptions, logger *slog.Logger) []string {
 	args := []string{
 		"--output-format", "json",
-		"--allow-all", // tools + paths + URLs — full headless mode
-		"--no-ask-user",
 	}
+	if !opts.RestrictedMode {
+		args = append(args, "--allow-all") // tools + paths + URLs — full headless mode
+	}
+	args = append(args, "--no-ask-user")
 	if opts.Model != "" {
 		args = append(args, "--model", opts.Model)
 	}
 	if opts.ResumeSessionID != "" {
 		args = append(args, "--resume", opts.ResumeSessionID)
 	}
-	args = append(args, filterCustomArgs(opts.CustomArgs, copilotBlockedArgs, logger)...)
+	if !opts.RestrictedMode {
+		args = append(args, filterCustomArgs(opts.CustomArgs, copilotBlockedArgs, logger)...)
+	}
 	return args
 }

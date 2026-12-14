@@ -24,6 +24,7 @@ import {
   formatOptionListReplyText,
   inferReceiptFromReplyMessage,
   isOptionListToolName,
+  isQuestionDraftValid,
   parseOptionListSchema,
 } from './option-list-card';
 
@@ -405,20 +406,60 @@ describe('OptionListCard and helpers', () => {
     }) as HTMLButtonElement;
     expect(submitAfterTwo.disabled).toBe(false);
 
-    // 3rd regular option is blocked by maxSelections
+    // 3rd regular option AND custom option are blocked by maxSelections (2)
     expect(logsBox.disabled).toBe(true);
+    expect(customBox.disabled).toBe(true);
     fireEvent.click(logsBox);
     expect(logsBox.getAttribute('aria-checked')).toBe('false');
-
-    // Add custom supplement via 其他…
     fireEvent.click(customBox);
+    expect(customBox.getAttribute('aria-checked')).toBe('false');
+
+    // Direct validator rejects selectedIds + customSelected exceeding maxSelections
+    expect(
+      isQuestionDraftValid(
+        {
+          id: 'q-max',
+          question: '最多选 2 项',
+          selectionMode: 'multi',
+          allowCustom: true,
+          minSelections: 1,
+          maxSelections: 2,
+          options: [
+            { id: 'metrics', label: '指标采集' },
+            { id: 'tracing', label: '链路追踪' },
+            { id: 'logs', label: '日志聚合' },
+          ],
+        },
+        {
+          selectedIds: ['metrics', 'tracing'],
+          customSelected: true,
+          customText: '优先接入 Prometheus',
+        }
+      )
+    ).toBe(false);
+
+    // Unselect 1 regular option so custom option counts as the 2nd selection within maxSelections
+    fireEvent.click(tracingBox);
+    expect(customBox.disabled).toBe(false);
+    fireEvent.click(customBox);
+
+    // With 1 regular + customSelected = 2 (maxSelections), other regular options are blocked
+    expect(tracingBox.disabled).toBe(true);
+    expect(logsBox.disabled).toBe(true);
+
+    // Empty custom text does not yet satisfy minSelections (2)
+    expect(
+      (within(card).getByRole('button', { name: /确认提交/ }) as HTMLButtonElement)
+        .disabled
+    ).toBe(true);
+
     const customInput = within(card).getByPlaceholderText(
       '输入你的补充或自定义想法…'
     );
     fireEvent.change(customInput, { target: { value: '优先接入 Prometheus' } });
 
     fireEvent.click(
-      within(card).getByRole('button', { name: '确认提交 (3)' })
+      within(card).getByRole('button', { name: '确认提交 (2)' })
     );
 
     await waitFor(() => {
@@ -426,13 +467,12 @@ describe('OptionListCard and helpers', () => {
         message,
         toolCallId: 'tc-opt-multi',
         formattedText:
-          '@Claude 架构师 我选择：**指标采集**、**链路追踪**（补充：优先接入 Prometheus）',
+          '@Claude 架构师 我选择：**指标采集**（补充：优先接入 Prometheus）',
       });
     });
 
     const receipt = await screen.findByTestId('option-list-receipt');
     expect(receipt.textContent).toContain('指标采集');
-    expect(receipt.textContent).toContain('链路追踪');
     expect(receipt.textContent).toContain('优先接入 Prometheus');
   });
 

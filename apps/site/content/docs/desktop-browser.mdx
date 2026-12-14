@@ -1,0 +1,27 @@
+---
+title: 桌面端侧边栏浏览器与自动化
+description: ChatBot 多标签 WebContentsView 视图池、三层 Z 序栈、原生事件托管及 Agent 操控桥接
+---
+
+在 ChatBot 的 Electron 桌面端（`apps/desktop`）中，右侧多标签画布同时承载 PDF.js 文档、Markdown、Mermaid 图表与代码预览，以及完整的原生 Chromium 浏览环境与 Agent 自动化通道。
+
+## 多标签视图池与三层 Z 序栈
+
+1. **WebContentsView 实例池**：每个浏览器标签对应独立的 `WebContentsView`，切换标签或临时切回纯文档预览时保持网页状态不销毁。
+2. **三层 Z 序栈**：主窗口采用 Electron `BaseWindow` 叠加 `clipLayer`、`hubView` 与 `catcherLayer` 三层视图，前端弹出模态框或菜单时底层网页画面依然保持可见，无需整体隐藏网页导致白屏闪烁。
+3. **内置交互增强**：支持页内文本搜索、整页截图直接插入对话草稿、自定义右键菜单与链接引用。
+
+## 原生事件与安全边界
+
+主进程托管了关键的网页原生行为，避免系统弹窗穿破前端层：
+
+- 接管网页内 `alert` / `confirm` / `prompt` 对话框，交由前端统一浮层渲染。
+- 控制设备选择器（蓝牙 / USB 等）、下载目录路由与文件上传校验。
+- 为自动化操作设置安全域名校验与独占控制锁（`TabControlLockManager`），同一时间同一标签页只允许单一控制源操作，支持人工随时接管。
+
+## Agent 自动化与 WebMCP 桥接
+
+`sidebar-browser-agent.ts` 与 `guest-webmcp-controller.ts` 为侧边栏浏览器提供两组自动化能力：
+
+- **CDP 元素快照与操作**：通过调试器采集页面可见交互节点（按钮、输入框、链接等）并生成稳定选择器，执行点击、输入、导航与整页截图。
+- **WebMCP 工具注入与调用**：支持在页面上下文发现与调用声明的 WebMCP 工具，并通过本地回环桥接服务向 Agent 暴露结构化能力。

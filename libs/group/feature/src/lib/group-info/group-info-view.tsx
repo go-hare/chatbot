@@ -22,7 +22,9 @@ export interface GroupInfoViewProps {
   readonly group: ChatGroup;
   readonly humans: readonly HumanSender[];
   readonly agents: readonly AgentSender[];
-  readonly ownerId: string;
+  readonly ownerId?: string;
+  readonly currentUserId?: string;
+  readonly isGroupOwner: boolean;
   readonly ownAgentIdSet: ReadonlySet<string>;
   readonly collabSummary: ResolvedCollabSummary;
   readonly onClose: () => void;
@@ -36,7 +38,6 @@ export interface GroupInfoViewProps {
   readonly onOpenWakeSettings?: (agent: AgentSender) => void;
   readonly onUpdateGroupSettings: (patch: GroupSettingsPatch) => void;
   readonly onRemoveMember: (memberId: string) => void;
-  readonly onTransferOwner: (memberId: string) => void;
   readonly onLeaveGroup: () => void;
 }
 
@@ -64,6 +65,8 @@ export function GroupInfoView({
   humans,
   agents,
   ownerId,
+  currentUserId,
+  isGroupOwner,
   ownAgentIdSet,
   collabSummary,
   onClose,
@@ -77,7 +80,6 @@ export function GroupInfoView({
   onOpenWakeSettings,
   onUpdateGroupSettings,
   onRemoveMember,
-  onTransferOwner,
   onLeaveGroup,
 }: GroupInfoViewProps) {
   const [confirmLeave, setConfirmLeave] = useState(false);
@@ -215,6 +217,8 @@ export function GroupInfoView({
         humans={humans}
         agents={agents}
         ownerId={ownerId}
+        currentUserId={currentUserId}
+        isGroupOwner={isGroupOwner}
         ownAgentIdSet={ownAgentIdSet}
         collabSummary={collabSummary}
         onOpenAddMembers={onOpenAddMembers}
@@ -222,7 +226,6 @@ export function GroupInfoView({
         onMentionAgent={onMentionAgent}
         onOpenWakeSettings={onOpenWakeSettings}
         onRemoveMember={onRemoveMember}
-        onTransferOwner={onTransferOwner}
       />
 
       <div className="space-y-2 border-t border-line px-5 py-5">
@@ -238,13 +241,15 @@ export function GroupInfoView({
             onLeaveGroup();
           }}
         />
-        <button
-          type="button"
-          onClick={onOpenDissolve}
-          className="ui-btn-danger flex w-full cursor-pointer items-center justify-center rounded-item py-2.5 text-ui-base font-semibold hover:bg-danger/15"
-        >
-          解散群
-        </button>
+        {isGroupOwner ? (
+          <button
+            type="button"
+            onClick={onOpenDissolve}
+            className="ui-btn-danger flex w-full cursor-pointer items-center justify-center rounded-item py-2.5 text-ui-base font-semibold hover:bg-danger/15"
+          >
+            解散群
+          </button>
+        ) : null}
       </div>
     </InfoDrawerShell>
   );

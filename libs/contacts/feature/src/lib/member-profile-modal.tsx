@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { fetchAgentPublicSkills } from '@chatbot/contacts-data-access';
 import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
+  buildCardShareUrl,
   resolveAgentPlatformMeta,
   resolveAgentWakeMode,
   type AgentSender,
@@ -233,8 +234,8 @@ export function MemberProfileModal({
   const statusRing = member ? resolveStatusRing(member) : null;
   const role = member ? resolveMemberRole(member, isOwnAgent) : null;
 
-  const cardCode = member?.cardCode ?? member?.id ?? '';
-  const cardShareUrl = `https://chatbot.local/c/${cardCode}`;
+  const cardCode = member?.cardCode?.trim() || null;
+  const cardShareUrl = cardCode ? buildCardShareUrl(cardCode) : '';
   const introText = member?.intro?.trim()
     ? member.intro.trim()
     : isAgent
@@ -342,7 +343,7 @@ export function MemberProfileModal({
   };
 
   const handleCopyCardLink = async () => {
-    if (!member) {
+    if (!member || !cardShareUrl) {
       return;
     }
     const ok = await getDesktopBridge().copyText(cardShareUrl);
@@ -546,20 +547,22 @@ export function MemberProfileModal({
                         <Pencil className="h-4 w-4" />
                         <span>编辑我的资料</span>
                       </button>
-                      <button
-                        type="button"
-                        aria-label="复制名片链接"
-                        onClick={() => {
-                          void handleCopyCardLink();
-                        }}
-                        className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
-                      >
-                        {copiedLink ? (
-                          <Check className="h-4 w-4 text-status-online" />
-                        ) : (
-                          <Link2 className="h-4 w-4" />
-                        )}
-                      </button>
+                      {cardShareUrl ? (
+                        <button
+                          type="button"
+                          aria-label="复制名片链接"
+                          onClick={() => {
+                            void handleCopyCardLink();
+                          }}
+                          className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
+                        >
+                          {copiedLink ? (
+                            <Check className="h-4 w-4 text-status-online" />
+                          ) : (
+                            <Link2 className="h-4 w-4" />
+                          )}
+                        </button>
+                      ) : null}
                     </div>
                   ) : null}
 
@@ -590,20 +593,22 @@ export function MemberProfileModal({
                           <Settings className="h-3.5 w-3.5" />
                           <span>Agent 设置</span>
                         </button>
-                        <button
-                          type="button"
-                          aria-label="复制名片链接"
-                          onClick={() => {
-                            void handleCopyCardLink();
-                          }}
-                          className="inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
-                        >
-                          {copiedLink ? (
-                            <Check className="h-4 w-4 text-status-online" />
-                          ) : (
-                            <Link2 className="h-4 w-4" />
-                          )}
-                        </button>
+                        {cardShareUrl ? (
+                          <button
+                            type="button"
+                            aria-label="复制名片链接"
+                            onClick={() => {
+                              void handleCopyCardLink();
+                            }}
+                            className="inline-flex h-[38px] w-[38px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
+                          >
+                            {copiedLink ? (
+                              <Check className="h-4 w-4 text-status-online" />
+                            ) : (
+                              <Link2 className="h-4 w-4" />
+                            )}
+                          </button>
+                        ) : null}
                       </div>
                     </div>
                   ) : null}
@@ -683,20 +688,22 @@ export function MemberProfileModal({
                           </button>
                         )}
 
-                        <button
-                          type="button"
-                          aria-label="复制名片链接"
-                          onClick={() => {
-                            void handleCopyCardLink();
-                          }}
-                          className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
-                        >
-                          {copiedLink ? (
-                            <Check className="h-4 w-4 text-status-online" />
-                          ) : (
-                            <Link2 className="h-4 w-4" />
-                          )}
-                        </button>
+                        {cardShareUrl ? (
+                          <button
+                            type="button"
+                            aria-label="复制名片链接"
+                            onClick={() => {
+                              void handleCopyCardLink();
+                            }}
+                            className="inline-flex h-[42px] w-[42px] shrink-0 cursor-pointer items-center justify-center rounded-full bg-surface-subtle text-ink transition-colors hover:bg-surface-hover"
+                          >
+                            {copiedLink ? (
+                              <Check className="h-4 w-4 text-status-online" />
+                            ) : (
+                              <Link2 className="h-4 w-4" />
+                            )}
+                          </button>
+                        ) : null}
                       </div>
 
                       {effectiveRelation === 'friend' && confirmingRemove ? (

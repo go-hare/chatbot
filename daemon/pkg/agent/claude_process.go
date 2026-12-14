@@ -193,12 +193,17 @@ func (b *claudeBackend) spawnClaudeProcess(ctx context.Context, execPath string,
 
 	args := buildClaudeArgs(opts, b.cfg.Logger)
 
-	// If the caller provided an MCP config, write it to a temp file and pass
-	// --mcp-config <path> so the agent uses a controlled set of MCP servers
-	// instead of inheriting from the outer Claude Code session.
+	// If the caller provided an MCP config (or RestrictedMode forces strict
+	// empty MCP config), write it to a temp file and pass --mcp-config <path>
+	// so the agent uses a controlled set of MCP servers instead of inheriting
+	// from the outer Claude Code session.
+	mcpConfig := opts.McpConfig
+	if opts.RestrictedMode {
+		mcpConfig = json.RawMessage("{}")
+	}
 	var mcpConfigPath string
-	if hasManagedMcpConfig(opts.McpConfig) {
-		path, err := writeMcpConfigToTemp(opts.McpConfig)
+	if hasManagedMcpConfig(mcpConfig) {
+		path, err := writeMcpConfigToTemp(mcpConfig)
 		if err != nil {
 			if sessionDir != "" {
 				_ = os.RemoveAll(sessionDir)
@@ -349,7 +354,10 @@ func (b *claudeBackend) warmFingerprint(execPath string, opts ExecOptions) strin
 		ConfigFiles:   configFiles,
 		BriefHash:     opts.WarmPoolBriefHash,
 		Env:           b.cfg.Env,
-		ExtraFlags:    []string{fmt.Sprintf("supplement=%t", opts.EnableTaskSupplement)},
+		ExtraFlags: []string{
+			fmt.Sprintf("supplement=%t", opts.EnableTaskSupplement),
+			fmt.Sprintf("restricted=%t", opts.RestrictedMode),
+		},
 	})
 }
 

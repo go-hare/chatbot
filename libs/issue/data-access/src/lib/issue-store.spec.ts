@@ -137,4 +137,94 @@ describe('useIssueStore', () => {
       ).toBe('todo');
     }
   });
+
+  it('deletes an issue returning bound groupId and removes issues on issue.deleted realtime events', async () => {
+    setChatTransport(new MockChatTransport());
+    await useIssueStore.getState().hydrate();
+
+    const target = useIssueStore.getState().issues[0];
+    expect(target).toBeDefined();
+    if (!target) {
+      return;
+    }
+
+    const result = await useIssueStore.getState().deleteIssue(target.id);
+    expect(result).toEqual({ deleted: true, groupId: target.groupId });
+    expect(
+      useIssueStore.getState().issues.some((item) => item.id === target.id)
+    ).toBe(false);
+
+    const remaining = useIssueStore.getState().issues[0];
+    expect(remaining).toBeDefined();
+    if (!remaining) {
+      return;
+    }
+
+    // Event from another workspace is ignored
+    useIssueStore.getState().applyRealtimeEvent({
+      type: 'issue.deleted',
+      workspaceId: 'ws-other',
+      issueId: remaining.id,
+      groupId: remaining.groupId,
+    });
+    expect(
+      useIssueStore.getState().issues.some((item) => item.id === remaining.id)
+    ).toBe(true);
+
+    // Event for active workspace removes the issue
+    useIssueStore.getState().applyRealtimeEvent({
+      type: 'issue.deleted',
+      workspaceId: remaining.workspaceId,
+      issueId: remaining.id,
+      groupId: remaining.groupId,
+    });
+    expect(
+      useIssueStore.getState().issues.some((item) => item.id === remaining.id)
+    ).toBe(false);
+  });
+
+  it('hydrates and retains archived statuses for recovery even when SSE sends active-only statuses', async () => {
+    const transport = new MockChatTransport();
+    setChatTransport(transport);
+    await useIssueStore.getState().hydrate();
+
+    const custom = await useIssueStore.getState().createStatus({
+      name: '待回归',
+      category: 'started',
+      color: '#d97706',
+      icon: 'half',
+    });
+    await useIssueStore.getState().updateStatus(custom.id, { archived: true });
+
+    // Simulate backend broadcastStatuses sending only active (non-archived) statuses
+    const activeOnly = useIssueStore
+      .getState()
+      .statuses.filter((st) => !st.archivedAt);
+    useIssueStore.getState().applyRealtimeEvent({
+      type: 'issue.statuses.updated',
+      statuses: activeOnly,
+    });
+    expect(
+      useIssueStore
+        .getState()
+        .statuses.some((st) => st.id === custom.id && Boolean(st.archivedAt))
+    ).toBe(true);
+
+    // Fresh hydrate with includeArchived=true loads archived status back
+    resetIssueStore();
+    await useIssueStore.getState().hydrate();
+    const archivedList = await useIssueStore.getState().listArchivedStatuses();
+    expect(archivedList.some((st) => st.id === custom.id)).toBe(true);
+
+    // Restoring archived status clears archivedAt
+    const restored = await useIssueStore
+      .getState()
+      .updateStatus(custom.id, { archived: false });
+    expect(restored.archivedAt).toBeUndefined();
+    expect(
+      useIssueStore
+        .getState()
+        .statuses.find((st) => st.id === custom.id)?.archivedAt
+    ).toBeUndefined();
+  });
 });

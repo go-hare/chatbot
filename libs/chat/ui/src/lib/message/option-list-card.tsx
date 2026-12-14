@@ -386,7 +386,7 @@ export function inferReceiptFromReplyMessage(
   };
 }
 
-interface QuestionDraftState {
+export interface QuestionDraftState {
   readonly selectedIds: readonly string[];
   readonly customSelected: boolean;
   readonly customText: string;
@@ -404,7 +404,7 @@ function countValidSelections(draft: QuestionDraftState): number {
   return draft.selectedIds.length + customCount;
 }
 
-function isQuestionDraftValid(
+export function isQuestionDraftValid(
   question: OptionListQuestion,
   draft: QuestionDraftState
 ): boolean {
@@ -412,9 +412,11 @@ function isQuestionDraftValid(
   if (validCount < question.minSelections) {
     return false;
   }
+  const totalSelected =
+    draft.selectedIds.length + (draft.customSelected ? 1 : 0);
   if (
     question.maxSelections !== undefined &&
-    draft.selectedIds.length > question.maxSelections
+    totalSelected > question.maxSelections
   ) {
     return false;
   }
@@ -642,9 +644,11 @@ export function OptionListCard(
           selectedIds: prev.selectedIds.filter((id) => id !== optionId),
         };
       }
+      const currentTotal =
+        prev.selectedIds.length + (prev.customSelected ? 1 : 0);
       if (
         currentQuestion.maxSelections !== undefined &&
-        prev.selectedIds.length >= currentQuestion.maxSelections
+        currentTotal >= currentQuestion.maxSelections
       ) {
         return prev;
       }
@@ -668,6 +672,13 @@ export function OptionListCard(
           selectedIds: [],
           customSelected: true,
         };
+      }
+      if (
+        !prev.customSelected &&
+        currentQuestion.maxSelections !== undefined &&
+        prev.selectedIds.length >= currentQuestion.maxSelections
+      ) {
+        return prev;
       }
       nextSelected = !prev.customSelected;
       return {
@@ -762,10 +773,14 @@ export function OptionListCard(
     void submitFormattedReply(formattedText, []);
   };
 
-  const reachedMaxRegularSelections =
+  const currentTotalSelected =
+    currentDraft.selectedIds.length + (currentDraft.customSelected ? 1 : 0);
+  const reachedMaxSelections =
     currentQuestion.selectionMode === 'multi' &&
     currentQuestion.maxSelections !== undefined &&
-    currentDraft.selectedIds.length >= currentQuestion.maxSelections;
+    currentTotalSelected >= currentQuestion.maxSelections;
+  const isCustomDisabled =
+    isDisabled || (!currentDraft.customSelected && reachedMaxSelections);
 
   return (
     <div
@@ -839,7 +854,7 @@ export function OptionListCard(
         {currentQuestion.options.map((option) => {
           const isSelected = currentDraft.selectedIds.includes(option.id);
           const isOptionDisabled =
-            isDisabled || (!isSelected && reachedMaxRegularSelections);
+            isDisabled || (!isSelected && reachedMaxSelections);
 
           return (
             <button
@@ -929,11 +944,13 @@ export function OptionListCard(
                   : 'checkbox'
               }
               aria-checked={currentDraft.customSelected}
-              disabled={isDisabled}
+              disabled={isCustomDisabled}
               onClick={handleToggleCustom}
               className={cn(
                 'flex w-full items-center gap-2.5 px-3 py-2 text-left',
-                isDisabled ? 'cursor-not-allowed opacity-55' : 'cursor-pointer'
+                isCustomDisabled
+                  ? 'cursor-not-allowed opacity-55'
+                  : 'cursor-pointer'
               )}
             >
               {currentQuestion.selectionMode === 'single' ? (

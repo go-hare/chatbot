@@ -721,6 +721,7 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
       ...(patch.collab !== undefined ? { collab: patch.collab } : {}),
     };
 
+    const previousGroup = get().groups.find((group) => group.id === groupId);
     let collabSystemText: string | null = null;
     let resolvedActor: Sender | null = options?.actor ?? null;
 
@@ -809,12 +810,21 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
         }),
       }));
       syncDockBadge(get());
-    } catch {
-      // Preserve optimistic local state when transport rejects or group is local-only
+    } catch (error) {
+      console.error('[group-store] updateGroupSettings failed:', error);
+      if (previousGroup) {
+        set((state) => ({
+          groups: state.groups.map((group) =>
+            group.id === groupId ? previousGroup : group
+          ),
+        }));
+        syncDockBadge(get());
+      }
     }
   },
 
   async removeMemberFromGroup(groupId: string, memberId: string) {
+    const previousGroup = get().groups.find((group) => group.id === groupId);
     set((state) => ({
       groups: state.groups.map((group) => {
         if (group.id !== groupId) {
@@ -851,8 +861,15 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
           };
         }),
       }));
-    } catch {
-      // Preserve optimistic removal when transport rejects or group is local-only
+    } catch (error) {
+      console.error('[group-store] removeMemberFromGroup failed:', error);
+      if (previousGroup) {
+        set((state) => ({
+          groups: state.groups.map((group) =>
+            group.id === groupId ? previousGroup : group
+          ),
+        }));
+      }
     }
   },
 
@@ -871,7 +888,8 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
   },
 
   async leaveGroup(groupId: string, selfUserId?: string) {
-    const targetGroup = get().groups.find((group) => group.id === groupId);
+    const snapshot = get();
+    const targetGroup = snapshot.groups.find((group) => group.id === groupId);
     const targetSelfId =
       selfUserId ??
       targetGroup?.members.find((member) => isSelfSender(member))?.id;
@@ -879,8 +897,16 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
     if (targetSelfId) {
       try {
         await getChatTransport().removeGroupMember(groupId, targetSelfId);
-      } catch {
-        // Proceed with local removal when the group is local-only or already removed
+      } catch (error) {
+        console.error('[group-store] leaveGroup failed:', error);
+        set({
+          groups: snapshot.groups,
+          activeGroupId: snapshot.activeGroupId,
+          hiddenGroupIds: snapshot.hiddenGroupIds,
+          manualUnreadGroupIds: snapshot.manualUnreadGroupIds,
+        });
+        syncDockBadge(get());
+        return;
       }
     }
 
@@ -888,10 +914,19 @@ export const useGroupStore = create<GroupStoreState>()((set, get) => {
   },
 
   async dissolveGroup(groupId: string) {
+    const snapshot = get();
     try {
       await getChatTransport().dissolveGroup(groupId);
-    } catch {
-      // Proceed with local cleanup when the group is local-only or already dissolved
+    } catch (error) {
+      console.error('[group-store] dissolveGroup failed:', error);
+      set({
+        groups: snapshot.groups,
+        activeGroupId: snapshot.activeGroupId,
+        hiddenGroupIds: snapshot.hiddenGroupIds,
+        manualUnreadGroupIds: snapshot.manualUnreadGroupIds,
+      });
+      syncDockBadge(get());
+      return;
     }
 
     removeGroupLocally(groupId);

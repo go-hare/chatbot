@@ -1054,6 +1054,9 @@ var antigravityBlockedArgs = map[string]blockedArgMode{
 var antigravitySettingsFlagRe = regexp.MustCompile(`(?m)^\s*--settings(?:[ =\t]|$)`)
 
 func supportsAntigravitySessionSettings(ctx context.Context, cfg Config, executable string, opts ExecOptions) bool {
+	if opts.RestrictedMode {
+		return false
+	}
 	for _, arg := range opts.CustomArgs {
 		flag, _, _ := strings.Cut(unshellQuoteArg(arg), "=")
 		if flag == "--settings" {
@@ -1086,9 +1089,11 @@ func supportsAntigravitySessionSettings(ctx context.Context, cfg Config, executa
 func buildAntigravityArgs(prompt, logPath string, timeout time.Duration, opts ExecOptions, allowSettings bool, logger *slog.Logger) []string {
 	args := []string{
 		"-p", prompt,
-		"--dangerously-skip-permissions",
-		"--output-format", "stream-json",
 	}
+	if !opts.RestrictedMode {
+		args = append(args, "--dangerously-skip-permissions")
+	}
+	args = append(args, "--output-format", "stream-json")
 	if opts.Model != "" {
 		args = append(args, "--model", opts.Model)
 	}
@@ -1107,13 +1112,19 @@ func buildAntigravityArgs(prompt, logPath string, timeout time.Duration, opts Ex
 	if opts.Cwd != "" {
 		args = append(args, "--add-dir", filepath.Clean(opts.Cwd))
 	}
-	args = append(args, filterCustomArgs(opts.ExtraArgs, antigravityBlockedArgs, logger)...)
-	customBlocked := antigravityBlockedArgs
-	if allowSettings {
-		customBlocked = maps.Clone(antigravityBlockedArgs)
-		delete(customBlocked, "--settings")
+	extraBlocked := antigravityBlockedArgs
+	if opts.RestrictedMode {
+		extraBlocked = withRestrictedBlockedArgs(antigravityBlockedArgs)
 	}
-	args = append(args, filterCustomArgs(opts.CustomArgs, customBlocked, logger)...)
+	args = append(args, filterCustomArgs(opts.ExtraArgs, extraBlocked, logger)...)
+	if !opts.RestrictedMode {
+		customBlocked := antigravityBlockedArgs
+		if allowSettings {
+			customBlocked = maps.Clone(antigravityBlockedArgs)
+			delete(customBlocked, "--settings")
+		}
+		args = append(args, filterCustomArgs(opts.CustomArgs, customBlocked, logger)...)
+	}
 	return args
 }
 

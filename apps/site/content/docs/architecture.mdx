@@ -1,0 +1,32 @@
+---
+title: 系统架构
+description: Monorepo 工作区划分、Nx 依赖约束与端到端协作链路
+---
+
+ChatBot 使用 **pnpm Workspaces + Nx** 管理多端应用与共享领域库，并通过 `@nx/enforce-module-boundaries` 保持清晰的单向依赖边界。
+
+## 目录结构
+
+| 路径 | 角色 | 技术栈 |
+| --- | --- | --- |
+| `apps/web` | 主应用界面（群聊、通讯录、任务看板、知识库、定时任务与侧边栏画布） | React 19, Vite, Tailwind CSS, `@assistant-ui/react` |
+| `apps/desktop` | 桌面端容器、多标签 `WebContentsView` 池、CDP/WebMCP 桥接、原生通知与自动更新 | Electron, TypeScript, esbuild |
+| `apps/site` | ChatBot 官网与开发者文档 | Next.js App Router, Fumadocs |
+| `libs/*` | 按领域（`chat` / `agent` / `group` / `issue` / `knowledge` / `contacts` / `settings` / `shared`）拆分的共享库 | TypeScript, React, Vitest |
+| `daemon` | 本地守护进程 `chatbot-daemon`，负责桥接本机 CLI 工具与后台流式任务 | Go |
+| `backend` | HTTP 网关（Hertz）与内部 RPC（Kitex）服务模板 | Go |
+
+## Nx 模块边界规则
+
+所有前端库按垂直层级和水平业务域划分标签：
+
+- **垂直层级（`type:*`）**：`app -> feature -> data-access / ui -> util`，底层 `util` 不允许反向依赖上层 `feature`。
+- **水平业务域（`scope:*`）**：各业务域之间隔离引用，跨模块复用必须下沉到 `scope:shared` 下的公共包。
+
+构建与检查命令均可通过 Nx 并行执行：
+
+```bash
+pnpm nx build web
+pnpm nx build desktop
+pnpm nx build site
+```

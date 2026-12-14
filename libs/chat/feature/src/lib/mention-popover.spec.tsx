@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import {
   DEFAULT_USER_SETTINGS,
   type AgentSender,
@@ -120,7 +120,7 @@ describe('ChatWorkspace MentionPopover & Composer interactions', () => {
     // 2. Fake voice dictation button is hidden when SpeechRecognition API is unavailable
     expect(screen.queryByRole('button', { name: '语音输入' })).toBeNull();
 
-    // 3. Typing @ opens MentionPopover with agents + other human members (excluding self)
+    // 3. Typing @ opens MentionPopover with @所有agent + agents + other human members (excluding self)
     const input = screen.getByPlaceholderText(
       '以你自己的身份说点什么'
     ) as HTMLTextAreaElement;
@@ -129,18 +129,23 @@ describe('ChatWorkspace MentionPopover & Composer interactions', () => {
     const listbox = screen.getByRole('listbox');
     expect(listbox.getAttribute('data-native-overlay')).toBe('true');
     const options = screen.getAllByRole('option');
-    expect(options).toHaveLength(3);
+    expect(options).toHaveLength(4);
     expect(options[0]?.getAttribute('aria-selected')).toBe('true');
-    expect(options[2]?.textContent).toContain('周云');
+    expect(options[0]?.textContent).toContain('@所有agent');
+    expect(options[3]?.textContent).toContain('周云');
     expect(listbox.textContent).not.toContain(SELF_USER.name);
 
-    // 4. ArrowDown moves active selection, Enter selects without sending raw @query
+    // 4. ArrowDown moves active selection across @所有agent + agents + humans, Enter selects without sending raw @query
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(screen.getAllByRole('option')[1]?.getAttribute('aria-selected')).toBe(
       'true'
     );
     fireEvent.keyDown(input, { key: 'ArrowDown' });
     expect(screen.getAllByRole('option')[2]?.getAttribute('aria-selected')).toBe(
+      'true'
+    );
+    fireEvent.keyDown(input, { key: 'ArrowDown' });
+    expect(screen.getAllByRole('option')[3]?.getAttribute('aria-selected')).toBe(
       'true'
     );
 
@@ -196,5 +201,255 @@ describe('ChatWorkspace MentionPopover & Composer interactions', () => {
     expect(screen.getByRole('dialog', { name: '常用表情' })).toBeTruthy();
     fireEvent.mouseDown(document.body);
     expect(screen.queryByRole('dialog', { name: '常用表情' })).toBeNull();
+  });
+
+  it('triggers and inserts @ mentions mid-sentence at the current caret without overwriting trailing text', async () => {
+    const claudeCodeAgent: AgentSender = {
+      kind: 'agent',
+      id: 'agent-claude-code',
+      name: 'Claude Code',
+      platform: 'claude',
+      badge: 'Claude',
+      wakeState: 'online',
+    };
+    const singleAgentGroup: ChatGroup = {
+      ...TEST_GROUP,
+      id: 'grp-mid-mention',
+      members: [SELF_USER, claudeCodeAgent],
+    };
+
+    useMessageStore.getState().hydrateMessages({
+      messagesByGroup: { 'grp-mid-mention': [] },
+      selfUser: SELF_USER,
+      agents: [claudeCodeAgent],
+    });
+
+    render(
+      <ChatWorkspace
+        activeGroup={singleAgentGroup}
+        currentUser={SELF_USER}
+        settings={DEFAULT_USER_SETTINGS}
+      />
+    );
+
+    const input = screen.getByPlaceholderText(
+      '以你自己的身份说点什么'
+    ) as HTMLTextAreaElement;
+
+    // Caret right after "@" in "帮我看看 @ 再总结" (index 6)
+    fireEvent.change(input, {
+      target: {
+        value: '帮我看看 @ 再总结',
+        selectionStart: 6,
+        selectionEnd: 6,
+      },
+    });
+
+    const options = screen.getAllByRole('option');
+    expect(options).toHaveLength(1);
+    expect(options[0]?.textContent).toContain('Claude Code');
+
+    const firstOption = options[0];
+    expect(firstOption).toBeDefined();
+    if (firstOption) {
+      fireEvent.click(firstOption);
+    }
+
+    expect(input.value).toBe('帮我看看 @Claude Code  再总结');
+    expect(input.selectionStart).toBe('帮我看看 @Claude Code '.length);
+    expect(input.selectionEnd).toBe('帮我看看 @Claude Code '.length);
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).toBeNull();
+    });
+
+    // Moving caret away via click closes popover; moving back onto a mid-sentence @query reopens it
+    fireEvent.change(input, {
+      target: {
+        value: '帮我看看 @Cla 再总结',
+        selectionStart: 9,
+        selectionEnd: 9,
+      },
+    });
+    expect(screen.getByRole('listbox')).toBeTruthy();
+
+    input.setSelectionRange(input.value.length, input.value.length);
+    fireEvent.click(input);
+    await waitFor(() => {
+      expect(screen.queryByRole('listbox')).toBeNull();
+    });
+
+    input.setSelectionRange(9, 9);
+    fireEvent.keyUp(input, { key: 'ArrowLeft' });
+    expect(screen.getByRole('listbox')).toBeTruthy();
+
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input.value).toBe('帮我看看 @Claude Code  再总结');
+    expect(input.selectionStart).toBe('帮我看看 @Claude Code '.length);
+  });
+
+  it('shows @所有agent only when the group has >= 2 agents, supports query filtering, and inserts @所有agent ', async () => {
+    useMessageStore.getState().hydrateMessages({
+      messagesByGroup: { 'grp-mention-test': [] },
+      selfUser: SELF_USER,
+      agents: [AGENT_CLAUDE, AGENT_CODEX],
+    });
+
+    const { rerender } = render(
+      <ChatWorkspace
+        activeGroup={TEST_GROUP}
+        currentUser={SELF_USER}
+        settings={DEFAULT_USER_SETTINGS}
+      />
+    );
+
+    const input = screen.getByPlaceholderText(
+      '以你自己的身份说点什么'
+    ) as HTMLTextAreaElement;
+
+    for (const query of ['@', '@所', '@all', '@agent']) {
+      fireEvent.change(input, {
+        target: {
+          value: query,
+          selectionStart: query.length,
+          selectionEnd: query.length,
+        },
+      });
+      const options = screen.getAllByRole('option');
+      expect(options[0]?.textContent).toContain('@所有agent');
+    }
+
+    fireEvent.change(input, {
+      target: {
+        value: '请 @all 看一下这个 PR',
+        selectionStart: 6,
+        selectionEnd: 6,
+      },
+    });
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(input.value).toBe('请 @所有agent  看一下这个 PR');
+    expect(input.selectionStart).toBe('请 @所有agent '.length);
+
+    // With < 2 agents, @所有agent must not appear
+    const singleAgentGroup: ChatGroup = {
+      ...TEST_GROUP,
+      id: 'grp-single-agent',
+      members: [SELF_USER, OTHER_HUMAN, AGENT_CLAUDE],
+    };
+    act(() => {
+      useMessageStore.getState().hydrateMessages({
+        messagesByGroup: { 'grp-single-agent': [] },
+        selfUser: SELF_USER,
+        agents: [AGENT_CLAUDE],
+      });
+    });
+
+    rerender(
+      <ChatWorkspace
+        activeGroup={singleAgentGroup}
+        currentUser={SELF_USER}
+        settings={DEFAULT_USER_SETTINGS}
+      />
+    );
+
+    const updatedInput = screen.getByPlaceholderText(
+      '以你自己的身份说点什么'
+    ) as HTMLTextAreaElement;
+    fireEvent.change(updatedInput, {
+      target: { value: '@', selectionStart: 1, selectionEnd: 1 },
+    });
+    const singleOptions = screen.getAllByRole('option');
+    expect(singleOptions).toHaveLength(2);
+    expect(screen.getByRole('listbox').textContent).not.toContain('@所有agent');
+  });
+
+  it('renders agent conversationStarters in a fresh chat, sends the starter on click, and hides them once a human message exists', async () => {
+    const starterAgent: AgentSender = {
+      ...AGENT_CLAUDE,
+      conversationStarters: [
+        { label: '  架构审查  ', prompt: '  帮我审查当前模块边界  ' },
+        { label: '重复项', prompt: '帮我审查当前模块边界' },
+        { label: '', prompt: '总结今天最重要的改动' },
+        { label: '制定计划', prompt: '帮我制定下周里程碑计划' },
+        { label: '第四条被截断', prompt: '不应渲染第四条开场白' },
+      ],
+    };
+    const starterGroup: ChatGroup = {
+      ...TEST_GROUP,
+      id: 'grp-starters',
+      members: [SELF_USER, starterAgent],
+    };
+
+    useMessageStore.getState().hydrateMessages({
+      messagesByGroup: { 'grp-starters': [] },
+      selfUser: SELF_USER,
+      agents: [starterAgent],
+    });
+    const sendSpy = vi
+      .spyOn(useMessageStore.getState(), 'sendMessage')
+      .mockResolvedValue(undefined);
+
+    const { rerender } = render(
+      <ChatWorkspace
+        activeGroup={starterGroup}
+        currentUser={SELF_USER}
+        settings={DEFAULT_USER_SETTINGS}
+      />
+    );
+
+    const starterRegion = screen.getByRole('group', { name: '开场白建议' });
+    expect(starterRegion.textContent).toContain('你可以这样开始');
+    const buttons = Array.from(starterRegion.querySelectorAll('button'));
+    expect(buttons.map((b) => b.textContent)).toEqual([
+      '架构审查',
+      '总结今天最重要的改动',
+      '制定计划',
+    ]);
+
+    const firstStarterButton = buttons[0];
+    expect(firstStarterButton).toBeDefined();
+    if (firstStarterButton) {
+      fireEvent.click(firstStarterButton);
+    }
+    expect(sendSpy).toHaveBeenCalledTimes(1);
+    expect(sendSpy).toHaveBeenCalledWith(
+      'grp-starters',
+      '帮我审查当前模块边界',
+      { includePendingAttachments: false }
+    );
+
+    // Once a human message exists, starter chips hide
+    act(() => {
+      useMessageStore.getState().hydrateMessages({
+        messagesByGroup: {
+          'grp-starters': [
+            {
+              id: 'msg-human-1',
+              groupId: 'grp-starters',
+              seq: 1,
+              opKey: 'op-human-1',
+              sender: SELF_USER,
+              text: '帮我审查当前模块边界',
+              attachments: [],
+              createdAt: '2026-12-10T10:01:00.000Z',
+              status: 'sent',
+            },
+          ],
+        },
+        selfUser: SELF_USER,
+        agents: [starterAgent],
+      });
+    });
+
+    rerender(
+      <ChatWorkspace
+        activeGroup={starterGroup}
+        currentUser={SELF_USER}
+        settings={DEFAULT_USER_SETTINGS}
+      />
+    );
+
+    await waitFor(() => {
+      expect(screen.queryByRole('group', { name: '开场白建议' })).toBeNull();
+    });
   });
 });

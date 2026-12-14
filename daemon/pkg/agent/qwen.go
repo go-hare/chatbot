@@ -69,11 +69,19 @@ func buildQwenArgs(opts ExecOptions, logger *slog.Logger) []string {
 	}
 	// --yolo is daemon-owned: Qwen Code's non-interactive mode filters out
 	// approval-requiring tools (run_shell_command, edit, write_file, etc.)
-	// unless bypass mode is active. All other adapters use an equivalent
-	// mechanism; this keeps Qwen headless runs consistent (MUL-5134).
-	args = append(args, "--yolo")
-	args = append(args, filterCustomArgs(opts.ExtraArgs, qwenBlockedArgs, logger)...)
-	args = append(args, filterCustomArgs(opts.CustomArgs, qwenBlockedArgs, logger)...)
+	// unless bypass mode is active. Omit --yolo in RestrictedMode so non-owner
+	// turns stay fail-closed.
+	if !opts.RestrictedMode {
+		args = append(args, "--yolo")
+	}
+	extraBlocked := qwenBlockedArgs
+	if opts.RestrictedMode {
+		extraBlocked = withRestrictedBlockedArgs(qwenBlockedArgs)
+	}
+	args = append(args, filterCustomArgs(opts.ExtraArgs, extraBlocked, logger)...)
+	if !opts.RestrictedMode {
+		args = append(args, filterCustomArgs(opts.CustomArgs, qwenBlockedArgs, logger)...)
+	}
 	return args
 }
 
@@ -95,8 +103,12 @@ func (b *qwenBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 	// does not appear in argv or logs, then remove it when the process exits.
 	var mcpConfigPath string
 	var mcpFileCleanup func()
-	if hasManagedMcpConfig(opts.McpConfig) {
-		path, err := writeMcpConfigToTemp(opts.McpConfig)
+	if opts.RestrictedMode || hasManagedMcpConfig(opts.McpConfig) {
+		rawMCP := opts.McpConfig
+		if opts.RestrictedMode {
+			rawMCP = json.RawMessage("{}")
+		}
+		path, err := writeMcpConfigToTemp(rawMCP)
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("write qwen mcp_config: %w", err)

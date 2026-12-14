@@ -86,6 +86,7 @@ export interface TeamIssue {
   readonly assigneeIds: readonly string[];
   readonly groupId: string;
   readonly chatMode: IssueChatMode;
+  readonly workdir?: string;
   readonly createdAt: string;
   readonly updatedAt: string;
 }
@@ -97,6 +98,7 @@ export interface CreateIssueInput {
   readonly priority?: IssuePriority;
   readonly assigneeIds: readonly string[];
   readonly collab?: GroupCollabConfig;
+  readonly workdir?: string;
 }
 
 export interface CreateIssueResponse {
@@ -111,6 +113,7 @@ export interface UpdateIssueInput {
   readonly status?: string;
   readonly priority?: IssuePriority;
   readonly assigneeIds?: readonly string[];
+  readonly workdir?: string;
 }
 
 export interface UpdateIssueResponse {
@@ -174,6 +177,7 @@ export interface AgentConfigPatch {
   readonly runtimeId?: string;
   readonly model?: string;
   readonly thinkingLevel?: string;
+  readonly workdir?: string;
   readonly maxConcurrentTasks?: number;
   readonly customArgs?: readonly string[];
   readonly mcpConfigJson?: string;
@@ -280,6 +284,7 @@ export interface AgentSender {
   readonly runtimeId?: string;
   readonly model?: string;
   readonly thinkingLevel?: string;
+  readonly workdir?: string;
   readonly maxConcurrentTasks?: number;
   readonly customArgs?: readonly string[];
   readonly hasCustomEnv?: boolean;
@@ -586,6 +591,11 @@ export type RealtimeEvent =
       readonly group: ChatGroup;
     }
   | {
+      readonly type: 'group.dissolved';
+      readonly workspaceId?: string;
+      readonly groupId: string;
+    }
+  | {
       readonly type: 'agent.updated';
       readonly agent: AgentSender;
     }
@@ -597,6 +607,12 @@ export type RealtimeEvent =
   | {
       readonly type: 'issue.updated';
       readonly issue: TeamIssue;
+    }
+  | {
+      readonly type: 'issue.deleted';
+      readonly workspaceId?: string;
+      readonly issueId: string;
+      readonly groupId?: string;
     }
   | {
       readonly type: 'issue.statuses.updated';
@@ -617,7 +633,8 @@ export type RealtimeEvent =
       readonly reason?: string;
       readonly affectedUserIds?: readonly string[];
       readonly request?: FriendRequest;
-    };
+    }
+  | { readonly type: 'stream.reconnected' };
 
 export interface SendMessageInput {
   readonly groupId: string;
@@ -693,6 +710,7 @@ export interface CreateAgentInput {
   readonly intro?: string;
   readonly instructions?: string;
   readonly model?: string;
+  readonly workdir?: string;
   readonly groupId?: string;
 }
 

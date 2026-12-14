@@ -29,6 +29,7 @@ export const WAKE_MODE_STATUS_META: Record<
 
 export type WakeTestState =
   | { readonly kind: 'idle' }
+  | { readonly kind: 'testing'; readonly message: string }
   | { readonly kind: 'ready'; readonly message: string }
   | { readonly kind: 'unavailable'; readonly message: string };
 
@@ -98,6 +99,13 @@ export function AgentStatusRow({
           >
             {wakeTestState.message}
           </div>
+        ) : wakeTestState.kind === 'testing' ? (
+          <div
+            role="status"
+            className="mt-1.5 inline-block rounded-chip bg-surface-subtle px-2 py-0.5 text-ui-xs font-medium text-ink-muted"
+          >
+            {wakeTestState.message}
+          </div>
         ) : (
           <div className="mt-1 text-ui-sm text-ink-muted">刚刚来过</div>
         )}
@@ -106,13 +114,14 @@ export function AgentStatusRow({
       <div className="flex shrink-0 items-center gap-2">
         <button
           type="button"
+          disabled={wakeTestState.kind === 'testing'}
           onClick={(event) => {
             event.stopPropagation();
             onTestWake();
           }}
-          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-surface-subtle px-3.5 py-1.5 text-ui font-semibold text-ink transition-colors hover:bg-surface-active"
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-full bg-surface-subtle px-3.5 py-1.5 text-ui font-semibold text-ink transition-colors hover:bg-surface-active disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <span>测试叫醒</span>
+          <span>{wakeTestState.kind === 'testing' ? '检测中…' : '测试叫醒'}</span>
         </button>
         <ChevronRight className="h-4 w-4 text-ink-subtle" />
       </div>

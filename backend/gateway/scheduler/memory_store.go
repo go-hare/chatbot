@@ -219,3 +219,15 @@ func (s *MemoryStore) DeleteCheckinCursorsForAgent(_ context.Context, agentID st
 	}
 	return nil
 }
+
+func (s *MemoryStore) DeleteCheckinCursorsForGroup(_ context.Context, groupID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	for k, cur := range s.checkins {
+		if cur.GroupID == groupID {
+			delete(s.checkins, k)
+		}
+	}
+	return nil
+}

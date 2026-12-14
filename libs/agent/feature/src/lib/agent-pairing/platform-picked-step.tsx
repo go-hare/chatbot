@@ -1,11 +1,12 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react';
+import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import type {
   AgentSender,
   CreateAgentInput,
   DaemonRuntimeStatus,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, Modal, cn } from '@chatbot/shared-ui';
-import { Check, Cpu, Loader2 } from 'lucide-react';
+import { Check, ChevronDown, Cpu, FolderOpen, Loader2, X } from 'lucide-react';
 import { toPlatformSender, type AgentPlatformOption } from './platforms';
 
 export interface PlatformPickedStepProps {
@@ -21,8 +22,28 @@ export interface PlatformPickedStepProps {
   readonly onBackToPick: () => void;
 }
 
+function formatRuntimeHostLabel(daemonId: string): string {
+  const trimmed = daemonId.trim();
+  if (!trimmed) {
+    return '本机运行时';
+  }
+  if (/^daemon-/i.test(trimmed) && trimmed.length > 24) {
+    const withoutPrefix = trimmed.replace(/^daemon-/i, '');
+    const withoutHexSuffix = withoutPrefix.replace(/-[0-9a-f]{8,}$/i, '');
+    const cleanHost = withoutHexSuffix || withoutPrefix;
+    if (cleanHost.length <= 24) {
+      return cleanHost;
+    }
+    const suffixMatch = /-([0-9a-f]{4,})$/i.exec(trimmed);
+    return suffixMatch
+      ? `本机运行时 (${suffixMatch[1].slice(-4)})`
+      : `${cleanHost.slice(0, 21)}…`;
+  }
+  return trimmed;
+}
+
 function formatRuntimeOptionLabel(runtime: DaemonRuntimeStatus): string {
-  const host = runtime.daemonId.trim() || '本机运行时';
+  const host = formatRuntimeHostLabel(runtime.daemonId);
   return `${host} · ${runtime.platform} (在线)`;
 }
 
@@ -43,6 +64,7 @@ export function PlatformPickedStep({
   const introId = useId();
   const instructionsId = useId();
   const modelId = useId();
+  const workdirId = useId();
 
   const matchingOnlineRuntimes = useMemo(() => {
     const targetPlatform = platform.id.toLowerCase();
@@ -65,16 +87,55 @@ export function PlatformPickedStep({
   const [intro, setIntro] = useState('');
   const [instructions, setInstructions] = useState('');
   const [model, setModel] = useState('');
+  const [workdir, setWorkdir] = useState('');
+  const [defaultDaemonWorkdir, setDefaultDaemonWorkdir] = useState<
+    string | null
+  >(null);
+  const [pickingWorkdir, setPickingWorkdir] = useState(false);
+  const [workdirError, setWorkdirError] = useState<string | null>(null);
   const [validationError, setValidationError] = useState<string | null>(null);
+
+  const daemonBridge = getDesktopBridge().daemon;
+  const canPickWorkdir = Boolean(daemonBridge?.pickWorkdir);
 
   useEffect(() => {
     setName(`${platform.badge} 助手`);
     setIntro('');
     setInstructions('');
     setModel('');
+    setWorkdir('');
+    setWorkdirError(null);
     setRuntimeTouched(false);
     setValidationError(null);
   }, [platform.id, platform.badge]);
+
+  useEffect(() => {
+    const daemon = getDesktopBridge().daemon;
+    if (!daemon?.getStatus) {
+      setDefaultDaemonWorkdir(null);
+      return;
+    }
+
+    let active = true;
+    void Promise.resolve()
+      .then(() => daemon.getStatus())
+      .then((daemonStatus) => {
+        if (!active) {
+          return;
+        }
+        const trimmed = daemonStatus?.workdir?.trim();
+        setDefaultDaemonWorkdir(trimmed ? trimmed : null);
+      })
+      .catch(() => {
+        if (active) {
+          setDefaultDaemonWorkdir(null);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (runtimeTouched) {
@@ -85,6 +146,39 @@ export function PlatformPickedStep({
 
   const attachToGroup = Boolean(groupId && groupName);
   const displayError = validationError ?? submitError;
+
+  const handlePickWorkdir = async () => {
+    const daemon = getDesktopBridge().daemon;
+    if (!daemon?.pickWorkdir || pickingWorkdir) {
+      return;
+    }
+    setPickingWorkdir(true);
+    setWorkdirError(null);
+    try {
+      const result = await daemon.pickWorkdir(
+        workdir.trim() || defaultDaemonWorkdir || undefined
+      );
+      if (result.canceled) {
+        return;
+      }
+      if (result.error) {
+        setWorkdirError(result.error);
+        return;
+      }
+      if (result.workdir) {
+        setWorkdir(result.workdir);
+        setWorkdirError(null);
+      }
+    } catch (err) {
+      setWorkdirError(
+        err instanceof Error && err.message
+          ? err.message
+          : '选择目录失败，请稍后重试'
+      );
+    } finally {
+      setPickingWorkdir(false);
+    }
+  };
 
   const handleSubmit = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -97,7 +191,9 @@ export function PlatformPickedStep({
       return;
     }
     setValidationError(null);
+    setWorkdirError(null);
 
+    const trimmedWorkdir = workdir.trim();
     const payload: CreateAgentInput = {
       name: trimmedName,
       platform: platform.platform,
@@ -105,6 +201,7 @@ export function PlatformPickedStep({
       ...(intro.trim() ? { intro: intro.trim() } : {}),
       ...(instructions.trim() ? { instructions: instructions.trim() } : {}),
       ...(model.trim() ? { model: model.trim() } : {}),
+      ...(trimmedWorkdir ? { workdir: trimmedWorkdir } : {}),
       ...(attachToGroup && groupId ? { groupId } : {}),
     };
     void onSubmit(payload);
@@ -112,7 +209,7 @@ export function PlatformPickedStep({
 
   return (
     <form onSubmit={handleSubmit} className="pt-2">
-      <div className="flex flex-col items-center px-6 text-center">
+      <div className="flex flex-col items-center px-2 text-center">
         <AgentAvatar
           sender={toPlatformSender(platform)}
           size="lg"
@@ -123,7 +220,7 @@ export function PlatformPickedStep({
           创建 {platform.label} Agent
         </Modal.Heading>
 
-        <p className="mt-1.5 max-w-[360px] text-ui-sm leading-relaxed text-ink-secondary">
+        <p className="mt-1.5 max-w-[400px] text-balance text-ui-sm leading-relaxed text-ink-secondary">
           绑定到在线运行时后，即可在任意群聊或单聊中直接 @ 它执行任务
         </p>
       </div>
@@ -164,22 +261,28 @@ export function PlatformPickedStep({
               <span>正在检测在线运行时…</span>
             </div>
           ) : matchingOnlineRuntimes.length > 0 ? (
-            <select
-              id={runtimeId}
-              value={selectedRuntimeId}
-              onChange={(event) => {
-                setRuntimeTouched(true);
-                setSelectedRuntimeId(event.target.value);
-              }}
-              className="ui-input w-full bg-surface px-3.5 py-2.5 text-ui-base text-ink"
-            >
-              {matchingOnlineRuntimes.map((runtime) => (
-                <option key={runtime.runtimeId} value={runtime.runtimeId}>
-                  {formatRuntimeOptionLabel(runtime)}
-                </option>
-              ))}
-              <option value="">暂不绑定（离线创建）</option>
-            </select>
+            <div className="relative">
+              <select
+                id={runtimeId}
+                value={selectedRuntimeId}
+                onChange={(event) => {
+                  setRuntimeTouched(true);
+                  setSelectedRuntimeId(event.target.value);
+                }}
+                className="ui-input w-full cursor-pointer appearance-none truncate py-2.5 pr-9 pl-3.5 text-ui-base text-ink"
+              >
+                {matchingOnlineRuntimes.map((runtime) => (
+                  <option key={runtime.runtimeId} value={runtime.runtimeId}>
+                    {formatRuntimeOptionLabel(runtime)}
+                  </option>
+                ))}
+                <option value="">暂不绑定（离线创建）</option>
+              </select>
+              <ChevronDown
+                className="pointer-events-none absolute top-1/2 right-3 h-4 w-4 -translate-y-1/2 text-ink-muted"
+                aria-hidden="true"
+              />
+            </div>
           ) : (
             <div
               role="note"
@@ -259,6 +362,80 @@ export function PlatformPickedStep({
             placeholder="留空则使用本机 CLI 默认模型"
             className="ui-input w-full px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle"
           />
+        </div>
+
+        <div className="flex flex-col gap-1.5">
+          <label
+            htmlFor={workdirId}
+            className="text-ui-sm font-semibold text-ink"
+          >
+            执行目录
+            <span className="font-normal text-ink-muted">（可选）</span>
+          </label>
+          <div className="flex items-center gap-2">
+            <div className="relative min-w-0 flex-1">
+              <input
+                id={workdirId}
+                type="text"
+                value={workdir}
+                onChange={(event) => {
+                  setWorkdir(event.target.value);
+                  if (workdirError) {
+                    setWorkdirError(null);
+                  }
+                }}
+                placeholder={
+                  defaultDaemonWorkdir
+                    ? `默认：${defaultDaemonWorkdir}`
+                    : '留空则使用本机 Daemon 默认工作目录'
+                }
+                className={cn(
+                  'ui-input w-full py-2.5 pl-3 font-mono text-ui-xs placeholder:font-sans placeholder:text-ink-subtle',
+                  workdir ? 'pr-8' : 'pr-3'
+                )}
+              />
+              {workdir ? (
+                <button
+                  type="button"
+                  aria-label="清除执行目录"
+                  onClick={() => {
+                    setWorkdir('');
+                    setWorkdirError(null);
+                  }}
+                  className="absolute top-1/2 right-2 inline-flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                >
+                  <X className="h-3 w-3" aria-hidden="true" />
+                </button>
+              ) : null}
+            </div>
+            {canPickWorkdir ? (
+              <button
+                type="button"
+                disabled={pickingWorkdir}
+                onClick={() => {
+                  void handlePickWorkdir();
+                }}
+                className="ui-btn-secondary inline-flex h-[38px] shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-control px-3 text-ui-xs font-medium disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                <FolderOpen
+                  className="h-3.5 w-3.5 shrink-0"
+                  aria-hidden="true"
+                />
+                <span>{pickingWorkdir ? '选择中…' : '选择目录'}</span>
+              </button>
+            ) : null}
+          </div>
+          {workdirError ? (
+            <p
+              role="alert"
+              className="rounded-item border border-danger/20 bg-danger-bg px-3 py-1.5 text-ui-xs font-medium text-danger"
+            >
+              {workdirError}
+            </p>
+          ) : null}
+          <p className="text-2xs text-ink-muted">
+            绑定后，该 Agent 在单聊/群聊为你执行时默认进入此目录（看板任务可单独覆盖）。
+          </p>
         </div>
       </div>
 

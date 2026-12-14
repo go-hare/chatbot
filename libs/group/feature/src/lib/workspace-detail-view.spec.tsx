@@ -281,19 +281,29 @@ describe('WorkspaceDetailView', () => {
     const invitesTab = screen.getByRole('tab', { name: /分享链接\s*1/ });
     expect(invitesTab).toBeInTheDocument();
 
-    // Copy invite code from banner
+    // Copy invite link and invite code from banner
+    expect(
+      screen.getByRole('status', { name: '最新生成的组织邀请码' })
+    ).toHaveTextContent('http://localhost:3000/join/INV-888');
+
+    fireEvent.click(screen.getByRole('button', { name: '复制邀请链接' }));
+    await waitFor(() => {
+      expect(writeText).toHaveBeenCalledWith('http://localhost:3000/join/INV-888');
+      expect(screen.getByRole('button', { name: '已复制链接' })).toBeInTheDocument();
+    });
+
     fireEvent.click(screen.getByRole('button', { name: '复制邀请码' }));
     await waitFor(() => {
       expect(writeText).toHaveBeenCalledWith('INV-888');
       expect(screen.getByRole('button', { name: '已复制' })).toBeInTheDocument();
     });
 
-    // Open 分享链接 tab and join another workspace by invite code
+    // Open 分享链接 tab and join another workspace by pasting a full invite URL
     fireEvent.click(invitesTab);
     expect(screen.getAllByText('INV-888').length).toBeGreaterThanOrEqual(1);
 
     fireEvent.change(screen.getByLabelText('输入组织邀请码'), {
-      target: { value: 'INV-999' },
+      target: { value: 'http://localhost:3000/join/inv-999' },
     });
     fireEvent.click(screen.getByRole('button', { name: '加入组织' }));
 
@@ -399,6 +409,87 @@ describe('WorkspaceDetailView', () => {
     await waitFor(() => {
       expect(onMountAgent).toHaveBeenCalledWith('ws-default', 'agent-kimi');
     });
+  });
+
+  it('excludes archived agents from both the org agent list and the + 挂载我的 Agent popover', () => {
+    const mountedActive: AgentSender = {
+      ...ownClaude,
+      mountedWorkspaceIds: ['ws-default'],
+    };
+    const activeUnmounted: AgentSender = {
+      kind: 'agent',
+      id: 'agent-active-unmounted',
+      ownerId: 'human-self',
+      ownerName: '林深',
+      name: 'Kimi 助手',
+      platform: 'kimi',
+      badge: 'Kimi',
+      wakeState: 'online',
+      mountedWorkspaceIds: [],
+    };
+    const archivedMounted: AgentSender = {
+      kind: 'agent',
+      id: 'agent-archived-mounted',
+      ownerId: 'human-self',
+      ownerName: '林深',
+      name: '已归档架构师',
+      platform: 'codex',
+      badge: 'Codex',
+      wakeState: 'online',
+      mountedWorkspaceIds: ['ws-default'],
+      archivedAt: '2026-12-10T12:00:00.000Z',
+    };
+    const archivedUnmounted: AgentSender = {
+      kind: 'agent',
+      id: 'agent-archived-unmounted',
+      ownerId: 'human-self',
+      ownerName: '林深',
+      name: '已归档助手',
+      platform: 'glm',
+      badge: 'GLM',
+      wakeState: 'online',
+      mountedWorkspaceIds: [],
+      archivedAt: '2026-12-10T12:30:00.000Z',
+    };
+
+    render(
+      <WorkspaceDetailView
+        currentUser={currentUser}
+        workspaces={sampleWorkspaces}
+        activeWorkspaceId="ws-default"
+        members={sampleMembers}
+        agents={[mountedActive, activeUnmounted, archivedMounted, archivedUnmounted]}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={vi.fn()}
+        onMountAgent={vi.fn()}
+        onUnmountAgent={vi.fn()}
+      />
+    );
+
+    expect(screen.getByRole('tab', { name: /全部\s*4/ })).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: /Agent\s*1/ })).toBeInTheDocument();
+    expect(screen.getByTestId('org-agent-row-agent-claude')).toBeInTheDocument();
+    expect(screen.queryByTestId('org-agent-row-agent-archived-mounted')).toBeNull();
+    expect(screen.queryByTestId('org-agent-row-agent-archived-unmounted')).toBeNull();
+    expect(screen.queryByText('已归档架构师')).toBeNull();
+
+    fireEvent.click(screen.getByRole('button', { name: /挂载我的 Agent/ }));
+    const mountDialog = screen.getByRole('dialog', { name: '挂载我的 Agent' });
+    expect(within(mountDialog).getByTestId('mount-agent-row-agent-claude')).toBeInTheDocument();
+    expect(
+      within(mountDialog).getByTestId('mount-agent-row-agent-active-unmounted')
+    ).toBeInTheDocument();
+    expect(
+      within(mountDialog).queryByTestId('mount-agent-row-agent-archived-mounted')
+    ).toBeNull();
+    expect(
+      within(mountDialog).queryByTestId('mount-agent-row-agent-archived-unmounted')
+    ).toBeNull();
+    expect(within(mountDialog).queryByText('已归档架构师')).toBeNull();
+    expect(within(mountDialog).queryByText('已归档助手')).toBeNull();
   });
 
   it('lets owner remove a teammate via two-step inline confirmation without blocking onSelectMember and surfaces errors', async () => {
@@ -714,5 +805,110 @@ describe('WorkspaceDetailView', () => {
     expect(
       within(header).getByRole('button', { name: '邀请成员' })
     ).toHaveClass('desktop-no-drag');
+  });
+
+  it('does not show 已复制 feedback when navigator.clipboard is unavailable', async () => {
+    const invite: WorkspaceInvite = {
+      code: 'INV-NOCLIP',
+      workspaceId: 'ws-default',
+      expiresAt: '2026-12-10T09:00:00.000Z',
+    };
+    const originalDescriptor = Object.getOwnPropertyDescriptor(
+      navigator,
+      'clipboard'
+    );
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    });
+
+    try {
+      render(
+        <WorkspaceDetailView
+          currentUser={currentUser}
+          workspaces={sampleWorkspaces}
+          activeWorkspaceId="ws-default"
+          members={sampleMembers}
+          agents={[ownClaude]}
+          onSwitchWorkspace={vi.fn()}
+          onCreateWorkspace={vi.fn()}
+          onUpdateWorkspace={vi.fn()}
+          onCreateInvite={vi.fn().mockResolvedValue(invite)}
+          onJoinWorkspace={vi.fn()}
+        />
+      );
+
+      fireEvent.click(screen.getByRole('button', { name: '邀请成员' }));
+      await waitFor(() => {
+        expect(
+          screen.getByRole('status', { name: '最新生成的组织邀请码' })
+        ).toHaveTextContent('INV-NOCLIP');
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: '复制邀请链接' }));
+      fireEvent.click(screen.getByRole('button', { name: '复制邀请码' }));
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(screen.queryByRole('button', { name: '已复制链接' })).toBeNull();
+      expect(screen.queryByRole('button', { name: '已复制' })).toBeNull();
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(navigator, 'clipboard', originalDescriptor);
+      }
+    }
+  });
+
+  it('renders a collapsible 已归档 Agent section and restores archived agents on 恢复启用', async () => {
+    const onRestoreAgent = vi.fn().mockResolvedValue(undefined);
+    const archivedCodex: AgentSender = {
+      kind: 'agent',
+      id: 'agent-archived-codex',
+      ownerId: 'human-self',
+      ownerName: '林深',
+      name: '已归档 Codex',
+      platform: 'codex',
+      badge: 'Codex',
+      wakeState: 'offline',
+      intro: '旧版代码执行助手',
+      archivedAt: '2026-12-10T12:00:00.000Z',
+    };
+
+    render(
+      <WorkspaceDetailView
+        currentUser={currentUser}
+        workspaces={sampleWorkspaces}
+        activeWorkspaceId="ws-default"
+        members={sampleMembers}
+        agents={[ownClaude]}
+        archivedAgents={[archivedCodex]}
+        onRestoreAgent={onRestoreAgent}
+        onSwitchWorkspace={vi.fn()}
+        onCreateWorkspace={vi.fn()}
+        onUpdateWorkspace={vi.fn()}
+        onCreateInvite={vi.fn()}
+        onJoinWorkspace={vi.fn()}
+      />
+    );
+
+    const section = screen.getByTestId('archived-agents-section');
+    const toggleBtn = within(section).getByRole('button', {
+      name: /已归档 Agent \(1\)/,
+    });
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false');
+    expect(
+      within(section).queryByTestId('archived-agent-row-agent-archived-codex')
+    ).toBeNull();
+
+    fireEvent.click(toggleBtn);
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true');
+    const row = within(section).getByTestId(
+      'archived-agent-row-agent-archived-codex'
+    );
+    expect(row).toHaveTextContent('已归档 Codex');
+
+    fireEvent.click(within(row).getByRole('button', { name: '恢复启用' }));
+    await waitFor(() => {
+      expect(onRestoreAgent).toHaveBeenCalledWith('agent-archived-codex');
+    });
   });
 });

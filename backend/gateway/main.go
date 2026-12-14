@@ -98,6 +98,31 @@ func run() error {
 			return fmt.Errorf("初始化好友关系表失败: %w", cErr)
 		}
 		handler.SetContactsGraphStore(pgContactsStore)
+		pgInviteStore, invErr := imdao.NewPostgresInviteStore(schedDB.GORM())
+		if invErr != nil {
+			return fmt.Errorf("初始化邀请链接表失败: %w", invErr)
+		}
+		handler.SetInviteStore(pgInviteStore)
+		pgWorkdirStore, wdErr := imdao.NewPostgresIssueWorkdirStore(schedDB.GORM())
+		if wdErr != nil {
+			return fmt.Errorf("初始化任务执行目录表失败: %w", wdErr)
+		}
+		handler.SetIssueWorkdirStore(pgWorkdirStore)
+		responder.SetWorkdirResolver(func(ctx context.Context, groupID string) string {
+			dir, err := pgWorkdirStore.GetWorkdirByGroupID(ctx, groupID)
+			if err != nil {
+				slog.Warn("查询任务执行目录失败", "group_id", groupID, "error", err)
+				return ""
+			}
+			return dir
+		})
+		pgAgentWorkdirStore, awdErr := imdao.NewPostgresAgentWorkdirStore(schedDB.GORM())
+		if awdErr != nil {
+			return fmt.Errorf("初始化 Agent 执行目录表失败: %w", awdErr)
+		}
+		handler.SetAgentWorkdirStore(pgAgentWorkdirStore)
+	} else {
+		slog.Warn("网关未配置 DATABASE_DSN，邀请链接、好友关系、任务与 Agent 执行目录存储正运行在隔离的内存回退模式，无法与远程 IM 进程共享状态")
 	}
 	defer func() {
 		schedulerEngine.Stop()

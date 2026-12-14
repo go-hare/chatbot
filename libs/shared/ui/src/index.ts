@@ -22,4 +22,5 @@ export * from './lib/app-switch';
 export * from './lib/toggle-switch';
 export * from './lib/file-type-badge';
 export * from './lib/app-badge';
+export * from './lib/chatbot-logo';
 export * from './lib/scroll-area';

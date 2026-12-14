@@ -73,10 +73,11 @@ const PAGE_TITLES: Record<SettingsPage, string> = {
 const LOCALE_OPTIONS: ReadonlyArray<{
   readonly value: LocalePreference;
   readonly label: string;
+  readonly disabled?: boolean;
 }> = [
   { value: 'zh-CN', label: '简体中文' },
-  { value: 'en', label: 'English' },
-  { value: 'ja', label: '日本語' },
+  { value: 'en', label: 'English', disabled: true },
+  { value: 'ja', label: '日本語', disabled: true },
 ];
 
 const APPEARANCE_THEME_OPTIONS: ReadonlyArray<{
@@ -381,7 +382,7 @@ export function SettingsModal({
 
   const updateStatus = resolvedUpdateState?.status ?? 'idle';
   const currentAppVersion = normalizeVersionText(
-    resolvedUpdateState?.currentVersion ?? '0.1.0'
+    resolvedUpdateState?.currentVersion ?? '0.0.1'
   );
   const availableVersion = resolvedUpdateState?.available?.version
     ? normalizeVersionText(resolvedUpdateState.available.version)
@@ -545,7 +546,7 @@ export function SettingsModal({
 
                 <section className="space-y-2">
                   <h3 className="px-1 text-ui font-medium text-ink-muted">
-                    通知与语音
+                    通知
                   </h3>
                   <div className="space-y-2">
                     <ToggleSwitch
@@ -817,7 +818,7 @@ export function SettingsModal({
                 </div>
 
                 <p className="pt-1 text-center text-ui-xs text-ink-muted">
-                  ChatBot 0.1.0 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）
+                  ChatBot {currentAppVersion} · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）
                 </p>
               </div>
             ) : null}
@@ -830,17 +831,33 @@ export function SettingsModal({
               >
                 {LOCALE_OPTIONS.map((option) => {
                   const selected = currentLocale === option.value;
+                  const isOptionDisabled = Boolean(option.disabled);
                   return (
                     <button
                       key={option.value}
                       type="button"
                       role="radio"
                       aria-checked={selected}
-                      onClick={() => onUpdateSettings({ locale: option.value })}
-                      className={ROW_BASE_CLASS}
+                      aria-disabled={isOptionDisabled}
+                      disabled={isOptionDisabled}
+                      onClick={() => {
+                        if (!isOptionDisabled) {
+                          onUpdateSettings({ locale: option.value });
+                        }
+                      }}
+                      className={
+                        isOptionDisabled
+                          ? `${ROW_BASE_CLASS} cursor-not-allowed opacity-55 hover:bg-transparent`
+                          : ROW_BASE_CLASS
+                      }
                     >
                       <span className="text-ui-base font-medium text-ink">
                         {option.label}
+                        {isOptionDisabled ? (
+                          <span className="ml-1.5 text-ui-xs font-normal text-ink-muted">
+                            (敬请期待)
+                          </span>
+                        ) : null}
                       </span>
                       {selected ? (
                         <Check

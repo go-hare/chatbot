@@ -1,6 +1,7 @@
 import {
   Fragment,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -57,6 +58,23 @@ const COMMON_EMOJIS = [
   '🙏',
 ] as const;
 
+const CARET_NAVIGATION_KEYS = new Set([
+  'ArrowLeft',
+  'ArrowRight',
+  'ArrowUp',
+  'ArrowDown',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+]);
+
+export interface ComposerCaretRequest {
+  readonly position: number;
+  readonly text: string;
+  readonly nonce: number;
+}
+
 export interface ChatComposerProps {
   readonly currentUser?: HumanSender | null;
   readonly members?: readonly Sender[];
@@ -71,9 +89,10 @@ export interface ChatComposerProps {
   readonly onSendAttachmentsOnly?: () => void;
   readonly mentionPopoverSlot?: ReactNode;
   readonly mentionMenuOpen?: boolean;
-  readonly onInputChange?: (value: string) => void;
+  readonly onInputChange?: (value: string, caretPos?: number) => void;
   readonly onInputKeyDown?: (event: KeyboardEvent<HTMLTextAreaElement>) => void;
   readonly onToggleMentionMenu?: () => void;
+  readonly caretRequest?: ComposerCaretRequest | null;
   readonly voiceEnabled?: boolean;
   readonly isRecordingVoice?: boolean;
   readonly onToggleVoice?: () => void;
@@ -95,6 +114,7 @@ export function ChatComposer({
   onInputChange,
   onInputKeyDown,
   onToggleMentionMenu,
+  caretRequest = null,
   voiceEnabled = true,
   isRecordingVoice = false,
   onToggleVoice,
@@ -105,6 +125,11 @@ export function ChatComposer({
   const imageInputRef = useRef<HTMLInputElement | null>(null);
   const emojiPickerRef = useRef<HTMLDivElement | null>(null);
   const emojiTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const lastAppliedCaretNonceRef = useRef<number | null>(null);
+  const localCaretTargetRef = useRef<{
+    readonly position: number;
+    readonly text: string;
+  } | null>(null);
   const [emojiPickerOpen, setEmojiPickerOpen] = useState(false);
   const [isComposing, setIsComposing] = useState(false);
 
@@ -129,6 +154,31 @@ export function ChatComposer({
     composerText.trim().length === 0 && pendingAttachments.length > 0;
   const hasContent =
     composerText.trim().length > 0 || pendingAttachments.length > 0;
+
+  useLayoutEffect(() => {
+    const el = inputRef.current;
+    if (!el) {
+      return;
+    }
+    if (
+      caretRequest &&
+      lastAppliedCaretNonceRef.current !== caretRequest.nonce &&
+      el.value === caretRequest.text
+    ) {
+      lastAppliedCaretNonceRef.current = caretRequest.nonce;
+      const pos = Math.max(0, Math.min(caretRequest.position, el.value.length));
+      el.focus();
+      el.setSelectionRange(pos, pos);
+      return;
+    }
+    const localTarget = localCaretTargetRef.current;
+    if (localTarget && el.value === localTarget.text) {
+      localCaretTargetRef.current = null;
+      const pos = Math.max(0, Math.min(localTarget.position, el.value.length));
+      el.focus();
+      el.setSelectionRange(pos, pos);
+    }
+  }, [caretRequest, composerText]);
 
   useEffect(() => {
     if (backdropRef.current && inputRef.current) {
@@ -204,7 +254,7 @@ export function ChatComposer({
     const current = aui.composer().getState().text;
     const next = `${current}${emoji}`;
     aui.composer().setText(next);
-    onInputChange?.(next);
+    onInputChange?.(next, next.length);
     setEmojiPickerOpen(false);
   };
 
@@ -217,7 +267,7 @@ export function ChatComposer({
       members
     );
     aui.composer().setText(next);
-    onInputChange?.(next);
+    onInputChange?.(next, next.length);
     inputRef.current?.focus();
   };
 
@@ -363,7 +413,25 @@ export function ChatComposer({
                 }
               }}
               onChange={(event) => {
-                onInputChange?.(event.target.value);
+                const el = event.currentTarget;
+                onInputChange?.(el.value, el.selectionStart ?? el.value.length);
+              }}
+              onClick={(event) => {
+                const el = event.currentTarget;
+                onInputChange?.(el.value, el.selectionStart ?? el.value.length);
+              }}
+              onKeyUp={(event) => {
+                if (!CARET_NAVIGATION_KEYS.has(event.key)) {
+                  return;
+                }
+                if (
+                  mentionMenuOpen &&
+                  (event.key === 'ArrowUp' || event.key === 'ArrowDown')
+                ) {
+                  return;
+                }
+                const el = event.currentTarget;
+                onInputChange?.(el.value, el.selectionStart ?? el.value.length);
               }}
               className={cn(
                 'relative z-10 block max-h-40 min-h-[28px] w-full resize-none bg-transparent pr-2 text-[14.5px] leading-relaxed font-normal placeholder:text-ink-faint focus:outline-none',
@@ -428,12 +496,29 @@ export function ChatComposer({
                       onToggleMentionMenu();
                       if (willOpen) {
                         const current = aui.composer().getState().text;
-                        if (!current.endsWith('@')) {
-                          aui
-                            .composer()
-                            .setText(
-                              `${current}${current && !current.endsWith(' ') ? ' ' : ''}@`
-                            );
+                        const caret =
+                          inputRef.current?.selectionStart ?? current.length;
+                        const clampedCaret = Math.max(
+                          0,
+                          Math.min(caret, current.length)
+                        );
+                        const before = current.slice(0, clampedCaret);
+                        const after = current.slice(clampedCaret);
+                        if (!/(?:^|\s)@$/.test(before)) {
+                          const insertion =
+                            before.length > 0 && !/\s$/.test(before)
+                              ? ' @'
+                              : '@';
+                          const nextText = `${before}${insertion}${after}`;
+                          const nextCaret = before.length + insertion.length;
+                          localCaretTargetRef.current = {
+                            position: nextCaret,
+                            text: nextText,
+                          };
+                          aui.composer().setText(nextText);
+                          onInputChange?.(nextText, nextCaret);
+                        } else {
+                          onInputChange?.(current, clampedCaret);
                         }
                       }
                       inputRef.current?.focus();

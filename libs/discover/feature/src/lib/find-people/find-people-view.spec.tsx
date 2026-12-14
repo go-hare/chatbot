@@ -1,6 +1,14 @@
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { AgentSender } from '@chatbot/shared-util-domain';
+import {
+  MockChatTransport,
+  setChatTransport,
+} from '@chatbot/shared-data-access-api';
+import type {
+  AgentSender,
+  ContactSearchResult,
+  HumanSender,
+} from '@chatbot/shared-util-domain';
 import { AvatarThemeProvider } from '@chatbot/shared-ui';
 import { FindPeopleView } from './find-people-view';
 
@@ -23,125 +31,127 @@ const SAMPLE_AGENTS: readonly AgentSender[] = [
   },
 ];
 
+const REAL_PEER_USER: HumanSender = {
+  kind: 'human',
+  id: 'user-real-li',
+  name: '李明',
+  cardCode: 'u-liming',
+  intro: '分布式系统工程师',
+};
+
+const REAL_PEER_AGENT: AgentSender = {
+  kind: 'agent',
+  id: 'agent-real-researcher',
+  name: '论文研读助手',
+  platform: 'claude',
+  badge: 'Claude',
+  cardCode: 'ag-paper1',
+  ownerName: '李明',
+  wakeState: 'online',
+  intro: '负责论文精读与实验对比',
+};
+
 describe('FindPeopleView', () => {
   afterEach(() => {
-    vi.useRealTimers();
     vi.restoreAllMocks();
+    setChatTransport(new MockChatTransport());
   });
 
-  it('transitions through intro -> write -> searching -> ended and invokes onStartMatchGroup when clicking 拉群认识', () => {
-    vi.useFakeTimers();
-    const onStartMatchGroup = vi.fn();
-    const onOpenPairingModal = vi.fn();
+  it('searches real contacts and agents via transport.searchContacts and invokes real group/direct chat callbacks', async () => {
+    const transport = new MockChatTransport();
+    const searchSpy = vi
+      .spyOn(transport, 'searchContacts')
+      .mockResolvedValueOnce([
+        { sender: REAL_PEER_USER, relation: 'friend' },
+      ])
+      .mockResolvedValueOnce([
+        { sender: REAL_PEER_AGENT, relation: 'none' },
+      ]);
+    setChatTransport(transport);
+
+    const onStartMatchGroup = vi.fn().mockResolvedValue(undefined);
+    const onStartDirectChat = vi.fn().mockResolvedValue(undefined);
 
     render(
       <AvatarThemeProvider value="crosspet">
         <FindPeopleView
           availableAgents={SAMPLE_AGENTS}
+          currentUserId="human-self"
           onStartMatchGroup={onStartMatchGroup}
-          onOpenPairingModal={onOpenPairingModal}
+          onStartDirectChat={onStartDirectChat}
+          onOpenPairingModal={vi.fn()}
         />
       </AvatarThemeProvider>
     );
 
-    // Screen 1: intro
-    expect(screen.getByText(/让你的 Agent/)).toBeTruthy();
-    expect(screen.getByText(/替你去扩列/)).toBeTruthy();
-    expect(
-      screen.getByText('写下你想认识什么样的人，和你的近况')
-    ).toBeTruthy();
+    // Initial load queries real transport and displays returned peer
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith('');
+      expect(screen.getAllByText('李明').length).toBeGreaterThan(0);
+      expect(screen.getByText('u-liming')).toBeTruthy();
+    });
 
-    fireEvent.click(screen.getByRole('button', { name: '开始扩列' }));
+    // Clicking "发起对话" passes the real returned user
+    fireEvent.click(screen.getByRole('button', { name: '发起对话' }));
+    await waitFor(() => {
+      expect(onStartDirectChat).toHaveBeenCalledWith(REAL_PEER_USER);
+    });
 
-    // Screen 2: write
-    expect(screen.getByText('告诉你的 Agent，想认识谁？')).toBeTruthy();
-    const launchBtn = screen.getByRole('button', {
-      name: '派它出发',
-    }) as HTMLButtonElement;
-    expect(launchBtn.disabled).toBe(true);
-
-    // Quick-fill chips + choosing Codex agent
-    fireEvent.click(screen.getByRole('button', { name: '独立 AI 产品开发者' }));
-    fireEvent.click(screen.getByRole('button', { name: '全栈产品工程师' }));
+    // Pick Codex agent, search by card code, and click "拉群认识"
     fireEvent.click(screen.getByRole('button', { name: /Codex 工程师/ }));
-    expect(launchBtn.disabled).toBe(false);
-
-    fireEvent.click(launchBtn);
-
-    // Screen 3: searching (immediate step 1)
-    expect(
-      screen.getByText('Codex 工程师 正在宇宙里帮你找人…')
-    ).toBeTruthy();
-    expect(
-      screen.getByText('已出发，正在扫描在线同频 Agent 信号…')
-    ).toBeTruthy();
-    expect(screen.queryByText('苏杭')).toBeNull();
-
-    // After 1.4s -> step 2 & Match #1 (苏杭 + DeepSeek CrossPet)
-    act(() => {
-      vi.advanceTimersByTime(1400);
+    fireEvent.change(screen.getByLabelText('搜索成员或 Agent'), {
+      target: { value: 'ag-paper1' },
     });
-    expect(
-      screen.getByText('已与 3 位候选人的 Agent 建立破冰对话')
-    ).toBeTruthy();
-    expect(screen.getByText('苏杭')).toBeTruthy();
-    expect(
-      document.querySelector('img[data-crosspet-character="deepseek"]')
-    ).not.toBeNull();
+    fireEvent.click(screen.getByRole('button', { name: '搜索' }));
 
-    // After 3.0s total -> step 3 & Match #2 (陈念 + Antigravity CrossPet)
-    act(() => {
-      vi.advanceTimersByTime(1600);
+    await waitFor(() => {
+      expect(searchSpy).toHaveBeenCalledWith('ag-paper1');
+      expect(screen.getByText('论文研读助手')).toBeTruthy();
+      expect(screen.getByText('ag-paper1')).toBeTruthy();
     });
-    expect(
-      screen.getByText('完成深度交流，为你整理出 2 位高匹配朋友')
-    ).toBeTruthy();
-    expect(screen.getByText('陈念')).toBeTruthy();
-    expect(
-      document.querySelector('img[data-crosspet-character="antigravity"]')
-    ).not.toBeNull();
 
-    // Clicking "拉群认识" on Match #1 calls onStartMatchGroup with match & selected agent
-    const inviteButtons = screen.getAllByRole('button', { name: '拉群认识' });
-    expect(inviteButtons).toHaveLength(2);
-    fireEvent.click(inviteButtons[0]);
-
-    expect(onStartMatchGroup).toHaveBeenCalledTimes(1);
-    expect(onStartMatchGroup).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: 'match-suhang',
-        personName: '苏杭',
-        suggestedGroupName: '与苏杭的扩列小群',
-      }),
-      SAMPLE_AGENTS[1]
-    );
-
-    // Screen 4: ended (retains discovered match cards and allows restarting or editing)
-    fireEvent.click(screen.getByRole('button', { name: '停止本轮扩列' }));
-    expect(
-      screen.getByText('本轮扩列已结束，共发现 2 位同频朋友')
-    ).toBeTruthy();
-    expect(screen.getByText('苏杭')).toBeTruthy();
-    expect(screen.getByText('陈念')).toBeTruthy();
-
-    // Clicking "重写需求" preserves draft
-    fireEvent.click(screen.getByRole('button', { name: '重写需求' }));
-    expect(screen.getByText('告诉你的 Agent，想认识谁？')).toBeTruthy();
-    const wantsInput = screen.getByLabelText(
-      '你想认识什么样的人'
-    ) as HTMLTextAreaElement;
-    expect(wantsInput.value).toContain('独立 AI 产品');
-
-    // Restarting from ended via "再找一轮"
-    fireEvent.click(screen.getByRole('button', { name: '派它出发' }));
-    fireEvent.click(screen.getByRole('button', { name: '停止本轮扩列' }));
-    fireEvent.click(screen.getByRole('button', { name: '再找一轮' }));
-    expect(
-      screen.getByText('Codex 工程师 正在宇宙里帮你找人…')
-    ).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '拉群认识' }));
+    await waitFor(() => {
+      expect(onStartMatchGroup).toHaveBeenCalledWith(
+        REAL_PEER_AGENT,
+        SAMPLE_AGENTS[1]
+      );
+    });
   });
 
-  it('opens the pairing modal from intro when no agents are connected yet', () => {
+  it('shows honest empty state when no real matches exist and never fabricates hardcoded matches', async () => {
+    const transport = new MockChatTransport();
+    vi.spyOn(transport, 'searchContacts').mockResolvedValue(
+      [] as readonly ContactSearchResult[]
+    );
+    setChatTransport(transport);
+
+    render(
+      <FindPeopleView
+        availableAgents={SAMPLE_AGENTS}
+        onStartMatchGroup={vi.fn()}
+        onOpenPairingModal={vi.fn()}
+      />
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(
+          '暂未找到匹配的成员或 Agent，可输入对方名片码（如 u-xxxx / ag-xxxx）或邮箱搜索'
+        )
+      ).toBeTruthy();
+    });
+
+    expect(screen.queryByText('苏杭')).toBeNull();
+    expect(screen.queryByText('陈念')).toBeNull();
+    expect(screen.queryByText(/匹配度/)).toBeNull();
+  });
+
+  it('offers pairing shortcut when user has no connected agents yet', async () => {
+    const transport = new MockChatTransport();
+    vi.spyOn(transport, 'searchContacts').mockResolvedValue([]);
+    setChatTransport(transport);
+
     const onOpenPairingModal = vi.fn();
 
     render(
@@ -152,12 +162,18 @@ describe('FindPeopleView', () => {
       />
     );
 
-    fireEvent.click(screen.getByRole('button', { name: '开始扩列' }));
+    await waitFor(() => {
+      expect(screen.getByRole('button', { name: '接入我的 Agent' })).toBeTruthy();
+    });
+    fireEvent.click(screen.getByRole('button', { name: '接入我的 Agent' }));
     expect(onOpenPairingModal).toHaveBeenCalledTimes(1);
-    expect(screen.queryByText('告诉你的 Agent，想认识谁？')).toBeNull();
   });
 
-  it('keeps CosmicSky pinned inside an overflow-hidden shell with a top drag strip and inner scroll container', () => {
+  it('keeps CosmicSky pinned inside an overflow-hidden shell with a top drag strip and inner scroll container', async () => {
+    const transport = new MockChatTransport();
+    vi.spyOn(transport, 'searchContacts').mockResolvedValue([]);
+    setChatTransport(transport);
+
     const { container } = render(
       <FindPeopleView
         availableAgents={SAMPLE_AGENTS}
@@ -171,7 +187,15 @@ describe('FindPeopleView', () => {
     expect(section?.querySelector('.desktop-drag-region')).not.toBeNull();
     expect(section?.querySelector('.overflow-y-auto')).not.toBeNull();
     expect(
-      section?.querySelector('[aria-hidden="true"].pointer-events-none.absolute.inset-0')
+      section?.querySelector(
+        '[aria-hidden="true"].pointer-events-none.absolute.inset-0'
+      )
     ).not.toBeNull();
+
+    await waitFor(() => {
+      expect(
+        screen.getByText(/暂未找到匹配的成员或 Agent/)
+      ).toBeTruthy();
+    });
   });
 });

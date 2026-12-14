@@ -1,5 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  buildWorkspaceInviteUrl,
+  extractInviteCode,
   resolveAgentPlatformMeta,
   type AgentSender,
   type HumanSender,
@@ -16,6 +18,7 @@ import {
   cn,
 } from '@chatbot/shared-ui';
 import {
+  Archive,
   Bot,
   Building2,
   Check,
@@ -27,6 +30,7 @@ import {
   Link2,
   Pencil,
   Plus,
+  RotateCcw,
   Search,
   Shield,
   UserPlus,
@@ -62,6 +66,8 @@ export interface WorkspaceDetailViewProps {
     workspaceId: string,
     userId: string
   ) => Promise<void> | void;
+  readonly archivedAgents?: readonly AgentSender[];
+  readonly onRestoreAgent?: (agentId: string) => Promise<void> | void;
   readonly onSelectAgent?: (agent: AgentSender) => void;
   readonly onSelectMember?: (member: HumanSender) => void;
 }
@@ -157,6 +163,38 @@ function resolveAgentPlatformLabel(agent: AgentSender): string {
   return meta.id === 'other' ? agent.badge || meta.displayName : meta.displayName;
 }
 
+async function copyTextToClipboard(text: string): Promise<boolean> {
+  const desktopCopy = (
+    window as {
+      readonly chatbotDesktop?: {
+        readonly copyText?: (value: string) => Promise<boolean>;
+      };
+    }
+  ).chatbotDesktop?.copyText;
+  if (typeof desktopCopy === 'function') {
+    try {
+      const ok = await desktopCopy(text);
+      if (ok) {
+        return true;
+      }
+    } catch {
+      // Fall through to browser clipboard API
+    }
+  }
+  if (
+    typeof navigator === 'undefined' ||
+    typeof navigator.clipboard?.writeText !== 'function'
+  ) {
+    return false;
+  }
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function WorkspaceDetailView({
   currentUser,
   workspaces,
@@ -171,6 +209,8 @@ export function WorkspaceDetailView({
   onMountAgent,
   onUnmountAgent,
   onRemoveMember,
+  archivedAgents = [],
+  onRestoreAgent,
   onSelectAgent,
   onSelectMember,
 }: WorkspaceDetailViewProps) {
@@ -208,13 +248,16 @@ export function WorkspaceDetailView({
     string | null
   >(null);
   const [removingMemberId, setRemovingMemberId] = useState<string | null>(null);
+  const [archivedAgentsExpanded, setArchivedAgentsExpanded] = useState(false);
+  const [restoringAgentId, setRestoringAgentId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
 
   // Invites & join state
   const [invites, setInvites] = useState<readonly WorkspaceInvite[]>([]);
   const [latestInvite, setLatestInvite] = useState<WorkspaceInvite | null>(null);
   const [creatingInvite, setCreatingInvite] = useState(false);
-  const [copiedCode, setCopiedCode] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
+  const copyTimerRef = useRef<number | null>(null);
   const [tabJoinCode, setTabJoinCode] = useState('');
   const [tabJoinBusy, setTabJoinBusy] = useState(false);
   const [tabJoinMessage, setTabJoinMessage] = useState<{
@@ -315,6 +358,9 @@ export function WorkspaceDetailView({
       return [];
     }
     return agents.filter((agent) => {
+      if (agent.archivedAt) {
+        return false;
+      }
       if (agent.mountedWorkspaceIds !== undefined) {
         return agent.mountedWorkspaceIds.includes(activeWorkspace.id);
       }
@@ -328,7 +374,10 @@ export function WorkspaceDetailView({
   );
 
   const ownPersonalAgents = useMemo(
-    () => agents.filter((agent) => isOwnedByCurrentUser(agent, currentUser)),
+    () =>
+      agents.filter(
+        (agent) => !agent.archivedAt && isOwnedByCurrentUser(agent, currentUser)
+      ),
     [agents, currentUser]
   );
 
@@ -361,24 +410,55 @@ export function WorkspaceDetailView({
     });
   }, [mountedAgents, normalizedQuery]);
 
+  const filteredArchivedAgents = useMemo(() => {
+    const list = archivedAgents.filter((agent) => Boolean(agent.archivedAt));
+    if (!normalizedQuery) {
+      return list;
+    }
+    return list.filter((agent) => {
+      const platformLabel = resolveAgentPlatformLabel(agent).toLowerCase();
+      return (
+        agent.name.toLowerCase().includes(normalizedQuery) ||
+        agent.badge.toLowerCase().includes(normalizedQuery) ||
+        agent.platform.toLowerCase().includes(normalizedQuery) ||
+        platformLabel.includes(normalizedQuery) ||
+        (agent.ownerName?.toLowerCase().includes(normalizedQuery) ?? false)
+      );
+    });
+  }, [archivedAgents, normalizedQuery]);
+
   const filteredInvites = useMemo(() => {
     if (!normalizedQuery) {
       return workspaceInvites;
     }
-    return workspaceInvites.filter((inv) =>
-      inv.code.toLowerCase().includes(normalizedQuery)
+    return workspaceInvites.filter(
+      (inv) =>
+        inv.code.toLowerCase().includes(normalizedQuery) ||
+        buildWorkspaceInviteUrl(inv.code).toLowerCase().includes(normalizedQuery)
     );
   }, [workspaceInvites, normalizedQuery]);
 
-  const handleCopyInviteCode = async (code: string) => {
-    try {
-      await navigator.clipboard?.writeText(code);
-    } catch {
-      // Clipboard may be unavailable in restricted contexts; still surface feedback
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
+
+  const handleCopyInviteText = async (key: string, text: string) => {
+    const ok = await copyTextToClipboard(text);
+    if (!ok) {
+      return;
     }
-    setCopiedCode(code);
-    window.setTimeout(() => {
-      setCopiedCode((current) => (current === code ? null : current));
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    setCopiedKey(key);
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopiedKey((current) => (current === key ? null : current));
+      copyTimerRef.current = null;
     }, 2000);
   };
 
@@ -438,14 +518,14 @@ export function WorkspaceDetailView({
 
   const handleSwitcherJoinSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    const trimmed = switcherJoinCode.trim();
-    if (!trimmed || switcherBusy) {
+    const code = extractInviteCode(switcherJoinCode);
+    if (!code || switcherBusy) {
       return;
     }
     setSwitcherBusy(true);
     setSwitcherError(null);
     try {
-      await onJoinWorkspace(trimmed);
+      await onJoinWorkspace(code);
       setSwitcherJoinCode('');
       setSwitcherSubForm('none');
       setSwitcherOpen(false);
@@ -460,14 +540,14 @@ export function WorkspaceDetailView({
 
   const handleTabJoinSubmit = async (event: FormEvent) => {
     event.preventDefault();
-    const trimmed = tabJoinCode.trim();
-    if (!trimmed || tabJoinBusy) {
+    const code = extractInviteCode(tabJoinCode);
+    if (!code || tabJoinBusy) {
       return;
     }
     setTabJoinBusy(true);
     setTabJoinMessage(null);
     try {
-      const joined = await onJoinWorkspace(trimmed);
+      const joined = await onJoinWorkspace(code);
       setTabJoinCode('');
       setTabJoinMessage({
         tone: 'success',
@@ -568,6 +648,23 @@ export function WorkspaceDetailView({
       );
     } finally {
       setRemovingMemberId(null);
+    }
+  };
+
+  const handleRestoreAgent = async (agentId: string) => {
+    if (!onRestoreAgent || restoringAgentId) {
+      return;
+    }
+    setRestoringAgentId(agentId);
+    setActionError(null);
+    try {
+      await onRestoreAgent(agentId);
+    } catch (err) {
+      setActionError(
+        err instanceof Error ? err.message : '恢复启用 Agent 失败，请稍后重试'
+      );
+    } finally {
+      setRestoringAgentId(null);
     }
   };
 
@@ -749,7 +846,7 @@ export function WorkspaceDetailView({
                           <input
                             type="text"
                             aria-label="组织邀请码"
-                            placeholder="输入邀请码，例如 INV-101"
+                            placeholder="输入邀请码或粘贴邀请链接"
                             value={switcherJoinCode}
                             onChange={(event) =>
                               setSwitcherJoinCode(event.target.value)
@@ -1154,7 +1251,7 @@ export function WorkspaceDetailView({
                 <input
                   type="text"
                   aria-label="组织邀请码"
-                  placeholder="输入邀请码，例如 INV-101"
+                  placeholder="输入邀请码或粘贴邀请链接"
                   value={switcherJoinCode}
                   onChange={(event) => setSwitcherJoinCode(event.target.value)}
                   className="ui-input h-9 w-full px-3 font-mono text-ui-xs"
@@ -1234,26 +1331,56 @@ export function WorkspaceDetailView({
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-ui font-semibold text-ink">
-                  邀请码已生成
+                  邀请链接已生成
                 </span>
                 <code className="rounded-chip border border-line bg-surface px-2 py-0.5 font-mono text-ui-xs font-semibold text-brand-violet">
                   {visibleBannerInvite.code}
                 </code>
               </div>
+              <div className="mt-1 truncate font-mono text-2xs text-ink-secondary select-all">
+                {buildWorkspaceInviteUrl(visibleBannerInvite.code)}
+              </div>
               <p className="mt-0.5 text-2xs text-ink-muted">
-                将此邀请码发给队友即可加入当前组织 ·{' '}
+                分享邀请链接或邀请码给队友即可加入当前组织 ·{' '}
                 {formatExpiryTime(visibleBannerInvite.expiresAt)}
               </p>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => void handleCopyInviteCode(visibleBannerInvite.code)}
+              onClick={() =>
+                void handleCopyInviteText(
+                  `link:${visibleBannerInvite.code}`,
+                  buildWorkspaceInviteUrl(visibleBannerInvite.code)
+                )
+              }
               className="ui-btn-primary inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3.5 text-ui-xs font-semibold"
             >
-              {copiedCode === visibleBannerInvite.code ? (
+              {copiedKey === `link:${visibleBannerInvite.code}` ? (
+                <>
+                  <Check className="h-3.5 w-3.5" />
+                  <span>已复制链接</span>
+                </>
+              ) : (
+                <>
+                  <Link2 className="h-3.5 w-3.5" />
+                  <span>复制邀请链接</span>
+                </>
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() =>
+                void handleCopyInviteText(
+                  `code:${visibleBannerInvite.code}`,
+                  visibleBannerInvite.code
+                )
+              }
+              className="ui-btn-secondary inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-xs font-semibold"
+            >
+              {copiedKey === `code:${visibleBannerInvite.code}` ? (
                 <>
                   <Check className="h-3.5 w-3.5" />
                   <span>已复制</span>
@@ -1403,7 +1530,9 @@ export function WorkspaceDetailView({
               ) : (
                 <div className="divide-y divide-line">
                   {filteredInvites.map((invite) => {
-                    const isCopied = copiedCode === invite.code;
+                    const inviteUrl = buildWorkspaceInviteUrl(invite.code);
+                    const isLinkCopied = copiedKey === `tab-link:${invite.code}`;
+                    const isCodeCopied = copiedKey === `tab-code:${invite.code}`;
                     return (
                       <div
                         key={invite.code}
@@ -1422,29 +1551,61 @@ export function WorkspaceDetailView({
                                 有效
                               </span>
                             </div>
+                            <div className="mt-0.5 truncate font-mono text-2xs text-ink-secondary select-all">
+                              {inviteUrl}
+                            </div>
                             <div className="mt-0.5 text-2xs text-ink-muted">
                               {formatExpiryTime(invite.expiresAt)}
                             </div>
                           </div>
                         </div>
 
-                        <button
-                          type="button"
-                          onClick={() => void handleCopyInviteCode(invite.code)}
-                          className="ui-btn-secondary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-xs font-semibold"
-                        >
-                          {isCopied ? (
-                            <>
-                              <Check className="h-3.5 w-3.5 text-status-online-ink" />
-                              <span>已复制</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="h-3.5 w-3.5" />
-                              <span>复制邀请码</span>
-                            </>
-                          )}
-                        </button>
+                        <div className="flex shrink-0 items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyInviteText(
+                                `tab-link:${invite.code}`,
+                                inviteUrl
+                              )
+                            }
+                            className="ui-btn-primary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-xs font-semibold"
+                          >
+                            {isLinkCopied ? (
+                              <>
+                                <Check className="h-3.5 w-3.5" />
+                                <span>已复制链接</span>
+                              </>
+                            ) : (
+                              <>
+                                <Link2 className="h-3.5 w-3.5" />
+                                <span>复制邀请链接</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyInviteText(
+                                `tab-code:${invite.code}`,
+                                invite.code
+                              )
+                            }
+                            className="ui-btn-secondary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-xs font-semibold"
+                          >
+                            {isCodeCopied ? (
+                              <>
+                                <Check className="h-3.5 w-3.5 text-status-online-ink" />
+                                <span>已复制</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="h-3.5 w-3.5" />
+                                <span>复制邀请码</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
                       </div>
                     );
                   })}
@@ -1468,7 +1629,7 @@ export function WorkspaceDetailView({
                 <input
                   type="text"
                   aria-label="输入组织邀请码"
-                  placeholder="输入邀请码，例如 INV-101"
+                  placeholder="输入邀请码或粘贴邀请链接"
                   value={tabJoinCode}
                   onChange={(event) => setTabJoinCode(event.target.value)}
                   className="ui-input h-9 min-w-[220px] flex-1 max-w-[340px] px-3 font-mono text-ui-xs"
@@ -1496,16 +1657,18 @@ export function WorkspaceDetailView({
               ) : null}
             </div>
           </div>
-        ) : isDirectoryEmpty ? (
-          <div className="rounded-card border border-line bg-surface/90 px-6 py-12 text-center backdrop-blur-sm">
-            <p className="text-ui font-medium text-ink-secondary">
-              {normalizedQuery
-                ? `没有找到与「${searchQuery.trim()}」匹配的成员或 Agent`
-                : '当前列表为空'}
-            </p>
-          </div>
         ) : (
-          <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface/90 backdrop-blur-sm">
+          <>
+            {isDirectoryEmpty ? (
+              <div className="rounded-card border border-line bg-surface/90 px-6 py-12 text-center backdrop-blur-sm">
+                <p className="text-ui font-medium text-ink-secondary">
+                  {normalizedQuery
+                    ? `没有找到与「${searchQuery.trim()}」匹配的成员或 Agent`
+                    : '当前列表为空'}
+                </p>
+              </div>
+            ) : (
+              <div className="divide-y divide-line overflow-hidden rounded-card border border-line bg-surface/90 backdrop-blur-sm">
             {showMembers
               ? filteredMembers.map((member) => {
                   const isSelf = Boolean(
@@ -1717,7 +1880,95 @@ export function WorkspaceDetailView({
                   );
                 })
               : null}
-          </div>
+              </div>
+            )}
+
+            {showAgents && filteredArchivedAgents.length > 0 ? (
+              <div
+                data-testid="archived-agents-section"
+                className="mt-4 overflow-hidden rounded-card border border-line bg-surface/90 backdrop-blur-sm"
+              >
+                <button
+                  type="button"
+                  aria-expanded={archivedAgentsExpanded}
+                  onClick={() => setArchivedAgentsExpanded((prev) => !prev)}
+                  className="flex w-full cursor-pointer items-center justify-between gap-2 bg-surface-tint px-4 py-3 text-left transition-colors hover:bg-surface-hover"
+                >
+                  <span className="flex items-center gap-2 text-ui font-semibold text-ink-secondary">
+                    <Archive
+                      className="h-3.5 w-3.5 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                    <span>
+                      已归档 Agent ({filteredArchivedAgents.length})
+                    </span>
+                  </span>
+                  {archivedAgentsExpanded ? (
+                    <ChevronDown
+                      className="h-4 w-4 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ChevronRight
+                      className="h-4 w-4 text-ink-muted"
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+
+                {archivedAgentsExpanded ? (
+                  <div className="divide-y divide-line border-t border-line">
+                    {filteredArchivedAgents.map((agent) => {
+                      const platformLabel = resolveAgentPlatformLabel(agent);
+                      const isRestoring = restoringAgentId === agent.id;
+                      return (
+                        <div
+                          key={agent.id}
+                          data-testid={`archived-agent-row-${agent.id}`}
+                          className="flex w-full items-center justify-between gap-3 px-4 py-3"
+                        >
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <AgentAvatar
+                              sender={agent}
+                              size="md"
+                              showStatusDot={false}
+                            />
+                            <div className="min-w-0">
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span className="truncate text-ui-md font-semibold text-ink">
+                                  {agent.name}
+                                </span>
+                                <PlatformBadge label={platformLabel} />
+                              </div>
+                              {agent.intro ? (
+                                <p className="mt-0.5 truncate text-2xs text-ink-muted">
+                                  {agent.intro}
+                                </p>
+                              ) : null}
+                            </div>
+                          </div>
+                          {onRestoreAgent ? (
+                            <button
+                              type="button"
+                              disabled={restoringAgentId !== null}
+                              onClick={() => void handleRestoreAgent(agent.id)}
+                              className="ui-btn-secondary inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-full px-3 text-ui-xs font-semibold disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <RotateCcw
+                                className="h-3.5 w-3.5"
+                                aria-hidden="true"
+                              />
+                              <span>{isRestoring ? '恢复中…' : '恢复启用'}</span>
+                            </button>
+                          ) : null}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </>
         )}
           </div>
         </>

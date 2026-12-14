@@ -1,0 +1,153 @@
+---
+title: Docker 生产部署
+description: 使用多架构镜像与 Docker Compose 部署 ChatBot 后端服务
+---
+
+ChatBot 后端提供 `linux/amd64` 与 `linux/arm64` 多架构 Docker 镜像，包含 Kitex RPC 服务（`im`）与 Hertz HTTP/SSE/WebSocket 网关（`gateway`）。镜像基于 `alpine:3.22` 构建，以非 root 用户 `65532:65532` 运行，内置默认配置与 PostgreSQL 建表 SQL，无需挂载宿主机配置文件或手工初始化数据库。
+
+## 镜像清单
+
+| 镜像 | 架构 | 大小 | 暴露端口与探针 | 运行说明 |
+| --- | --- | --- | --- | --- |
+| `docker.io/qingyun112333/chatbot-im:latest` | `linux/amd64`, `linux/arm64` | 约 37 MB | `8810`（Kitex RPC），`8811`（`/ready`） | 内置 `/app/config.yaml`（内存模式）与 `/app/config.postgres.yaml`（PostgreSQL 模式）；启动时从内嵌的 `services/im/model/sql/im.sql` 在 advisory lock 下自动建表 |
+| `docker.io/qingyun112333/chatbot-gateway:latest` | `linux/amd64`, `linux/arm64` | 约 38 MB | `7900`（`/api/health`） | 内置 `/app/config.yaml` 与 `/app/release.json`（`CHATBOT_RELEASE_MANIFEST_PATH=/app/release.json`）；通过 `UPLOADS_DIR=/data/uploads` 挂载持久化上传卷 |
+
+两个镜像同时发布版本化标签（例如 `v20261214-6c2c946`）与 `latest`。生产环境建议固定具体版本标签，以便可控回滚。镜像基础层包含 `ca-certificates` 与 `tzdata`，所有容器进程均以 `65532:65532` 非特权身份运行。
+
+## 一键生产部署
+
+仓库中的 `backend/compose.prod.yaml` 编排了 `postgres:17-alpine`、`chatbot-im` 与 `chatbot-gateway`，并自动创建 `im-postgres` 与 `gateway-uploads` 两个持久化命名卷。
+
+### 1. 准备环境变量文件
+
+在 `backend` 目录下复制示例配置：
+
+```bash
+cd backend
+cp .env.prod.example .env.prod
+```
+
+生成强随机密钥并填入 `.env.prod`：
+
+```bash
+# 生成 POSTGRES_PASSWORD
+openssl rand -hex 24
+
+# 生成 JWT_SECRET（至少 32 字节）
+openssl rand -base64 36
+```
+
+`.env.prod` 支持的环境变量如下：
+
+| 变量 | 默认值 | 说明 |
+| --- | --- | --- |
+| `IMAGE_REGISTRY` | `docker.io` | 镜像仓库主机名，支持 `docker.io` 或 `ghcr.io` |
+| `IMAGE_OWNER` | 无（必填） | 镜像命名空间或用户名（小写），例如 `qingyun112333` |
+| `IMAGE_TAG` | `latest` | 镜像标签，建议使用固定版本标签 |
+| `POSTGRES_PASSWORD` | 无（必填） | PostgreSQL `im` 用户密码 |
+| `JWT_SECRET` | 无（必填） | JWT 签名密钥，长度必须不少于 32 字节 |
+| `GATEWAY_PORT` | `7900` | 宿主机映射的网关端口 |
+| `CORS_ALLOWED_ORIGINS` | 空 | 逗号分隔的额外跨域来源，例如 `https://chat.example.com,https://app.example.com` |
+
+### 2. 拉取镜像并启动
+
+```bash
+docker compose --env-file .env.prod -f compose.prod.yaml pull && docker compose --env-file .env.prod -f compose.prod.yaml up -d
+```
+
+启动后验证容器状态与公开探针：
+
+```bash
+docker compose --env-file .env.prod -f compose.prod.yaml ps
+curl -sS http://127.0.0.1:7900/api/health
+curl -sS http://127.0.0.1:7900/api/v1/ping
+```
+
+`/api/health` 返回网关进程状态，`/api/v1/ping` 通过 Kitex RPC 调用 `im` 服务并返回下游可达性。
+
+### 3. 停止与升级
+
+升级镜像版本时修改 `.env.prod` 中的 `IMAGE_TAG`，重新执行 `pull` 与 `up -d` 即可。停止服务执行：
+
+```bash
+docker compose --env-file .env.prod -f compose.prod.yaml down
+```
+
+`down` 默认保留 `im-postgres` 与 `gateway-uploads` 命名卷，不会删除数据库与已上传文件。
+
+## 本地源码容器构建
+
+若需要直接从本地源码构建并验证容器，可在 `backend` 目录使用 `compose.yaml` 与 `compose.postgres.yaml`：
+
+```bash
+cd backend
+export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+export JWT_SECRET="$(openssl rand -base64 36)"
+docker compose -f compose.yaml -f compose.postgres.yaml up --build -d
+```
+
+该组合会从 `backend/Dockerfile` 构建 `im` 与 `gateway`，为两个服务注入 `DATABASE_DSN`，启动 `postgres:17-alpine`（仅绑定 `127.0.0.1:5432`），并将数据持久化到 `im-postgres` 与 `gateway-uploads` 卷。
+
+仅需无数据库内存模式时，可直接运行：
+
+```bash
+export JWT_SECRET="$(openssl rand -base64 36)"
+docker compose up --build -d
+```
+
+## 多架构镜像构建与发布
+
+`backend/scripts/publish-docker.sh` 封装了 Docker Buildx 多架构构建与推送流程。脚本使用名为 `chatbot-multiarch` 的 `docker-container` builder，并通过 `Dockerfile` 中的 `--platform=$BUILDPLATFORM` 执行原生 Go 交叉编译，避免 QEMU 模拟编译开销。
+
+脚本默认运行在 `--dry-run` 模式，只打印即将执行的 `docker buildx build` 命令，不实际推送：
+
+```bash
+cd backend
+./scripts/publish-docker.sh --owner your-dockerhub-user
+```
+
+确认输出无误后，先登录目标镜像仓库，再追加 `--push` 发布镜像：
+
+```bash
+docker login
+./scripts/publish-docker.sh --owner your-dockerhub-user --push
+```
+
+推送到 GHCR 时指定 `--registry ghcr.io`：
+
+```bash
+./scripts/publish-docker.sh --registry ghcr.io --owner your-github-user --push
+```
+
+脚本支持的选项如下：
+
+| 参数 | 默认值 | 说明 |
+| --- | --- | --- |
+| `--registry <host>` | `docker.io` | 目标镜像仓库地址，也可通过 `IMAGE_REGISTRY` 设置 |
+| `--owner <owner>` | 无（必填） | 仓库命名空间或用户名（自动转小写），也可通过 `IMAGE_OWNER` 或 `GHCR_OWNER` 设置 |
+| `--tag <tag>` | `vYYYYMMDD-<git-short-sha>` | 自定义发布标签 |
+| `--platforms <list>` | `linux/amd64,linux/arm64` | 目标平台列表 |
+| `--no-latest` | 关闭 | 仅推送指定标签，不同步更新 `:latest` |
+| `--push` | 关闭 | 实际执行构建并推送多架构 manifest |
+| `--dry-run` | 开启 | 仅打印命令，不构建也不推送 |
+
+## 本机 `chatbot-daemon` 连接远程服务端
+
+当后端运行在远程 Docker 服务器上时，本机 `chatbot-daemon` 通过 HTTPS 与个人访问令牌（PAT）连接网关，执行本地 CLI Agent 任务。
+
+1. **创建个人访问令牌（PAT）**。登录部署好的 ChatBot Web 或桌面端，在账户设置中生成以 `pat_` 开头的个人访问令牌。
+2. **配置 HTTPS 反向代理**。生产环境应在 `gateway`（默认 `7900` 端口）前放置 Nginx 或 Caddy 提供 TLS 终止，并确保正确转发以下两条长连接路径：
+   - `/api/v1/events/stream`（SSE 事件流，需关闭代理响应缓冲，例如 Nginx 设置 `proxy_buffering off;`）
+   - `/api/v1/daemon/ws`（WebSocket 连接，需透传 `Upgrade` 与 `Connection` 请求头）
+3. **配置跨域白名单**。若 Web 前端部署在独立域名，在 `.env.prod` 中将前端 Origin 加入 `CORS_ALLOWED_ORIGINS`（多个域名用逗号分隔）后重启 `gateway`。
+4. **登录并启动本机守护进程**：
+
+```bash
+./daemon/bin/chatbot-daemon login \
+  --server https://chat.example.com \
+  --token pat_your_token_here
+
+./daemon/bin/chatbot-daemon start
+```
+
+更多守护进程工作目录校验、会话持久化与权限沙箱细节见 [本地守护进程与后端服务](/docs/daemon)。

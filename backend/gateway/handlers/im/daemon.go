@@ -11,6 +11,7 @@ import (
 
 	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/gateway/dto"
+	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/pkg/errno"
 	"chatbot/backend/pkg/response"
@@ -274,6 +275,46 @@ func (h *Handler) StartDaemonTask(_ context.Context, c *app.RequestContext) {
 	response.Success(c, map[string]any{"started": true, "taskId": taskID})
 }
 
+const (
+	restrictedToolInputPlaceholder  = "[受限工具调用详情已隐藏]"
+	restrictedToolOutputPlaceholder = "[受限工具输出已隐藏]"
+)
+
+func isRestrictedToolDetails(active *daemonws.ActiveTask) bool {
+	if active == nil {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(active.ToolDetailsVisibility), "restricted")
+}
+
+func redactTaskParts(parts []*dto.ContentPart, restricted bool) {
+	for _, p := range parts {
+		if p == nil {
+			continue
+		}
+		if p.Text != "" {
+			p.Text = sse.RedactSecrets(p.Text)
+		}
+		if p.Type == "tool-call" {
+			if restricted {
+				if p.ArgsText != "" {
+					p.ArgsText = restrictedToolInputPlaceholder
+				}
+				if p.Result != "" {
+					p.Result = restrictedToolOutputPlaceholder
+				}
+			} else {
+				if p.ArgsText != "" {
+					p.ArgsText = sse.RedactSecrets(p.ArgsText)
+				}
+				if p.Result != "" {
+					p.Result = sse.RedactSecrets(p.Result)
+				}
+			}
+		}
+	}
+}
+
 type daemonTaskEventsBody struct {
 	Events []daemonws.TaskEvent `json:"events"`
 }
@@ -301,6 +342,7 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 	if active.ToolCalls == nil {
 		active.ToolCalls = make(map[string]*dto.ContentPart)
 	}
+	restricted := isRestrictedToolDetails(active)
 	for _, ev := range body.Events {
 		parentCallID := strings.TrimSpace(ev.ParentCallID)
 		switch ev.Type {
@@ -308,15 +350,16 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 			if ev.Content == "" {
 				continue
 			}
+			content := sse.RedactSecrets(ev.Content)
 			if parentCallID == "" {
-				active.ReasoningBuf.WriteString(ev.Content)
+				active.ReasoningBuf.WriteString(content)
 			}
 			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "reasoning" && active.Parts[n-1].ParentCallID == parentCallID {
-				active.Parts[n-1].Text += ev.Content
+				active.Parts[n-1].Text += content
 			} else {
 				active.Parts = append(active.Parts, &dto.ContentPart{
 					Type:         "reasoning",
-					Text:         ev.Content,
+					Text:         content,
 					ParentCallID: parentCallID,
 				})
 			}
@@ -325,7 +368,7 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 				"groupId":   active.Task.GroupID,
 				"messageId": active.Task.MessageID,
 				"partType":  "reasoning",
-				"textDelta": ev.Content,
+				"textDelta": content,
 			}
 			if parentCallID != "" {
 				payload["parentCallId"] = parentCallID
@@ -335,15 +378,16 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 			if ev.Content == "" {
 				continue
 			}
+			content := sse.RedactSecrets(ev.Content)
 			if parentCallID == "" {
-				active.TextBuf.WriteString(ev.Content)
+				active.TextBuf.WriteString(content)
 			}
 			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" && active.Parts[n-1].ParentCallID == parentCallID {
-				active.Parts[n-1].Text += ev.Content
+				active.Parts[n-1].Text += content
 			} else {
 				active.Parts = append(active.Parts, &dto.ContentPart{
 					Type:         "text",
-					Text:         ev.Content,
+					Text:         content,
 					ParentCallID: parentCallID,
 				})
 			}
@@ -352,7 +396,7 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 				"groupId":   active.Task.GroupID,
 				"messageId": active.Task.MessageID,
 				"partType":  "text",
-				"textDelta": ev.Content,
+				"textDelta": content,
 			}
 			if parentCallID != "" {
 				payload["parentCallId"] = parentCallID
@@ -364,10 +408,15 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 				callID = "tc-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:8]
 			}
 			argsText := "{}"
-			if len(ev.Input) > 0 {
-				if b, mErr := json.Marshal(ev.Input); mErr == nil {
-					argsText = string(b)
+			if restricted {
+				argsText = restrictedToolInputPlaceholder
+			} else {
+				if len(ev.Input) > 0 {
+					if b, mErr := json.Marshal(ev.Input); mErr == nil {
+						argsText = string(b)
+					}
 				}
+				argsText = sse.RedactSecrets(argsText)
 			}
 			part := &dto.ContentPart{
 				Type:         "tool-call",
@@ -394,8 +443,12 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 		case "tool_result":
 			callID := strings.TrimSpace(ev.CallID)
 			toolName := ev.Tool
+			outputText := sse.RedactSecrets(ev.Output)
+			if restricted {
+				outputText = restrictedToolOutputPlaceholder
+			}
 			if part, exists := active.ToolCalls[callID]; exists {
-				part.Result = ev.Output
+				part.Result = outputText
 				part.IsError = ev.IsError
 				if toolName == "" {
 					toolName = part.ToolName
@@ -408,7 +461,7 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 					Type:         "tool-call",
 					ToolCallID:   callID,
 					ToolName:     toolName,
-					Result:       ev.Output,
+					Result:       outputText,
 					IsError:      ev.IsError,
 					ParentCallID: parentCallID,
 				}
@@ -424,7 +477,7 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 				"partType":   "tool-call-result",
 				"toolCallId": callID,
 				"toolName":   toolName,
-				"result":     ev.Output,
+				"result":     outputText,
 				"isError":    ev.IsError,
 			}
 			if parentCallID != "" {
@@ -435,15 +488,16 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 			if ev.Content == "" {
 				continue
 			}
+			content := sse.RedactSecrets(ev.Content)
 			if parentCallID == "" {
-				active.TextBuf.WriteString(ev.Content)
+				active.TextBuf.WriteString(content)
 			}
 			if n := len(active.Parts); n > 0 && active.Parts[n-1].Type == "text" && active.Parts[n-1].ParentCallID == parentCallID {
-				active.Parts[n-1].Text += ev.Content
+				active.Parts[n-1].Text += content
 			} else {
 				active.Parts = append(active.Parts, &dto.ContentPart{
 					Type:         "text",
-					Text:         ev.Content,
+					Text:         content,
 					ParentCallID: parentCallID,
 				})
 			}
@@ -452,7 +506,7 @@ func (h *Handler) PushDaemonTaskEvents(_ context.Context, c *app.RequestContext)
 				"groupId":   active.Task.GroupID,
 				"messageId": active.Task.MessageID,
 				"partType":  "text",
-				"textDelta": ev.Content,
+				"textDelta": content,
 			}
 			if parentCallID != "" {
 				payload["parentCallId"] = parentCallID
@@ -505,16 +559,18 @@ func (h *Handler) CompleteDaemonTask(ctx context.Context, c *app.RequestContext)
 	if sid := strings.TrimSpace(body.SessionID); sid != "" {
 		active.SessionID = sid
 	}
-	reasoning := active.ReasoningBuf.String()
+	restricted := isRestrictedToolDetails(active)
+	reasoning := sse.RedactSecrets(active.ReasoningBuf.String())
 	if reasoning == "" && body.Reasoning != "" {
-		reasoning = body.Reasoning
+		reasoning = sse.RedactSecrets(body.Reasoning)
 		active.Parts = append([]*dto.ContentPart{{Type: "reasoning", Text: reasoning}}, active.Parts...)
 	}
-	text := active.TextBuf.String()
+	text := sse.RedactSecrets(active.TextBuf.String())
 	if text == "" && body.Output != "" {
-		text = body.Output
+		text = sse.RedactSecrets(body.Output)
 		active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: text})
 	}
+	redactTaskParts(active.Parts, restricted)
 	parts := dto.ToThriftParts(active.Parts)
 	active.Mu.Unlock()
 
@@ -529,6 +585,9 @@ func (h *Handler) CompleteDaemonTask(ctx context.Context, c *app.RequestContext)
 		msgID = active.Task.MessageID
 	}
 	active.NotifyTerminal("succeeded", msgID, "")
+	if h.responder != nil {
+		h.responder.OnAgentReplyCompleted(active, finalMsg)
+	}
 	response.Success(c, finalMsg)
 }
 
@@ -672,7 +731,7 @@ func (h *Handler) finalizeDaemonTaskFailure(ctx context.Context, active *daemonw
 	}
 	active.Done = true
 	status := "error"
-	termErr := strings.TrimSpace(errMsg)
+	termErr := sse.RedactSecrets(strings.TrimSpace(errMsg))
 	if cancelled {
 		status = "cancelled"
 		if termErr == "" {
@@ -681,12 +740,14 @@ func (h *Handler) finalizeDaemonTaskFailure(ctx context.Context, active *daemonw
 	} else if termErr == "" {
 		termErr = "本地 Daemon 执行失败"
 	}
-	reasoning := active.ReasoningBuf.String()
-	text := active.TextBuf.String()
+	restricted := isRestrictedToolDetails(active)
+	reasoning := sse.RedactSecrets(active.ReasoningBuf.String())
+	text := sse.RedactSecrets(active.TextBuf.String())
 	if strings.TrimSpace(text) == "" && !cancelled {
 		text = termErr
 		active.Parts = append(active.Parts, &dto.ContentPart{Type: "text", Text: text})
 	}
+	redactTaskParts(active.Parts, restricted)
 	parts := dto.ToThriftParts(active.Parts)
 	active.Mu.Unlock()
 

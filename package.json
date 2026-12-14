@@ -1,5 +1,6 @@
 {
   "name": "@chatbot/source",
+  "productName": "chatbot",
   "version": "0.0.0",
   "license": "MIT",
   "scripts": {
@@ -9,8 +10,10 @@
     "lint": "nx run-many -t lint",
     "test": "nx run-many -t test",
     "desktop:build": "nx build desktop",
-    "desktop:start": "nx build web && nx build desktop && electron apps/desktop/dist/main.cjs",
-    "desktop:dev": "nx build desktop && PACHAT_DESKTOP_URL=http://localhost:4200 electron apps/desktop/dist/main.cjs"
+    "desktop:start": "nx build web && nx build desktop && node apps/desktop/scripts/launch-dev.mjs",
+    "desktop:dev": "nx build desktop && CHATBOT_DESKTOP_URL=http://localhost:4200 node apps/desktop/scripts/launch-dev.mjs",
+    "site:dev": "nx dev site",
+    "site:build": "nx build site"
   },
   "private": true,
   "dependencies": {
@@ -20,6 +23,7 @@
     "framer-motion": "^15.0.1",
     "lucide-react": "^1.88.0",
     "mermaid": "^12.4.1",
+    "pdfjs-dist": "^6.5.438",
     "react": "19.0.0",
     "react-dom": "19.0.0",
     "remark-gfm": "^4.0.1",

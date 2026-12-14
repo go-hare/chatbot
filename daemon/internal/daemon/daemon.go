@@ -33,6 +33,22 @@ type LocalAttachment struct {
 	Height    int32
 }
 
+// StagedKnowledgeFile represents a group knowledge base file exposed in a task
+// prompt. LocalPath is populated when the file was downloaded locally for direct
+// reading by CLI agents.
+type StagedKnowledgeFile struct {
+	Name        string
+	MimeType    string
+	Size        int64
+	AddedByName string
+	LocalPath   string
+}
+
+const (
+	maxStagedKnowledgeFiles     = 5
+	maxStagedKnowledgeFileBytes = 2 * 1024 * 1024
+)
+
 type runtimeBinding struct {
 	runtimeID string
 	agentID   string
@@ -56,11 +72,11 @@ type Daemon struct {
 
 	slots      chan int
 	pollWakeup chan struct{}
+	sessions   *SessionStore
 
 	mu             sync.RWMutex
 	runtimes       map[string]runtimeBinding // runtimeID -> binding
 	activeTasks    map[string]*activeTaskHandle
-	sessions       map[string]string // runtimeID + ":" + sessionKey -> backend sessionID
 	codexHomes     map[string]string // scopeKey -> isolated CODEX_HOME temp dir
 	inFlightWG     sync.WaitGroup
 	probeFn        func(ctx context.Context, filter []string) []ProbedAgent
@@ -131,6 +147,9 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		}
 	}
 
+	sessions := NewSessionStore(cfg.SessionsPath, logger)
+	sessions.Load()
+
 	return &Daemon{
 		cfg:            cfg,
 		client:         client,
@@ -141,9 +160,9 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		wsRPC:          newWSRPCClient(wsRPCResponseGrace),
 		slots:          slots,
 		pollWakeup:     make(chan struct{}, 1),
+		sessions:       sessions,
 		runtimes:       make(map[string]runtimeBinding),
 		activeTasks:    make(map[string]*activeTaskHandle),
-		sessions:       make(map[string]string),
 		codexHomes:     make(map[string]string),
 		probeFn:        ProbeAgents,
 		scanSkillsFn:   ScanLocalSkills,
@@ -518,32 +537,30 @@ func sessionMapKey(runtimeID, sessionKey string) string {
 
 func (d *Daemon) getSavedSessionID(runtimeID, sessionKey string) string {
 	k := sessionMapKey(runtimeID, sessionKey)
-	if k == "" {
+	if k == "" || d.sessions == nil {
 		return ""
 	}
-	d.mu.RLock()
-	defer d.mu.RUnlock()
-	return d.sessions[k]
+	return d.sessions.Get(k)
 }
 
 func (d *Daemon) saveSessionID(runtimeID, sessionKey, sessionID string) {
 	k := sessionMapKey(runtimeID, sessionKey)
-	if k == "" || strings.TrimSpace(sessionID) == "" {
+	if k == "" || strings.TrimSpace(sessionID) == "" || d.sessions == nil {
 		return
 	}
-	d.mu.Lock()
-	d.sessions[k] = sessionID
-	d.mu.Unlock()
+	if err := d.sessions.Set(k, sessionID); err != nil {
+		d.logger.Warn("failed persisting session ID", "session_key", k, "error", err)
+	}
 }
 
 func (d *Daemon) deleteSessionID(runtimeID, sessionKey string) {
 	k := sessionMapKey(runtimeID, sessionKey)
-	if k == "" {
+	if k == "" || d.sessions == nil {
 		return
 	}
-	d.mu.Lock()
-	delete(d.sessions, k)
-	d.mu.Unlock()
+	if err := d.sessions.Delete(k); err != nil {
+		d.logger.Warn("failed persisting session deletion", "session_key", k, "error", err)
+	}
 }
 
 func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask) {
@@ -575,67 +592,130 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		platform = binding.platform
 	}
 
+	restricted := !task.IsOwnerTurn
+	taskCwd := d.cfg.Workdir
 	env := make(map[string]string)
-	// Security boundary: only apply CustomEnv when the task owner triggered the turn.
-	if task.IsOwnerTurn && len(task.AgentConfig.CustomEnv) > 0 {
-		for k, v := range task.AgentConfig.CustomEnv {
-			env[k] = v
-		}
-	}
-
 	var mcpConfig json.RawMessage
-	if rawMCP := strings.TrimSpace(task.AgentConfig.MCPConfigJSON); rawMCP != "" {
-		mcpConfig = json.RawMessage(rawMCP)
-	}
+	var customArgs []string
+	var taskWarmPool *agent.WarmSessionPool
 
 	sidebarBrowserEnabled := false
 	askOptionsEnabled := false
 	scheduleToolsEnabled := false
-	// Security boundary: only owner turns receive access to local daemon MCP
-	// tools (interactive option cards, group scheduled jobs, and, when
-	// available, the owner's persistent Electron sidebar browser session and
-	// cookies).
-	if d.sidebarMcp != nil && task.IsOwnerTurn {
-		scopeID := strings.TrimSpace(task.GroupID)
-		if scopeID == "" {
-			scopeID = "global"
+
+	if restricted {
+		sandboxDir, sandboxErr := EnsureNonOwnerSandboxDir(d.cfg.Workdir, task.GroupID)
+		if sandboxErr != nil {
+			d.reportFail(task.TaskID, fmt.Sprintf("prepare non-owner sandbox: %v", sandboxErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+			return
 		}
-		agentID := strings.TrimSpace(task.AgentID)
-		if agentID == "" {
-			agentID = strings.TrimSpace(binding.agentID)
+		taskCwd = sandboxDir
+
+		privateTmpDir, tmpErr := os.MkdirTemp("", "chatbot-sandbox-tmp-*")
+		if tmpErr != nil {
+			d.reportFail(task.TaskID, fmt.Sprintf("create private temp dir: %v", tmpErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+			return
 		}
-		if agentID == "" {
-			agentID = strings.TrimSpace(task.RuntimeID)
+		if chmodErr := os.Chmod(privateTmpDir, 0o700); chmodErr != nil {
+			_ = os.RemoveAll(privateTmpDir)
+			d.reportFail(task.TaskID, fmt.Sprintf("harden private temp dir: %v", chmodErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+			return
 		}
-		agentName := strings.TrimSpace(binding.name)
-		if agentName == "" {
-			agentName = strings.TrimSpace(platform)
+		defer os.RemoveAll(privateTmpDir)
+
+		env["TMPDIR"] = privateTmpDir
+		env["TMP"] = privateTmpDir
+		env["TEMP"] = privateTmpDir
+		// Force strict empty MCP config so non-owner turns cannot inherit host
+		// ~/.claude.json or ~/.codex/config.toml MCP servers.
+		mcpConfig = json.RawMessage("{}")
+	} else {
+		if rawWorkdir := strings.TrimSpace(task.Workdir); rawWorkdir != "" {
+			validatedDir, failReason, failMsg := resolveOwnerTaskWorkdir(rawWorkdir)
+			if failMsg != "" {
+				taskLog.Warn("rejecting task workdir", "raw_workdir", rawWorkdir, "reason", failReason, "error", failMsg)
+				d.reportFail(task.TaskID, failMsg, failReason, false, "", time.Since(startedAt))
+				return
+			}
+			taskCwd = validatedDir
 		}
 
-		allowBrowser := d.sidebarBrowser != nil
-		endpointURL, scopeToken := d.sidebarMcp.IssueScope(SidebarMcpScope{
-			ScopeID:      scopeID,
-			AgentID:      agentID,
-			AgentName:    agentName,
-			AllowBrowser: allowBrowser,
-		})
-		if endpointURL != "" && scopeToken != "" {
-			merged, mergeErr := MergeSidebarBrowserMcpConfig(mcpConfig, endpointURL, scopeToken)
-			if mergeErr != nil {
-				taskLog.Warn("existing mcp_config was invalid JSON; falling back to local ChatBot MCP config", "error", mergeErr)
+		taskWarmPool = d.warmPool
+		customArgs = append([]string(nil), task.AgentConfig.CustomArgs...)
+
+		// Security boundary: apply CustomEnv only on owner turns and drop
+		// sensitive runtime/process environment keys.
+		if len(task.AgentConfig.CustomEnv) > 0 {
+			for k, v := range task.AgentConfig.CustomEnv {
+				if isBlockedEnvKey(k) {
+					taskLog.Warn("ignoring blocked CustomEnv key", "key", k)
+					continue
+				}
+				env[k] = v
 			}
-			if len(merged) > 0 {
-				mcpConfig = merged
-				askOptionsEnabled = true
-				sidebarBrowserEnabled = allowBrowser
-				scheduleToolsEnabled = d.client != nil && strings.TrimSpace(task.GroupID) != ""
+		}
+
+		if rawMCP := strings.TrimSpace(task.AgentConfig.MCPConfigJSON); rawMCP != "" {
+			mcpConfig = json.RawMessage(rawMCP)
+		}
+
+		// Security boundary: only owner turns receive access to local daemon MCP
+		// tools (interactive option cards, group scheduled jobs, and, when
+		// available, the owner's persistent Electron sidebar browser session and
+		// cookies).
+		if d.sidebarMcp != nil {
+			scopeID := strings.TrimSpace(task.GroupID)
+			if scopeID == "" {
+				scopeID = "global"
+			}
+			agentID := strings.TrimSpace(task.AgentID)
+			if agentID == "" {
+				agentID = strings.TrimSpace(binding.agentID)
+			}
+			if agentID == "" {
+				agentID = strings.TrimSpace(task.RuntimeID)
+			}
+			agentName := strings.TrimSpace(binding.name)
+			if agentName == "" {
+				agentName = strings.TrimSpace(platform)
+			}
+
+			allowBrowser := d.sidebarBrowser != nil
+			endpointURL, scopeToken := d.sidebarMcp.IssueScope(SidebarMcpScope{
+				ScopeID:      scopeID,
+				AgentID:      agentID,
+				AgentName:    agentName,
+				AllowBrowser: allowBrowser,
+			})
+			if endpointURL != "" && scopeToken != "" {
+				merged, mergeErr := MergeSidebarBrowserMcpConfig(mcpConfig, endpointURL, scopeToken)
+				if mergeErr != nil {
+					taskLog.Warn("existing mcp_config was invalid JSON; falling back to local ChatBot MCP config", "error", mergeErr)
+				}
+				if len(merged) > 0 {
+					mcpConfig = merged
+					askOptionsEnabled = true
+					sidebarBrowserEnabled = allowBrowser
+					scheduleToolsEnabled = d.client != nil && strings.TrimSpace(task.GroupID) != ""
+				}
 			}
 		}
 	}
 
+	taskLog = taskLog.With("task_cwd", taskCwd)
+	taskLog.Info("resolved task execution directory", "restricted", restricted)
+
 	if strings.EqualFold(platform, "codex") && hasNonNullJSON(mcpConfig) && strings.TrimSpace(env["CODEX_HOME"]) == "" {
-		codexScopeKey := strings.TrimSpace(task.GroupID) + ":" + strings.TrimSpace(task.AgentID) + ":" + strings.TrimSpace(task.RuntimeID)
+		scopeMode := "owner"
+		if restricted {
+			scopeMode = "restricted"
+		}
+		codexScopeKey := scopeMode + ":" + strings.TrimSpace(task.GroupID) + ":" + strings.TrimSpace(task.AgentID) + ":" + strings.TrimSpace(task.RuntimeID)
 		if managedHome, homeErr := d.ensureManagedCodexHome(codexScopeKey); homeErr != nil {
+			if restricted {
+				d.reportFail(task.TaskID, fmt.Sprintf("prepare isolated CODEX_HOME: %v", homeErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
+				return
+			}
 			taskLog.Warn("failed preparing isolated CODEX_HOME for managed MCP config", "error", homeErr)
 		} else {
 			env["CODEX_HOME"] = managedHome
@@ -651,7 +731,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		RuntimeID:      task.RuntimeID,
 		DaemonVersion:  d.cfg.DaemonVersion,
 		BuiltinRuntime: hasBinding,
-		WarmPool:       d.warmPool,
+		WarmPool:       taskWarmPool,
 	}
 
 	backend, err := d.backendFactory(platform, agentCfg)
@@ -661,10 +741,11 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 
 	opts := agent.ExecOptions{
-		Cwd:             d.cfg.Workdir,
+		Cwd:             taskCwd,
 		Model:           normalizeTaskModel(platform, task.AgentConfig.Model),
 		ThinkingLevel:   strings.TrimSpace(task.AgentConfig.ThinkingLevel),
-		CustomArgs:      append([]string(nil), task.AgentConfig.CustomArgs...),
+		CustomArgs:      customArgs,
+		RestrictedMode:  restricted,
 		McpConfig:       mcpConfig,
 		ResumeSessionID: priorSessionID,
 		ResumeExpected:  priorSessionID != "",
@@ -684,8 +765,37 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		}
 	}
 
+	var (
+		kbDir                string
+		stagedKnowledgeFiles []StagedKnowledgeFile
+	)
+	if len(task.KnowledgeFiles) > 0 {
+		var (
+			dir   string
+			mkErr error
+		)
+		if restricted {
+			// Security boundary: stage non-owner knowledge files inside the
+			// group sandbox rather than arbitrary host /tmp.
+			dir, mkErr = os.MkdirTemp(taskCwd, ".chatbot-kb-*")
+		} else {
+			dir, mkErr = os.MkdirTemp("", "chatbot-task-kb-*")
+		}
+		if mkErr != nil {
+			taskLog.Warn("failed creating knowledge base temp dir", "error", mkErr)
+		} else if chmodErr := os.Chmod(dir, 0o700); chmodErr != nil {
+			taskLog.Warn("failed hardening knowledge base temp dir", "error", chmodErr)
+			_ = os.RemoveAll(dir)
+		} else {
+			kbDir = dir
+			defer os.RemoveAll(kbDir)
+		}
+		stagedKnowledgeFiles = d.stageKnowledgeFiles(taskCtx, kbDir, task.KnowledgeFiles, taskLog)
+	}
+
 	prompt := BuildChatPromptWithOptions(task, BuildChatPromptOptions{
 		LocalAttachments:      localAttachments,
+		StagedKnowledgeFiles:  stagedKnowledgeFiles,
 		SidebarBrowserEnabled: sidebarBrowserEnabled,
 		AskOptionsEnabled:     askOptionsEnabled,
 		ScheduleToolsEnabled:  scheduleToolsEnabled,
@@ -757,6 +867,9 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	if attDir != "" {
 		_ = os.RemoveAll(attDir)
 	}
+	if kbDir != "" {
+		_ = os.RemoveAll(kbDir)
+	}
 
 	elapsed := time.Since(startedAt)
 	if res.DurationMs <= 0 {
@@ -798,11 +911,11 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 
 	textMu.Lock()
-	reasoning := sanitizeText(reasoningBuf.String())
-	fallbackText := sanitizeText(fallbackTextBuf.String())
+	reasoning := sanitizeText(redact.Text(reasoningBuf.String()))
+	fallbackText := sanitizeText(redact.Text(fallbackTextBuf.String()))
 	textMu.Unlock()
 
-	finalOutput := sanitizeText(res.Output)
+	finalOutput := sanitizeText(redact.Text(res.Output))
 	if finalOutput == "" {
 		finalOutput = fallbackText
 	}
@@ -877,7 +990,7 @@ func (d *Daemon) drainTaskMessages(
 		batch = append(batch, protocol.TaskEvent{
 			Seq:          seq,
 			Type:         pendingType,
-			Content:      sanitizeText(pendingContent.String()),
+			Content:      sanitizeText(redact.Text(pendingContent.String())),
 			ParentCallID: pendingParentCallID,
 		})
 		pendingContent.Reset()
@@ -1131,6 +1244,67 @@ func (d *Daemon) stageTaskAttachments(ctx context.Context, attDir string, attach
 	return staged
 }
 
+func (d *Daemon) stageKnowledgeFiles(ctx context.Context, kbDir string, files []protocol.TaskKnowledgeFile, taskLog *slog.Logger) []StagedKnowledgeFile {
+	staged := make([]StagedKnowledgeFile, 0, len(files))
+	downloaded := 0
+	for i, kf := range files {
+		safeName := sanitizeAttachmentFilename(kf.Name)
+		displayName := sanitizeAttachmentDisplayName(kf.Name, safeName)
+		entry := StagedKnowledgeFile{
+			Name:        displayName,
+			MimeType:    strings.TrimSpace(kf.MimeType),
+			Size:        kf.Size,
+			AddedByName: strings.TrimSpace(kf.AddedByName),
+		}
+
+		rawURL := strings.TrimSpace(kf.URL)
+		eligible := kbDir != "" &&
+			downloaded < maxStagedKnowledgeFiles &&
+			rawURL != "" &&
+			kf.Size >= 0 &&
+			kf.Size <= maxStagedKnowledgeFileBytes
+
+		if eligible {
+			dest := filepath.Join(kbDir, fmt.Sprintf("%02d-%s", i+1, safeName))
+			downloadCtx, downloadCancel := context.WithTimeout(ctx, 30*time.Second)
+			err := d.client.DownloadAttachment(downloadCtx, rawURL, dest)
+			downloadCancel()
+			if err != nil {
+				taskLog.Warn("failed downloading knowledge file",
+					"knowledge_id", kf.ID,
+					"name", kf.Name,
+					"url", rawURL,
+					"error", err,
+				)
+			} else if info, statErr := os.Stat(dest); statErr != nil {
+				_ = os.Remove(dest)
+				taskLog.Warn("failed stating downloaded knowledge file",
+					"knowledge_id", kf.ID,
+					"name", kf.Name,
+					"error", statErr,
+				)
+			} else if info.Size() > maxStagedKnowledgeFileBytes {
+				_ = os.Remove(dest)
+				taskLog.Warn("downloaded knowledge file exceeds size cap; leaving index-only",
+					"knowledge_id", kf.ID,
+					"name", kf.Name,
+					"size", info.Size(),
+					"max_bytes", maxStagedKnowledgeFileBytes,
+				)
+			} else {
+				if entry.Size <= 0 {
+					entry.Size = info.Size()
+				}
+				entry.LocalPath = dest
+				downloaded++
+			}
+		}
+
+		staged = append(staged, entry)
+	}
+	return staged
+}
+
 func sanitizeAttachmentDisplayName(rawName, fallback string) string {
 	trimmed := strings.TrimSpace(rawName)
 	if trimmed == "" {
@@ -1281,6 +1455,36 @@ func (d *Daemon) waitInFlight(timeout time.Duration) {
 	case <-time.After(timeout):
 		d.logger.Warn("shutdown timeout waiting for in-flight tasks")
 	}
+}
+
+func resolveOwnerTaskWorkdir(rawWorkdir string) (string, string, string) {
+	expanded := rawWorkdir
+	if rawWorkdir == "~" || strings.HasPrefix(rawWorkdir, "~/") || strings.HasPrefix(rawWorkdir, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil || strings.TrimSpace(home) == "" {
+			return "", string(taskfailure.ReasonEnvironmentPrepareFailed), fmt.Sprintf("任务执行目录不安全或无效: resolve home dir: %v", err)
+		}
+		if rawWorkdir == "~" {
+			expanded = home
+		} else {
+			expanded = filepath.Join(home, rawWorkdir[2:])
+		}
+	}
+
+	validatedDir, err := ValidateSafeWorkdir(expanded)
+	if err != nil {
+		return "", string(taskfailure.ReasonEnvironmentPrepareFailed), fmt.Sprintf("任务执行目录不安全或无效: %v", err)
+	}
+
+	info, err := os.Stat(validatedDir)
+	if err != nil {
+		return "", string(taskfailure.ReasonLocalDirectoryMissing), fmt.Sprintf("任务执行目录不存在或不是目录: %s (%v)", validatedDir, err)
+	}
+	if !info.IsDir() {
+		return "", string(taskfailure.ReasonLocalDirectoryMissing), fmt.Sprintf("任务执行目录不存在或不是目录: %s", validatedDir)
+	}
+
+	return validatedDir, "", ""
 }
 
 func normalizeTaskModel(platform, model string) string {

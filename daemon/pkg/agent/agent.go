@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"strings"
 	"time"
 )
@@ -123,6 +124,12 @@ type ExecOptions struct {
 	// shipped plumbed but dropped. Grep for ExtraArgs to see today's set.
 	ExtraArgs        []string        // daemon-wide default CLI arguments appended before CustomArgs
 	CustomArgs       []string        // per-agent CLI arguments appended after ExtraArgs
+	// RestrictedMode hardens execution for untrusted / non-owner turns across
+	// every CLI and ACP backend: permission-bypass flags (--dangerously-skip-permissions,
+	// --yolo, --allow-all, --always-approve, etc.) are omitted and stripped,
+	// ACP sessions reject all permission requests and disable terminal execution,
+	// host MCP inheritance is blocked, and CustomArgs are stripped.
+	RestrictedMode   bool
 	QwenpawWorkspace string          // per-task QwenPaw workspace directory (passed as --workspace to qwenpaw acp); empty when not applicable
 	McpConfig        json.RawMessage // if non-nil, MCP server config to pass via --mcp-config
 	// ThinkingLevel is the runtime-native reasoning/effort value (e.g.
@@ -533,6 +540,43 @@ var launchHeaders = map[string]string{
 	"opencode":    "opencode run (json)",
 	"pi":          "pi (json mode)",
 	"qwen":        "qwen -p (stream-json)",
+}
+
+// restrictedBypassBlockedArgs lists permission-bypass, auto-approval, and
+// external settings/MCP flags that must NEVER pass through ExtraArgs (or any
+// other arg source) when ExecOptions.RestrictedMode is true.
+var restrictedBypassBlockedArgs = map[string]blockedArgMode{
+	"--dangerously-skip-permissions": blockedStandalone,
+	"--yolo":                         blockedStandalone,
+	"-y":                             blockedStandalone,
+	"--auto":                         blockedStandalone,
+	"--allow-all":                    blockedStandalone,
+	"--allow-all-tools":              blockedStandalone,
+	"--allow-all-paths":              blockedStandalone,
+	"--allow-all-urls":               blockedStandalone,
+	"--approve-all":                  blockedStandalone,
+	"--auto-approve":                 blockedStandalone,
+	"--always-approve":               blockedStandalone,
+	"--full-auto":                    blockedStandalone,
+	"--force":                        blockedStandalone,
+	"-f":                             blockedStandalone,
+	"--approve":                      blockedStandalone,
+	"-a":                             blockedStandalone,
+	"--approval-mode":                blockedWithValue,
+	"--permission-mode":              blockedWithValue,
+	"--settings":                     blockedWithValue,
+	"--mcp-config":                   blockedWithValue,
+}
+
+func withRestrictedBlockedArgs(base map[string]blockedArgMode) map[string]blockedArgMode {
+	merged := maps.Clone(base)
+	if merged == nil {
+		merged = make(map[string]blockedArgMode, len(restrictedBypassBlockedArgs))
+	}
+	for k, v := range restrictedBypassBlockedArgs {
+		merged[k] = v
+	}
+	return merged
 }
 
 // LaunchHeader returns the user-visible launch skeleton for agentType, or an

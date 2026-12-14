@@ -387,4 +387,46 @@ describe('KnowledgeBaseView', () => {
     ).toBeNull();
     expect(window.localStorage.getItem('chatbot:knowledge-layout')).toBe('grid');
   });
+
+  it('disables download button with clear title and avoids fake Blob downloads when file.url is missing', () => {
+    const noUrlFile: KnowledgeFile = {
+      id: 'kb-no-url',
+      groupId: ARCH_GROUP.id,
+      name: 'pending-sync.pdf',
+      bytes: 1024,
+      mimeType: 'application/pdf',
+      uploadedBy: SELF_USER,
+      uploadedAt: '2026-12-09T09:40:00.000Z',
+    };
+    const createObjectUrlSpy = vi.spyOn(URL, 'createObjectURL');
+
+    try {
+      render(<KnowledgeBaseView group={ARCH_GROUP} files={[noUrlFile]} />);
+
+      // Grid card download button is disabled
+      const gridDownloadBtn = screen.getByRole('button', {
+        name: '下载 pending-sync.pdf',
+      }) as HTMLButtonElement;
+      expect(gridDownloadBtn.disabled).toBe(true);
+      expect(gridDownloadBtn).toHaveAttribute('aria-disabled', 'true');
+      expect(gridDownloadBtn).toHaveAttribute('title', '文件暂无可下载地址');
+
+      fireEvent.click(gridDownloadBtn);
+      expect(createObjectUrlSpy).not.toHaveBeenCalled();
+
+      // Switch to list view and verify row download button is also disabled
+      fireEvent.click(screen.getByRole('button', { name: '列表视图' }));
+      const rowDownloadBtn = screen.getByRole('button', {
+        name: '下载 pending-sync.pdf',
+      }) as HTMLButtonElement;
+      expect(rowDownloadBtn.disabled).toBe(true);
+      expect(rowDownloadBtn).toHaveAttribute('aria-disabled', 'true');
+      expect(rowDownloadBtn).toHaveAttribute('title', '文件暂无可下载地址');
+
+      fireEvent.click(rowDownloadBtn);
+      expect(createObjectUrlSpy).not.toHaveBeenCalled();
+    } finally {
+      createObjectUrlSpy.mockRestore();
+    }
+  });
 });
