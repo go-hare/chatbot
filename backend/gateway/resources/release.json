@@ -1,7 +1,7 @@
 {
-  "version": "0.0.2",
-  "publishedAt": "2026-12-14T02:00:28.013Z",
-  "notes": "• 默认接入 https://bot.550max.com 并内置本机 chatbot-daemon 守护进程\n• 多 Agent 并发调度、做审配合/管家派活、非本人零信任沙箱与会话持久化\n• 支持桌面端版本检查、SHA-256 校验下载与一键安装更新",
+  "version": "0.0.3",
+  "publishedAt": "2026-12-14T02:49:55.968Z",
+  "notes": "• 修复桌面端个人名片与邀请分享链接误显示 localhost:3000 的问题（自动使用 https://bot.550max.com）\n• 优化偏好设置「形象风格」文案为「Q 版形象」并精简界面说明",
   "mandatory": false,
   "minSupportedVersion": "0.0.1",
   "downloadUrl": "",
@@ -10,9 +10,9 @@
   "size": 0,
   "assets": {
     "darwin-arm64": {
-      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.2-darwin-arm64.dmg",
-      "sha256": "f821d417fdcb945bc40c1e70cefd02ddb886b5282de140ecf26b0783b7af356c",
-      "size": 146765786
+      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.3-darwin-arm64.dmg",
+      "sha256": "f40a8d75be613bc3928a53f15071a24a24bf3f1904bb413e46ebe05480ab316a",
+      "size": 145795217
     },
     "darwin-x64": {
       "downloadUrl": "",

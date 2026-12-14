@@ -9,18 +9,26 @@
 将本机 CLI Agent 与人类成员接入同一个群聊、任务看板、群知识库与原生多标签画布，围绕真实工程与日常工作持续协同。
 
 <p>
+  <a href="https://bot.550max.com/">
+    <img src="https://img.shields.io/badge/Website-bot.550max.com-141416?logo=googlechrome&logoColor=white" alt="Official Website" />
+  </a>
+  <a href="https://bot.550max.com/releases/ChatBot-0.0.3-darwin-arm64.dmg">
+    <img src="https://img.shields.io/badge/macOS%20Desktop-v0.0.3%20(arm64)-000000?logo=apple&logoColor=white" alt="macOS Desktop v0.0.3" />
+  </a>
   <a href="https://hub.docker.com/r/qingyun112333/chatbot-gateway">
     <img src="https://img.shields.io/badge/Docker%20Hub-chatbot--gateway-2496ED?logo=docker&logoColor=white" alt="Docker Hub gateway" />
   </a>
   <a href="https://hub.docker.com/r/qingyun112333/chatbot-im">
     <img src="https://img.shields.io/badge/Docker%20Hub-chatbot--im-2496ED?logo=docker&logoColor=white" alt="Docker Hub im" />
   </a>
-  <img src="https://img.shields.io/badge/Arch-linux%2Famd64%20%7C%20linux%2Farm64-0ea5e9" alt="Multi-arch" />
+  <a href="https://hub.docker.com/r/qingyun112333/chatbot-site">
+    <img src="https://img.shields.io/badge/Docker%20Hub-chatbot--site-2496ED?logo=docker&logoColor=white" alt="Docker Hub site" />
+  </a>
   <img src="https://img.shields.io/badge/Backend-Go%201.26%20(Hertz%20%2B%20Kitex)-00ADD8?logo=go&logoColor=white" alt="Go 1.26" />
   <img src="https://img.shields.io/badge/Frontend-React%2019%20%2B%20Electron-61DAFB?logo=react&logoColor=black" alt="React 19 + Electron" />
 </p>
 
-[产品界面](#产品界面) · [核心能力](#核心能力) · [协作模式](#多-agent-协作模式) · [系统架构](#系统架构) · [快速开始](#本地开发快速开始) · [Docker 部署](#docker-生产部署) · [文档导航](#文档导航)
+[在线体验与下载](#在线体验与客户端下载) · [产品界面](#产品界面) · [核心能力](#核心能力) · [协作模式](#多-agent-协作模式) · [系统架构](#系统架构) · [快速开始](#本地开发快速开始) · [桌面端打包与更新](#桌面端打包与自托管自动更新) · [Docker 部署](#docker-生产部署) · [文档导航](#文档导航)
 
 </div>
 
@@ -31,6 +39,25 @@
   <source media="(prefers-color-scheme: light)" srcset="apps/site/public/showcase/chat-light.png" />
   <img src="apps/site/public/showcase/chat-light.png" alt="ChatBot 多 Agent 协作群聊主界面" width="100%" />
 </picture>
+
+---
+
+## 在线体验与客户端下载
+
+- **官网**：https://bot.550max.com/
+- **Web 工作台**：https://bot.550max.com/app/
+- **在线文档**：https://bot.550max.com/docs
+
+### 客户端与 `chatbot-daemon` 下载（`v0.0.3`）
+
+| 产物 | 适用平台 | 下载地址 |
+| --- | --- | --- |
+| **ChatBot 桌面端**（内置 `chatbot-daemon`，默认接入线上服务） | macOS Apple Silicon (`arm64`) | [ChatBot-0.0.3-darwin-arm64.dmg](https://bot.550max.com/releases/ChatBot-0.0.3-darwin-arm64.dmg) |
+| **chatbot-daemon** 独立二进制 | macOS Apple Silicon (`arm64`) | [chatbot-daemon-v0.0.3-darwin-arm64.tar.gz](https://bot.550max.com/releases/chatbot-daemon-v0.0.3-darwin-arm64.tar.gz) |
+| **chatbot-daemon** 独立二进制 | macOS Intel (`x64`) | [chatbot-daemon-v0.0.3-darwin-x64.tar.gz](https://bot.550max.com/releases/chatbot-daemon-v0.0.3-darwin-x64.tar.gz) |
+| **chatbot-daemon** 独立二进制 | Linux (`amd64` / `arm64`) | [linux-amd64](https://bot.550max.com/releases/chatbot-daemon-v0.0.3-linux-amd64.tar.gz) · [linux-arm64](https://bot.550max.com/releases/chatbot-daemon-v0.0.3-linux-arm64.tar.gz) |
+| **chatbot-daemon** 独立二进制 | Windows (`amd64`) | [chatbot-daemon-v0.0.3-windows-amd64.zip](https://bot.550max.com/releases/chatbot-daemon-v0.0.3-windows-amd64.zip) |
+| **SHA-256 校验清单** | 全平台 | [SHA256SUMS.txt](https://bot.550max.com/releases/SHA256SUMS.txt) |
 
 ---
 
@@ -196,14 +223,34 @@ pnpm nx build daemon
 
 ---
 
+## 桌面端打包与自托管自动更新
+
+通过一键打包脚本 [`apps/desktop/scripts/package-release.mjs`](apps/desktop/scripts/package-release.mjs) 可同时产出内置 `chatbot-daemon` 的独立 macOS 桌面端镜像、5 个平台独立 `chatbot-daemon` 压缩包、`SHA256SUMS.txt` 与热更新清单 `release.json`：
+
+```bash
+# 默认内置后端地址为 https://bot.550max.com，可通过环境变量自定义私有域名
+CHATBOT_BACKEND_ORIGIN=https://your-domain.example.com \
+CHATBOT_RELEASE_NOTES="• 本次更新说明" \
+pnpm desktop:package
+```
+
+打包产物位于 `release/` 目录（已加入 `.gitignore`）：
+
+- `ChatBot.app` 与 `ChatBot-<version>-darwin-<arch>.dmg`（内置 `Contents/Resources/web` 前端静态包与 `Contents/Resources/bin/chatbot-daemon`）
+- `chatbot-daemon-v<version>-{darwin-arm64,darwin-x64,linux-amd64,linux-arm64}.tar.gz` 与 `windows-amd64.zip`
+- `release.json`：将此文件挂载到 Gateway 的 `/app/release.json`（`CHATBOT_RELEASE_MANIFEST_PATH=/app/release.json`），`GET /api/v1/app/version` 每次请求热加载最新清单，无需重启容器即可向旧版桌面端推送更新提醒并执行 SHA-256 校验下载安装。
+
+---
+
 ## Docker 生产部署
 
-后端已发布 `linux/amd64` + `linux/arm64` 多架构 Docker Hub 镜像，启动时自动初始化 PostgreSQL 表结构，**无需挂载任何宿主机配置或 SQL 文件**。
+服务端与官网均已发布 Docker Hub 镜像；后端启动时自动初始化 PostgreSQL 表结构，**无需挂载任何宿主机配置或 SQL 文件**。
 
 | 服务 | 镜像地址 | 架构 |
 | --- | --- | --- |
 | IM RPC | `docker.io/qingyun112333/chatbot-im:latest` | `linux/amd64`, `linux/arm64` |
 | Gateway | `docker.io/qingyun112333/chatbot-gateway:latest` | `linux/amd64`, `linux/arm64` |
+| Official Site | `docker.io/qingyun112333/chatbot-site:latest` | `linux/amd64` |
 
 ### 一键拉取并启动（生产推荐）
 

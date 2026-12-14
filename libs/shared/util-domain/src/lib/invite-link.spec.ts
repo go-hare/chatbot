@@ -300,4 +300,56 @@ describe('invite-link domain helpers', () => {
       );
     });
   });
+
+  describe('getChatBotSiteOrigin', () => {
+    it('prefers desktop bridge backendOrigin when VITE_CHATBOT_SITE_URL is unset', () => {
+      const originalWindow = (globalThis as { window?: unknown }).window;
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: {
+          location: { origin: 'http://127.0.0.1:54321' },
+          chatbotDesktop: {
+            getCapabilities: () => ({
+              isDesktop: true,
+              backendOrigin: 'https://bot.550max.com/',
+            }),
+          },
+        },
+      });
+      try {
+        expect(buildCardShareUrl('u-910854df')).toBe(
+          'https://bot.550max.com/c/u-910854df'
+        );
+      } finally {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          writable: true,
+          value: originalWindow,
+        });
+      }
+    });
+
+    it('uses non-loopback browser location.origin in production web', () => {
+      const originalWindow = (globalThis as { window?: unknown }).window;
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        writable: true,
+        value: {
+          location: { origin: 'https://bot.550max.com' },
+        },
+      });
+      try {
+        expect(buildCardShareUrl('u-910854df')).toBe(
+          'https://bot.550max.com/c/u-910854df'
+        );
+      } finally {
+        Object.defineProperty(globalThis, 'window', {
+          configurable: true,
+          writable: true,
+          value: originalWindow,
+        });
+      }
+    });
+  });
 });

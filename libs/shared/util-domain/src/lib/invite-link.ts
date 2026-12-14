@@ -246,6 +246,71 @@ declare global {
   }
 }
 
+function isSafeHttpOrigin(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return false;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  } catch {
+    return false;
+  }
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const lower = hostname.trim().toLowerCase();
+  return (
+    lower === '' ||
+    lower === 'localhost' ||
+    lower === '127.0.0.1' ||
+    lower === '::1' ||
+    lower === '[::1]'
+  );
+}
+
+function readDesktopBackendOrigin(): string {
+  if (typeof window === 'undefined') {
+    return '';
+  }
+  const bridge = (
+    window as unknown as {
+      readonly chatbotDesktop?: {
+        readonly getCapabilities?: () => {
+          readonly isDesktop?: boolean;
+          readonly backendOrigin?: string;
+        };
+      };
+    }
+  ).chatbotDesktop;
+  const caps =
+    typeof bridge?.getCapabilities === 'function'
+      ? bridge.getCapabilities()
+      : undefined;
+  const candidate =
+    caps?.isDesktop && typeof caps.backendOrigin === 'string'
+      ? caps.backendOrigin.trim()
+      : '';
+  return isSafeHttpOrigin(candidate) ? candidate : '';
+}
+
+function readBrowserProductionOrigin(): string {
+  if (typeof window === 'undefined' || !window.location?.origin) {
+    return '';
+  }
+  const origin = window.location.origin.trim();
+  if (!isSafeHttpOrigin(origin)) {
+    return '';
+  }
+  try {
+    const parsed = new URL(origin);
+    return isLoopbackHostname(parsed.hostname) ? '' : origin;
+  } catch {
+    return '';
+  }
+}
+
 export function getChatBotSiteOrigin(): string {
   const raw =
     import.meta.env?.VITE_CHATBOT_SITE_URL ??
@@ -255,7 +320,11 @@ export function getChatBotSiteOrigin(): string {
       }
     ).process?.env?.VITE_CHATBOT_SITE_URL;
   const trimmed = typeof raw === 'string' ? raw.trim() : '';
-  const origin = trimmed || DEFAULT_CHATBOT_SITE_ORIGIN;
+  const origin =
+    trimmed ||
+    readDesktopBackendOrigin() ||
+    readBrowserProductionOrigin() ||
+    DEFAULT_CHATBOT_SITE_ORIGIN;
   return origin.replace(/\/+$/, '');
 }
 

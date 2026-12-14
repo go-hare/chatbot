@@ -131,7 +131,7 @@ const AVATAR_THEME_OPTIONS: ReadonlyArray<{
 }> = [
   {
     value: 'crosspet',
-    label: 'CrossPet 立绘',
+    label: 'Q 版形象',
     subtitle: 'Q 版二次元角色头像与思考动态立绘',
   },
   {
@@ -409,7 +409,7 @@ export function SettingsModal({
       ?.label ?? '默认';
   const currentAvatarThemeLabel =
     AVATAR_THEME_OPTIONS.find((option) => option.value === settings.avatarTheme)
-      ?.label ?? 'CrossPet 立绘';
+      ?.label ?? 'Q 版形象';
 
   return (
     <Modal.Backdrop
@@ -818,7 +818,7 @@ export function SettingsModal({
                 </div>
 
                 <p className="pt-1 text-center text-ui-xs text-ink-muted">
-                  ChatBot {currentAppVersion} · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）
+                  ChatBot {currentAppVersion}
                 </p>
               </div>
             ) : null}
@@ -953,10 +953,6 @@ export function SettingsModal({
                     );
                   })}
                 </div>
-                <p className="px-1 text-ui-xs leading-relaxed text-ink-muted">
-                  CrossPet 立绘素材遵循 CC BY-NC-SA 4.0（仅限非商业使用，来源
-                  lokicorvus/crosspet）
-                </p>
               </div>
             ) : null}
 

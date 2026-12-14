@@ -477,12 +477,14 @@ async function main() {
 
   mkdirSync(outputDir, { recursive: true });
 
-  // Step 1: Build web bundle in HTTP API mode.
+  // Step 1: Build web bundle in HTTP API mode with production site origin.
   runCommand('pnpm', ['exec', 'nx', 'build', 'web', '--skip-nx-cache'], {
     cwd: repoRoot,
     env: {
       ...process.env,
       VITE_API_MODE: 'http',
+      VITE_BASE_PATH: '/',
+      VITE_CHATBOT_SITE_URL: backendOrigin,
     },
   });
 

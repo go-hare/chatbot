@@ -53,11 +53,7 @@ describe('SettingsModal', () => {
     expect(screen.getByRole('heading', { name: '通知' })).toBeTruthy();
     expect(screen.queryByRole('heading', { name: '通知与语音' })).toBeNull();
     expect(screen.getByText('ChatBot v0.0.1')).toBeTruthy();
-    expect(
-      screen.getByText(
-        'ChatBot 0.0.1 · CrossPet 立绘 CC BY-NC-SA 4.0（非商业使用）'
-      )
-    ).toBeTruthy();
+    expect(screen.getByText('ChatBot 0.0.1')).toBeTruthy();
 
     fireEvent.click(screen.getByRole('switch', { name: '自动展开长消息' }));
     expect(onUpdateSettings).toHaveBeenCalledWith({
@@ -128,7 +124,8 @@ describe('SettingsModal', () => {
     // Drill into avatarTheme
     fireEvent.click(screen.getByRole('button', { name: /形象风格/ }));
     expect(screen.getByRole('heading', { name: '形象风格' })).toBeTruthy();
-    expect(screen.getByText(/CC BY-NC-SA 4\.0/)).toBeTruthy();
+    expect(screen.getByRole('radio', { name: /Q 版形象/ })).toBeTruthy();
+    expect(screen.queryByText(/CC BY-NC-SA 4\.0/)).toBeNull();
 
     fireEvent.click(screen.getByRole('radio', { name: /极简图标/ }));
     expect(onUpdateSettings).toHaveBeenCalledWith({ avatarTheme: 'minimal' });

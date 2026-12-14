@@ -258,7 +258,7 @@ function buildAgentResponse(
           `设计走查结论${replyHint}：`,
           '',
           '- **角色识别**：不同 Agent 采用独立粉彩底色与思考态立绘，一眼区分发言身份。',
-          '- **风格切换**：支持在偏好设置中无缝切换 CrossPet 立绘与极简图标风格。',
+          '- **风格切换**：支持在偏好设置中无缝切换 Q 版形象与极简图标风格。',
           attachmentSummary,
         ]
           .filter(Boolean)
