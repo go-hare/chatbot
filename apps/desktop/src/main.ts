@@ -535,6 +535,7 @@ function createMainWindow(): BaseWindow {
     minHeight: 640,
     backgroundColor: OPAQUE_SURFACE_COLOR,
     title: 'ChatBot',
+    autoHideMenuBar: process.platform === 'win32',
     ...(appIconPath ? { icon: appIconPath } : {}),
     ...(isMac
       ? {
