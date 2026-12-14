@@ -40,10 +40,11 @@ type HumanSender struct {
 }
 
 type AuthAccount struct {
-	UserID   string
-	Username string
-	Email    string
-	User     HumanSender
+	UserID         string
+	Username       string
+	Email          string
+	User           HumanSender
+	TokenExpiresAt string
 }
 
 type UserCredential struct {

@@ -67,7 +67,24 @@ func (h *Handler) ResolvePAT(ctx context.Context, tokenHash string) (string, err
 		return "", errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "无效或已吊销的访问令牌")
 	}
 	if h.tokenCache != nil {
-		h.tokenCache.SetPATIfEpoch(ctx, tokenHash, acct.UserId, nil, revEpoch)
+		var expiresAt *time.Time
+		cacheAllowed := true
+		if rawExp := strings.TrimSpace(acct.GetTokenExpiresAt()); rawExp != "" {
+			parsed, pErr := time.Parse(time.RFC3339Nano, rawExp)
+			if pErr != nil {
+				parsed, pErr = time.Parse(time.RFC3339, rawExp)
+			}
+			if pErr != nil || parsed.IsZero() {
+				// Fail closed: do not cache a PAT with an unparseable expiry timestamp.
+				cacheAllowed = false
+			} else {
+				expUTC := parsed.UTC()
+				expiresAt = &expUTC
+			}
+		}
+		if cacheAllowed {
+			h.tokenCache.SetPATIfEpoch(ctx, tokenHash, acct.UserId, expiresAt, revEpoch)
+		}
 	}
 	return acct.UserId, nil
 }

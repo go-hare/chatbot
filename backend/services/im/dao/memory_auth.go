@@ -276,9 +276,10 @@ func (s *MemoryStore) ResolvePersonalAccessToken(_ context.Context, tokenHash st
 	}
 	user.IsSelf = true
 	return model.AuthAccount{
-		UserID:   cred.UserID,
-		Username: cred.Username,
-		Email:    cred.Email,
-		User:     user,
+		UserID:         cred.UserID,
+		Username:       cred.Username,
+		Email:          cred.Email,
+		User:           user,
+		TokenExpiresAt: rec.token.ExpiresAt,
 	}, nil
 }

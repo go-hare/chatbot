@@ -43,12 +43,17 @@ func toThriftHuman(u model.HumanSender) *im.HumanSender {
 }
 
 func toThriftAuthAccount(a model.AuthAccount) *im.AuthAccount {
-	return &im.AuthAccount{
+	out := &im.AuthAccount{
 		UserId:   a.UserID,
 		Username: a.Username,
 		Email:    a.Email,
 		User:     toThriftHuman(a.User),
 	}
+	if a.TokenExpiresAt != "" {
+		exp := a.TokenExpiresAt
+		out.TokenExpiresAt = &exp
+	}
+	return out
 }
 
 func toThriftPAT(t model.PersonalAccessToken) *im.PersonalAccessToken {

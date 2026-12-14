@@ -20,6 +20,7 @@ struct AuthAccount {
     2: required string username
     3: required string email
     4: required HumanSender user
+    5: optional string token_expires_at
 }
 
 struct PersonalAccessToken {

@@ -326,6 +326,12 @@ func NewMemoryTokenCache() *MemoryTokenCache {
 	}
 }
 
+func (c *MemoryTokenCache) SetNowFunc(fn func() time.Time) {
+	c.mu.Lock()
+	c.nowFunc = fn
+	c.mu.Unlock()
+}
+
 func (c *MemoryTokenCache) now() time.Time {
 	if c.nowFunc != nil {
 		return c.nowFunc().UTC()

@@ -65,10 +65,11 @@ func (p *EmptyResp) String() string {
 var fieldIDToName_EmptyResp = map[int16]string{}
 
 type AuthAccount struct {
-	UserId   string       `thrift:"user_id,1,required" frugal:"1,required,string" json:"user_id"`
-	Username string       `thrift:"username,2,required" frugal:"2,required,string" json:"username"`
-	Email    string       `thrift:"email,3,required" frugal:"3,required,string" json:"email"`
-	User     *HumanSender `thrift:"user,4,required" frugal:"4,required,HumanSender" json:"user"`
+	UserId         string       `thrift:"user_id,1,required" frugal:"1,required,string" json:"user_id"`
+	Username       string       `thrift:"username,2,required" frugal:"2,required,string" json:"username"`
+	Email          string       `thrift:"email,3,required" frugal:"3,required,string" json:"email"`
+	User           *HumanSender `thrift:"user,4,required" frugal:"4,required,HumanSender" json:"user"`
+	TokenExpiresAt *string      `thrift:"token_expires_at,5,optional" frugal:"5,optional,string" json:"token_expires_at,omitempty"`
 }
 
 func NewAuthAccount() *AuthAccount {
@@ -98,6 +99,15 @@ func (p *AuthAccount) GetUser() (v *HumanSender) {
 	}
 	return p.User
 }
+
+var AuthAccount_TokenExpiresAt_DEFAULT string
+
+func (p *AuthAccount) GetTokenExpiresAt() (v string) {
+	if !p.IsSetTokenExpiresAt() {
+		return AuthAccount_TokenExpiresAt_DEFAULT
+	}
+	return *p.TokenExpiresAt
+}
 func (p *AuthAccount) SetUserId(val string) {
 	p.UserId = val
 }
@@ -110,9 +120,16 @@ func (p *AuthAccount) SetEmail(val string) {
 func (p *AuthAccount) SetUser(val *HumanSender) {
 	p.User = val
 }
+func (p *AuthAccount) SetTokenExpiresAt(val *string) {
+	p.TokenExpiresAt = val
+}
 
 func (p *AuthAccount) IsSetUser() bool {
 	return p.User != nil
+}
+
+func (p *AuthAccount) IsSetTokenExpiresAt() bool {
+	return p.TokenExpiresAt != nil
 }
 
 func (p *AuthAccount) String() string {
@@ -127,6 +144,7 @@ var fieldIDToName_AuthAccount = map[int16]string{
 	2: "username",
 	3: "email",
 	4: "user",
+	5: "token_expires_at",
 }
 
 type PersonalAccessToken struct {

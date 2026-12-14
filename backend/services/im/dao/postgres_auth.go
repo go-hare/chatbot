@@ -341,5 +341,6 @@ func (s *PostgresStore) ResolvePersonalAccessToken(ctx context.Context, tokenHas
 		}
 		return model.AuthAccount{}, err
 	}
+	acct.TokenExpiresAt = row.ExpiresAt
 	return acct, nil
 }

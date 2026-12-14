@@ -19,11 +19,13 @@ import (
 	"chatbot/backend/gateway/router"
 	"chatbot/backend/gateway/sse"
 	"chatbot/backend/gateway/storage"
+	"chatbot/backend/kitex_gen/im"
 	imdao "chatbot/backend/services/im/dao"
 	"chatbot/backend/services/im/logic"
 	imsvc "chatbot/backend/services/im/service"
 	"github.com/cloudwego/hertz/pkg/app/server"
 	"github.com/cloudwego/hertz/pkg/common/ut"
+	"github.com/cloudwego/kitex/client/callopt"
 	"github.com/golang-jwt/jwt/v5"
 )
 
@@ -421,5 +423,99 @@ func TestS3UploadStorageRoundTripAndSecurityGuards(t *testing.T) {
 		if wDL.Code != http.StatusOK || wDL.Body.String() != "tricky-body-"+tricky {
 			t.Fatalf("download sanitized %s status=%d body=%q", tricky, wDL.Code, wDL.Body.String())
 		}
+	}
+}
+
+type expiringPATClient struct {
+	*localIMClient
+	overrideExpiresAt string
+}
+
+func (c *expiringPATClient) ResolvePersonalAccessToken(ctx context.Context, tokenHash string, opts ...callopt.Option) (*im.AuthAccount, error) {
+	acct, err := c.localIMClient.ResolvePersonalAccessToken(ctx, tokenHash, opts...)
+	if err != nil {
+		return nil, err
+	}
+	if c.overrideExpiresAt != "" {
+		exp := c.overrideExpiresAt
+		acct.TokenExpiresAt = &exp
+	}
+	return acct, nil
+}
+
+func TestPATCacheClampsTTLToTokenExpiresAt(t *testing.T) {
+	secret := []byte("pat-expiry-clamp-secret")
+	store := imdao.NewMemoryStore()
+	baseClient := &localIMClient{srv: imsvc.New(logic.New(store))}
+	now := time.Now().UTC().Truncate(time.Second)
+	expAt := now.Add(2 * time.Minute)
+	client := &expiringPATClient{
+		localIMClient:     baseClient,
+		overrideExpiresAt: expAt.Format(time.RFC3339Nano),
+	}
+
+	hub := sse.NewEventHub()
+	defer hub.Close()
+	responder := sse.NewAgentResponder(client, hub)
+	defer responder.Shutdown()
+
+	h := server.Default()
+	handler := imhandler.New(client, hub, responder, secret)
+	tokenCache := cluster.NewMemoryTokenCache()
+	curNow := now
+	tokenCache.SetNowFunc(func() time.Time { return curNow })
+	handler.SetTokenCache(tokenCache)
+	router.Register(h, handler, secret)
+
+	// 1. Register user and create a PAT with expiresInDays=1; verify IMService returns TokenExpiresAt.
+	regBody := `{"username":"pattester","email":"pat@example.com","password":"Password123!"}`
+	wReg := ut.PerformRequest(h.Engine, http.MethodPost, "/api/v1/auth/register",
+		&ut.Body{Body: strings.NewReader(regBody), Len: len(regBody)},
+		ut.Header{Key: "Content-Type", Value: "application/json"},
+	)
+	var regResp struct {
+		Data struct {
+			Token string `json:"token"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wReg.Body.Bytes(), &regResp)
+
+	patBody := `{"name":"short-lived","expiresInDays":1}`
+	wPAT := ut.PerformRequest(h.Engine, http.MethodPost, "/api/v1/auth/tokens",
+		&ut.Body{Body: strings.NewReader(patBody), Len: len(patBody)},
+		ut.Header{Key: "Authorization", Value: "Bearer " + regResp.Data.Token},
+		ut.Header{Key: "Content-Type", Value: "application/json"},
+	)
+	if wPAT.Code != http.StatusOK {
+		t.Fatalf("create PAT status=%d body=%s", wPAT.Code, wPAT.Body.String())
+	}
+	var patResp struct {
+		Data struct {
+			PlainToken string `json:"plainToken"`
+		} `json:"data"`
+	}
+	_ = json.Unmarshal(wPAT.Body.Bytes(), &patResp)
+	patHash := imdao.HashPAT(patResp.Data.PlainToken)
+
+	// Verify base IMService itself populates TokenExpiresAt for a PAT with expiresInDays=1.
+	baseAcct, err := baseClient.ResolvePersonalAccessToken(context.Background(), patHash)
+	if err != nil || strings.TrimSpace(baseAcct.GetTokenExpiresAt()) == "" {
+		t.Fatalf("expected IMService ResolvePersonalAccessToken to populate TokenExpiresAt, got (%+v, %v)", baseAcct, err)
+	}
+
+	// 2. Resolve PAT via gateway handler (overrideExpiresAt = now + 2m < 10m AuthCacheTTL).
+	uid, err := handler.ResolvePAT(context.Background(), patHash)
+	if err != nil || uid == "" {
+		t.Fatalf("ResolvePAT failed: uid=%q err=%v", uid, err)
+	}
+	// At t = now + 1m (before 2m expiry): MUST be a cache HIT.
+	curNow = now.Add(1 * time.Minute)
+	if cachedUID, hit := tokenCache.GetPAT(context.Background(), patHash); !hit || cachedUID != uid {
+		t.Fatalf("expected PAT cache hit at +1m, got (%q, %v)", cachedUID, hit)
+	}
+	// At t = now + 3m (past 2m PAT expiry, well before 10m AuthCacheTTL): MUST be a cache MISS!
+	curNow = now.Add(3 * time.Minute)
+	if _, hit := tokenCache.GetPAT(context.Background(), patHash); hit {
+		t.Fatalf("PAT cache entry outlived token_expires_at (+3m > +2m expiry)")
 	}
 }
