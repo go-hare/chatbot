@@ -31,7 +31,7 @@ import {
   type PlatformKey,
 } from '@/components/platform-logos';
 import { WorkspaceShowcase } from '@/components/workspace-showcase';
-import { appName, macDownloadUrl, webAppBaseUrl } from '@/lib/shared';
+import { appName, macDownloadUrl, webAppBaseUrl, winDownloadUrl } from '@/lib/shared';
 
 interface HeroCharacter {
   readonly name: string;
@@ -249,10 +249,18 @@ export default function HomePage() {
               <span>下载 macOS 版</span>
             </a>
             <a
-              href={webAppBaseUrl}
+              href={winDownloadUrl}
+              download
               className="cb-cta-shadow inline-flex h-[50px] items-center gap-2 rounded-full bg-[var(--cb-surface-inverse)] px-7 text-[14.5px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
             >
-              <Globe className="h-4 w-4" />
+              <Download className="h-4 w-4" />
+              <span>下载 Windows 版</span>
+            </a>
+            <a
+              href={webAppBaseUrl}
+              className="cb-cta-secondary-shadow inline-flex h-[50px] items-center gap-2 rounded-full border border-[var(--cb-line)] bg-[var(--cb-surface-elevated)] px-7 text-[14.5px] font-medium text-[var(--cb-ink)] transition hover:bg-[var(--cb-surface-muted)]"
+            >
+              <Globe className="h-4 w-4 text-[var(--cb-ink-secondary)]" />
               <span>进入 Web 工作台</span>
             </a>
             <Link
@@ -999,11 +1007,11 @@ export default function HomePage() {
             拉进同一个工作台
           </h2>
           <p className="mx-auto mt-4 max-w-xl text-[15.5px] leading-[1.75] text-[var(--cb-ink-secondary)]">
-            下载 macOS 原生桌面端，或直接从源码启动 Web 工作台与 Electron 客户端，几分钟内连上你本机已有的 Agent。
+            下载 macOS 或 Windows 原生桌面端，或直接从源码启动 Web 工作台与 Electron 客户端，几分钟内连上你本机已有的 Agent。
           </p>
 
           <div className="mx-auto mt-12 grid max-w-4xl gap-6 text-left md:grid-cols-2">
-            {/* Card 1 — macOS Desktop */}
+            {/* Card 1 — Desktop Client (macOS & Windows) */}
             <div className="cb-card-shadow flex flex-col justify-between rounded-[24px] border border-[var(--cb-line)] bg-[var(--cb-surface-elevated)]/92 p-7 backdrop-blur-md">
               <div>
                 <div className="flex items-center justify-between gap-2">
@@ -1011,14 +1019,14 @@ export default function HomePage() {
                     <Laptop className="h-5 w-5" />
                   </span>
                   <span className="rounded-full bg-[var(--cb-status-online-bg)] px-3 py-1 text-[11.5px] font-medium text-[var(--cb-status-online-ink)]">
-                    Apple Silicon / Intel
+                    macOS / Windows
                   </span>
                 </div>
                 <h3 className="mt-5 text-[21px] font-bold tracking-tight text-[var(--cb-ink)]">
-                  macOS 桌面端
+                  原生桌面端
                 </h3>
                 <p className="mt-2 text-[14px] leading-[1.7] text-[var(--cb-ink-secondary)]">
-                  支持 Apple Silicon (arm64) 与 Intel (x64)。基于 Electron BaseWindow + WebContentsView 原生多标签画布，内置原生 macOS 通知与自托管一键版本更新。
+                  提供 macOS (Apple Silicon) 与 Windows (x64) 安装包。基于 Electron BaseWindow + WebContentsView 原生多标签画布，内置本地守护进程、系统通知与自托管一键版本更新。
                 </p>
               </div>
 
@@ -1030,6 +1038,14 @@ export default function HomePage() {
                 >
                   <Download className="h-4 w-4" />
                   <span>下载 macOS 版 (Apple Silicon)</span>
+                </a>
+                <a
+                  href={winDownloadUrl}
+                  download
+                  className="cb-cta-shadow inline-flex items-center gap-2 rounded-full bg-[var(--cb-surface-inverse)] px-5 py-2.5 text-[13.5px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
+                >
+                  <Download className="h-4 w-4" />
+                  <span>下载 Windows 版 (x64)</span>
                 </a>
                 <Link
                   href="/docs/quick-start"

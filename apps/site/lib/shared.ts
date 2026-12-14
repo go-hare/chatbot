@@ -21,6 +21,10 @@ export const macDownloadUrl = (
   process.env.NEXT_PUBLIC_MAC_DOWNLOAD_URL ||
   '/releases/ChatBot-latest-darwin-arm64.dmg'
 ).trim();
+export const winDownloadUrl = (
+  process.env.NEXT_PUBLIC_WIN_DOWNLOAD_URL ||
+  '/releases/ChatBot-latest-win32-x64-Setup.exe'
+).trim();
 
 const getImageUrl = createGetUrl(docsImageRoute);
 

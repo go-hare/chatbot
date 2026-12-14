@@ -5,7 +5,7 @@ import Link from 'next/link';
 import { Download } from 'lucide-react';
 import { ChatbotLogo } from '@/components/chatbot-logo';
 import { ThemeToggle } from '@/components/theme-toggle';
-import { appName, macDownloadUrl } from '@/lib/shared';
+import { appName, macDownloadUrl, winDownloadUrl } from '@/lib/shared';
 
 const NAV_ITEMS = [
   { label: '首页', href: '/' },
@@ -18,8 +18,13 @@ const NAV_ITEMS = [
 
 export function SiteNavbar() {
   const [scrolled, setScrolled] = useState(false);
+  const [downloadHref, setDownloadHref] = useState(macDownloadUrl);
 
   useEffect(() => {
+    if (typeof navigator !== 'undefined' && /Windows/i.test(navigator.userAgent)) {
+      setDownloadHref(winDownloadUrl);
+    }
+
     const onScroll = () => {
       setScrolled(window.scrollY > 16);
     };
@@ -74,7 +79,7 @@ export function SiteNavbar() {
           </Link>
           <ThemeToggle />
           <a
-            href={macDownloadUrl}
+            href={downloadHref}
             download
             className="inline-flex items-center gap-1.5 rounded-full bg-[var(--cb-surface-inverse)] px-4 py-2 text-[13px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
           >
