@@ -2,6 +2,8 @@ package im
 
 import (
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
 	"errors"
 	"net/http"
 	"strings"
@@ -34,6 +36,14 @@ type TaskTokenClaims struct {
 	jwt.RegisteredClaims
 }
 
+// deriveTaskTokenSecret derives an isolated HMAC key for `mtt_` per-task JWTs
+// so stripping the "mtt_" prefix can NEVER verify as a user session JWT.
+func deriveTaskTokenSecret(baseSecret []byte) []byte {
+	mac := hmac.New(sha256.New, baseSecret)
+	_, _ = mac.Write([]byte("chatbot:mtt:v1"))
+	return mac.Sum(nil)
+}
+
 // MintTaskToken signs a short-lived `mtt_` token scoped to a single claimed task.
 func MintTaskToken(secret []byte, ownerUserID, taskID, runtimeID string, ttl time.Duration) (string, error) {
 	if len(secret) == 0 || strings.TrimSpace(taskID) == "" {
@@ -54,7 +64,7 @@ func MintTaskToken(secret []byte, ownerUserID, taskID, runtimeID string, ttl tim
 		},
 	}
 	tok := jwt.NewWithClaims(jwt.SigningMethodHS256, claims)
-	signed, err := tok.SignedString(secret)
+	signed, err := tok.SignedString(deriveTaskTokenSecret(secret))
 	if err != nil {
 		return "", err
 	}
@@ -66,10 +76,11 @@ func VerifyTaskToken(secret []byte, rawToken string) (TaskTokenClaims, error) {
 	if len(secret) == 0 || !strings.HasPrefix(rawToken, TaskTokenPrefix) {
 		return TaskTokenClaims{}, errors.New("invalid task token")
 	}
+	taskKey := deriveTaskTokenSecret(secret)
 	parser := jwt.NewParser(jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
 	var claims TaskTokenClaims
 	token, err := parser.ParseWithClaims(strings.TrimPrefix(rawToken, TaskTokenPrefix), &claims, func(*jwt.Token) (any, error) {
-		return secret, nil
+		return taskKey, nil
 	})
 	if err != nil || !token.Valid || claims.Kind != AuthKindTask || strings.TrimSpace(claims.TaskID) == "" || strings.TrimSpace(claims.Subject) == "" {
 		return TaskTokenClaims{}, errors.New("invalid task token")

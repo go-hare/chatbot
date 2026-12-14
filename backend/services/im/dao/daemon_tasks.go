@@ -184,6 +184,8 @@ type DaemonTaskStore interface {
 	UpdateTaskProgressAtomic(ctx context.Context, taskID string, mutate func(rec *DaemonTaskRecord)) (DaemonTaskRecord, bool, error)
 	TransitionTaskCancelling(ctx context.Context, taskID, cancelledByID string, requestedAt time.Time) (changed bool, existingStatus string, err error)
 	TransitionTaskTerminal(ctx context.Context, taskID, finalStatus string) (changed bool, existingStatus string, err error)
+	CancelQueuedTaskIfQueued(ctx context.Context, taskID string) (cancelled bool, err error)
+	HasActiveGroupTask(ctx context.Context, groupID, agentID string) (bool, error)
 	FindActiveTaskByGroupAgent(ctx context.Context, groupID, agentID string) (DaemonTaskRecord, bool, error)
 	ListActiveAndQueuedTasksByGroup(ctx context.Context, groupID, agentID string) ([]DaemonTaskRecord, error)
 	ListQueuedTasksByRuntime(ctx context.Context, runtimeID string, limit int) ([]DaemonTaskRecord, error)
@@ -298,9 +300,11 @@ func (s *PostgresDaemonTaskStore) UpsertRunningTask(ctx context.Context, rec Dae
 	}).Create(&rec).Error
 }
 
-// ClaimNextQueuedTask atomically claims the oldest eligible queued task for runtimeID
-// using FOR UPDATE SKIP LOCKED while enforcing cluster-wide (group_id, agent_id)
-// serialization and max_concurrent_tasks caps in Postgres.
+// ClaimNextQueuedTask atomically claims the oldest eligible queued task for runtimeID.
+// It scans up to 25 candidate task IDs without holding bulk row locks (so parallel slots
+// on the same runtime are never starved), then for each candidate acquires a per-agent
+// transaction-scoped advisory lock (`pg_advisory_xact_lock`) + single-row `FOR UPDATE SKIP LOCKED`
+// to eliminate READ COMMITTED serialization races on (group_id, agent_id) and max_concurrent_tasks.
 func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (DaemonTaskRecord, bool, error) {
 	ownerUserID = strings.TrimSpace(ownerUserID)
 	runtimeID = strings.TrimSpace(runtimeID)
@@ -310,28 +314,58 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 		return DaemonTaskRecord{}, false, nil
 	}
 
-	var claimed DaemonTaskRecord
-	var ok bool
-	now := s.now()
-	activeStatuses := []string{DaemonTaskStatusDispatched, DaemonTaskStatusRunning, DaemonTaskStatusCancelling}
+	q := s.db.WithContext(ctx).
+		Model(&DaemonTaskRecord{}).
+		Select("task_id", "agent_id", "group_id").
+		Where("runtime_id = ? AND status = ?", runtimeID, DaemonTaskStatusQueued).
+		Order("created_at ASC").
+		Limit(25)
+	if ownerUserID != "" {
+		q = q.Where("(owner_user_id = '' OR owner_user_id = ?)", ownerUserID)
+	}
+	if workspaceScope != "" {
+		q = q.Where("workspace_id = ?", workspaceScope)
+	}
+	var candRefs []DaemonTaskRecord
+	if err := q.Find(&candRefs).Error; err != nil {
+		return DaemonTaskRecord{}, false, err
+	}
+	if len(candRefs) == 0 {
+		return DaemonTaskRecord{}, false, nil
+	}
 
-	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		q := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
-			Where("runtime_id = ? AND status = ?", runtimeID, DaemonTaskStatusQueued).
-			Order("created_at ASC").
-			Limit(25)
-		if ownerUserID != "" {
-			q = q.Where("(owner_user_id = '' OR owner_user_id = ?)", ownerUserID)
+	activeStatuses := []string{DaemonTaskStatusDispatched, DaemonTaskStatusRunning, DaemonTaskStatusCancelling}
+	now := s.now()
+
+	for _, ref := range candRefs {
+		if ctx.Err() != nil {
+			return DaemonTaskRecord{}, false, ctx.Err()
 		}
-		if workspaceScope != "" {
-			q = q.Where("workspace_id = ?", workspaceScope)
-		}
-		var candidates []DaemonTaskRecord
-		if err := q.Find(&candidates).Error; err != nil {
-			return err
-		}
-		for _, cand := range candidates {
-			// Enforce per-(group_id, agent_id) serialization cluster-wide.
+		var claimed DaemonTaskRecord
+		var ok bool
+		err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+			if aid := strings.TrimSpace(ref.AgentID); aid != "" {
+				if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "daemon_claim_agent:"+aid).Error; err != nil {
+					return err
+				}
+			}
+			var cand DaemonTaskRecord
+			lockRes := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+				Where("task_id = ? AND status = ?", ref.TaskID, DaemonTaskStatusQueued).
+				Limit(1).
+				Find(&cand)
+			if lockRes.Error != nil {
+				return lockRes.Error
+			}
+			if lockRes.RowsAffected == 0 || cand.TaskID == "" {
+				return nil
+			}
+			if ownerUserID != "" && cand.OwnerUserID != "" && cand.OwnerUserID != ownerUserID {
+				return nil
+			}
+			if workspaceScope != "" && cand.WorkspaceID != workspaceScope {
+				return nil
+			}
 			if strings.TrimSpace(cand.GroupID) != "" && strings.TrimSpace(cand.AgentID) != "" {
 				var groupBusy int64
 				if err := tx.Model(&DaemonTaskRecord{}).
@@ -340,10 +374,9 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 					return err
 				}
 				if groupBusy > 0 {
-					continue
+					return nil
 				}
 			}
-			// Enforce per-agent MaxConcurrentTasks cluster-wide.
 			if cand.MaxConcurrentTasks > 0 && strings.TrimSpace(cand.AgentID) != "" {
 				var agentRunning int64
 				if err := tx.Model(&DaemonTaskRecord{}).
@@ -352,7 +385,7 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 					return err
 				}
 				if int(agentRunning) >= cand.MaxConcurrentTasks {
-					continue
+					return nil
 				}
 			}
 			updates := map[string]any{
@@ -371,7 +404,7 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 				return res.Error
 			}
 			if res.RowsAffected == 0 {
-				continue
+				return nil
 			}
 			cand.Status = DaemonTaskStatusDispatched
 			cand.DispatchedAt = &now
@@ -383,13 +416,15 @@ func (s *PostgresDaemonTaskStore) ClaimNextQueuedTask(ctx context.Context, owner
 			claimed = cand
 			ok = true
 			return nil
+		})
+		if err != nil {
+			return DaemonTaskRecord{}, false, err
 		}
-		return nil
-	})
-	if err != nil {
-		return DaemonTaskRecord{}, false, err
+		if ok {
+			return claimed, true, nil
+		}
 	}
-	return claimed, ok, nil
+	return DaemonTaskRecord{}, false, nil
 }
 
 func (s *PostgresDaemonTaskStore) TransitionTaskRunning(ctx context.Context, taskID, bootID string) (bool, error) {
@@ -589,6 +624,51 @@ func (s *PostgresDaemonTaskStore) TransitionTaskTerminal(ctx context.Context, ta
 		return false, "", err
 	}
 	return false, existing.Status, nil
+}
+
+func (s *PostgresDaemonTaskStore) CancelQueuedTaskIfQueued(ctx context.Context, taskID string) (bool, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return false, nil
+	}
+	now := s.now()
+	res := s.db.WithContext(ctx).
+		Model(&DaemonTaskRecord{}).
+		Where("task_id = ? AND status = ?", taskID, DaemonTaskStatusQueued).
+		Updates(map[string]any{
+			"status":            DaemonTaskStatusCancelled,
+			"task_payload_json": "",
+			"last_activity_at":  now,
+			"updated_at":        now,
+		})
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
+}
+
+func (s *PostgresDaemonTaskStore) HasActiveGroupTask(ctx context.Context, groupID, agentID string) (bool, error) {
+	groupID = strings.TrimSpace(groupID)
+	agentID = strings.TrimSpace(agentID)
+	if groupID == "" {
+		return false, nil
+	}
+	q := s.db.WithContext(ctx).
+		Model(&DaemonTaskRecord{}).
+		Where("group_id = ? AND status IN ?", groupID, []string{
+			DaemonTaskStatusQueued,
+			DaemonTaskStatusDispatched,
+			DaemonTaskStatusRunning,
+			DaemonTaskStatusCancelling,
+		})
+	if agentID != "" {
+		q = q.Where("agent_id = ?", agentID)
+	}
+	var count int64
+	if err := q.Limit(1).Count(&count).Error; err != nil {
+		return false, err
+	}
+	return count > 0, nil
 }
 
 func (s *PostgresDaemonTaskStore) FindActiveTaskByGroupAgent(ctx context.Context, groupID, agentID string) (DaemonTaskRecord, bool, error) {
@@ -1292,4 +1372,46 @@ func (s *MemoryDaemonTaskStore) ClaimPendingTaskSupplements(_ context.Context, t
 	}
 	s.supplements[taskID] = list
 	return out, nil
+}
+
+func (s *MemoryDaemonTaskStore) CancelQueuedTaskIfQueued(_ context.Context, taskID string) (bool, error) {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return false, nil
+	}
+	now := s.now()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.rows[taskID]
+	if !ok || rec.Status != DaemonTaskStatusQueued {
+		return false, nil
+	}
+	rec.Status = DaemonTaskStatusCancelled
+	rec.TaskPayloadJSON = ""
+	rec.LastActivityAt = now
+	rec.UpdatedAt = now
+	s.rows[taskID] = rec
+	return true, nil
+}
+
+func (s *MemoryDaemonTaskStore) HasActiveGroupTask(_ context.Context, groupID, agentID string) (bool, error) {
+	groupID = strings.TrimSpace(groupID)
+	agentID = strings.TrimSpace(agentID)
+	if groupID == "" {
+		return false, nil
+	}
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	for _, rec := range s.rows {
+		if rec.GroupID != groupID {
+			continue
+		}
+		if agentID != "" && rec.AgentID != agentID {
+			continue
+		}
+		if rec.Status == DaemonTaskStatusQueued || IsActiveDaemonTaskStatus(rec.Status) {
+			return true, nil
+		}
+	}
+	return false, nil
 }

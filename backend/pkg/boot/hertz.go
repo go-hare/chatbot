@@ -29,6 +29,7 @@ type HertzOptions struct {
 	CheckInterval       time.Duration
 	TracingEnabled      bool
 	MaxRequestBodyBytes int
+	ReadinessCheck      func(ctx context.Context) error
 }
 
 func NewHertz(opt HertzOptions) (*server.Hertz, error) {
@@ -73,16 +74,29 @@ func NewHertz(opt HertzOptions) (*server.Hertz, error) {
 		hlog.CtxErrorf(ctx, "请求发生 panic type=%T stack=%s", value, stack)
 		response.Abort(c, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "服务内部错误"))
 	})))
-	MountHealth(h)
+	MountHealthWithReadiness(h, opt.ReadinessCheck)
 	return h, nil
 }
 
 func MountHealth(h *server.Hertz) {
+	MountHealthWithReadiness(h, nil)
+}
+
+func MountHealthWithReadiness(h *server.Hertz, readyCheck func(ctx context.Context) error) {
 	h.GET("/api/health", func(_ context.Context, c *app.RequestContext) {
 		response.Success(c, map[string]string{"status": "ok"})
 	})
-	h.GET("/ready", func(_ context.Context, c *app.RequestContext) {
-		response.Success(c, map[string]string{"status": "ready", "scope": "process"})
+	h.GET("/ready", func(ctx context.Context, c *app.RequestContext) {
+		if readyCheck != nil {
+			checkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+			err := readyCheck(checkCtx)
+			cancel()
+			if err != nil {
+				response.Reply(c, nil, errno.New(http.StatusServiceUnavailable, "NOT_READY", err.Error()))
+				return
+			}
+		}
+		response.Success(c, map[string]string{"status": "ready", "scope": "dependencies"})
 	})
 }
 

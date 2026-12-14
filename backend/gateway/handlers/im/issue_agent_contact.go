@@ -650,12 +650,21 @@ func (h *Handler) UpdateAgentConfig(ctx context.Context, c *app.RequestContext) 
 		return
 	}
 	ag := dto.FromAgent(resp)
-	if rebindRuntimeID != "" && h.daemonHub != nil {
+	if rebindRuntimeID != "" {
 		owner := strings.TrimSpace(ag.OwnerID)
 		if owner == "" {
 			owner = uid
 		}
-		h.daemonHub.BindAgentRuntime(ag.ID, owner, rebindRuntimeID, ag.Platform)
+		_ = h.getDaemonRuntimeStore().UpsertAgentBinding(ctx, imdao.AgentRuntimeBinding{
+			AgentID:     ag.ID,
+			OwnerUserID: owner,
+			RuntimeID:   rebindRuntimeID,
+			Platform:    ag.Platform,
+			WorkspaceID: wsID,
+		})
+		if h.daemonHub != nil {
+			h.daemonHub.BindAgentRuntime(ag.ID, owner, rebindRuntimeID, ag.Platform)
+		}
 	}
 	if body.Workdir != nil {
 		if err := h.getAgentWorkdirStore().SetAgentWorkdir(ctx, ag.ID, cleanedWorkdir, uid); err != nil {
@@ -825,8 +834,17 @@ func (h *Handler) CreateAgent(ctx context.Context, c *app.RequestContext) {
 		}
 		ag.Workdir = workdir
 	}
-	if effectiveRuntimeID != "" && h.daemonHub != nil {
-		h.daemonHub.BindAgentRuntime(ag.ID, uid, effectiveRuntimeID, ag.Platform)
+	if effectiveRuntimeID != "" {
+		_ = h.getDaemonRuntimeStore().UpsertAgentBinding(ctx, imdao.AgentRuntimeBinding{
+			AgentID:     ag.ID,
+			OwnerUserID: uid,
+			RuntimeID:   effectiveRuntimeID,
+			Platform:    ag.Platform,
+			WorkspaceID: scopedWorkspaceID(c),
+		})
+		if h.daemonHub != nil {
+			h.daemonHub.BindAgentRuntime(ag.ID, uid, effectiveRuntimeID, ag.Platform)
+		}
 	}
 	h.applyLivePresenceToAgent(&ag)
 	h.publishAgentUpdated(ag)

@@ -335,6 +335,13 @@ func (e *Engine) evaluateAgentGroupCheckin(
 		return
 	}
 
+	if ls, ok := e.store.(LeaseStore); ok {
+		claimed, leaseErr := ls.TryClaimCheckinLease(ctx, ag.Id, group.ID, group.WorkspaceID, e.runnerID, now, runTimeout)
+		if leaseErr != nil || !claimed {
+			return
+		}
+	}
+
 	prevCursor := cloneCheckinCursor(cursor)
 	latestUnreadSeq := unread[len(unread)-1].Seq
 	nextSeq := maxNonStreamingSeq

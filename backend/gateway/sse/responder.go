@@ -118,11 +118,16 @@ func (r *AgentResponder) getDaemonHub() *daemonws.Hub {
 
 // Cancel cancels any in-flight daemon streaming task for the group.
 func (r *AgentResponder) Cancel(groupID string) bool {
+	return r.CancelByActor(groupID, "")
+}
+
+// CancelByActor cancels any in-flight daemon streaming task for groupID and records actorID in the DB audit trail.
+func (r *AgentResponder) CancelByActor(groupID, actorID string) bool {
 	if r == nil {
 		return false
 	}
 	if dh := r.getDaemonHub(); dh != nil {
-		_, cancelled := dh.CancelGroupTask(groupID)
+		_, cancelled := dh.CancelGroupTaskByActor(groupID, actorID)
 		return cancelled
 	}
 	return false

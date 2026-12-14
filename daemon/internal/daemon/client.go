@@ -121,10 +121,15 @@ func (c *Client) ClaimTask(ctx context.Context, runtimeID string) (*protocol.Dae
 	return out.Task, nil
 }
 
-// StartTask calls POST /api/v1/daemon/tasks/:id/start.
+// StartTask calls POST /api/v1/daemon/tasks/:id/start with short transient retry.
 func (c *Client) StartTask(ctx context.Context, taskID string, req protocol.TaskStartRequest) error {
 	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/start", url.PathEscape(taskID))
-	return c.doJSON(ctx, http.MethodPost, path, req, nil)
+	return c.doJSONWithRetry(ctx, http.MethodPost, path, req, nil, []time.Duration{500 * time.Millisecond, time.Second})
+}
+
+func isAPIStatusError(err error, status int) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.Status == status
 }
 
 // PostTaskEvents calls POST /api/v1/daemon/tasks/:id/events.

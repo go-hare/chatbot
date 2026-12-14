@@ -258,7 +258,7 @@ func (h *Handler) DissolveGroup(ctx context.Context, c *app.RequestContext) {
 		return
 	}
 	if h.responder != nil {
-		h.responder.Cancel(groupID)
+		h.responder.CancelByActor(groupID, actorID(c))
 	}
 	if h.scheduler != nil {
 		if sErr := h.scheduler.DeleteJobsByGroup(ctx, groupID); sErr != nil {
@@ -411,7 +411,7 @@ func (h *Handler) CancelStreaming(ctx context.Context, c *app.RequestContext) {
 			return
 		}
 	}
-	cancelled := h.responder.Cancel(groupID)
+	cancelled := h.responder.CancelByActor(groupID, actorID(c))
 	response.Success(c, map[string]any{"cancelled": cancelled})
 }
 

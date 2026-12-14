@@ -610,12 +610,27 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	taskClient := d.client.WithToken(task.TaskToken)
 	priorSessionID := d.getSavedSessionID(task.RuntimeID, task.SessionKey)
 	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)
-	if err := taskClient.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
+	startErr := taskClient.StartTask(startCtx, task.TaskID, protocol.TaskStartRequest{
 		SessionID: priorSessionID,
-	}); err != nil {
-		taskLog.Warn("failed reporting task start", "error", err)
-	}
+	})
 	startCancel()
+	if startErr != nil {
+		if isAPIStatusError(startErr, 404) {
+			taskLog.Info("task already cancelled or expired before start; skipping execution")
+			return
+		}
+		if isAPIStatusError(startErr, 401) && taskClient != d.client && d.client != nil {
+			retryCtx, retryCancel := context.WithTimeout(taskCtx, 10*time.Second)
+			if fallbackErr := d.client.StartTask(retryCtx, task.TaskID, protocol.TaskStartRequest{
+				SessionID: priorSessionID,
+			}); fallbackErr != nil {
+				taskLog.Warn("failed reporting task start with fallback client", "error", fallbackErr)
+			}
+			retryCancel()
+		} else {
+			taskLog.Warn("failed reporting task start", "error", startErr)
+		}
+	}
 
 	d.mu.RLock()
 	binding, hasBinding := d.runtimes[task.RuntimeID]
@@ -919,18 +934,20 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 	mergeUsage(res.Usage)
 
-	// Drain any mid-flight supplements appended while the primary turn was running
+	// Drain any mid-flight supplements appended while the primary or follow-up turns were running
 	// (up to 3 bounded follow-up turns on the same CLI session).
-	// Always perform at least one ClaimTaskSupplements check on round 0 so supplements
-	// persisted while the WS connection was briefly dropped are never missed.
+	// Check ClaimTaskSupplements after every completed turn so supplements persisted during a brief
+	// WS disconnect in round 0 or round >= 1 are never missed.
 	for round := 0; round < 3 && !handle.cancelled.Load() && !wdFired && res.Status == "completed"; round++ {
-		hadSignal := handle.hasPendingSupplement.Swap(false)
-		if round > 0 && !hadSignal {
-			break
-		}
+		_ = handle.hasPendingSupplement.Swap(false)
 		supCtx, supCancel := context.WithTimeout(taskCtx, 5*time.Second)
 		supplements, supErr := taskClient.ClaimTaskSupplements(supCtx, task.TaskID)
 		supCancel()
+		if isAPIStatusError(supErr, 401) && taskClient != d.client && d.client != nil {
+			fbCtx, fbCancel := context.WithTimeout(taskCtx, 5*time.Second)
+			supplements, supErr = d.client.ClaimTaskSupplements(fbCtx, task.TaskID)
+			fbCancel()
+		}
 		if supErr != nil || len(supplements) == 0 {
 			break
 		}
@@ -1038,13 +1055,21 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 
 	completeCtx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
-	if err := taskClient.CompleteTask(completeCtx, task.TaskID, protocol.TaskCompleteRequest{
+	compReq := protocol.TaskCompleteRequest{
 		Output:    finalOutput,
 		Reasoning: reasoning,
 		SessionID: res.SessionID,
 		Usage:     usage,
-	}); err != nil {
-		taskLog.Error("failed reporting task completion", "error", err)
+	}
+	if err := taskClient.CompleteTask(completeCtx, task.TaskID, compReq); err != nil {
+		if isAPIStatusError(err, 401) && taskClient != d.client && d.client != nil {
+			taskLog.Warn("task token expired before complete; retrying with daemon client")
+			if fbErr := d.client.CompleteTask(completeCtx, task.TaskID, compReq); fbErr != nil {
+				taskLog.Error("failed reporting task completion with fallback client", "error", fbErr)
+			}
+		} else {
+			taskLog.Error("failed reporting task completion", "error", err)
+		}
 	}
 }
 
@@ -1062,11 +1087,19 @@ func (d *Daemon) reportFailWithClient(cli *Client, taskID, errMsg, failureReason
 	if msg == "" && failureReason != "" {
 		msg = failureReason
 	}
-	if err := cli.FailTask(ctx, taskID, protocol.TaskFailRequest{
+	failReq := protocol.TaskFailRequest{
 		Error:     msg,
 		Cancelled: cancelled,
-	}); err != nil {
-		d.logger.Error("failed reporting task failure", "task_id", taskID, "cancelled", cancelled, "error", err)
+	}
+	if err := cli.FailTask(ctx, taskID, failReq); err != nil {
+		if isAPIStatusError(err, 401) && cli != d.client && d.client != nil {
+			d.logger.Warn("task token expired before fail report; retrying with daemon client", "task_id", taskID)
+			if fbErr := d.client.FailTask(ctx, taskID, failReq); fbErr != nil {
+				d.logger.Error("failed reporting task failure with fallback client", "task_id", taskID, "cancelled", cancelled, "error", fbErr)
+			}
+		} else {
+			d.logger.Error("failed reporting task failure", "task_id", taskID, "cancelled", cancelled, "error", err)
+		}
 	}
 }
 

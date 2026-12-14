@@ -102,11 +102,16 @@ func (c *wsRPCClient) Call(ctx context.Context, method string, timeout time.Dura
 	}
 
 	id := uuid.NewString()
+	timeoutMs := 0
+	if timeout > 0 {
+		timeoutMs = int(timeout.Milliseconds())
+	}
 	frame, err := json.Marshal(protocol.WSMessage{
 		Type: protocol.EventDaemonRPCRequest,
 		Payload: marshalRaw(protocol.RPCRequestPayload{
 			RequestID: id,
 			Method:    method,
+			TimeoutMs: timeoutMs,
 			Body:      rawReq,
 		}),
 	})

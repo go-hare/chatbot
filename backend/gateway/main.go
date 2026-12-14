@@ -49,15 +49,33 @@ func run() error {
 	if err != nil {
 		return fmt.Errorf("创建 RPC client 失败: %w", err)
 	}
+	var schedDB boot.Database
+	var redisPing func(ctx context.Context) error
 	h, err := boot.NewHertz(boot.HertzOptions{
 		Addr: c.Server.Addr, AdvertiseAddr: c.Server.AdvertiseAddr, ServiceName: c.Server.Name,
 		ConsulAddr: c.Registry.Address, ConsulEnable: boot.ConsulEnabled(c.Registry), CheckInterval: c.Registry.CheckInterval(),
 		TracingEnabled: true, MaxRequestBodyBytes: c.Server.MaxRequestBodyBytes,
+		ReadinessCheck: func(ctx context.Context) error {
+			if schedDB != nil {
+				sqlDB, sqlErr := schedDB.GORM().DB()
+				if sqlErr != nil {
+					return fmt.Errorf("postgres handle unavailable: %w", sqlErr)
+				}
+				if pingErr := sqlDB.PingContext(ctx); pingErr != nil {
+					return fmt.Errorf("postgres not ready: %w", pingErr)
+				}
+			}
+			if redisPing != nil {
+				if rErr := redisPing(ctx); rErr != nil {
+					return fmt.Errorf("redis not ready: %w", rErr)
+				}
+			}
+			return nil
+		},
 	})
 	if err != nil {
 		return err
 	}
-	var schedDB boot.Database
 	var schedStore scheduler.Store
 	if strings.TrimSpace(os.Getenv("DATABASE_DSN")) != "" {
 		dbCtx, dbCancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -161,7 +179,11 @@ func run() error {
 		hub.SetRelay(relay)
 		daemonHub.SetRelay(relay)
 		daemonHub.SetLivenessStore(liveness)
+		handler.SetClusterRelay(relay)
 		handler.SetRateLimitBackend(cluster.NewRedisRateLimitBackend(redisClient, redisCfg.KeyPrefix))
+		redisPing = func(ctx context.Context) error {
+			return redisClient.Ping(ctx).Err()
+		}
 		clusterRelay = relay
 		slog.Info("网关已启用 Redis Streams 集群中继、Runtime Liveness 与分布式限流", "redis_addr", redisCfg.Addr, "node_id", relay.NodeID())
 	} else {
@@ -181,14 +203,8 @@ func run() error {
 	}
 	schedulerEngine.Start(ctx)
 	handler.StartDaemonTaskSweeper(ctx)
-	go func() {
-		<-ctx.Done()
-		schedulerEngine.Stop()
-		daemonHub.Close()
-		responder.Shutdown()
-		hub.Close()
-	}()
 	slog.Info("网关正在启动", "addr", c.Server.Addr)
+	// Wait for Hertz HTTP graceful drain to finish BEFORE defer tears down hubs & cluster relay.
 	return boot.RunHertz(ctx, h)
 }
 

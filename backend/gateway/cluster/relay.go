@@ -99,6 +99,9 @@ type DaemonSignal struct {
 	RuntimeID    string `json:"runtimeId"`
 	TaskID       string `json:"taskId,omitempty"`
 	SupplementID string `json:"supplementId,omitempty"`
+	Status       string `json:"status,omitempty"`
+	MessageID    string `json:"messageId,omitempty"`
+	Error        string `json:"error,omitempty"`
 }
 
 // Relay abstracts cross-node streaming pub/sub for SSE events and daemon control signals.
@@ -326,9 +329,18 @@ func (r *RedisRelay) Start(ctx context.Context, onSSE func(SSERelayMessage), onD
 			isDaemonStream[s] = true
 		}
 
+		// Initialize concrete stream IDs at startup (XREVRANGE last ID, or "0-0" if stream doesn't exist yet)
+		// so we never poll with "$" and drop first entries on idle shards between XREAD cycles.
 		cursors := make(map[string]string, len(allStreams))
 		for _, s := range allStreams {
-			cursors[s] = "$"
+			initCtx, initCancel := context.WithTimeout(runCtx, 2*time.Second)
+			tail, tailErr := r.readClient.XRevRangeN(initCtx, s, "+", "-", 1).Result()
+			initCancel()
+			if tailErr == nil && len(tail) > 0 && tail[0].ID != "" {
+				cursors[s] = tail[0].ID
+			} else {
+				cursors[s] = "0-0"
+			}
 		}
 
 		for {
@@ -408,6 +420,11 @@ func (r *RedisRelay) Close() error {
 	r.closed = true
 	cancel := r.cancel
 	r.mu.Unlock()
+	// Give the async publisher up to 500ms to flush pending signals before shutdown.
+	drainDeadline := time.Now().Add(500 * time.Millisecond)
+	for len(r.pubCh) > 0 && time.Now().Before(drainDeadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
 	if cancel != nil {
 		cancel()
 	}

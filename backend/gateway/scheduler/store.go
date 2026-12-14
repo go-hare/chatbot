@@ -22,3 +22,11 @@ type Store interface {
 	DeleteCheckinCursorsForAgent(ctx context.Context, agentID string) error
 	DeleteCheckinCursorsForGroup(ctx context.Context, groupID string) error
 }
+
+// LeaseStore is an optional multi-node extension implemented by PostgresStore
+// so 2+ gateway replicas never double-fire due scheduled jobs or check-ins.
+type LeaseStore interface {
+	ClaimDueEnabled(ctx context.Context, now time.Time, runnerID string, lease time.Duration) ([]ScheduledJob, error)
+	ReleaseJobLease(ctx context.Context, jobID, runnerID string) error
+	TryClaimCheckinLease(ctx context.Context, agentID, groupID, workspaceID, runnerID string, now time.Time, lease time.Duration) (bool, error)
+}

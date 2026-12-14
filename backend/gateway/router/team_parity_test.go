@@ -575,3 +575,204 @@ func TestTeamParitySecurityAndMultiNodeStatelessHardening(t *testing.T) {
 		t.Fatalf("GET /metrics failed: code=%d body=%q", code, rawMetrics)
 	}
 }
+
+func TestAuditHotfixSecurityAndMultiNodeRegressions(t *testing.T) {
+	imCli := &localIMClient{srv: imsvc.New(logic.New(imdao.NewMemoryStore()))}
+	secret := []byte("audit-hotfix-regression-secret-012345")
+
+	taskStore := imdao.NewMemoryDaemonTaskStore()
+	tokenStore := imdao.NewMemoryDaemonTokenStore()
+	runtimeStore := imdao.NewMemoryDaemonRuntimeStore()
+	liveness := cluster.NewMemoryLivenessStore()
+	bus := cluster.NewInMemoryRelayBus()
+
+	relayA := bus.NewNode("gw-a")
+	relayB := bus.NewNode("gw-b")
+	defer relayA.Close()
+	defer relayB.Close()
+
+	makeNode := func(relay cluster.Relay) (*imhandler.Handler, *server.Hertz, func()) {
+		evHub := sse.NewEventHub()
+		evHub.SetRelay(relay)
+		resp := sse.NewAgentResponder(imCli, evHub)
+		h := imhandler.New(imCli, evHub, resp, secret)
+		h.SetDaemonTaskStore(taskStore)
+		h.SetDaemonTokenStore(tokenStore)
+		h.SetDaemonRuntimeStore(runtimeStore)
+		h.DaemonHub().SetRelay(relay)
+		h.DaemonHub().SetLivenessStore(liveness)
+		relay.Start(context.Background(), func(ev cluster.SSERelayMessage) {
+			evHub.DeliverRemote(ev.Topics, ev.IncludeGlobal, ev.EventType, ev.Data)
+		}, func(sig cluster.DaemonSignal) {
+			h.DaemonHub().HandleRemoteSignal(sig)
+		})
+		srv := server.New()
+		router.Register(srv, h, secret)
+		return h, srv, func() {
+			resp.Shutdown()
+			h.DaemonHub().Close()
+			evHub.Close()
+		}
+	}
+
+	hA, srvA, cleanA := makeNode(relayA)
+	defer cleanA()
+	hB, srvB, cleanB := makeNode(relayB)
+	defer cleanB()
+
+	doReqHdr := func(srv *server.Hertz, method, path, body, bearer string, extra ...ut.Header) (int, map[string]any, string) {
+		t.Helper()
+		opts := []ut.Header{{Key: "Content-Type", Value: "application/json"}}
+		if bearer != "" {
+			opts = append(opts, ut.Header{Key: "Authorization", Value: "Bearer " + bearer})
+		}
+		opts = append(opts, extra...)
+		var bodyReader *ut.Body
+		if body != "" {
+			bodyReader = &ut.Body{Body: strings.NewReader(body), Len: len(body)}
+		}
+		w := ut.PerformRequest(srv.Engine, method, path, bodyReader, opts...)
+		var out map[string]any
+		_ = json.Unmarshal(w.Body.Bytes(), &out)
+		return w.Code, out, w.Body.String()
+	}
+
+	// 1. P0-1: Stripping "mtt_" prefix from a task token MUST NEVER authenticate as a user session JWT!
+	mtt, err := imhandler.MintTaskToken(secret, "user-self", "task-sec-1", "mac:claude", time.Hour)
+	if err != nil {
+		t.Fatalf("MintTaskToken failed: %v", err)
+	}
+	stripped := strings.TrimPrefix(mtt, imhandler.TaskTokenPrefix)
+	code, _, _ := doReqHdr(srvA, http.MethodGet, "/api/v1/auth/me", "", stripped)
+	if code != http.StatusUnauthorized {
+		t.Fatalf("P0-1 REGRESSION: stripped mtt_ token authenticated on /auth/me with status %d, want 401", code)
+	}
+	// Also verify mtt_ is rejected on GET /api/v1/uploads/*
+	code, _, _ = doReqHdr(srvA, http.MethodGet, "/api/v1/uploads/u1/file.txt", "", mtt)
+	if code != http.StatusForbidden {
+		t.Fatalf("P1-1 REGRESSION: mtt_ on GET /api/v1/uploads/* = %d, want 403", code)
+	}
+
+	// 2. P1-2: /metrics rejects proxied public X-Forwarded-For without METRICS_AUTH_TOKEN, and honors METRICS_AUTH_TOKEN!
+	code, _, _ = doReqHdr(srvA, http.MethodGet, "/metrics", "", "", ut.Header{Key: "X-Forwarded-For", Value: "203.0.113.5"})
+	if code != http.StatusForbidden {
+		t.Fatalf("P1-2 REGRESSION: public X-Forwarded-For on /metrics = %d, want 403", code)
+	}
+	t.Setenv("METRICS_AUTH_TOKEN", "prom-secret-token")
+	code, _, _ = doReqHdr(srvA, http.MethodGet, "/metrics", "", "")
+	if code != http.StatusUnauthorized {
+		t.Fatalf("P1-2 REGRESSION: missing METRICS_AUTH_TOKEN on /metrics = %d, want 401", code)
+	}
+	code, _, rawM := doReqHdr(srvA, http.MethodGet, "/metrics", "", "prom-secret-token")
+	if code != http.StatusOK || !strings.Contains(rawM, "chatbot_daemon_claims_total") {
+		t.Fatalf("P1-2 REGRESSION: valid METRICS_AUTH_TOKEN on /metrics failed: %d", code)
+	}
+
+	// 3. P0-3 & P0-4: Register on Node A -> Node B enforces RuntimeOwner across nodes AND resolves secondary bound agents!
+	code, loginResp, _ := doReqHdr(srvA, http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "")
+	if code != http.StatusOK {
+		t.Fatalf("login failed: %d", code)
+	}
+	userJWT := loginResp["data"].(map[string]any)["token"].(string)
+
+	code, mintResp, _ := doReqHdr(srvA, http.MethodPost, "/api/v1/daemon/tokens", `{"daemonId":"box-sec","workspaceId":"ws-default","name":"Box Sec"}`, userJWT)
+	if code != http.StatusOK {
+		t.Fatalf("create daemon token failed: %d", code)
+	}
+	mdt := mintResp["data"].(map[string]any)["plainToken"].(string)
+
+	code, _, _ = doReqHdr(srvA, http.MethodPost, "/api/v1/daemon/register", `{"daemonId":"box-sec","bootId":"boot-sec-1","agents":[{"platform":"claude","name":"Claude Primary"}]}`, mdt)
+	if code != http.StatusOK {
+		t.Fatalf("register on Node A failed: %d", code)
+	}
+	if err := liveness.MarkAlive(context.Background(), cluster.RuntimeLiveness{
+		RuntimeID: "box-sec:claude",
+		OwnerID:   "user-self",
+		DaemonID:  "box-sec",
+		BootID:    "boot-sec-1",
+		NodeID:    "gw-a",
+		ConnID:    "conn-a-1",
+	}, 45*time.Second); err != nil {
+		t.Fatalf("MarkAlive failed: %v", err)
+	}
+
+	// Node B (never saw register) MUST know RuntimeOwner("box-sec:claude") == "user-self" (blocks cross-tenant hijack!)
+	ownerOnB, okOwnerB := hB.DaemonHub().RuntimeOwner("box-sec:claude")
+	if !okOwnerB || ownerOnB != "user-self" {
+		t.Fatalf("P0-3 REGRESSION: Node B RuntimeOwner = (%q, %v), want (user-self, true)", ownerOnB, okOwnerB)
+	}
+
+	// Create a secondary custom agent on Node A bound to box-sec:claude -> Node B MUST see it online!
+	code, createAgResp, _ := doReqHdr(srvA, http.MethodPost, "/api/v1/agents", `{"name":"Custom Sec Agent","platform":"claude","runtimeId":"box-sec:claude"}`, userJWT)
+	if code != http.StatusOK {
+		t.Fatalf("CreateAgent failed: %d %+v", code, createAgResp)
+	}
+	customAgentID := createAgResp["data"].(map[string]any)["id"].(string)
+	rtOnB, onlineOnB := hB.DaemonHub().OnlineRuntimeForAgent(customAgentID)
+	if !onlineOnB || rtOnB != "box-sec:claude" {
+		t.Fatalf("P0-4 REGRESSION: Node B OnlineRuntimeForAgent(secondary=%s) = (%q, %v), want (box-sec:claude, true)", customAgentID, rtOnB, onlineOnB)
+	}
+
+	// 4. P0-2 & P1-6: Cross-node enqueue with OnTerminal waiter -> completed on Node B -> Node A wakes OnTerminal AND HasActiveGroupTask becomes false!
+	shellMsg, _ := imCli.CreateStreamingMessage(context.Background(), &im.CreateStreamingMessageRequest{
+		WorkspaceId: "ws-default",
+		GroupId:     "grp-arch",
+		SenderId:    customAgentID,
+	})
+	termCh := make(chan string, 1)
+	hA.DaemonHub().EnqueueTask(&daemonws.ActiveTask{
+		Task: daemonws.DaemonTask{
+			TaskID:      "task-cross-node-waiter",
+			RuntimeID:   "box-sec:claude",
+			AgentID:     customAgentID,
+			Platform:    "claude",
+			WorkspaceID: "ws-default",
+			GroupID:     "grp-arch",
+			MessageID:   shellMsg.Id,
+			Prompt:      "cross node waiter test",
+		},
+		OwnerUserID: "user-self",
+		ActorID:     "user-self",
+		OnTerminal: func(status, messageID, errMsg string) {
+			termCh <- status
+		},
+	})
+	if !hB.DaemonHub().HasActiveGroupTask("grp-arch") {
+		t.Fatal("P1-6 REGRESSION: Node B HasActiveGroupTask(grp-arch) = false while task is queued in DB")
+	}
+
+	// Claim and complete on Node B
+	code, claimResp, _ := doReqHdr(srvB, http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"box-sec:claude"}`, mdt)
+	if code != http.StatusOK {
+		t.Fatalf("claim on Node B failed: %d %+v", code, claimResp)
+	}
+	claimedTask := claimResp["data"].(map[string]any)["task"].(map[string]any)
+	taskTok := claimedTask["taskToken"].(string)
+
+	// Verify CancelStreaming records cancelled_by_id = "user-self" in DB!
+	code, _, _ = doReqHdr(srvA, http.MethodPost, "/api/v1/groups/grp-arch/cancel", `{}`, userJWT)
+	if code != http.StatusOK {
+		t.Fatalf("CancelStreaming failed: %d", code)
+	}
+	recAfterCancel, _, _ := taskStore.GetTask(context.Background(), "task-cross-node-waiter")
+	if recAfterCancel.CancelledByID != "user-self" {
+		t.Fatalf("P1-6 REGRESSION: CancelStreaming did not record cancelled_by_id=user-self, got %q", recAfterCancel.CancelledByID)
+	}
+
+	// Complete on Node B -> settles as cancelled and fires OnTerminal on Node A via SignalTaskFinished!
+	code, _, _ = doReqHdr(srvB, http.MethodPost, "/api/v1/daemon/tasks/task-cross-node-waiter/fail", `{"error":"cancelled","cancelled":true}`, taskTok)
+	if code != http.StatusOK {
+		t.Fatalf("fail on Node B failed: %d", code)
+	}
+	select {
+	case st := <-termCh:
+		if st == "" {
+			t.Fatal("expected non-empty terminal status on Node A waiter")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("P0-5 REGRESSION: Node A OnTerminal waiter was not notified when Node B settled task")
+	}
+	if hA.DaemonHub().HasActiveGroupTask("grp-arch") {
+		t.Fatal("P0-2 REGRESSION: Node A HasActiveGroupTask(grp-arch) still true after Node B settled task")
+	}
+}

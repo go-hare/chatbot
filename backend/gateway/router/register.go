@@ -108,13 +108,10 @@ func isDaemonControlRoute(method, path string) bool {
 }
 
 func isDaemonTaskRoute(method, path string) bool {
-	if method == http.MethodGet && strings.HasPrefix(path, "/api/v1/uploads/") {
-		return true
-	}
 	if !strings.HasPrefix(path, "/api/v1/daemon/tasks/") || path == "/api/v1/daemon/tasks/claim" {
 		return false
 	}
-	// Explicitly restrict mtt_ to task execution callbacks only; never allow appending supplements.
+	// Explicitly restrict mtt_ to task execution callbacks only; never allow uploads or appending supplements.
 	for _, suffix := range []string{"/start", "/events", "/complete", "/fail", "/supplements/claim"} {
 		if strings.HasSuffix(path, suffix) {
 			return true
@@ -235,9 +232,13 @@ func gatewayAuthMiddleware(
 			c.Set("task_token_runtime_id", claims.RuntimeID)
 
 		default:
-			claims := new(jwt.RegisteredClaims)
+			type userSessionClaims struct {
+				Kind string `json:"kind"`
+				jwt.RegisteredClaims
+			}
+			claims := new(userSessionClaims)
 			token, err := parser.ParseWithClaims(rawToken, claims, func(*jwt.Token) (any, error) { return secret, nil })
-			if err != nil || !token.Valid || strings.TrimSpace(claims.Subject) == "" {
+			if err != nil || !token.Valid || strings.TrimSpace(claims.Subject) == "" || strings.TrimSpace(claims.Kind) != "" {
 				c.Header("WWW-Authenticate", "Bearer")
 				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
 				return

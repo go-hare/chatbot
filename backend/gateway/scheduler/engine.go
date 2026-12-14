@@ -74,6 +74,7 @@ type Engine struct {
 	tickInterval time.Duration
 	runTimeout   time.Duration
 	nowFunc      func() time.Time
+	runnerID     string
 
 	mu              sync.Mutex
 	runningJobs     map[string]struct{}
@@ -99,6 +100,7 @@ func NewEngine(
 		tickInterval:    defaultTickInterval,
 		runTimeout:      defaultRunTimeout,
 		nowFunc:         func() time.Time { return time.Now().UTC() },
+		runnerID:        "sched-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12],
 		runningJobs:     make(map[string]struct{}),
 		runningCheckins: make(map[string]struct{}),
 	}
@@ -210,7 +212,15 @@ func (e *Engine) Tick(ctx context.Context) {
 		return
 	}
 	now := e.now()
-	due, err := e.store.ListDueEnabled(ctx, now)
+	var (
+		due []ScheduledJob
+		err error
+	)
+	if ls, ok := e.store.(LeaseStore); ok {
+		due, err = ls.ClaimDueEnabled(ctx, now, e.runnerID, e.runTimeout)
+	} else {
+		due, err = e.store.ListDueEnabled(ctx, now)
+	}
 	if err != nil {
 		slog.Warn("查询到期定时任务失败", "error", err)
 	} else {
@@ -232,6 +242,11 @@ func (e *Engine) releaseRunning(jobID string) {
 	e.mu.Lock()
 	delete(e.runningJobs, jobID)
 	e.mu.Unlock()
+	if ls, ok := e.store.(LeaseStore); ok {
+		relCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		_ = ls.ReleaseJobLease(relCtx, jobID, e.runnerID)
+		cancel()
+	}
 }
 
 func (e *Engine) advanceScheduleIfScheduled(job *ScheduledJob, triggerType string, ref time.Time) {

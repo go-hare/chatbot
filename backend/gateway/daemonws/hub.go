@@ -14,6 +14,7 @@ import (
 
 	"chatbot/backend/gateway/cluster"
 	"chatbot/backend/gateway/dto"
+	"github.com/google/uuid"
 	"github.com/hertz-contrib/websocket"
 )
 
@@ -91,6 +92,7 @@ func (a *ActiveTask) NotifyTerminal(status, messageID, errMsg string) {
 type Conn struct {
 	hub            *Hub
 	conn           *websocket.Conn
+	connID         string
 	userID         string
 	daemonID       string
 	workspaceScope string
@@ -178,28 +180,32 @@ type Hub struct {
 
 	pending            map[string][]*ActiveTask // runtimeID -> FIFO queue
 	running            map[string]*ActiveTask   // taskID -> ActiveTask
+	termWaiters        map[string]*ActiveTask   // taskID -> local ActiveTask carrying OnTerminal across nodes
 	runningOrphanGrace time.Duration
 	orphanTimers       map[string]*time.Timer // runtimeID -> pending grace timer
 	orphanGen          map[string]uint64      // runtimeID -> monotonic timer generation
 
-	cbMu               sync.RWMutex
-	relay              cluster.Relay
-	liveness           cluster.LivenessStore
-	onTaskEnqueued     func(active *ActiveTask)
-	onTaskClaimed      func(active *ActiveTask)
-	onRunningCancel    func(active *ActiveTask)
-	loadQueuedTasks    func(runtimeID string) []*ActiveTask
-	claimPersistedTask func(taskID, bootID string) bool
-	dbTaskClaimer      func(ownerUserID, runtimeID, bootID, workspaceScope string) (*ActiveTask, bool)
-	dbRuntimeResolver  func(agentID, runtimeID string) (DBRuntimeInfo, bool)
-	dbRuntimeHeartbeat func(runtimeIDs []string, bootID string)
-	dbGroupCanceller   func(groupID, agentID, cancelledByID string) ([]string, []CancelRelayTarget)
-	dbActiveTaskFinder func(groupID, agentID string) (*ActiveTask, bool)
-	mintTaskToken      func(active *ActiveTask) string
-	onDisconnect       func(orphaned []*ActiveTask)
-	onPendingCancel    func(cancelled *ActiveTask)
-	onRuntimeOnline    func(ownerID, agentID, runtimeID string)
-	onRuntimeOffline   func(ownerID, agentID, runtimeID string)
+	cbMu                  sync.RWMutex
+	relay                 cluster.Relay
+	liveness              cluster.LivenessStore
+	onTaskEnqueued        func(active *ActiveTask)
+	onTaskClaimed         func(active *ActiveTask)
+	onRunningCancel       func(active *ActiveTask)
+	loadQueuedTasks       func(runtimeID string) []*ActiveTask
+	claimPersistedTask    func(taskID, bootID string) bool
+	dbTaskClaimer         func(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (*ActiveTask, bool)
+	dbRuntimeResolver     func(agentID, runtimeID string) (DBRuntimeInfo, bool)
+	dbRuntimeHeartbeat    func(runtimeIDs []string, bootID string)
+	dbGroupCanceller      func(groupID, agentID, cancelledByID string) ([]string, []CancelRelayTarget)
+	dbActiveTaskFinder    func(groupID, agentID string) (*ActiveTask, bool)
+	dbActiveGroupChecker  func(groupID, agentID string) bool
+	dbRuntimeAgentsLookup func(runtimeID string) []OnlineAgentRef
+	dbAllAgentBindings    func() []OnlineAgentRef
+	mintTaskToken         func(active *ActiveTask) string
+	onDisconnect          func(orphaned []*ActiveTask)
+	onPendingCancel       func(cancelled *ActiveTask)
+	onRuntimeOnline       func(ownerID, agentID, runtimeID string)
+	onRuntimeOffline      func(ownerID, agentID, runtimeID string)
 }
 
 func NewHub() *Hub {
@@ -212,6 +218,7 @@ func NewHub() *Hub {
 		runtimeCaps:        make(map[string]map[string]bool),
 		pending:            make(map[string][]*ActiveTask),
 		running:            make(map[string]*ActiveTask),
+		termWaiters:        make(map[string]*ActiveTask),
 		runningOrphanGrace: defaultRunningOrphanGrace,
 		orphanTimers:       make(map[string]*time.Timer),
 		orphanGen:          make(map[string]uint64),
@@ -233,14 +240,31 @@ func (h *Hub) SetRuntimeBootID(runtimeID, bootID string) {
 	h.mu.Unlock()
 }
 
-// RuntimeBootID returns the latest process bootID recorded for runtimeID.
+// RuntimeBootID returns the latest process bootID recorded for runtimeID
+// (checking local memory first, then falling back to cluster DB runtime resolver).
 func (h *Hub) RuntimeBootID(runtimeID string) string {
 	if h == nil {
 		return ""
 	}
+	rt := strings.TrimSpace(runtimeID)
+	if rt == "" {
+		return ""
+	}
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-	return h.runtimeBoot[strings.TrimSpace(runtimeID)]
+	local := strings.TrimSpace(h.runtimeBoot[rt])
+	h.mu.RUnlock()
+	if local != "" {
+		return local
+	}
+	h.cbMu.RLock()
+	resolver := h.dbRuntimeResolver
+	h.cbMu.RUnlock()
+	if resolver != nil {
+		if info, ok := resolver("", rt); ok && strings.TrimSpace(info.BootID) != "" {
+			return strings.TrimSpace(info.BootID)
+		}
+	}
+	return ""
 }
 
 // SetRuntimeCapabilities records advertised daemon feature capabilities for runtimeID.
@@ -396,6 +420,15 @@ func (h *Hub) scheduleRunningOrphanLocked(rt string, grace time.Duration) {
 }
 
 func (h *Hub) evictOrphanedRunningForRuntime(rt string, gen uint64) {
+	// If the daemon reconnected on a peer gateway node, do NOT evict tasks from this node's timer.
+	if h.isRuntimeAliveCluster(rt) {
+		h.mu.Lock()
+		if h.orphanGen[rt] == gen {
+			delete(h.orphanTimers, rt)
+		}
+		h.mu.Unlock()
+		return
+	}
 	var orphaned []*ActiveTask
 	h.mu.Lock()
 	if h.orphanGen[rt] != gen || len(h.byRuntime[rt]) > 0 {
@@ -501,7 +534,7 @@ func (h *Hub) SetPersistedTaskClaimer(fn func(taskID, bootID string) bool) {
 	h.cbMu.Unlock()
 }
 
-func (h *Hub) SetDBTaskClaimer(fn func(ownerUserID, runtimeID, bootID, workspaceScope string) (*ActiveTask, bool)) {
+func (h *Hub) SetDBTaskClaimer(fn func(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (*ActiveTask, bool)) {
 	if h == nil {
 		return
 	}
@@ -543,6 +576,33 @@ func (h *Hub) SetDBActiveTaskFinder(fn func(groupID, agentID string) (*ActiveTas
 	}
 	h.cbMu.Lock()
 	h.dbActiveTaskFinder = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetDBActiveGroupChecker(fn func(groupID, agentID string) bool) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.dbActiveGroupChecker = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetDBRuntimeAgentsResolver(fn func(runtimeID string) []OnlineAgentRef) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.dbRuntimeAgentsLookup = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetDBAllAgentBindingsLister(fn func() []OnlineAgentRef) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.dbAllAgentBindings = fn
 	h.cbMu.Unlock()
 }
 
@@ -605,9 +665,27 @@ func (h *Hub) HandleRemoteSignal(sig cluster.DaemonSignal) {
 		}
 	case cluster.SignalTaskFinished:
 		if tid := strings.TrimSpace(sig.TaskID); tid != "" {
+			var notifyTarget *ActiveTask
 			h.mu.Lock()
-			delete(h.running, tid)
+			if runningTask, ok := h.running[tid]; ok {
+				delete(h.running, tid)
+				notifyTarget = runningTask
+			}
+			if waiter, ok := h.termWaiters[tid]; ok {
+				delete(h.termWaiters, tid)
+				if notifyTarget == nil || notifyTarget.OnTerminal == nil {
+					notifyTarget = waiter
+				}
+			}
 			h.mu.Unlock()
+			if pendingTask, ok := h.RemovePendingTask(tid); ok {
+				if notifyTarget == nil || notifyTarget.OnTerminal == nil {
+					notifyTarget = pendingTask
+				}
+			}
+			if notifyTarget != nil && sig.Status != "" {
+				notifyTarget.NotifyTerminal(sig.Status, sig.MessageID, sig.Error)
+			}
 		}
 		if rt := strings.TrimSpace(sig.RuntimeID); rt != "" {
 			if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
@@ -621,10 +699,22 @@ func (h *Hub) HandleRemoteSignal(sig cluster.DaemonSignal) {
 }
 
 // NotifyTaskFinished broadcasts task completion/failure/cancellation to peer gateway nodes
-// so they evict stale local h.running entries and wake their connected daemon for queued work.
+// so they evict stale local h.running / h.pending entries and wake their connected daemon.
 func (h *Hub) NotifyTaskFinished(runtimeID, taskID string) {
+	h.NotifyTaskFinishedWithOutcome(runtimeID, taskID, "", "", "")
+}
+
+// NotifyTaskFinishedWithOutcome broadcasts terminal task outcome across gateway nodes so
+// originating nodes evict stale local caches AND fire local OnTerminal waiters (e.g. scheduler runs).
+func (h *Hub) NotifyTaskFinishedWithOutcome(runtimeID, taskID, status, messageID, errMsg string) {
 	if h == nil {
 		return
+	}
+	tid := strings.TrimSpace(taskID)
+	if tid != "" {
+		h.mu.Lock()
+		delete(h.termWaiters, tid)
+		h.mu.Unlock()
 	}
 	h.cbMu.RLock()
 	relay := h.relay
@@ -633,15 +723,18 @@ func (h *Hub) NotifyTaskFinished(runtimeID, taskID string) {
 		relay.PublishDaemonSignal(cluster.DaemonSignal{
 			Kind:      cluster.SignalTaskFinished,
 			RuntimeID: strings.TrimSpace(runtimeID),
-			TaskID:    strings.TrimSpace(taskID),
+			TaskID:    tid,
+			Status:    strings.TrimSpace(status),
+			MessageID: strings.TrimSpace(messageID),
+			Error:     errMsg,
 		})
 	}
 }
 
-// RemovePendingTask deletes a specific taskID from local pending queues (used by sweeper).
-func (h *Hub) RemovePendingTask(taskID string) {
+// RemovePendingTask deletes a specific taskID from local pending queues and returns it if found.
+func (h *Hub) RemovePendingTask(taskID string) (*ActiveTask, bool) {
 	if h == nil || strings.TrimSpace(taskID) == "" {
-		return
+		return nil, false
 	}
 	tid := strings.TrimSpace(taskID)
 	h.mu.Lock()
@@ -657,10 +750,11 @@ func (h *Hub) RemovePendingTask(taskID string) {
 					next = append(next, q[i+1:]...)
 					h.pending[rt] = next
 				}
-				return
+				return t, true
 			}
 		}
 	}
+	return nil, false
 }
 
 // NotifyTaskSupplement wakes a running daemon (locally or via cluster relay)
@@ -754,7 +848,7 @@ func (h *Hub) isRuntimeAliveCluster(runtimeID string) bool {
 	return err == nil && alive
 }
 
-func (h *Hub) markRuntimesAlive(userID, daemonID string, runtimeIDs []string) {
+func (h *Hub) markRuntimesAlive(userID, daemonID, connID string, runtimeIDs []string) {
 	if h == nil || len(runtimeIDs) == 0 {
 		return
 	}
@@ -784,11 +878,12 @@ func (h *Hub) markRuntimesAlive(userID, daemonID string, runtimeIDs []string) {
 			DaemonID:  daemonID,
 			BootID:    bootID,
 			NodeID:    nodeID,
+			ConnID:    connID,
 		}, cluster.DefaultLivenessTTL)
 	}
 }
 
-func (h *Hub) markRuntimesOffline(userID string, runtimeIDs []string, force bool) {
+func (h *Hub) markRuntimesOffline(userID, connID string, runtimeIDs []string, force bool) {
 	if h == nil || len(runtimeIDs) == 0 {
 		return
 	}
@@ -800,19 +895,23 @@ func (h *Hub) markRuntimesOffline(userID string, runtimeIDs []string, force bool
 		return
 	}
 	nodeID := ""
-	if !force && relay != nil {
-		nodeID = relay.NodeID()
+	targetConnID := ""
+	if !force {
+		if relay != nil {
+			nodeID = relay.NodeID()
+		}
+		targetConnID = connID
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 	for _, rt := range runtimeIDs {
-		_ = liveness.MarkOffline(ctx, rt, userID, nodeID)
+		_ = liveness.MarkOffline(ctx, rt, userID, nodeID, targetConnID)
 	}
 }
 
 // MarkRuntimesOfflineForce removes liveness entries unconditionally for ownerID (used by explicit /deregister).
 func (h *Hub) MarkRuntimesOfflineForce(userID string, runtimeIDs []string) {
-	h.markRuntimesOffline(userID, runtimeIDs, true)
+	h.markRuntimesOffline(userID, "", runtimeIDs, true)
 }
 
 func (h *Hub) SetOnDisconnect(fn func(orphaned []*ActiveTask)) {
@@ -886,12 +985,20 @@ func (h *Hub) RuntimeOwner(runtimeID string) (string, bool) {
 		return "", false
 	}
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 	owner, ok := h.runtimeOwner[runtimeID]
-	if !ok || owner == "" {
-		return "", false
+	h.mu.RUnlock()
+	if ok && owner != "" {
+		return owner, true
 	}
-	return owner, true
+	h.cbMu.RLock()
+	resolver := h.dbRuntimeResolver
+	h.cbMu.RUnlock()
+	if resolver != nil {
+		if info, found := resolver("", runtimeID); found && strings.TrimSpace(info.OwnerUserID) != "" {
+			return strings.TrimSpace(info.OwnerUserID), true
+		}
+	}
+	return "", false
 }
 
 // FindOnlineRuntimeForPlatform returns the first currently online runtime owned by userID
@@ -925,8 +1032,8 @@ func (h *Hub) OnlineRuntimeForAgent(agentID string) (string, bool) {
 		if localOnline || h.isRuntimeAliveCluster(binding.RuntimeID) {
 			return binding.RuntimeID, true
 		}
-		return "", false
 	}
+	// Always re-consult DB when local binding is missing or offline so cross-node rebinds take effect immediately.
 	h.cbMu.RLock()
 	resolver := h.dbRuntimeResolver
 	h.cbMu.RUnlock()
@@ -948,16 +1055,15 @@ func (h *Hub) OnlineRuntimeForAgent(agentID string) (string, bool) {
 	return "", false
 }
 
-// ListOnlineAgents returns all agents currently backed by at least one live daemon WS connection,
+// ListOnlineAgents returns all agents currently backed by a live local or cluster daemon WS connection,
 // sorted deterministically by AgentID.
 func (h *Hub) ListOnlineAgents() []OnlineAgentRef {
 	out := make([]OnlineAgentRef, 0)
 	if h == nil {
 		return out
 	}
+	seen := make(map[string]struct{})
 	h.mu.RLock()
-	defer h.mu.RUnlock()
-
 	for agentID, binding := range h.agentRuntime {
 		if binding.RuntimeID == "" || len(h.byRuntime[binding.RuntimeID]) == 0 {
 			continue
@@ -966,19 +1072,40 @@ func (h *Hub) ListOnlineAgents() []OnlineAgentRef {
 		if ownerID == "" {
 			ownerID = h.runtimeOwner[binding.RuntimeID]
 		}
+		seen[agentID] = struct{}{}
 		out = append(out, OnlineAgentRef{
 			AgentID:   agentID,
 			OwnerID:   ownerID,
 			RuntimeID: binding.RuntimeID,
 		})
 	}
+	h.mu.RUnlock()
+
+	h.cbMu.RLock()
+	allLister := h.dbAllAgentBindings
+	h.cbMu.RUnlock()
+	if allLister != nil {
+		for _, ref := range allLister() {
+			if ref.AgentID == "" || ref.RuntimeID == "" {
+				continue
+			}
+			if _, dup := seen[ref.AgentID]; dup {
+				continue
+			}
+			if h.isRuntimeAliveCluster(ref.RuntimeID) {
+				seen[ref.AgentID] = struct{}{}
+				out = append(out, ref)
+			}
+		}
+	}
+
 	slices.SortFunc(out, func(a, b OnlineAgentRef) int {
 		return cmp.Compare(a.AgentID, b.AgentID)
 	})
 	return out
 }
 
-// HasActiveGroupTask reports whether groupID currently has any running or pending daemon task across any agent.
+// HasActiveGroupTask reports whether groupID currently has any running or pending daemon task across the cluster.
 func (h *Hub) HasActiveGroupTask(groupID string) bool {
 	if h == nil {
 		return false
@@ -986,6 +1113,12 @@ func (h *Hub) HasActiveGroupTask(groupID string) bool {
 	groupID = strings.TrimSpace(groupID)
 	if groupID == "" {
 		return false
+	}
+	h.cbMu.RLock()
+	checker := h.dbActiveGroupChecker
+	h.cbMu.RUnlock()
+	if checker != nil {
+		return checker(groupID, "")
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -1005,7 +1138,7 @@ func (h *Hub) HasActiveGroupTask(groupID string) bool {
 	return false
 }
 
-// HasActiveGroupAgentTask reports whether (groupID, agentID) currently has a running or pending daemon task.
+// HasActiveGroupAgentTask reports whether (groupID, agentID) currently has a running or pending daemon task across the cluster.
 func (h *Hub) HasActiveGroupAgentTask(groupID, agentID string) bool {
 	if h == nil {
 		return false
@@ -1014,6 +1147,12 @@ func (h *Hub) HasActiveGroupAgentTask(groupID, agentID string) bool {
 	agentID = strings.TrimSpace(agentID)
 	if groupID == "" || agentID == "" {
 		return false
+	}
+	h.cbMu.RLock()
+	checker := h.dbActiveGroupChecker
+	h.cbMu.RUnlock()
+	if checker != nil {
+		return checker(groupID, agentID)
 	}
 	h.mu.RLock()
 	defer h.mu.RUnlock()
@@ -1106,6 +1245,7 @@ func (h *Hub) ListOnlineRuntimesForUser(userID string) []OnlineRuntimeInfo {
 
 	h.cbMu.RLock()
 	liveness := h.liveness
+	resolver := h.dbRuntimeResolver
 	h.cbMu.RUnlock()
 	if liveness != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
@@ -1118,13 +1258,24 @@ func (h *Hub) ListOnlineRuntimesForUser(userID string) []OnlineRuntimeInfo {
 				}
 				seenRuntime[cr.RuntimeID] = struct{}{}
 				meta := byRuntimeMeta[cr.RuntimeID]
+				agentID := meta.agentID
 				platform := meta.platform
+				if (agentID == "" || platform == "") && resolver != nil {
+					if info, ok := resolver("", cr.RuntimeID); ok {
+						if agentID == "" {
+							agentID = info.AgentID
+						}
+						if platform == "" {
+							platform = info.Platform
+						}
+					}
+				}
 				if platform == "" && cr.DaemonID != "" && strings.HasPrefix(cr.RuntimeID, cr.DaemonID+":") {
 					platform = strings.TrimPrefix(cr.RuntimeID, cr.DaemonID+":")
 				}
 				out = append(out, OnlineRuntimeInfo{
 					RuntimeID: cr.RuntimeID,
-					AgentID:   meta.agentID,
+					AgentID:   agentID,
 					Platform:  platform,
 					DaemonID:  cr.DaemonID,
 					Online:    true,
@@ -1196,9 +1347,11 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
+	connID := "conn-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	c := &Conn{
 		hub:            h,
 		conn:           conn,
+		connID:         connID,
 		userID:         userID,
 		daemonID:       daemonID,
 		workspaceScope: workspaceScope,
@@ -1215,6 +1368,7 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 		runtimeID string
 	}
 	var onlineNotices []runtimeNotice
+	var newlyOnlineRuntimes []string
 
 	h.conns[c] = struct{}{}
 	DefaultMetrics.WSConnectsTotal.Add(1)
@@ -1229,6 +1383,7 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 		}
 		set[c] = struct{}{}
 		if wasOffline {
+			newlyOnlineRuntimes = append(newlyOnlineRuntimes, rt)
 			ownerID := h.runtimeOwner[rt]
 			if ownerID == "" {
 				ownerID = userID
@@ -1251,7 +1406,38 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 	}
 	h.mu.Unlock()
 
-	h.markRuntimesAlive(userID, daemonID, allowed)
+	// Enrich online presence notices from DB agent->runtime bindings when /register hit a peer node.
+	if len(newlyOnlineRuntimes) > 0 {
+		h.cbMu.RLock()
+		agentsLookup := h.dbRuntimeAgentsLookup
+		h.cbMu.RUnlock()
+		if agentsLookup != nil {
+			seenNotice := make(map[string]struct{}, len(onlineNotices))
+			for _, n := range onlineNotices {
+				seenNotice[n.runtimeID+":"+n.agentID] = struct{}{}
+			}
+			for _, rt := range newlyOnlineRuntimes {
+				for _, ref := range agentsLookup(rt) {
+					key := rt + ":" + ref.AgentID
+					if _, dup := seenNotice[key]; dup || ref.AgentID == "" {
+						continue
+					}
+					seenNotice[key] = struct{}{}
+					ownerID := ref.OwnerID
+					if ownerID == "" {
+						ownerID = userID
+					}
+					onlineNotices = append(onlineNotices, runtimeNotice{
+						ownerID:   ownerID,
+						agentID:   ref.AgentID,
+						runtimeID: rt,
+					})
+				}
+			}
+		}
+	}
+
+	h.markRuntimesAlive(userID, daemonID, connID, allowed)
 
 	// Wake newly connected daemon for any persisted queued tasks waiting in DB.
 	h.cbMu.RLock()
@@ -1404,7 +1590,36 @@ func (h *Hub) unregister(c *Conn) {
 	h.mu.Unlock()
 
 	if len(offlineRuntimes) > 0 {
-		h.markRuntimesOffline(c.userID, offlineRuntimes, false)
+		h.markRuntimesOffline(c.userID, c.connID, offlineRuntimes, false)
+		h.cbMu.RLock()
+		agentsLookup := h.dbRuntimeAgentsLookup
+		h.cbMu.RUnlock()
+		if agentsLookup != nil {
+			seenOffline := make(map[string]struct{}, len(offlineNotices))
+			for _, n := range offlineNotices {
+				if n.agentID != "" {
+					seenOffline[n.runtimeID+":"+n.agentID] = struct{}{}
+				}
+			}
+			for _, rt := range offlineRuntimes {
+				for _, ref := range agentsLookup(rt) {
+					key := rt + ":" + ref.AgentID
+					if _, dup := seenOffline[key]; dup || ref.AgentID == "" {
+						continue
+					}
+					seenOffline[key] = struct{}{}
+					ownerID := ref.OwnerID
+					if ownerID == "" {
+						ownerID = c.userID
+					}
+					offlineNotices = append(offlineNotices, offlineNotice{
+						ownerID:   ownerID,
+						agentID:   ref.AgentID,
+						runtimeID: rt,
+					})
+				}
+			}
+		}
 	}
 
 	slog.Info("daemon websocket disconnected", "daemon_id", c.daemonID, "user_id", c.userID, "orphaned_tasks", len(orphaned))
@@ -1462,6 +1677,7 @@ func (h *Hub) EnqueueTask(active *ActiveTask) {
 
 	h.cbMu.RLock()
 	onEnqueued := h.onTaskEnqueued
+	dbClaimer := h.dbTaskClaimer
 	relay := h.relay
 	h.cbMu.RUnlock()
 	if onEnqueued != nil {
@@ -1469,15 +1685,22 @@ func (h *Hub) EnqueueTask(active *ActiveTask) {
 	}
 
 	h.mu.Lock()
-	dup := false
-	for _, existing := range h.pending[active.Task.RuntimeID] {
-		if existing != nil && existing.Task.TaskID == active.Task.TaskID {
-			dup = true
-			break
+	localOnline := len(h.byRuntime[active.Task.RuntimeID]) > 0
+	if dbClaimer == nil || localOnline {
+		dup := false
+		for _, existing := range h.pending[active.Task.RuntimeID] {
+			if existing != nil && existing.Task.TaskID == active.Task.TaskID {
+				dup = true
+				break
+			}
 		}
-	}
-	if !dup {
-		h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
+		if !dup {
+			h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
+		}
+	} else if active.OnTerminal != nil {
+		// Cross-node enqueue with DB task store: avoid leaking full task into local h.pending,
+		// and track only the OnTerminal waiter until SignalTaskFinished arrives.
+		h.termWaiters[active.Task.TaskID] = active
 	}
 	h.mu.Unlock()
 
@@ -1516,6 +1739,7 @@ func (h *Hub) EnqueueTaskIfOnline(active *ActiveTask) bool {
 
 	h.cbMu.RLock()
 	onEnqueued := h.onTaskEnqueued
+	dbClaimer := h.dbTaskClaimer
 	relay := h.relay
 	h.cbMu.RUnlock()
 	if onEnqueued != nil {
@@ -1523,15 +1747,19 @@ func (h *Hub) EnqueueTaskIfOnline(active *ActiveTask) bool {
 	}
 
 	h.mu.Lock()
-	dup := false
-	for _, existing := range h.pending[active.Task.RuntimeID] {
-		if existing != nil && existing.Task.TaskID == active.Task.TaskID {
-			dup = true
-			break
+	if dbClaimer == nil || len(h.byRuntime[active.Task.RuntimeID]) > 0 {
+		dup := false
+		for _, existing := range h.pending[active.Task.RuntimeID] {
+			if existing != nil && existing.Task.TaskID == active.Task.TaskID {
+				dup = true
+				break
+			}
 		}
-	}
-	if !dup {
-		h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
+		if !dup {
+			h.pending[active.Task.RuntimeID] = append(h.pending[active.Task.RuntimeID], active)
+		}
+	} else if active.OnTerminal != nil {
+		h.termWaiters[active.Task.TaskID] = active
 	}
 	h.mu.Unlock()
 
@@ -1594,12 +1822,19 @@ func (h *Hub) isTaskClaimableLocked(candidate *ActiveTask) bool {
 }
 
 func (h *Hub) ClaimNextTask(userID, runtimeID string) (*DaemonTask, bool) {
-	return h.ClaimNextTaskWithScope(userID, runtimeID, "")
+	return h.ClaimNextTaskWithScopeContext(context.Background(), userID, runtimeID, "")
 }
 
 func (h *Hub) ClaimNextTaskWithScope(userID, runtimeID, workspaceScope string) (*DaemonTask, bool) {
+	return h.ClaimNextTaskWithScopeContext(context.Background(), userID, runtimeID, workspaceScope)
+}
+
+func (h *Hub) ClaimNextTaskWithScopeContext(ctx context.Context, userID, runtimeID, workspaceScope string) (*DaemonTask, bool) {
 	if h == nil {
 		return nil, false
+	}
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	userID = strings.TrimSpace(userID)
 	runtimeID = strings.TrimSpace(runtimeID)
@@ -1623,24 +1858,26 @@ func (h *Hub) ClaimNextTaskWithScope(userID, runtimeID, workspaceScope string) (
 	bootID := strings.TrimSpace(h.runtimeBoot[runtimeID])
 	h.mu.RUnlock()
 
-	if owner != userID {
-		if owner == "" && resolver != nil {
-			if info, found := resolver("", runtimeID); found && strings.TrimSpace(info.OwnerUserID) == userID {
+	if (owner != userID || bootID == "") && resolver != nil {
+		if info, found := resolver("", runtimeID); found {
+			if owner == "" && strings.TrimSpace(info.OwnerUserID) == userID {
 				owner = userID
-				if bootID == "" {
-					bootID = strings.TrimSpace(info.BootID)
-				}
 				h.mu.Lock()
 				h.runtimeOwner[runtimeID] = userID
-				if bootID != "" && h.runtimeBoot[runtimeID] == "" {
+				h.mu.Unlock()
+			}
+			if bootID == "" && strings.TrimSpace(info.BootID) != "" {
+				bootID = strings.TrimSpace(info.BootID)
+				h.mu.Lock()
+				if h.runtimeBoot[runtimeID] == "" {
 					h.runtimeBoot[runtimeID] = bootID
 				}
 				h.mu.Unlock()
 			}
 		}
-		if owner != userID {
-			return nil, false
-		}
+	}
+	if owner != userID {
+		return nil, false
 	}
 
 	var active *ActiveTask
@@ -1648,11 +1885,17 @@ func (h *Hub) ClaimNextTaskWithScope(userID, runtimeID, workspaceScope string) (
 
 	// Primary cluster-authoritative path: Postgres FOR UPDATE SKIP LOCKED claim.
 	if dbClaimer != nil {
-		if claimed, ok := dbClaimer(userID, runtimeID, bootID, workspaceScope); ok && claimed != nil {
+		if claimed, ok := dbClaimer(ctx, userID, runtimeID, bootID, workspaceScope); ok && claimed != nil {
 			active = claimed
 			claimedFromDB = true
-			// Pop matching local pending entry (if present on this node) and preserve its OnTerminal waiter.
+			// Pop matching local pending/waiter entry (if present on this node) and preserve its OnTerminal waiter.
 			h.mu.Lock()
+			if waiter, ok := h.termWaiters[claimed.Task.TaskID]; ok {
+				if claimed.OnTerminal == nil && waiter != nil && waiter.OnTerminal != nil {
+					claimed.OnTerminal = waiter.OnTerminal
+				}
+				delete(h.termWaiters, claimed.Task.TaskID)
+			}
 			if q := h.pending[runtimeID]; len(q) > 0 {
 				for i, item := range q {
 					if item != nil && item.Task.TaskID == claimed.Task.TaskID {
@@ -2211,7 +2454,7 @@ func (c *Conn) handleHeartbeat(raw json.RawMessage) {
 		}
 	}
 	if len(ackRuntimes) > 0 {
-		c.hub.markRuntimesAlive(c.userID, daemonID, ackRuntimes)
+		c.hub.markRuntimesAlive(c.userID, daemonID, c.connID, ackRuntimes)
 	}
 	frame, err := marshalWSMessage(EventDaemonHeartbeatAck, HeartbeatAckPayload{
 		DaemonID:   daemonID,
@@ -2275,23 +2518,16 @@ func (c *Conn) handleRPCRequest(raw json.RawMessage) {
 				c.sendRPCResponse(req.RequestID, http.StatusForbidden, nil, "unauthorized runtime")
 				return
 			}
-			type claimRes struct {
-				task *DaemonTask
-			}
-			doneCh := make(chan claimRes, 1)
-			go func() {
-				task, _ := c.hub.ClaimNextTaskWithScope(c.userID, rt, c.workspaceScope)
-				doneCh <- claimRes{task: task}
-			}()
-			select {
-			case res := <-doneCh:
-				c.sendRPCResponse(req.RequestID, http.StatusOK, map[string]any{"task": res.task}, "")
-			case <-rpcCtx.Done():
+			// Run claim synchronously under rpcCtx so semaphore stays bounded and timeout cancels DB claim.
+			task, _ := c.hub.ClaimNextTaskWithScopeContext(rpcCtx, c.userID, rt, c.workspaceScope)
+			if rpcCtx.Err() != nil {
 				if c.ctx.Err() == nil {
 					DefaultMetrics.RPCTimeoutsTotal.Add(1)
 					c.sendRPCResponse(req.RequestID, http.StatusGatewayTimeout, nil, "rpc request timeout")
 				}
+				return
 			}
+			c.sendRPCResponse(req.RequestID, http.StatusOK, map[string]any{"task": task}, "")
 		default:
 			c.sendRPCResponse(req.RequestID, http.StatusNotFound, nil, "unknown rpc method: "+req.Method)
 		}

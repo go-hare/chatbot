@@ -2,9 +2,13 @@ package im
 
 import (
 	"context"
+	"crypto/subtle"
+	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -56,6 +60,7 @@ type Handler struct {
 	daemonRuntimeMu        sync.Mutex
 	daemonRuntimeStore     DaemonRuntimeStore
 	rateLimitBackend       RateLimitBackend
+	clusterRelay           cluster.Relay
 	jwtSecret              []byte
 	uploadsDir             string
 }
@@ -100,6 +105,9 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 		dh.SetDBRuntimeHeartbeat(h.touchDBRuntimeHeartbeat)
 		dh.SetDBGroupCanceller(h.cancelDBGroupTasks)
 		dh.SetDBActiveTaskFinder(h.findDBActiveTaskByGroupAgent)
+		dh.SetDBActiveGroupChecker(h.hasDBActiveGroupTask)
+		dh.SetDBRuntimeAgentsResolver(h.listDBRuntimeAgents)
+		dh.SetDBAllAgentBindingsLister(h.listAllDBAgentBindings)
 		dh.SetTaskTokenMinter(h.mintDaemonTaskToken)
 		dh.SetOnDisconnect(h.handleDaemonDisconnect)
 		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
@@ -317,9 +325,71 @@ func (h *Handler) GetRateLimitBackend() RateLimitBackend {
 	return h.rateLimitBackend
 }
 
+func (h *Handler) SetClusterRelay(r cluster.Relay) {
+	if h == nil {
+		return
+	}
+	h.clusterRelay = r
+}
+
+func isMetricsRequestAuthorized(c *app.RequestContext) (int, bool) {
+	expectedToken := strings.TrimSpace(os.Getenv("METRICS_AUTH_TOKEN"))
+	if expectedToken != "" {
+		rawAuth := strings.TrimSpace(string(c.GetHeader("Authorization")))
+		parts := strings.Fields(rawAuth)
+		if len(parts) == 2 && strings.EqualFold(parts[0], "Bearer") &&
+			subtle.ConstantTimeCompare([]byte(parts[1]), []byte(expectedToken)) == 1 {
+			return http.StatusOK, true
+		}
+		return http.StatusUnauthorized, false
+	}
+	// When no METRICS_AUTH_TOKEN is configured, restrict /metrics to loopback/private clients
+	// and reject proxied external traffic (X-Forwarded-For / X-Real-IP with public IP).
+	for _, hdr := range []string{"X-Forwarded-For", "X-Real-IP"} {
+		if raw := strings.TrimSpace(string(c.GetHeader(hdr))); raw != "" {
+			first := strings.TrimSpace(strings.Split(raw, ",")[0])
+			ip := net.ParseIP(first)
+			if ip == nil || (!ip.IsLoopback() && !ip.IsPrivate()) {
+				return http.StatusForbidden, false
+			}
+		}
+	}
+	remoteHost := ""
+	if addr := c.RemoteAddr(); addr != nil {
+		remoteHost = strings.TrimSpace(addr.String())
+		if host, _, err := net.SplitHostPort(remoteHost); err == nil {
+			remoteHost = host
+		}
+	}
+	if remoteHost == "" {
+		return http.StatusOK, true
+	}
+	ip := net.ParseIP(remoteHost)
+	if ip != nil && (ip.IsLoopback() || ip.IsPrivate() || ip.IsUnspecified()) {
+		return http.StatusOK, true
+	}
+	return http.StatusForbidden, false
+}
+
 func (h *Handler) GetMetrics(_ context.Context, c *app.RequestContext) {
+	if status, ok := isMetricsRequestAuthorized(c); !ok {
+		if status == http.StatusUnauthorized {
+			c.Header("WWW-Authenticate", "Bearer")
+			response.Reply(c, nil, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 metrics Bearer token"))
+			return
+		}
+		response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "metrics 仅限内网或配置 METRICS_AUTH_TOKEN 访问"))
+		return
+	}
+	var sb strings.Builder
+	sb.WriteString(daemonws.DefaultMetrics.RenderPrometheus())
+	if rr, ok := h.clusterRelay.(*cluster.RedisRelay); ok && rr != nil {
+		fmt.Fprintf(&sb, "# HELP chatbot_relay_published_total Total cluster relay events published to Redis Streams.\n# TYPE chatbot_relay_published_total counter\nchatbot_relay_published_total %d\n", rr.PublishedTotal.Load())
+		fmt.Fprintf(&sb, "# HELP chatbot_relay_dropped_total Total cluster relay events dropped due to full publish queue.\n# TYPE chatbot_relay_dropped_total counter\nchatbot_relay_dropped_total %d\n", rr.DroppedTotal.Load())
+		fmt.Fprintf(&sb, "# HELP chatbot_relay_delivered_total Total cluster relay events delivered from peer nodes.\n# TYPE chatbot_relay_delivered_total counter\nchatbot_relay_delivered_total %d\n", rr.DeliveredTotal.Load())
+	}
 	c.Header("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-	c.String(http.StatusOK, daemonws.DefaultMetrics.RenderPrometheus())
+	c.String(http.StatusOK, sb.String())
 }
 
 func (h *Handler) getAgentWorkdirStore() AgentWorkdirStore {

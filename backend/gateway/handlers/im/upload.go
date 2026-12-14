@@ -305,6 +305,18 @@ func (h *Handler) GetUpload(ctx context.Context, c *app.RequestContext) {
 	}
 
 	uid := actorID(c)
+	if requestAuthKind(c) == AuthKindTask {
+		response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "Task Token 无权访问上传文件"))
+		return
+	}
+	if requestAuthKind(c) == AuthKindDaemon {
+		if boundWS := requestDaemonTokenWorkspaceID(c); boundWS != "" {
+			if strings.TrimSpace(meta.WorkspaceID) != boundWS {
+				response.Reply(c, nil, errno.New(http.StatusForbidden, "FORBIDDEN", "Daemon Token 仅限访问所属工作空间的上传文件"))
+				return
+			}
+		}
+	}
 	uploaderID := strings.TrimSpace(meta.UploaderID)
 	if uploaderID != "" && uid != "" && uid != uploaderID {
 		allowed := false

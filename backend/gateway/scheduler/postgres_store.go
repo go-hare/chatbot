@@ -74,6 +74,11 @@ CREATE TABLE IF NOT EXISTS agent_checkin_cursors (
 
 CREATE INDEX IF NOT EXISTS idx_agent_checkin_cursors_agent
     ON agent_checkin_cursors (agent_id);
+
+ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS claimed_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE scheduled_jobs ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMPTZ;
+ALTER TABLE agent_checkin_cursors ADD COLUMN IF NOT EXISTS claimed_by TEXT NOT NULL DEFAULT '';
+ALTER TABLE agent_checkin_cursors ADD COLUMN IF NOT EXISTS claimed_until TIMESTAMPTZ;
 `
 
 type scheduledJobRow struct {
@@ -332,6 +337,91 @@ func (s *PostgresStore) ListDueEnabled(ctx context.Context, now time.Time) ([]Sc
 		out[i] = r.toDomain()
 	}
 	return out, nil
+}
+
+// ClaimDueEnabled atomically claims due enabled jobs using FOR UPDATE SKIP LOCKED
+// and sets a bounded lease (`claimed_by`, `claimed_until`) so 2+ gateway replicas
+// never double-fire the same scheduled job.
+func (s *PostgresStore) ClaimDueEnabled(ctx context.Context, now time.Time, runnerID string, lease time.Duration) ([]ScheduledJob, error) {
+	if lease <= 0 {
+		lease = defaultRunTimeout
+	}
+	nowUTC := now.UTC()
+	until := nowUTC.Add(lease)
+	var claimed []ScheduledJob
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var rows []scheduledJobRow
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE", Options: "SKIP LOCKED"}).
+			Where("enabled = TRUE AND next_run_at IS NOT NULL AND next_run_at <= ? AND (claimed_until IS NULL OR claimed_until <= ?)", nowUTC, nowUTC).
+			Order("next_run_at ASC, id ASC").
+			Limit(50).
+			Find(&rows).Error; err != nil {
+			return err
+		}
+		if len(rows) == 0 {
+			return nil
+		}
+		ids := make([]string, len(rows))
+		for i, r := range rows {
+			ids[i] = r.ID
+		}
+		if err := tx.Table("scheduled_jobs").
+			Where("id IN ?", ids).
+			Updates(map[string]any{
+				"claimed_by":    runnerID,
+				"claimed_until": until,
+				"updated_at":    nowUTC,
+			}).Error; err != nil {
+			return err
+		}
+		claimed = make([]ScheduledJob, len(rows))
+		for i, r := range rows {
+			claimed[i] = r.toDomain()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return claimed, nil
+}
+
+func (s *PostgresStore) ReleaseJobLease(ctx context.Context, jobID, runnerID string) error {
+	if jobID == "" {
+		return nil
+	}
+	q := s.db.WithContext(ctx).Table("scheduled_jobs").Where("id = ?", jobID)
+	if runnerID != "" {
+		q = q.Where("claimed_by = ?", runnerID)
+	}
+	return q.Updates(map[string]any{
+		"claimed_by":    "",
+		"claimed_until": nil,
+	}).Error
+}
+
+func (s *PostgresStore) TryClaimCheckinLease(ctx context.Context, agentID, groupID, workspaceID, runnerID string, now time.Time, lease time.Duration) (bool, error) {
+	if agentID == "" || groupID == "" {
+		return false, nil
+	}
+	if lease <= 0 {
+		lease = defaultRunTimeout
+	}
+	nowUTC := now.UTC()
+	until := nowUTC.Add(lease)
+	res := s.db.WithContext(ctx).Exec(`
+INSERT INTO agent_checkin_cursors (agent_id, group_id, workspace_id, last_checked_seq, last_checkin_at, last_status, last_error, updated_at, claimed_by, claimed_until)
+VALUES (?, ?, ?, 0, ?, '', '', ?, ?, ?)
+ON CONFLICT (agent_id, group_id) DO UPDATE
+SET claimed_by = EXCLUDED.claimed_by,
+    claimed_until = EXCLUDED.claimed_until,
+    updated_at = EXCLUDED.updated_at
+WHERE agent_checkin_cursors.claimed_until IS NULL OR agent_checkin_cursors.claimed_until <= ?
+`, agentID, groupID, workspaceID, nowUTC, nowUTC, runnerID, until, nowUTC)
+	if res.Error != nil {
+		return false, res.Error
+	}
+	return res.RowsAffected > 0, nil
 }
 
 func (s *PostgresStore) CreateRun(ctx context.Context, run ScheduledJobRun) (ScheduledJobRun, error) {
