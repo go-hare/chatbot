@@ -26,6 +26,7 @@ import {
   dialog,
   ipcMain,
   nativeImage,
+  net,
   session,
   shell,
   type IpcMainInvokeEvent,
@@ -115,6 +116,17 @@ function resolveDesktopPlatform(): DesktopPlatform {
 function resolveWorkspaceRoot(): string {
   // Compiled bundle lives in apps/desktop/dist/main.cjs
   return path.resolve(__dirname, '../../..');
+}
+
+function resolveDevWorkspaceRoot(): string | undefined {
+  if (app.isPackaged) {
+    return undefined;
+  }
+  const packagedWebIndex = path.join(process.resourcesPath, 'web', 'index.html');
+  if (fs.existsSync(packagedWebIndex)) {
+    return undefined;
+  }
+  return resolveWorkspaceRoot();
 }
 
 function resolveWebDistDir(): string {
@@ -392,7 +404,7 @@ function assertHubSender(event: IpcMainInvokeEvent): void {
 
 const daemonManager = new DaemonManager({
   resourcesPath: process.resourcesPath,
-  workspaceRoot: resolveWorkspaceRoot(),
+  workspaceRoot: resolveDevWorkspaceRoot(),
 });
 
 function sendToRenderer(channel: string, payload: unknown): void {
@@ -1638,6 +1650,7 @@ async function bootstrap(): Promise<void> {
     fallbackVersion: app.getVersion(),
     endpointUrl: resolveUpdateEndpointUrl(process.env, resolveBackendOrigin()),
     downloadsDir: path.join(app.getPath('userData'), 'updates'),
+    fetchFn: (input, init) => net.fetch(input as Parameters<typeof net.fetch>[0], init),
     openPathFn: (filePath) => shell.openPath(filePath),
     showItemInFolderFn: (filePath) => {
       shell.showItemInFolder(filePath);

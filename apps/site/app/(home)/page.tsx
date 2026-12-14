@@ -1029,7 +1029,7 @@ export default function HomePage() {
                   className="cb-cta-shadow inline-flex items-center gap-2 rounded-full bg-[var(--cb-surface-inverse)] px-5 py-2.5 text-[13.5px] font-medium text-[var(--cb-ink-inverse)] transition hover:bg-[var(--cb-surface-inverse-hover)]"
                 >
                   <Download className="h-4 w-4" />
-                  <span>下载 macOS 版 (Apple Silicon v0.0.3)</span>
+                  <span>下载 macOS 版 (Apple Silicon)</span>
                 </a>
                 <Link
                   href="/docs/quick-start"

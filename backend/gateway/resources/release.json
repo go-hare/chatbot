@@ -1,7 +1,7 @@
 {
-  "version": "0.0.3",
-  "publishedAt": "2026-12-14T02:49:55.968Z",
-  "notes": "• 修复桌面端个人名片与邀请分享链接误显示 localhost:3000 的问题（自动使用 https://bot.550max.com）\n• 优化偏好设置「形象风格」文案为「Q 版形象」并精简界面说明",
+  "version": "0.0.4",
+  "publishedAt": "2026-12-14T02:58:28.702Z",
+  "notes": "• 桌面端更新器改用 Electron net.fetch（自动遵循系统代理，下载速度提升数十倍）\n• 修复打包版内置 chatbot-daemon 默认工作目录指向 .app 包的问题，默认使用 ~/ChatBotWorkspace\n• 包含 v0.0.3 全部修复（线上分享链接域名 + Q 版形象文案精简）",
   "mandatory": false,
   "minSupportedVersion": "0.0.1",
   "downloadUrl": "",
@@ -10,9 +10,9 @@
   "size": 0,
   "assets": {
     "darwin-arm64": {
-      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.3-darwin-arm64.dmg",
-      "sha256": "f40a8d75be613bc3928a53f15071a24a24bf3f1904bb413e46ebe05480ab316a",
-      "size": 145795217
+      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.4-darwin-arm64.dmg",
+      "sha256": "3e97f618a1e8b499287edb01c74d3cb62ef3fd578a6b8fa87ff6bcd3b69b5d3d",
+      "size": 146842275
     },
     "darwin-x64": {
       "downloadUrl": "",

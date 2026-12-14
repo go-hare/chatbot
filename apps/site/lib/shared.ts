@@ -19,7 +19,7 @@ export const gatewayApiBaseUrl = (
 ).replace(/\/+$/, '');
 export const macDownloadUrl = (
   process.env.NEXT_PUBLIC_MAC_DOWNLOAD_URL ||
-  '/releases/ChatBot-0.0.3-darwin-arm64.dmg'
+  '/releases/ChatBot-latest-darwin-arm64.dmg'
 ).trim();
 
 const getImageUrl = createGetUrl(docsImageRoute);
