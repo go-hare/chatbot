@@ -3,6 +3,8 @@ package daemon
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +70,7 @@ type Daemon struct {
 	sidebarBrowser *SidebarBrowserClient
 	sidebarMcp     *SidebarBrowserMcpServer
 	logger         *slog.Logger
+	bootID         string
 	warmPool       *agent.WarmSessionPool
 	wsRPC          *wsRPCClient
 
@@ -151,8 +154,13 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 	sessions := NewSessionStore(cfg.SessionsPath, logger)
 	sessions.Load()
 
+	bootBytes := make([]byte, 8)
+	_, _ = rand.Read(bootBytes)
+	bootID := "boot-" + hex.EncodeToString(bootBytes)
+
 	return &Daemon{
 		cfg:            cfg,
+		bootID:         bootID,
 		client:         client,
 		sidebarBrowser: sidebarBrowser,
 		sidebarMcp:     sidebarMcp,
@@ -255,6 +263,7 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 	daemonID := d.daemonID()
 	resp, err := d.client.Register(ctx, protocol.RegisterRequest{
 		DaemonID: daemonID,
+		BootID:   d.bootID,
 		Hostname: hostname,
 		Version:  d.cfg.DaemonVersion,
 		Agents:   entries,

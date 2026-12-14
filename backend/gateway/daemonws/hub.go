@@ -36,7 +36,7 @@ const (
 	writeWait                 = 10 * time.Second
 	pongWait                  = 60 * time.Second
 	pingPeriod                = 25 * time.Second
-	defaultRunningOrphanGrace = 90 * time.Second
+	defaultRunningOrphanGrace = 3 * time.Hour
 	maxReadBytes              = 64 * 1024
 	sendBufferSize            = 32
 	maxInFlightRPCPerClient   = 8
@@ -52,6 +52,7 @@ type runtimeBinding struct {
 type ActiveTask struct {
 	Mu                    sync.Mutex
 	Task                  DaemonTask
+	BootID                string
 	OwnerUserID           string
 	ActorID               string
 	RequestID             string
@@ -152,6 +153,7 @@ type Hub struct {
 	byRuntime    map[string]map[*Conn]struct{}
 	agentRuntime map[string]runtimeBinding // agentID -> runtimeBinding
 	runtimeOwner map[string]string         // runtimeID -> ownerUserID
+	runtimeBoot  map[string]string         // runtimeID -> latest daemon process bootID
 
 	pending            map[string][]*ActiveTask // runtimeID -> FIFO queue
 	running            map[string]*ActiveTask   // taskID -> ActiveTask
@@ -160,6 +162,7 @@ type Hub struct {
 	orphanGen          map[string]uint64      // runtimeID -> monotonic timer generation
 
 	cbMu             sync.RWMutex
+	onTaskClaimed    func(active *ActiveTask)
 	onDisconnect     func(orphaned []*ActiveTask)
 	onPendingCancel  func(cancelled *ActiveTask)
 	onRuntimeOnline  func(ownerID, agentID, runtimeID string)
@@ -172,12 +175,87 @@ func NewHub() *Hub {
 		byRuntime:          make(map[string]map[*Conn]struct{}),
 		agentRuntime:       make(map[string]runtimeBinding),
 		runtimeOwner:       make(map[string]string),
+		runtimeBoot:        make(map[string]string),
 		pending:            make(map[string][]*ActiveTask),
 		running:            make(map[string]*ActiveTask),
 		runningOrphanGrace: defaultRunningOrphanGrace,
 		orphanTimers:       make(map[string]*time.Timer),
 		orphanGen:          make(map[string]uint64),
 	}
+}
+
+// SetRuntimeBootID records the current process bootID reported by a daemon for runtimeID.
+func (h *Hub) SetRuntimeBootID(runtimeID, bootID string) {
+	if h == nil {
+		return
+	}
+	runtimeID = strings.TrimSpace(runtimeID)
+	bootID = strings.TrimSpace(bootID)
+	if runtimeID == "" || bootID == "" {
+		return
+	}
+	h.mu.Lock()
+	h.runtimeBoot[runtimeID] = bootID
+	h.mu.Unlock()
+}
+
+// RuntimeBootID returns the latest process bootID recorded for runtimeID.
+func (h *Hub) RuntimeBootID(runtimeID string) string {
+	if h == nil {
+		return ""
+	}
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	return h.runtimeBoot[strings.TrimSpace(runtimeID)]
+}
+
+// RehydrateRunningTask restores a persisted running task into in-memory tracking
+// (for example after a Gateway container restart while the local daemon is still running).
+func (h *Hub) RehydrateRunningTask(active *ActiveTask) *ActiveTask {
+	if h == nil || active == nil || strings.TrimSpace(active.Task.TaskID) == "" {
+		return active
+	}
+	if active.ToolCalls == nil {
+		active.ToolCalls = make(map[string]*dto.ContentPart)
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if existing, ok := h.running[active.Task.TaskID]; ok {
+		return existing
+	}
+	h.running[active.Task.TaskID] = active
+	return active
+}
+
+// EvictRunningTasksForOldBoot removes and returns any in-memory running tasks
+// belonging to runtimeIDs that were started by a different (dead) daemon bootID.
+func (h *Hub) EvictRunningTasksForOldBoot(runtimeIDs []string, newBootID string) []*ActiveTask {
+	newBootID = strings.TrimSpace(newBootID)
+	if h == nil || len(runtimeIDs) == 0 || newBootID == "" {
+		return nil
+	}
+	rtSet := make(map[string]struct{}, len(runtimeIDs))
+	for _, rt := range runtimeIDs {
+		if trimmed := strings.TrimSpace(rt); trimmed != "" {
+			rtSet[trimmed] = struct{}{}
+		}
+	}
+	var evicted []*ActiveTask
+	h.mu.Lock()
+	for taskID, t := range h.running {
+		if _, match := rtSet[t.Task.RuntimeID]; !match {
+			continue
+		}
+		if prevBoot := strings.TrimSpace(t.BootID); prevBoot != "" && prevBoot != newBootID {
+			delete(h.running, taskID)
+			evicted = append(evicted, t)
+		}
+	}
+	for rt := range rtSet {
+		h.cancelOrphanTimerLocked(rt)
+	}
+	h.mu.Unlock()
+	return evicted
 }
 
 // SetRunningOrphanGrace configures how long in-flight running tasks survive a
@@ -269,6 +347,15 @@ func (h *Hub) fireOrphanedTasks(orphaned []*ActiveTask) {
 }
 
 // SetOnDisconnect registers a callback invoked with orphaned tasks when a runtime loses its last WS connection.
+func (h *Hub) SetOnTaskClaimed(fn func(active *ActiveTask)) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.onTaskClaimed = fn
+	h.cbMu.Unlock()
+}
+
 func (h *Hub) SetOnDisconnect(fn func(orphaned []*ActiveTask)) {
 	if h == nil {
 		return
@@ -764,32 +851,25 @@ func (h *Hub) Close() {
 	if h == nil {
 		return
 	}
-	h.mu.RLock()
-	conns := make([]*Conn, 0, len(h.conns))
-	for c := range h.conns {
-		conns = append(conns, c)
-	}
-	h.mu.RUnlock()
-
-	for _, c := range conns {
-		c.cancel()
-		h.unregister(c)
-		_ = c.conn.Close()
-	}
-
-	var remainingOrphaned []*ActiveTask
 	h.mu.Lock()
 	for rt, timer := range h.orphanTimers {
 		timer.Stop()
 		delete(h.orphanTimers, rt)
 		h.orphanGen[rt]++
 	}
-	for taskID, t := range h.running {
-		delete(h.running, taskID)
-		remainingOrphaned = append(remainingOrphaned, t)
+	conns := make([]*Conn, 0, len(h.conns))
+	for c := range h.conns {
+		conns = append(conns, c)
+		delete(h.conns, c)
 	}
+	clear(h.byRuntime)
 	h.mu.Unlock()
-	h.fireOrphanedTasks(remainingOrphaned)
+
+	for _, c := range conns {
+		c.cancel()
+		c.closeSend()
+		_ = c.conn.Close()
+	}
 }
 
 func (h *Hub) EnqueueTask(active *ActiveTask) {
@@ -895,12 +975,13 @@ func (h *Hub) ClaimNextTask(userID, runtimeID string) (*DaemonTask, bool) {
 	}
 
 	h.mu.Lock()
-	defer h.mu.Unlock()
 	if h.runtimeOwner[runtimeID] != userID {
+		h.mu.Unlock()
 		return nil, false
 	}
 	queue := h.pending[runtimeID]
 	if len(queue) == 0 {
+		h.mu.Unlock()
 		return nil, false
 	}
 	claimIdx := -1
@@ -911,6 +992,7 @@ func (h *Hub) ClaimNextTask(userID, runtimeID string) (*DaemonTask, bool) {
 		}
 	}
 	if claimIdx < 0 {
+		h.mu.Unlock()
 		return nil, false
 	}
 	active := queue[claimIdx]
@@ -922,8 +1004,23 @@ func (h *Hub) ClaimNextTask(userID, runtimeID string) (*DaemonTask, bool) {
 		next = append(next, queue[claimIdx+1:]...)
 		h.pending[runtimeID] = next
 	}
+	if bootID := strings.TrimSpace(h.runtimeBoot[runtimeID]); bootID != "" {
+		active.Mu.Lock()
+		if strings.TrimSpace(active.BootID) == "" {
+			active.BootID = bootID
+		}
+		active.Mu.Unlock()
+	}
 	h.running[active.Task.TaskID] = active
 	taskCopy := cloneDaemonTask(active.Task)
+	h.mu.Unlock()
+
+	h.cbMu.RLock()
+	onClaimed := h.onTaskClaimed
+	h.cbMu.RUnlock()
+	if onClaimed != nil {
+		onClaimed(active)
+	}
 	return &taskCopy, true
 }
 

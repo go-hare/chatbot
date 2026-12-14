@@ -1355,6 +1355,48 @@ describe('HttpChatTransport', () => {
         createdAt: '2026-12-11T00:00:00.000Z',
       },
     });
+
+    const parsedJoined = parseRealtimeEventPayload(
+      JSON.stringify({
+        type: 'workspace.member.joined',
+        workspaceId: 'ws-team-1',
+        member: {
+          id: 'wm-2',
+          workspaceId: 'ws-team-1',
+          userId: 'user-teammate',
+          name: '魔方牛马',
+          role: 'member',
+          createdAt: '2026-12-14T09:00:49.000Z',
+        },
+      })
+    );
+    expect(parsedJoined).toEqual({
+      type: 'workspace.member.joined',
+      workspaceId: 'ws-team-1',
+      member: {
+        id: 'wm-2',
+        workspaceId: 'ws-team-1',
+        userId: 'user-teammate',
+        name: '魔方牛马',
+        role: 'member',
+        createdAt: '2026-12-14T09:00:49.000Z',
+      },
+    });
+
+    const parsedRemoved = parseRealtimeEventPayload(
+      JSON.stringify({
+        type: 'workspace.member.removed',
+        workspaceId: 'ws-team-1',
+        removedUserId: 'user-teammate',
+        unmountedAgentIds: ['agent-codex'],
+      })
+    );
+    expect(parsedRemoved).toEqual({
+      type: 'workspace.member.removed',
+      workspaceId: 'ws-team-1',
+      removedUserId: 'user-teammate',
+      unmountedAgentIds: ['agent-codex'],
+    });
   });
 
   it('previews invites and cards, creates/resets group invites, and joins groups by invite code', async () => {

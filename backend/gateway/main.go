@@ -121,6 +121,11 @@ func run() error {
 			return fmt.Errorf("初始化 Agent 执行目录表失败: %w", awdErr)
 		}
 		handler.SetAgentWorkdirStore(pgAgentWorkdirStore)
+		pgDaemonTaskStore, dtErr := imdao.NewPostgresDaemonTaskStore(schedDB.GORM())
+		if dtErr != nil {
+			return fmt.Errorf("初始化 Daemon 运行任务表失败: %w", dtErr)
+		}
+		handler.SetDaemonTaskStore(pgDaemonTaskStore)
 	} else {
 		slog.Warn("网关未配置 DATABASE_DSN，邀请链接、好友关系、任务与 Agent 执行目录存储正运行在隔离的内存回退模式，无法与远程 IM 进程共享状态")
 	}
@@ -134,6 +139,7 @@ func run() error {
 	ctx, stop := boot.SignalContext()
 	defer stop()
 	schedulerEngine.Start(ctx)
+	handler.StartDaemonTaskSweeper(ctx)
 	go func() {
 		<-ctx.Done()
 		schedulerEngine.Stop()

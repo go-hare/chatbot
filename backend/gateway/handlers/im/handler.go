@@ -29,6 +29,7 @@ type ContactsGraphStore = imdao.ContactsGraphStore
 type InviteStore = imdao.InviteStore
 type IssueWorkdirStore = imdao.IssueWorkdirStore
 type AgentWorkdirStore = imdao.AgentWorkdirStore
+type DaemonTaskStore = imdao.DaemonTaskStore
 
 type Handler struct {
 	client                 imservice.Client
@@ -44,6 +45,8 @@ type Handler struct {
 	workdirStore           IssueWorkdirStore
 	agentWorkdirMu         sync.Mutex
 	agentWorkdirStore      AgentWorkdirStore
+	daemonTaskMu           sync.Mutex
+	daemonTaskStore        DaemonTaskStore
 	jwtSecret              []byte
 	uploadsDir             string
 }
@@ -74,6 +77,7 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 		h.responder.SetDaemonHub(dh)
 	}
 	if dh != nil {
+		dh.SetOnTaskClaimed(h.handleDaemonTaskClaimed)
 		dh.SetOnDisconnect(h.handleDaemonDisconnect)
 		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
 		dh.SetOnRuntimeOnline(h.handleDaemonRuntimeOnline)
@@ -220,6 +224,24 @@ func (h *Handler) SetAgentWorkdirStore(s AgentWorkdirStore) {
 	if h.responder != nil {
 		h.responder.SetAgentWorkdirResolver(h.resolveAgentWorkdir)
 	}
+}
+
+func (h *Handler) SetDaemonTaskStore(s DaemonTaskStore) {
+	if h == nil {
+		return
+	}
+	h.daemonTaskMu.Lock()
+	h.daemonTaskStore = s
+	h.daemonTaskMu.Unlock()
+}
+
+func (h *Handler) getDaemonTaskStore() DaemonTaskStore {
+	h.daemonTaskMu.Lock()
+	defer h.daemonTaskMu.Unlock()
+	if h.daemonTaskStore == nil {
+		h.daemonTaskStore = imdao.NewMemoryDaemonTaskStore()
+	}
+	return h.daemonTaskStore
 }
 
 func (h *Handler) getAgentWorkdirStore() AgentWorkdirStore {

@@ -91,6 +91,7 @@ type RegisterAgentEntry struct {
 // RegisterRequest is posted to POST /api/v1/daemon/register.
 type RegisterRequest struct {
 	DaemonID string               `json:"daemonId"`
+	BootID   string               `json:"bootId,omitempty"`
 	Hostname string               `json:"hostname,omitempty"`
 	Version  string               `json:"version,omitempty"`
 	Agents   []RegisterAgentEntry `json:"agents"`

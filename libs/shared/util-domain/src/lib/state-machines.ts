@@ -491,6 +491,8 @@ export function applyRealtimeEventToMessages(
     case 'schedule.updated':
     case 'schedule.deleted':
     case 'contacts.updated':
+    case 'workspace.member.joined':
+    case 'workspace.member.removed':
     case 'stream.reconnected':
       return messages;
   }
@@ -610,6 +612,8 @@ export function applyRealtimeEventToGroups(
     case 'schedule.updated':
     case 'schedule.deleted':
     case 'contacts.updated':
+    case 'workspace.member.joined':
+    case 'workspace.member.removed':
     case 'stream.reconnected':
       return groups;
   }

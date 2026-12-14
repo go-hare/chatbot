@@ -482,6 +482,52 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
       };
     }
 
+    case 'workspace.member.joined': {
+      const workspaceId =
+        typeof parsed['workspaceId'] === 'string'
+          ? parsed['workspaceId'].trim()
+          : '';
+      const rawMember = parsed['member'];
+      if (
+        !workspaceId ||
+        !isRecord(rawMember) ||
+        typeof rawMember['userId'] !== 'string' ||
+        rawMember['userId'].trim().length === 0
+      ) {
+        return null;
+      }
+      return {
+        type: 'workspace.member.joined',
+        workspaceId,
+        member: rawMember as unknown as WorkspaceMember,
+      };
+    }
+
+    case 'workspace.member.removed': {
+      const workspaceId =
+        typeof parsed['workspaceId'] === 'string'
+          ? parsed['workspaceId'].trim()
+          : '';
+      const removedUserId =
+        typeof parsed['removedUserId'] === 'string'
+          ? parsed['removedUserId'].trim()
+          : '';
+      if (!workspaceId || !removedUserId) {
+        return null;
+      }
+      const unmountedAgentIds = Array.isArray(parsed['unmountedAgentIds'])
+        ? parsed['unmountedAgentIds'].filter(
+            (id): id is string => typeof id === 'string' && id.length > 0
+          )
+        : undefined;
+      return {
+        type: 'workspace.member.removed',
+        workspaceId,
+        removedUserId,
+        ...(unmountedAgentIds !== undefined ? { unmountedAgentIds } : {}),
+      };
+    }
+
     default:
       return null;
   }

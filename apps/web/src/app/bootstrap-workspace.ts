@@ -298,9 +298,27 @@ function scheduleReconnectCatchUpSync(transport: ChatTransport): void {
   const generation = transportSubscriptionGeneration;
   const run = async (): Promise<void> => {
     const activeGroupId = useGroupStore.getState().activeGroupId;
+    const activeWorkspaceId = useSettingsStore.getState().activeWorkspaceId;
     const tasks: Array<Promise<unknown>> = [
       refreshGlobalInbox().catch(() => undefined),
     ];
+    if (activeWorkspaceId) {
+      tasks.push(
+        transport
+          .listWorkspaceMembers(activeWorkspaceId)
+          .then((members) => {
+            if (
+              generation !== transportSubscriptionGeneration ||
+              useSettingsStore.getState().activeWorkspaceId !==
+                activeWorkspaceId
+            ) {
+              return;
+            }
+            useSettingsStore.setState({ workspaceMembers: members });
+          })
+          .catch(() => undefined)
+      );
+    }
     if (activeGroupId) {
       tasks.push(
         syncActiveGroupMessages(transport, activeGroupId, generation).catch(
@@ -434,6 +452,64 @@ function subscribeTransportEvents(transport: ChatTransport): void {
           .getState()
           .refreshContacts(currentUserId)
           .catch(() => undefined);
+      }
+    } else if (event.type === 'workspace.member.joined') {
+      useSettingsStore.setState((state) => {
+        if (state.activeWorkspaceId !== event.workspaceId) {
+          return state;
+        }
+        const exists = state.workspaceMembers.some(
+          (m) => m.userId === event.member.userId
+        );
+        return {
+          workspaceMembers: exists
+            ? state.workspaceMembers.map((m) =>
+                m.userId === event.member.userId ? event.member : m
+              )
+            : [...state.workspaceMembers, event.member],
+        };
+      });
+    } else if (event.type === 'workspace.member.removed') {
+      useSettingsStore.setState((state) => {
+        const isSelf = state.currentUser?.id === event.removedUserId;
+        const nextWorkspaces = isSelf
+          ? state.workspaces.filter((ws) => ws.id !== event.workspaceId)
+          : state.workspaces;
+        const nextMembers =
+          state.activeWorkspaceId === event.workspaceId
+            ? state.workspaceMembers.filter(
+                (m) => m.userId !== event.removedUserId
+              )
+            : state.workspaceMembers.filter(
+                (m) =>
+                  !(
+                    m.workspaceId === event.workspaceId &&
+                    m.userId === event.removedUserId
+                  )
+              );
+        return {
+          workspaces: nextWorkspaces,
+          workspaceMembers: nextMembers,
+        };
+      });
+      if (event.unmountedAgentIds && event.unmountedAgentIds.length > 0) {
+        const unmountedSet = new Set(event.unmountedAgentIds);
+        useAgentStore.setState((state) => ({
+          availableAgents: state.availableAgents.map((agent) => {
+            if (
+              !unmountedSet.has(agent.id) ||
+              !agent.mountedWorkspaceIds?.includes(event.workspaceId)
+            ) {
+              return agent;
+            }
+            return {
+              ...agent,
+              mountedWorkspaceIds: agent.mountedWorkspaceIds.filter(
+                (wsId) => wsId !== event.workspaceId
+              ),
+            };
+          }),
+        }));
       }
     } else if (event.type === 'stream.reconnected') {
       scheduleReconnectCatchUpSync(transport);

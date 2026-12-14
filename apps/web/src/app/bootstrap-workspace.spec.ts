@@ -717,4 +717,83 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
       ).toBe('消息已撤回');
     }
   });
+
+  it('live-updates workspaceMembers and unmounted agents on workspace.member.joined and workspace.member.removed SSE events', async () => {
+    const transport = new MockChatTransport();
+    const listeners = new Set<(event: RealtimeEvent) => void>();
+    const originalSubscribe = transport.subscribe.bind(transport);
+    vi.spyOn(transport, 'subscribe').mockImplementation((listener) => {
+      listeners.add(listener);
+      const unsub = originalSubscribe(listener);
+      return () => {
+        listeners.delete(listener);
+        unsub();
+      };
+    });
+    const emitIncoming = (event: RealtimeEvent) => {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    };
+
+    await bootstrapWorkspace(transport);
+
+    const activeWsId = useSettingsStore.getState().activeWorkspaceId;
+    const beforeCount = useSettingsStore.getState().workspaceMembers.length;
+
+    emitIncoming({
+      type: 'workspace.member.joined',
+      workspaceId: activeWsId,
+      member: {
+        id: 'wm-new-human',
+        workspaceId: activeWsId,
+        userId: 'user-mofang-niuma',
+        name: '魔方牛马',
+        role: 'member',
+        createdAt: '2026-12-14T09:00:49.000Z',
+      },
+    });
+
+    expect(useSettingsStore.getState().workspaceMembers).toHaveLength(
+      beforeCount + 1
+    );
+    expect(
+      useSettingsStore
+        .getState()
+        .workspaceMembers.some(
+          (m) => m.userId === 'user-mofang-niuma' && m.name === '魔方牛马'
+        )
+    ).toBe(true);
+
+    // Mount an agent in active workspace so we can verify removal unmounts it too
+    const firstAgent = useAgentStore.getState().availableAgents[0];
+    if (firstAgent) {
+      useAgentStore.setState((state) => ({
+        availableAgents: state.availableAgents.map((a) =>
+          a.id === firstAgent.id
+            ? { ...a, mountedWorkspaceIds: [activeWsId, 'ws-other'] }
+            : a
+        ),
+      }));
+    }
+
+    emitIncoming({
+      type: 'workspace.member.removed',
+      workspaceId: activeWsId,
+      removedUserId: 'user-mofang-niuma',
+      ...(firstAgent ? { unmountedAgentIds: [firstAgent.id] } : {}),
+    });
+
+    expect(useSettingsStore.getState().workspaceMembers).toHaveLength(
+      beforeCount
+    );
+    if (firstAgent) {
+      expect(
+        useAgentStore
+          .getState()
+          .availableAgents.find((a) => a.id === firstAgent.id)
+          ?.mountedWorkspaceIds
+      ).toEqual(['ws-other']);
+    }
+  });
 });

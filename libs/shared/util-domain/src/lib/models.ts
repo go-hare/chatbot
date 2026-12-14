@@ -634,6 +634,17 @@ export type RealtimeEvent =
       readonly affectedUserIds?: readonly string[];
       readonly request?: FriendRequest;
     }
+  | {
+      readonly type: 'workspace.member.joined';
+      readonly workspaceId: string;
+      readonly member: WorkspaceMember;
+    }
+  | {
+      readonly type: 'workspace.member.removed';
+      readonly workspaceId: string;
+      readonly removedUserId: string;
+      readonly unmountedAgentIds?: readonly string[];
+    }
   | { readonly type: 'stream.reconnected' };
 
 export interface SendMessageInput {

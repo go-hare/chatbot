@@ -170,9 +170,18 @@ func (h *Handler) JoinWorkspace(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
+	wsDTO := dto.FromWorkspace(resp.Workspace)
+	memberDTO := dto.FromWorkspaceMember(resp.Member)
+	if h.hub != nil && wsDTO.ID != "" {
+		h.hub.Publish(wsDTO.ID, "workspace.member.joined", map[string]any{
+			"type":        "workspace.member.joined",
+			"workspaceId": wsDTO.ID,
+			"member":      memberDTO,
+		})
+	}
 	response.Success(c, dto.JoinWorkspaceResponse{
-		Workspace: dto.FromWorkspace(resp.Workspace),
-		Member:    dto.FromWorkspaceMember(resp.Member),
+		Workspace: wsDTO,
+		Member:    memberDTO,
 	})
 }
 

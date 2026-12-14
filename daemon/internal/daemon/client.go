@@ -110,16 +110,67 @@ func (c *Client) PostTaskEvents(ctx context.Context, taskID string, events []pro
 	return c.doJSON(ctx, http.MethodPost, path, protocol.TaskEventsRequest{Events: events}, nil)
 }
 
-// CompleteTask calls POST /api/v1/daemon/tasks/:id/complete.
-func (c *Client) CompleteTask(ctx context.Context, taskID string, req protocol.TaskCompleteRequest) error {
-	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/complete", url.PathEscape(taskID))
-	return c.doJSON(ctx, http.MethodPost, path, req, nil)
+// defaultTerminalRetrySchedule mirrors team's bounded exponential backoff for
+// terminal task callbacks (CompleteTask / FailTask): 1 initial + 5 retries
+// totalling ~124s so transient network/proxy/gateway restarts never drop results.
+var defaultTerminalRetrySchedule = []time.Duration{
+	4 * time.Second,
+	8 * time.Second,
+	16 * time.Second,
+	32 * time.Second,
+	64 * time.Second,
 }
 
-// FailTask calls POST /api/v1/daemon/tasks/:id/fail.
+func isTransientTerminalError(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return false
+	}
+	var apiErr *APIError
+	if errors.As(err, &apiErr) {
+		if apiErr.Status == http.StatusRequestTimeout || apiErr.Status == http.StatusTooManyRequests {
+			return true
+		}
+		return apiErr.Status >= 500
+	}
+	return true
+}
+
+func (c *Client) doJSONWithRetry(ctx context.Context, method, path string, reqBody, respOut any, schedule []time.Duration) error {
+	err := c.doJSON(ctx, method, path, reqBody, respOut)
+	if err == nil || !isTransientTerminalError(err) {
+		return err
+	}
+	for _, wait := range schedule {
+		timer := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			timer.Stop()
+			return ctx.Err()
+		case <-timer.C:
+		}
+		err = c.doJSON(ctx, method, path, reqBody, respOut)
+		if err == nil || !isTransientTerminalError(err) {
+			return err
+		}
+	}
+	return err
+}
+
+// CompleteTask calls POST /api/v1/daemon/tasks/:id/complete with bounded
+// exponential backoff on transient failures.
+func (c *Client) CompleteTask(ctx context.Context, taskID string, req protocol.TaskCompleteRequest) error {
+	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/complete", url.PathEscape(taskID))
+	return c.doJSONWithRetry(ctx, http.MethodPost, path, req, nil, defaultTerminalRetrySchedule)
+}
+
+// FailTask calls POST /api/v1/daemon/tasks/:id/fail with bounded exponential
+// backoff on transient failures.
 func (c *Client) FailTask(ctx context.Context, taskID string, req protocol.TaskFailRequest) error {
 	path := fmt.Sprintf("/api/v1/daemon/tasks/%s/fail", url.PathEscape(taskID))
-	return c.doJSON(ctx, http.MethodPost, path, req, nil)
+	return c.doJSONWithRetry(ctx, http.MethodPost, path, req, nil, defaultTerminalRetrySchedule)
 }
 
 // SyncAgentSkills calls POST /api/v1/daemon/agents/:id/skills.
