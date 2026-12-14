@@ -246,17 +246,15 @@ declare global {
   }
 }
 
-function isSafeHttpOrigin(raw: string): boolean {
+const HTTP_ORIGIN_HOST_RE = /^https?:\/\/(\[[^\]]+\]|[^/:?#\s]+)(?::\d+)?(?:\/.*)?$/i;
+
+function extractHttpHostname(raw: string): string | null {
   const trimmed = raw.trim();
-  if (!trimmed) {
-    return false;
+  if (!trimmed || CONTROL_OR_SPACE_RE.test(trimmed)) {
+    return null;
   }
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === 'http:' || parsed.protocol === 'https:';
-  } catch {
-    return false;
-  }
+  const match = HTTP_ORIGIN_HOST_RE.exec(trimmed);
+  return match?.[1] ?? null;
 }
 
 function isLoopbackHostname(hostname: string): boolean {
@@ -270,45 +268,41 @@ function isLoopbackHostname(hostname: string): boolean {
   );
 }
 
+interface RuntimeWindowLike {
+  readonly location?: { readonly origin?: string };
+  readonly chatbotDesktop?: {
+    readonly getCapabilities?: () => {
+      readonly isDesktop?: boolean;
+      readonly backendOrigin?: string;
+    };
+  };
+}
+
+function getRuntimeWindow(): RuntimeWindowLike | undefined {
+  const win = (globalThis as { readonly window?: RuntimeWindowLike }).window;
+  return typeof win === 'object' && win !== null ? win : undefined;
+}
+
 function readDesktopBackendOrigin(): string {
-  if (typeof window === 'undefined') {
-    return '';
-  }
-  const bridge = (
-    window as unknown as {
-      readonly chatbotDesktop?: {
-        readonly getCapabilities?: () => {
-          readonly isDesktop?: boolean;
-          readonly backendOrigin?: string;
-        };
-      };
-    }
-  ).chatbotDesktop;
+  const win = getRuntimeWindow();
   const caps =
-    typeof bridge?.getCapabilities === 'function'
-      ? bridge.getCapabilities()
+    typeof win?.chatbotDesktop?.getCapabilities === 'function'
+      ? win.chatbotDesktop.getCapabilities()
       : undefined;
   const candidate =
     caps?.isDesktop && typeof caps.backendOrigin === 'string'
       ? caps.backendOrigin.trim()
       : '';
-  return isSafeHttpOrigin(candidate) ? candidate : '';
+  return extractHttpHostname(candidate) ? candidate : '';
 }
 
 function readBrowserProductionOrigin(): string {
-  if (typeof window === 'undefined' || !window.location?.origin) {
+  const origin = getRuntimeWindow()?.location?.origin?.trim() ?? '';
+  const hostname = extractHttpHostname(origin);
+  if (!hostname || isLoopbackHostname(hostname)) {
     return '';
   }
-  const origin = window.location.origin.trim();
-  if (!isSafeHttpOrigin(origin)) {
-    return '';
-  }
-  try {
-    const parsed = new URL(origin);
-    return isLoopbackHostname(parsed.hostname) ? '' : origin;
-  } catch {
-    return '';
-  }
+  return origin;
 }
 
 export function getChatBotSiteOrigin(): string {

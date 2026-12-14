@@ -97,6 +97,9 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
   const [contextMenu, setContextMenu] = useState({ open: false, x: 0, y: 0 });
 
   const chatMessage = parsed?.chatMessage;
+  if (!chatMessage && messageState.content.length === 0) {
+    return null;
+  }
   const replyTo = parsed?.replyTo;
   const mentionsSelf = Boolean(parsed?.mentionsSelf);
   const isNewMessage = Boolean(parsed?.isNewMessage);

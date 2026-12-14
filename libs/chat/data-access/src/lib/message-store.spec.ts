@@ -1248,4 +1248,196 @@ describe('useMessageStore', () => {
       errorSpy.mockRestore();
     }
   });
+
+  it('preserves early SSE streaming message (seq 2) when group.created arrives later with only openingMessage (seq 1) and applies subsequent deltas/completion', async () => {
+    await hydrateArchGroup();
+
+    const issueGroupId = 'grp-issue-race';
+    const openingMessage = {
+      id: 'msg-issue-1',
+      groupId: issueGroupId,
+      seq: 1,
+      opKey: 'op-issue-1',
+      sender: SELF_USER,
+      text: '新建任务：排查启动白屏问题',
+      attachments: [],
+      createdAt: '2026-12-14T03:00:00.000Z',
+      status: 'sent' as const,
+    };
+    const streamingReply = {
+      id: 'msg-issue-2',
+      groupId: issueGroupId,
+      seq: 2,
+      opKey: 'op-issue-2',
+      sender: AGENT_CLAUDE,
+      text: '',
+      attachments: [],
+      createdAt: '2026-12-14T03:00:01.000Z',
+      status: 'streaming' as const,
+    };
+
+    // 1. SSE message.created for seq 2 arrives BEFORE POST /api/v1/issues finishes
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: streamingReply,
+    });
+    expect(
+      useMessageStore.getState().messagesByGroup[issueGroupId]?.map((m) => m.seq)
+    ).toEqual([2]);
+
+    // 2. HTTP response emits group.created with only openingMessage (seq 1)
+    domainEventBus.emit({
+      type: 'group.created',
+      group: {
+        id: issueGroupId,
+        name: 'ISS-42 排查启动白屏问题',
+        topic: '',
+        unreadCount: 0,
+        lastSeq: 1,
+        readSeq: 1,
+        members: [SELF_USER, AGENT_CLAUDE],
+        updatedAt: '2026-12-14T03:00:00.000Z',
+      },
+      initialMessages: [openingMessage],
+    });
+
+    const afterGroupCreated =
+      useMessageStore.getState().messagesByGroup[issueGroupId] ?? [];
+    expect(afterGroupCreated.map((m) => m.seq)).toEqual([1, 2]);
+    expect(afterGroupCreated[0]?.id).toBe('msg-issue-1');
+    expect(afterGroupCreated[1]?.id).toBe('msg-issue-2');
+    expect(afterGroupCreated[1]?.status).toBe('streaming');
+
+    // 3. Subsequent message.delta and message.completed update seq 2 cleanly
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.delta',
+      groupId: issueGroupId,
+      messageId: 'msg-issue-2',
+      textDelta: '已完成日志排查，根因是',
+    });
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.completed',
+      groupId: issueGroupId,
+      messageId: 'msg-issue-2',
+      status: 'sent',
+      message: {
+        ...streamingReply,
+        text: '已完成日志排查，根因是配置缺失。',
+        status: 'sent',
+      },
+    });
+
+    const finalMessages =
+      useMessageStore.getState().messagesByGroup[issueGroupId] ?? [];
+    expect(finalMessages.map((m) => m.seq)).toEqual([1, 2]);
+    expect(finalMessages[1]?.status).toBe('sent');
+    expect(finalMessages[1]?.text).toBe('已完成日志排查，根因是配置缺失。');
+  });
+
+  it('merges group.joined and loadGroupMessages without regressing more-progressed realtime messages', async () => {
+    const transport = await hydrateArchGroup();
+
+    const joinedGroupId = 'grp-join-race';
+    const realtimeCompleted = {
+      id: 'msg-join-2',
+      groupId: joinedGroupId,
+      seq: 2,
+      opKey: 'op-join-2',
+      sender: AGENT_CLAUDE,
+      text: '完整回复内容',
+      attachments: [],
+      createdAt: '2026-12-14T03:05:01.000Z',
+      status: 'sent' as const,
+    };
+
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: realtimeCompleted,
+    });
+
+    domainEventBus.emit({
+      type: 'group.joined',
+      group: {
+        id: joinedGroupId,
+        name: '加入群聊',
+        topic: '',
+        unreadCount: 0,
+        lastSeq: 2,
+        readSeq: 2,
+        members: [SELF_USER, AGENT_CLAUDE],
+        updatedAt: '2026-12-14T03:05:00.000Z',
+      },
+      messages: [
+        {
+          id: 'msg-join-1',
+          groupId: joinedGroupId,
+          seq: 1,
+          opKey: 'op-join-1',
+          sender: SELF_USER,
+          text: '欢迎加入',
+          attachments: [],
+          createdAt: '2026-12-14T03:05:00.000Z',
+          status: 'sent',
+        },
+        {
+          ...realtimeCompleted,
+          text: '',
+          status: 'streaming',
+        },
+      ],
+    });
+
+    const joinedMessages =
+      useMessageStore.getState().messagesByGroup[joinedGroupId] ?? [];
+    expect(joinedMessages.map((m) => m.seq)).toEqual([1, 2]);
+    expect(joinedMessages[1]?.status).toBe('sent');
+    expect(joinedMessages[1]?.text).toBe('完整回复内容');
+
+    // loadGroupMessages also preserves richer streaming realtime message over stale fetched shell
+    const loadGroupId = 'grp-load-race';
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-load-2',
+        groupId: loadGroupId,
+        seq: 2,
+        opKey: 'op-load-2',
+        sender: AGENT_CLAUDE,
+        text: '已经流式输出了一段较长内容',
+        attachments: [],
+        createdAt: '2026-12-14T03:06:01.000Z',
+        status: 'streaming',
+      },
+    });
+    vi.spyOn(transport, 'listMessages').mockResolvedValueOnce([
+      {
+        id: 'msg-load-1',
+        groupId: loadGroupId,
+        seq: 1,
+        opKey: 'op-load-1',
+        sender: SELF_USER,
+        text: '第一条消息',
+        attachments: [],
+        createdAt: '2026-12-14T03:06:00.000Z',
+        status: 'sent',
+      },
+      {
+        id: 'msg-load-2',
+        groupId: loadGroupId,
+        seq: 2,
+        opKey: 'op-load-2',
+        sender: AGENT_CLAUDE,
+        text: '',
+        attachments: [],
+        createdAt: '2026-12-14T03:06:01.000Z',
+        status: 'streaming',
+      },
+    ]);
+
+    await useMessageStore.getState().loadGroupMessages(loadGroupId);
+    const loadedMessages =
+      useMessageStore.getState().messagesByGroup[loadGroupId] ?? [];
+    expect(loadedMessages.map((m) => m.seq)).toEqual([1, 2]);
+    expect(loadedMessages[1]?.text).toBe('已经流式输出了一段较长内容');
+  });
 });

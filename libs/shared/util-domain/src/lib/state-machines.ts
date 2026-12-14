@@ -414,7 +414,35 @@ export function applyRealtimeEventToMessages(
           status: finalStatus,
         };
       });
-      return changed ? next : messages;
+      if (changed) {
+        return next;
+      }
+      if (!event.message) {
+        return messages;
+      }
+      const completedMessage: ChatMessage = {
+        ...event.message,
+        status: event.status ?? event.message.status ?? 'sent',
+      };
+      const matchIndex = messages.findIndex(
+        (m) =>
+          m.id === completedMessage.id ||
+          (Boolean(completedMessage.opKey) &&
+            m.opKey === completedMessage.opKey) ||
+          (completedMessage.seq > 0 && m.seq === completedMessage.seq)
+      );
+      if (matchIndex >= 0) {
+        const existing = messages[matchIndex];
+        if (existing?.status === 'recalled') {
+          return messages;
+        }
+        const replaced = messages.slice();
+        replaced[matchIndex] = existing
+          ? { ...existing, ...completedMessage }
+          : completedMessage;
+        return replaced.sort((a, b) => a.seq - b.seq);
+      }
+      return [...messages, completedMessage].sort((a, b) => a.seq - b.seq);
     }
 
     case 'message.recalled': {

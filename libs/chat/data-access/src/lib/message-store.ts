@@ -135,6 +135,106 @@ function normalizeMessages(
   });
 }
 
+function isSameMessage(a: ChatMessage, b: ChatMessage): boolean {
+  return (
+    a.id === b.id ||
+    (Boolean(a.opKey) && a.opKey === b.opKey) ||
+    (a.seq > 0 && a.seq === b.seq)
+  );
+}
+
+function messageStatusProgressRank(status: ChatMessage['status']): number {
+  switch (status) {
+    case 'recalled':
+      return 3;
+    case 'sent':
+    case 'cancelled':
+    case 'error':
+      return 2;
+    case 'streaming':
+      return 1;
+    case 'sending':
+      return 0;
+  }
+}
+
+function streamingMessageRichness(message: ChatMessage): number {
+  const partsWeight =
+    message.parts?.reduce((sum, part) => {
+      if (part.type === 'tool-call') {
+        return sum + part.argsText.length + (part.result?.length ?? 0) + 1;
+      }
+      return sum + part.text.length + 1;
+    }, 0) ?? 0;
+  return (
+    message.text.length + (message.reasoning?.length ?? 0) + partsWeight
+  );
+}
+
+function pickPreferredMessage(
+  base: ChatMessage,
+  extra: ChatMessage
+): ChatMessage {
+  const baseRank = messageStatusProgressRank(base.status);
+  const extraRank = messageStatusProgressRank(extra.status);
+
+  let winner: ChatMessage;
+  let loser: ChatMessage;
+  if (extraRank > baseRank) {
+    winner = extra;
+    loser = base;
+  } else if (baseRank > extraRank) {
+    winner = base;
+    loser = extra;
+  } else if (
+    base.status === 'streaming' &&
+    extra.status === 'streaming' &&
+    streamingMessageRichness(extra) > streamingMessageRichness(base)
+  ) {
+    winner = extra;
+    loser = base;
+  } else {
+    winner = base;
+    loser = extra;
+  }
+
+  if (
+    loser.readByIds &&
+    loser.readByIds.some((id) => !winner.readByIds?.includes(id))
+  ) {
+    return {
+      ...winner,
+      readByIds: mergeReadByIds(winner.readByIds, loser.readByIds),
+    };
+  }
+  return winner;
+}
+
+export function mergeNormalizedMessages(
+  base: readonly ChatMessage[],
+  extra: readonly ChatMessage[]
+): readonly ChatMessage[] {
+  if (extra.length === 0) {
+    return base.length <= 1 ? base : [...base].sort((a, b) => a.seq - b.seq);
+  }
+  const merged: ChatMessage[] = [...base];
+  for (const candidate of extra) {
+    const existingIndex = merged.findIndex((item) =>
+      isSameMessage(item, candidate)
+    );
+    if (existingIndex < 0) {
+      merged.push(candidate);
+      continue;
+    }
+    const existing = merged[existingIndex];
+    if (existing) {
+      merged[existingIndex] = pickPreferredMessage(existing, candidate);
+    }
+  }
+  merged.sort((a, b) => a.seq - b.seq);
+  return merged;
+}
+
 function mergeReadByIds(
   existing?: readonly string[],
   incoming?: readonly string[]
@@ -365,23 +465,10 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       set((state) => {
         const normalizedFetched = normalizeMessages(fetched);
         const existing = state.messagesByGroup[groupId] ?? [];
-        const merged = [...normalizedFetched];
-        for (const item of existing) {
-          const alreadyPresent = merged.some(
-            (m) =>
-              m.id === item.id ||
-              (item.opKey && m.opKey === item.opKey) ||
-              (item.seq > 0 && m.seq === item.seq)
-          );
-          if (!alreadyPresent) {
-            merged.push(item);
-          }
-        }
-        merged.sort((a, b) => a.seq - b.seq);
         return {
           messagesByGroup: {
             ...state.messagesByGroup,
-            [groupId]: merged,
+            [groupId]: mergeNormalizedMessages(normalizedFetched, existing),
           },
         };
       });
@@ -1189,7 +1276,10 @@ export function ensureMessageStoreSubscriptions(): void {
         useMessageStore.setState((state) => ({
           messagesByGroup: {
             ...state.messagesByGroup,
-            [event.group.id]: normalizeMessages(event.initialMessages ?? []),
+            [event.group.id]: mergeNormalizedMessages(
+              normalizeMessages(event.initialMessages ?? []),
+              state.messagesByGroup[event.group.id] ?? []
+            ),
           },
         }));
         break;
@@ -1200,7 +1290,10 @@ export function ensureMessageStoreSubscriptions(): void {
         useMessageStore.setState((state) => ({
           messagesByGroup: {
             ...state.messagesByGroup,
-            [event.group.id]: normalizeMessages(event.messages),
+            [event.group.id]: mergeNormalizedMessages(
+              normalizeMessages(event.messages),
+              state.messagesByGroup[event.group.id] ?? []
+            ),
           },
         }));
         break;

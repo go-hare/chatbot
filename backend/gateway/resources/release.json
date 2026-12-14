@@ -1,7 +1,7 @@
 {
-  "version": "0.0.4",
-  "publishedAt": "2026-12-14T02:58:28.702Z",
-  "notes": "• 桌面端更新器改用 Electron net.fetch（自动遵循系统代理，下载速度提升数十倍）\n• 修复打包版内置 chatbot-daemon 默认工作目录指向 .app 包的问题，默认使用 ~/ChatBotWorkspace\n• 包含 v0.0.3 全部修复（线上分享链接域名 + Q 版形象文案精简）",
+  "version": "0.0.5",
+  "publishedAt": "2026-12-14T03:29:54.995Z",
+  "notes": "• 修复 Agent 思考期间聊天区上方出现空白灰色幽灵气泡的问题\n• 修复新建任务后 SSE 流式回复被初始消息覆盖、偶发不显示回复的竞态 Bug\n• 修复 message.completed 在乱序或重连时未自动补写最终消息的问题",
   "mandatory": false,
   "minSupportedVersion": "0.0.1",
   "downloadUrl": "",
@@ -10,9 +10,9 @@
   "size": 0,
   "assets": {
     "darwin-arm64": {
-      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.4-darwin-arm64.dmg",
-      "sha256": "3e97f618a1e8b499287edb01c74d3cb62ef3fd578a6b8fa87ff6bcd3b69b5d3d",
-      "size": 146842275
+      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.5-darwin-arm64.dmg",
+      "sha256": "0fccdc0d215cb08b46ecafd45857b1cf82cfe5db3a863370ae77366a516506dd",
+      "size": 146845452
     },
     "darwin-x64": {
       "downloadUrl": "",

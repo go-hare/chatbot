@@ -578,4 +578,65 @@ describe('domain state machines', () => {
       })
     ).toEqual([]);
   });
+
+  it('upserts event.message on message.completed when message.created was missed or overwritten', () => {
+    const opening: ChatMessage = {
+      id: 'msg-open-1',
+      groupId: 'grp-1',
+      seq: 1,
+      opKey: 'op-open-1',
+      sender: selfUser,
+      text: '任务开场消息',
+      attachments: [],
+      createdAt: '2026-12-14T03:00:00.000Z',
+      status: 'sent',
+    };
+    const completedReply: ChatMessage = {
+      id: 'msg-reply-2',
+      groupId: 'grp-1',
+      seq: 2,
+      opKey: 'op-reply-2',
+      sender: claudeAgent,
+      text: '已完成分析。',
+      attachments: [],
+      createdAt: '2026-12-14T03:00:05.000Z',
+      status: 'streaming',
+    };
+
+    const afterUpsert = applyRealtimeEventToMessages([opening], {
+      type: 'message.completed',
+      groupId: 'grp-1',
+      messageId: 'msg-reply-2',
+      status: 'sent',
+      message: completedReply,
+    });
+    expect(afterUpsert.map((m) => m.seq)).toEqual([1, 2]);
+    expect(afterUpsert[1]?.id).toBe('msg-reply-2');
+    expect(afterUpsert[1]?.text).toBe('已完成分析。');
+    expect(afterUpsert[1]?.status).toBe('sent');
+
+    // Without event.message, missing messageId remains a no-op
+    const unchanged = applyRealtimeEventToMessages([opening], {
+      type: 'message.completed',
+      groupId: 'grp-1',
+      messageId: 'msg-nonexistent',
+    });
+    expect(unchanged).toEqual([opening]);
+
+    // Deduplicates by opKey/seq when upserting a message whose id differs
+    const deduped = applyRealtimeEventToMessages(afterUpsert, {
+      type: 'message.completed',
+      groupId: 'grp-1',
+      messageId: 'msg-reply-2-alt',
+      status: 'cancelled',
+      message: {
+        ...completedReply,
+        id: 'msg-reply-2-alt',
+        text: '已更新内容',
+      },
+    });
+    expect(deduped).toHaveLength(2);
+    expect(deduped[1]?.status).toBe('cancelled');
+    expect(deduped[1]?.text).toBe('已更新内容');
+  });
 });
