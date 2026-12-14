@@ -136,6 +136,7 @@ export function formatPreviewTabReferenceText(
 
 interface ChatWorkspaceInnerProps {
   readonly activeGroup: ChatGroup;
+  readonly groupWorkdir?: string;
   readonly currentUser: HumanSender | null;
   readonly settings: UserSettings;
   readonly viewingAgent?: AgentSender | null;
@@ -150,6 +151,7 @@ interface ChatWorkspaceInnerProps {
 
 function ChatWorkspaceInner({
   activeGroup,
+  groupWorkdir,
   currentUser,
   settings,
   viewingAgent = null,
@@ -479,6 +481,7 @@ function ChatWorkspaceInner({
       groupName={activeGroup.name}
       groupTopic={activeGroup.topic}
       groupCollab={activeGroup.collab}
+      groupWorkdir={groupWorkdir}
       autoExpandLongMessages={settings.expandLongMessages ?? true}
       currentUser={currentUser}
       viewingAgent={viewingAgent}
@@ -531,6 +534,7 @@ function ChatWorkspaceInner({
 
 export interface ChatWorkspaceProps {
   readonly activeGroup: ChatGroup | null;
+  readonly groupWorkdir?: string;
   readonly currentUser: HumanSender | null;
   readonly settings: UserSettings;
   readonly viewingAgent?: AgentSender | null;
@@ -545,6 +549,7 @@ export interface ChatWorkspaceProps {
 
 export function ChatWorkspace({
   activeGroup,
+  groupWorkdir,
   currentUser,
   settings,
   viewingAgent = null,
@@ -640,6 +645,7 @@ export function ChatWorkspace({
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatWorkspaceInner
         activeGroup={activeGroup}
+        groupWorkdir={groupWorkdir}
         currentUser={currentUser}
         settings={settings}
         viewingAgent={viewingAgent}

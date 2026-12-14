@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { toLocalFileUrl } from '@chatbot/shared-util-desktop';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   MAX_BINARY_FILE_BYTES,
   MAX_TEXT_FILE_BYTES,
@@ -19,6 +19,7 @@ function createTempDir(prefix: string): string {
 }
 
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const dir of tempDirs.splice(0)) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
@@ -301,5 +302,37 @@ describe('readSafeLocalFile', () => {
     expect(pdfRes.ok).toBe(false);
     expect(pdfRes.size).toBe(MAX_BINARY_FILE_BYTES + 1);
     expect(pdfRes.error).toBeTruthy();
+  });
+
+  it('expands ~/ and file:///~/ paths while still blocking sensitive files under home', async () => {
+    const fakeHome = createTempDir('chatbot-local-home-');
+    vi.spyOn(os, 'homedir').mockReturnValue(fakeHome);
+
+    const desktopDir = path.join(fakeHome, 'Desktop');
+    fs.mkdirSync(desktopDir);
+    const mdPath = path.join(desktopDir, 'crm.md');
+    fs.writeFileSync(mdPath, '# CRM Design\n', 'utf8');
+
+    const sshDir = path.join(fakeHome, '.ssh');
+    fs.mkdirSync(sshDir);
+    fs.writeFileSync(path.join(sshDir, 'id_rsa'), 'PRIVATE KEY', 'utf8');
+
+    const tildeRes = await readSafeLocalFile('~/Desktop/crm.md');
+    expect(tildeRes.ok).toBe(true);
+    expect(tildeRes.path).toBe(mdPath);
+    expect(tildeRes.textContent).toBe('# CRM Design\n');
+
+    const fileUrlRes = await readSafeLocalFile(toLocalFileUrl('~/Desktop/crm.md'));
+    expect(fileUrlRes.ok).toBe(true);
+    expect(fileUrlRes.path).toBe(mdPath);
+    expect(fileUrlRes.textContent).toBe('# CRM Design\n');
+
+    const secretTildeRes = await readSafeLocalFile('~/.ssh/id_rsa');
+    expect(secretTildeRes.ok).toBe(false);
+    expect(secretTildeRes.error).toBe('安全策略禁止读取该敏感路径');
+
+    const secretUrlRes = await readSafeLocalFile(toLocalFileUrl('~/.ssh/id_rsa'));
+    expect(secretUrlRes.ok).toBe(false);
+    expect(secretUrlRes.error).toBe('安全策略禁止读取该敏感路径');
   });
 });

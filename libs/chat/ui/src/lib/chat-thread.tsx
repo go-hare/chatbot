@@ -43,6 +43,7 @@ export interface ChatThreadProps {
   readonly groupName: string;
   readonly groupTopic?: string;
   readonly groupCollab?: GroupCollabConfig;
+  readonly groupWorkdir?: string;
   readonly autoExpandLongMessages?: boolean;
   readonly currentUser?: HumanSender | null;
   readonly viewingAgent?: AgentSender | null;
@@ -85,6 +86,7 @@ export function ChatThread({
   groupName,
   groupTopic,
   groupCollab,
+  groupWorkdir,
   autoExpandLongMessages = true,
   currentUser,
   viewingAgent = null,
@@ -126,6 +128,7 @@ export function ChatThread({
       viewingAgent,
       members,
       groupCollab,
+      groupWorkdir,
       autoExpandLongMessages,
       onReply: onReplyMessage,
       onRecall: onRecallMessage,
@@ -139,6 +142,7 @@ export function ChatThread({
       viewingAgent,
       members,
       groupCollab,
+      groupWorkdir,
       autoExpandLongMessages,
       onReplyMessage,
       onRecallMessage,

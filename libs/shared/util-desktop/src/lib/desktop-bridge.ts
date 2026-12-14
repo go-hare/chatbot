@@ -558,6 +558,9 @@ export function parseLocalFileUrl(raw: string | undefined): string | null {
   if (WINDOWS_DRIVE_URL_PATH_RE.test(decoded)) {
     return decoded.slice(1);
   }
+  if (decoded === '/~' || decoded.startsWith('/~/')) {
+    return decoded.slice(1);
+  }
   return decoded;
 }
 

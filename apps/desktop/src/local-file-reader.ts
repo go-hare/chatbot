@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import {
   parseLocalFileUrl,
@@ -190,16 +191,24 @@ function resolveCandidatePath(rawPathOrUrl: string):
 
   if (/^file:/i.test(trimmed)) {
     const parsedPath = parseLocalFileUrl(trimmed);
-    if (!parsedPath || !path.isAbsolute(parsedPath)) {
+    if (!parsedPath) {
       return {
         ok: false,
         result: buildFailure(trimmed, '无效的 file:// URL', { name: '' }),
       };
     }
-    return { ok: true, path: parsedPath };
+    const expanded = expandHomePath(parsedPath);
+    if (!path.isAbsolute(expanded)) {
+      return {
+        ok: false,
+        result: buildFailure(trimmed, '无效的 file:// URL', { name: '' }),
+      };
+    }
+    return { ok: true, path: expanded };
   }
 
-  if (!path.isAbsolute(trimmed)) {
+  const expanded = expandHomePath(trimmed);
+  if (!path.isAbsolute(expanded)) {
     return {
       ok: false,
       result: buildFailure(trimmed, '仅支持读取绝对路径或有效的 file:// URL', {
@@ -208,7 +217,17 @@ function resolveCandidatePath(rawPathOrUrl: string):
     };
   }
 
-  return { ok: true, path: trimmed };
+  return { ok: true, path: expanded };
+}
+
+function expandHomePath(raw: string): string {
+  if (raw === '~') {
+    return os.homedir();
+  }
+  if (raw.startsWith('~/') || raw.startsWith('~\\')) {
+    return path.join(os.homedir(), raw.slice(2));
+  }
+  return raw;
 }
 
 function formatLimitLabel(maxBytes: number): string {

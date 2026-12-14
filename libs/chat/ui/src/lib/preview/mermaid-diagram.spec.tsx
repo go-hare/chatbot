@@ -6,7 +6,10 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { MermaidDiagram } from './mermaid-diagram';
+import {
+  MermaidDiagram,
+  extractSvgIntrinsicSize,
+} from './mermaid-diagram';
 
 const { mockInitialize, mockRender } = vi.hoisted(() => ({
   mockInitialize: vi.fn(),
@@ -86,5 +89,133 @@ describe('MermaidDiagram', () => {
 
     fireEvent.click(screen.getByRole('button', { name: '侧栏展开' }));
     expect(onExpand).toHaveBeenCalledTimes(1);
+  });
+
+  it('extracts SVG intrinsic dimensions and supports fullscreen lightbox with wheel zoom, drag pan, and Escape close', async () => {
+    expect(
+      extractSvgIntrinsicSize('<svg viewBox="0 0 640 480"></svg>')
+    ).toEqual({ width: 640, height: 480 });
+    expect(
+      extractSvgIntrinsicSize('<svg width="320px" height="200px"></svg>')
+    ).toEqual({ width: 320, height: 200 });
+    expect(extractSvgIntrinsicSize('<svg></svg>')).toBeNull();
+
+    mockRender.mockResolvedValueOnce({
+      svg: '<svg viewBox="0 0 600 400" data-testid="rendered-mermaid"><g><text>Architecture</text></g></svg>',
+    });
+
+    render(<MermaidDiagram code="flowchart TD; A-->B;" compact />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('rendered-mermaid')).toBeTruthy();
+    });
+
+    // Floating fullscreen trigger opens portal modal
+    fireEvent.click(screen.getByRole('button', { name: '全屏查看图表' }));
+    const dialog = screen.getByRole('dialog', { name: 'Mermaid 图表全屏预览' });
+    expect(dialog).toBeTruthy();
+
+    // Zoom in via button and wheel
+    fireEvent.click(screen.getByRole('button', { name: '全屏放大图表' }));
+    expect(
+      dialog.querySelector('[data-slot="mermaid-fullscreen-zoom-label"]')
+        ?.textContent
+    ).toBe('125%');
+
+    const viewport = dialog.querySelector(
+      '[data-slot="mermaid-fullscreen-viewport"]'
+    ) as HTMLElement;
+    expect(viewport).toBeTruthy();
+    fireEvent.wheel(viewport, { deltaY: -100 });
+    expect(
+      dialog.querySelector('[data-slot="mermaid-fullscreen-zoom-label"]')
+        ?.textContent
+    ).toBe('140%');
+
+    // Drag to pan updates canvas translate3d (use MouseEvent because jsdom lacks PointerEvent clientX/Y)
+    fireEvent(
+      viewport,
+      new MouseEvent('pointerdown', {
+        bubbles: true,
+        button: 0,
+        clientX: 100,
+        clientY: 100,
+      })
+    );
+    fireEvent(
+      viewport,
+      new MouseEvent('pointermove', {
+        bubbles: true,
+        clientX: 145,
+        clientY: 130,
+      })
+    );
+    fireEvent(
+      viewport,
+      new MouseEvent('pointerup', {
+        bubbles: true,
+        clientX: 145,
+        clientY: 130,
+      })
+    );
+
+    const canvas = dialog.querySelector(
+      '[data-slot="mermaid-fullscreen-canvas"]'
+    ) as HTMLElement;
+    expect(canvas.style.transform).toContain('translate3d(45px, 30px, 0)');
+
+    // Reset restores 100% and origin pan
+    fireEvent.click(screen.getByRole('button', { name: '全屏重置缩放' }));
+    expect(
+      dialog.querySelector('[data-slot="mermaid-fullscreen-zoom-label"]')
+        ?.textContent
+    ).toBe('100%');
+    expect(canvas.style.transform).toContain('translate3d(0px, 0px, 0)');
+
+    // Escape closes fullscreen modal
+    fireEvent.keyDown(window, { key: 'Escape' });
+    expect(
+      screen.queryByRole('dialog', { name: 'Mermaid 图表全屏预览' })
+    ).toBeNull();
+  });
+
+  it('adds top clearance for macOS traffic lights in fullscreen modal when desktop inset is active', async () => {
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+        isFullscreen: false,
+      }),
+      showNotification: vi.fn(),
+      setBadgeCount: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn(),
+      openExternal: vi.fn(),
+    };
+
+    try {
+      mockRender.mockResolvedValueOnce({
+        svg: '<svg viewBox="0 0 400 300" data-testid="mac-mermaid"></svg>',
+      });
+      render(<MermaidDiagram code="flowchart LR; A-->B;" />);
+      await waitFor(() => {
+        expect(screen.getByTestId('mac-mermaid')).toBeTruthy();
+      });
+
+      fireEvent.click(screen.getByRole('button', { name: '全屏查看图表' }));
+      const dialog = screen.getByRole('dialog', {
+        name: 'Mermaid 图表全屏预览',
+      });
+      expect(dialog.getAttribute('data-traffic-light-inset')).toBe('true');
+      expect(dialog.className).toContain('pt-12');
+    } finally {
+      delete window.chatbotDesktop;
+    }
   });
 });

@@ -105,6 +105,13 @@ describe('parseLocalFileUrl', () => {
     ).toBe('D:/work/my file.md');
   });
 
+  it('normalizes home-relative paths from /~/... to ~/...', () => {
+    expect(parseLocalFileUrl('file:///~/Desktop/crm%20doc.md')).toBe(
+      '~/Desktop/crm doc.md'
+    );
+    expect(parseLocalFileUrl('file:///~')).toBe('~');
+  });
+
   it('rejects remote hosts, non-file schemes, malformed percent sequences, and empty inputs', () => {
     expect(parseLocalFileUrl('file://evil.com/etc/passwd')).toBeNull();
     expect(parseLocalFileUrl('file://user:pass@localhost/etc/passwd')).toBeNull();
@@ -151,6 +158,12 @@ describe('toLocalFileUrl', () => {
       'file:///C:/Users/apple/my%20docs/%E5%9B%BE%E8%A1%A8.png'
     );
     expect(parseLocalFileUrl(winUrl)).toBe('C:/Users/apple/my docs/图表.png');
+  });
+
+  it('encodes home-relative ~/ paths and round-trips through parseLocalFileUrl', () => {
+    const homeUrl = toLocalFileUrl('~/Desktop/CRM 方案.md');
+    expect(homeUrl).toBe('file:///~/Desktop/CRM%20%E6%96%B9%E6%A1%88.md');
+    expect(parseLocalFileUrl(homeUrl)).toBe('~/Desktop/CRM 方案.md');
   });
 
   it('normalizes existing file:// URLs by stripping hash/query and localhost', () => {

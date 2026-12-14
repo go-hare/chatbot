@@ -22,7 +22,11 @@ import {
   getDesktopBridge,
   parseLocalFileUrl,
 } from '@chatbot/shared-util-desktop';
-import type { PreviewItem, Sender } from '@chatbot/shared-util-domain';
+import type {
+  AgentSender,
+  PreviewItem,
+  Sender,
+} from '@chatbot/shared-util-domain';
 import { cn } from '@chatbot/shared-ui';
 import { Check, Copy, Image as ImageIcon, PanelRightOpen } from 'lucide-react';
 import remarkGfm from 'remark-gfm';
@@ -39,9 +43,14 @@ import {
   MermaidDiagram,
   buildLocalFilePreviewItem,
   extractLocalFileBasename,
+  extractToolCallFilePaths,
+  inferLocalFileMimeType,
+  resolveMarkdownLocalFilePath,
   useHasPreviewProvider,
   usePreview,
 } from './preview';
+import { parseMessageCustomMetadata } from './message-metadata';
+import { useChatMessageContext } from './message/message-context';
 
 export {
   buildMentionDirectory,
@@ -291,9 +300,13 @@ function MarkdownCode({
 }
 
 const SAFE_MARKDOWN_PROTOCOL_RE = /^(https?|ircs?|mailto|xmpp)$/i;
+const WINDOWS_DRIVE_LINK_RE = /^[A-Za-z]:(?:[\\/]|%5[cC]|%2[fF])/;
 
 function markdownUrlTransform(value: string): string {
-  if (parseLocalFileUrl(value) !== null) {
+  if (
+    parseLocalFileUrl(value) !== null ||
+    WINDOWS_DRIVE_LINK_RE.test(value.trim())
+  ) {
     return value;
   }
   const colon = value.indexOf(':');
@@ -360,6 +373,8 @@ function MarkdownLink({
 }: ComponentPropsWithoutRef<'a'>) {
   const hasPreviewProvider = useHasPreviewProvider();
   const { openPreview } = usePreview();
+  const messageContext = useChatMessageContext();
+  const messageState = useAuiState((state) => state.message);
 
   const handleClick = (event: MouseEvent<HTMLAnchorElement>) => {
     onClick?.(event);
@@ -377,26 +392,75 @@ function MarkdownLink({
       return;
     }
 
-    const localPath = parseLocalFileUrl(href);
+    const trimmedHref = href?.trim() ?? '';
+    if (!trimmedHref || trimmedHref.startsWith('#')) {
+      return;
+    }
+
+    // 1. Uploaded gateway attachments (/api/v1/uploads/...) open in sidebar file preview.
+    if (trimmedHref.startsWith('/api/v1/uploads/')) {
+      event.preventDefault();
+      const label = extractNodeText(children).trim();
+      openPreview(
+        {
+          kind: 'file',
+          id: `upload-${hashPreviewKey(trimmedHref)}`,
+          title:
+            label && label !== trimmedHref
+              ? label
+              : extractLocalFileBasename(trimmedHref),
+          url: trimmedHref,
+          mimeType: inferLocalFileMimeType(trimmedHref),
+        },
+        { preview: false }
+      );
+      return;
+    }
+
+    // 2. Local file links (file://, bare POSIX/Windows absolute paths, ~/, or relative paths like ./docs/spec.md).
+    const parsedMeta = parseMessageCustomMetadata(
+      messageState?.metadata?.custom as Record<string, unknown> | undefined
+    );
+    const sender = parsedMeta?.chatMessage?.sender;
+    const senderWorkdir =
+      sender && sender.kind === 'agent'
+        ? sender.workdir?.trim() ||
+          messageContext?.members
+            ?.find(
+              (m): m is AgentSender =>
+                m.kind === 'agent' && m.id === sender.id
+            )
+            ?.workdir?.trim()
+        : undefined;
+    const baseWorkdir = messageContext?.groupWorkdir?.trim() || senderWorkdir;
+    const candidatePaths = extractToolCallFilePaths(
+      messageState?.content as readonly unknown[] | undefined
+    );
+
+    const localPath = resolveMarkdownLocalFilePath(trimmedHref, {
+      baseWorkdir,
+      candidatePaths,
+    });
     if (localPath !== null) {
       event.preventDefault();
       const label = extractNodeText(children).trim();
-      const displayTitle = label && label !== href ? label : undefined;
+      const displayTitle = label && label !== trimmedHref ? label : undefined;
       openPreview(buildLocalFilePreviewItem(localPath, displayTitle), {
         preview: false,
       });
       return;
     }
 
-    if (!isHttpWebUrl(href)) {
+    // 3. External http(s) URLs open in the sidebar WebView browser.
+    if (!isHttpWebUrl(trimmedHref)) {
       return;
     }
     event.preventDefault();
     openPreview({
       kind: 'webview',
-      id: `web-${hashPreviewKey(href)}`,
-      title: resolveLinkPreviewTitle(href, children),
-      url: href,
+      id: `web-${hashPreviewKey(trimmedHref)}`,
+      title: resolveLinkPreviewTitle(trimmedHref, children),
+      url: trimmedHref,
     });
   };
 

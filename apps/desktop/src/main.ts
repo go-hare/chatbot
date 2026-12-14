@@ -588,7 +588,24 @@ function createMainWindow(): BaseWindow {
 
   primaryHubView.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalHttpUrl(url)) {
-      void shell.openExternal(url.trim());
+      // Never launch the system browser for relative links accidentally resolved
+      // against the desktop app's own loopback static server origin.
+      const trimmed = url.trim();
+      let isAppStaticOrigin = false;
+      try {
+        const currentOrigin = new URL(
+          primaryHubView.webContents.getURL()
+        ).origin;
+        const targetOrigin = new URL(trimmed).origin;
+        isAppStaticOrigin =
+          currentOrigin.startsWith('http://127.0.0.1:') &&
+          targetOrigin === currentOrigin;
+      } catch {
+        isAppStaticOrigin = false;
+      }
+      if (!isAppStaticOrigin) {
+        void shell.openExternal(trimmed);
+      }
     }
     return { action: 'deny' };
   });

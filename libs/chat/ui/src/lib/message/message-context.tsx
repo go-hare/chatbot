@@ -18,6 +18,7 @@ export interface ChatMessageActionsProps {
   readonly viewingAgent?: AgentSender | null;
   readonly members?: readonly Sender[];
   readonly groupCollab?: GroupCollabConfig;
+  readonly groupWorkdir?: string;
   readonly autoExpandLongMessages?: boolean;
   readonly onReply?: (message: ChatMessage) => void;
   readonly onRecall?: (message: ChatMessage) => void;

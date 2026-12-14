@@ -56,7 +56,7 @@ import {
 } from 'lucide-react';
 import { BrowserWebView } from './browser-webview';
 import { FileTree } from './file-tree';
-import { buildLocalFilePreviewItem } from './local-file-preview';
+import { buildLocalFilePreviewItem, joinLocalPath } from './local-file-preview';
 import { MermaidDiagram } from './mermaid-diagram';
 import { PdfPreviewViewer } from './pdf-preview-viewer';
 import {
@@ -682,12 +682,32 @@ export function CanvasPreviewSidebar({
     return parseLocalFileUrl(activeItem.url);
   }, [activeItem]);
 
+  const isRelativeLocalPath = useMemo<boolean>(() => {
+    if (!activeItem || activeItem.kind !== 'file' || localFilePath !== null) {
+      return false;
+    }
+    const trimmed = activeItem.url.trim();
+    if (!trimmed) {
+      return false;
+    }
+    return !(
+      trimmed.startsWith('/') ||
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('blob:') ||
+      /^file:/i.test(trimmed)
+    );
+  }, [activeItem, localFilePath]);
+
+  const isLocalFile = localFilePath !== null || isRelativeLocalPath;
+
   const needsFileLoad = Boolean(
     activeItem &&
       activeItem.kind === 'file' &&
       activeItem.url &&
       fileRoute &&
-      (localFilePath !== null ||
+      (isLocalFile ||
         fileRoute.kind === 'text' ||
         fileRoute.kind === 'svg')
   );
@@ -732,9 +752,10 @@ export function CanvasPreviewSidebar({
       return;
     }
 
-    if (localFilePath !== null) {
+    if (isLocalFile) {
       let cancelled = false;
-      const readLocalFile = getDesktopBridge().readLocalFile;
+      const bridge = getDesktopBridge();
+      const readLocalFile = bridge.readLocalFile;
 
       if (typeof readLocalFile !== 'function') {
         setFetchOutcome({
@@ -747,7 +768,67 @@ export function CanvasPreviewSidebar({
 
       void (async () => {
         try {
-          const result = await readLocalFile(localFilePath);
+          let targetPath = localFilePath;
+          let fallbackWorkdir: string | undefined;
+
+          if (targetPath === null) {
+            try {
+              const status = await bridge.daemon?.getStatus();
+              const workdir = status?.workdir?.trim();
+              if (workdir) {
+                fallbackWorkdir = workdir;
+                targetPath = joinLocalPath(workdir, activeItem.url);
+              }
+            } catch {
+              // Ignore daemon status errors and surface actionable message below.
+            }
+          }
+
+          if (cancelled) {
+            return;
+          }
+
+          if (!targetPath) {
+            setFetchOutcome({
+              key: fetchKey,
+              status: 'error',
+              message: `无法定位相对路径本地文件「${activeItem.url}」，请为当前任务或 Agent 配置工作目录`,
+            });
+            return;
+          }
+
+          let result = await readLocalFile(targetPath);
+          if (
+            !result.ok &&
+            result.error === '文件不存在' &&
+            fallbackWorkdir &&
+            isRelativeLocalPath
+          ) {
+            const cleanWorkdir = fallbackWorkdir
+              .replace(/\\/g, '/')
+              .replace(/\/+$/, '');
+            const workdirBase = cleanWorkdir.split('/').pop();
+            const firstRelSeg = activeItem.url
+              .trim()
+              .replace(/\\/g, '/')
+              .replace(/^\.\/+/, '')
+              .split('/')[0];
+            if (
+              workdirBase &&
+              firstRelSeg &&
+              workdirBase.toLowerCase() === firstRelSeg.toLowerCase()
+            ) {
+              const parentCandidate = joinLocalPath(
+                cleanWorkdir,
+                `../${activeItem.url}`
+              );
+              const retry = await readLocalFile(parentCandidate);
+              if (retry.ok) {
+                result = retry;
+              }
+            }
+          }
+
           if (cancelled) {
             return;
           }
@@ -810,7 +891,7 @@ export function CanvasPreviewSidebar({
     return () => {
       controller.abort();
     };
-  }, [fetchKey, activeItem, localFilePath]);
+  }, [fetchKey, activeItem, isLocalFile, isRelativeLocalPath, localFilePath]);
 
   const activeFetch =
     fetchKey && fetchOutcome?.key === fetchKey ? fetchOutcome : null;
@@ -1168,7 +1249,7 @@ export function CanvasPreviewSidebar({
 
   const canDownload = activeItem
     ? activeItem.kind === 'file'
-      ? localFilePath !== null
+      ? isLocalFile
         ? activeFetch?.status === 'ready' &&
           (Boolean(activeFetch.dataUrl) || activeFetch.text !== undefined)
         : Boolean(activeItem.url)
@@ -1199,7 +1280,7 @@ export function CanvasPreviewSidebar({
       return;
     }
     if (activeItem.kind === 'file') {
-      if (localFilePath !== null) {
+      if (isLocalFile) {
         if (activeFetch?.status === 'ready') {
           if (activeFetch.dataUrl) {
             triggerUrlDownload(activeFetch.dataUrl, activeItem.title);
@@ -1372,7 +1453,7 @@ export function CanvasPreviewSidebar({
             <RotateCcw className="h-3.5 w-3.5" />
             <span>重试</span>
           </button>
-          {localFilePath === null && activeItem.url ? (
+          {!isLocalFile && activeItem.url ? (
             <a
               href={activeItem.url}
               download={activeItem.title}
@@ -1390,7 +1471,7 @@ export function CanvasPreviewSidebar({
     const resolveMediaSource = ():
       | { readonly kind: 'ready'; readonly src: string }
       | { readonly kind: 'fallback'; readonly node: ReactNode } => {
-      if (localFilePath === null) {
+      if (!isLocalFile) {
         return { kind: 'ready', src: activeItem.url };
       }
       if (!activeFetch) {
@@ -1606,7 +1687,7 @@ export function CanvasPreviewSidebar({
       }
 
       case 'binary': {
-        if (localFilePath !== null) {
+        if (isLocalFile) {
           if (!activeFetch) {
             return renderFileLoading();
           }
@@ -1614,12 +1695,11 @@ export function CanvasPreviewSidebar({
             return renderFileError(activeFetch.message);
           }
         }
-        const downloadHref =
-          localFilePath !== null
-            ? activeFetch?.status === 'ready'
-              ? activeFetch.dataUrl
-              : undefined
-            : activeItem.url;
+        const downloadHref = isLocalFile
+          ? activeFetch?.status === 'ready'
+            ? activeFetch.dataUrl
+            : undefined
+          : activeItem.url;
         return (
           <div
             data-slot="preview-binary-card"

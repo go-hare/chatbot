@@ -1294,6 +1294,7 @@ export function App() {
                 ) : (
                   <ChatWorkspace
                     activeGroup={view.activeGroup}
+                    groupWorkdir={view.boundIssue?.workdir}
                     currentUser={view.currentUser}
                     settings={view.settings}
                     viewingAgent={view.selectedRailAgent}

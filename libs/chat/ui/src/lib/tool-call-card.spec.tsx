@@ -51,11 +51,13 @@ const SELF_USER: HumanSender = {
 function ThreadHarness({
   message,
   replyTo,
+  groupWorkdir,
   currentUser = SELF_USER,
   onOpenPreview,
 }: {
   readonly message: ChatMessage;
   readonly replyTo?: ReplyQuoteMetadata;
+  readonly groupWorkdir?: string;
   readonly currentUser?: HumanSender;
   readonly onOpenPreview?: (
     item: PreviewItem,
@@ -97,6 +99,7 @@ function ThreadHarness({
     <AssistantRuntimeProvider runtime={runtime}>
       <ChatThread
         groupName="测试群聊"
+        groupWorkdir={groupWorkdir}
         currentUser={currentUser}
         members={[currentUser, message.sender]}
         thinkingAgents={[]}
@@ -290,7 +293,7 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
       expect.objectContaining({
         kind: 'file',
         title: 'app.tsx',
-        url: 'file:///apps/web/src/app/app.tsx',
+        url: 'apps/web/src/app/app.tsx',
         mimeType: 'text/plain',
       }),
       { preview: false }
@@ -845,5 +848,196 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
       expect(fallback?.textContent).toContain('小猫预览');
     });
     expect(screen.queryByRole('img', { name: '小猫预览' })).toBeNull();
+  });
+
+  it('opens relative, bare POSIX/Windows, home-relative, and upload markdown links in PreviewProvider sidebar instead of external browser', () => {
+    const onOpenPreview = vi.fn<
+      (item: PreviewItem, options?: OpenPreviewOptions) => void
+    >();
+
+    // 1. Relative link resolved via groupWorkdir (exact user bug report case)
+    const relMessage: ChatMessage = {
+      id: 'm-rel-link',
+      groupId: 'grp-1',
+      seq: 12,
+      opKey: 'op-12',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '已更新到 [CRM 后端设计方案 v1.1](./mofang-server/docs/crm-backend-design.md)。',
+      parts: [
+        {
+          type: 'text',
+          text: '已更新到 [CRM 后端设计方案 v1.1](./mofang-server/docs/crm-backend-design.md)。',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-14T12:50:00.000Z',
+      status: 'sent',
+    };
+
+    const { unmount } = render(
+      <ThreadHarness
+        message={relMessage}
+        groupWorkdir="/Users/apple/work"
+        onOpenPreview={onOpenPreview}
+      />
+    );
+
+    const crmLink = screen.getByRole('link', { name: 'CRM 后端设计方案 v1.1' });
+    expect(fireEvent.click(crmLink)).toBe(false);
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: 'CRM 后端设计方案 v1.1',
+        url: 'file:///Users/apple/work/mofang-server/docs/crm-backend-design.md',
+        mimeType: 'text/markdown',
+      }),
+      { preview: false }
+    );
+    unmount();
+
+    // 2. Relative link matched against tool-call absolute path when groupWorkdir is unset
+    const toolMatchedMessage: ChatMessage = {
+      ...relMessage,
+      id: 'm-rel-tool-match',
+      seq: 13,
+      opKey: 'op-13',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-edit-1',
+          toolName: 'Edit',
+          argsText: JSON.stringify({
+            file_path: '/Users/apple/repo/mofang-server/docs/crm-backend-design.md',
+          }),
+          result: 'ok',
+        },
+        {
+          type: 'text',
+          text: '详见 [CRM 后端设计方案 v1.1](./mofang-server/docs/crm-backend-design.md)',
+        },
+      ],
+    };
+
+    const { unmount: unmount2 } = render(
+      <ThreadHarness
+        message={toolMatchedMessage}
+        onOpenPreview={onOpenPreview}
+      />
+    );
+    expect(
+      fireEvent.click(
+        screen.getByRole('link', { name: 'CRM 后端设计方案 v1.1' })
+      )
+    ).toBe(false);
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: 'CRM 后端设计方案 v1.1',
+        url: 'file:///Users/apple/repo/mofang-server/docs/crm-backend-design.md',
+        mimeType: 'text/markdown',
+      }),
+      { preview: false }
+    );
+    unmount2();
+
+    // 3. Bare POSIX, Windows drive, ~/, upload URL, and unresolved relative links
+    const multiLinksMessage: ChatMessage = {
+      ...relMessage,
+      id: 'm-multi-links',
+      seq: 14,
+      opKey: 'op-14',
+      text: [
+        '[POSIX 文档](/Users/apple/notes.md)',
+        '[Windows 文档](D:\\work\\docs\\spec.md)',
+        '[桌面文档](~/Desktop/crm.md)',
+        '[上传附件](/api/v1/uploads/upl-1/report.pdf)',
+        '[无目录相对路径](./docs/fallback.md)',
+      ].join(' '),
+      parts: [
+        {
+          type: 'text',
+          text: [
+            '[POSIX 文档](/Users/apple/notes.md)',
+            '[Windows 文档](D:\\work\\docs\\spec.md)',
+            '[桌面文档](~/Desktop/crm.md)',
+            '[上传附件](/api/v1/uploads/upl-1/report.pdf)',
+            '[无目录相对路径](./docs/fallback.md)',
+          ].join(' '),
+        },
+      ],
+    };
+
+    render(
+      <ThreadHarness
+        message={multiLinksMessage}
+        onOpenPreview={onOpenPreview}
+      />
+    );
+
+    expect(fireEvent.click(screen.getByRole('link', { name: 'POSIX 文档' }))).toBe(false);
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: 'POSIX 文档',
+        url: 'file:///Users/apple/notes.md',
+        mimeType: 'text/markdown',
+      }),
+      { preview: false }
+    );
+
+    expect(fireEvent.click(screen.getByRole('link', { name: 'Windows 文档' }))).toBe(false);
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: 'Windows 文档',
+        url: 'file:///D:/work/docs/spec.md',
+        mimeType: 'text/markdown',
+      }),
+      { preview: false }
+    );
+
+    expect(fireEvent.click(screen.getByRole('link', { name: '桌面文档' }))).toBe(false);
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: '桌面文档',
+        url: 'file:///~/Desktop/crm.md',
+        mimeType: 'text/markdown',
+      }),
+      { preview: false }
+    );
+
+    expect(fireEvent.click(screen.getByRole('link', { name: '上传附件' }))).toBe(false);
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: '上传附件',
+        url: '/api/v1/uploads/upl-1/report.pdf',
+        mimeType: 'application/pdf',
+      }),
+      { preview: false }
+    );
+
+    expect(
+      fireEvent.click(screen.getByRole('link', { name: '无目录相对路径' }))
+    ).toBe(false);
+    expect(onOpenPreview).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        kind: 'file',
+        title: '无目录相对路径',
+        url: 'docs/fallback.md',
+        mimeType: 'text/markdown',
+      }),
+      { preview: false }
+    );
   });
 });

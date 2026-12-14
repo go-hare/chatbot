@@ -1391,4 +1391,107 @@ describe('CanvasPreviewSidebar', () => {
       );
     });
   });
+
+  it('resolves relative local file preview items via daemon workdir (including repeated-basename fallback) without calling fetch', async () => {
+    const fetchSpy = vi.spyOn(globalThis, 'fetch');
+    const readLocalFile = vi.fn(async (targetPath: string) => {
+      if (targetPath === '/Users/apple/work/mofang-server/docs/crm-backend-design.md') {
+        return {
+          ok: true,
+          path: targetPath,
+          name: 'crm-backend-design.md',
+          mimeType: 'text/markdown',
+          size: 42,
+          textContent: '# CRM 后端设计方案 v1.1\n\n独立 task 服务设计。',
+        };
+      }
+      return {
+        ok: false,
+        path: targetPath,
+        name: 'crm-backend-design.md',
+        mimeType: '',
+        size: 0,
+        error: '文件不存在',
+      };
+    });
+
+    window.chatbotDesktop = {
+      getCapabilities: () => ({
+        isDesktop: true,
+        platform: 'electron-mac',
+        supportsNativeNotifications: true,
+        supportsLocalAgentFallback: true,
+        supportsGlobalShortcut: false,
+        supportsNativeWebView: true,
+        supportsDaemonManager: true,
+        supportsTrafficLightInset: true,
+      }),
+      showNotification: vi.fn(),
+      setBadgeCount: vi.fn(),
+      copyText: vi.fn().mockResolvedValue(true),
+      requestLocalAgentConsent: vi.fn(),
+      openExternal: vi.fn(),
+      readLocalFile,
+      daemon: {
+        getStatus: vi.fn().mockResolvedValue({
+          state: 'running',
+          binaryPath: '/usr/local/bin/chatbot-daemon',
+          binaryFound: true,
+          configPath: '/Users/apple/.chatbot-daemon/config.json',
+          configured: true,
+          serverUrl: 'https://bot.550max.com',
+          ownerUserId: 'u-1',
+          pid: 123,
+          workdir: '/Users/apple/work/mofang-server',
+          lastError: null,
+          recentLogs: [],
+          detectedClis: ['claude'],
+        }),
+        configureAndStart: vi.fn(),
+        start: vi.fn(),
+        stop: vi.fn(),
+        restart: vi.fn(),
+        probe: vi.fn(),
+        syncAccount: vi.fn(),
+        onStatusChange: vi.fn(() => () => undefined),
+      },
+    } satisfies DesktopBridge;
+
+    const relativeItem: PreviewItem = {
+      kind: 'file',
+      id: 'local-file-crm',
+      title: 'CRM 后端设计方案 v1.1',
+      url: 'mofang-server/docs/crm-backend-design.md',
+      mimeType: 'text/markdown',
+    };
+
+    const { unmount } = render(
+      <CanvasPreviewSidebar item={relativeItem} onClose={vi.fn()} />
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText('独立 task 服务设计。')).toBeTruthy();
+    });
+    expect(readLocalFile).toHaveBeenNthCalledWith(
+      1,
+      '/Users/apple/work/mofang-server/mofang-server/docs/crm-backend-design.md'
+    );
+    expect(readLocalFile).toHaveBeenNthCalledWith(
+      2,
+      '/Users/apple/work/mofang-server/docs/crm-backend-design.md'
+    );
+    expect(fetchSpy).not.toHaveBeenCalled();
+
+    // Without daemon workdir, shows actionable error and never calls fetch()
+    unmount();
+    window.chatbotDesktop = {
+      ...window.chatbotDesktop,
+      daemon: undefined,
+    };
+    render(<CanvasPreviewSidebar item={relativeItem} onClose={vi.fn()} />);
+    await waitFor(() => {
+      expect(screen.getByText(/无法定位相对路径本地文件/)).toBeTruthy();
+    });
+    expect(fetchSpy).not.toHaveBeenCalled();
+  });
 });
