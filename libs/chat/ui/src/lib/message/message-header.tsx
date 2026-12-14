@@ -32,10 +32,12 @@ function QuickReactionPicker({
   onSelect,
   onClose,
   triggerRef,
+  align = 'right',
 }: {
   readonly onSelect: (emoji: string) => void;
   readonly onClose: () => void;
   readonly triggerRef: RefObject<HTMLButtonElement | null>;
+  readonly align?: 'left' | 'right';
 }) {
   const pickerRef = useRef<HTMLDivElement | null>(null);
 
@@ -70,7 +72,7 @@ function QuickReactionPicker({
     <div
       ref={pickerRef}
       data-native-overlay="true"
-      className="absolute top-full right-0 z-20 mt-1 flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-md"
+      className={`absolute top-full ${align === 'left' ? 'left-0' : 'right-0'} z-20 mt-1 flex items-center gap-1 rounded-full border border-line bg-surface px-2 py-1 shadow-md`}
     >
       {QUICK_REACTIONS.map((emoji) => (
         <button
@@ -238,6 +240,7 @@ export function MessageHeader({
             onSelect={handleSelectReaction}
             onClose={handleClosePicker}
             triggerRef={pickerTriggerRef}
+            align="right"
           />
         ) : null}
         <span className="text-ui-sm font-medium text-ink">
@@ -261,7 +264,7 @@ export function MessageHeader({
   }
 
   return (
-    <div className="mb-1.5 flex w-full items-center justify-between gap-3">
+    <div className="mb-1.5 flex max-w-full flex-wrap items-center gap-x-2 gap-y-1">
       <div className="flex min-w-0 items-center gap-1.5">
         {onSelectSender ? (
           <button
@@ -306,20 +309,21 @@ export function MessageHeader({
             新
           </span>
         ) : null}
+        {mentionsSelf ? (
+          <span className="inline-flex shrink-0 items-center rounded-full bg-status-warn-bg px-2 py-0.5 text-2xs font-medium text-status-warn-ink">
+            {viewingAgent ? `@了 ${viewingAgent.name}` : '@了你'}
+          </span>
+        ) : null}
       </div>
 
       <div className="relative flex shrink-0 items-center gap-1.5">
         {actionBar}
-        {mentionsSelf ? (
-          <span className="inline-flex items-center rounded-full bg-status-warn-bg px-2 py-0.5 text-2xs font-medium text-status-warn-ink">
-            {viewingAgent ? `@了 ${viewingAgent.name}` : '@了你'}
-          </span>
-        ) : null}
         {!isViewingAgentPerspective && pickerOpen ? (
           <QuickReactionPicker
             onSelect={handleSelectReaction}
             onClose={handleClosePicker}
             triggerRef={pickerTriggerRef}
+            align="left"
           />
         ) : null}
       </div>
