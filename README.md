@@ -12,8 +12,8 @@
   <a href="https://bot.550max.com/">
     <img src="https://img.shields.io/badge/Website-bot.550max.com-141416?logo=googlechrome&logoColor=white" alt="Official Website" />
   </a>
-  <a href="https://bot.550max.com/releases/ChatBot-0.0.5-darwin-arm64.dmg">
-    <img src="https://img.shields.io/badge/macOS%20Desktop-v0.0.5%20(arm64)-000000?logo=apple&logoColor=white" alt="macOS Desktop v0.0.5" />
+  <a href="https://bot.550max.com/releases/ChatBot-0.0.6-darwin-arm64.dmg">
+    <img src="https://img.shields.io/badge/macOS%20Desktop-v0.0.6%20(arm64)-000000?logo=apple&logoColor=white" alt="macOS Desktop v0.0.6" />
   </a>
   <a href="https://hub.docker.com/r/qingyun112333/chatbot-gateway">
     <img src="https://img.shields.io/badge/Docker%20Hub-chatbot--gateway-2496ED?logo=docker&logoColor=white" alt="Docker Hub gateway" />
@@ -48,15 +48,15 @@
 - **Web 工作台**：https://bot.550max.com/app/
 - **在线文档**：https://bot.550max.com/docs
 
-### 客户端与 `chatbot-daemon` 下载（`v0.0.5`）
+### 客户端与 `chatbot-daemon` 下载（`v0.0.6`）
 
 | 产物 | 适用平台 | 下载地址 |
 | --- | --- | --- |
-| **ChatBot 桌面端**（内置 `chatbot-daemon`，默认接入线上服务） | macOS Apple Silicon (`arm64`) | [ChatBot-0.0.5-darwin-arm64.dmg](https://bot.550max.com/releases/ChatBot-0.0.5-darwin-arm64.dmg) |
-| **chatbot-daemon** 独立二进制 | macOS Apple Silicon (`arm64`) | [chatbot-daemon-v0.0.5-darwin-arm64.tar.gz](https://bot.550max.com/releases/chatbot-daemon-v0.0.5-darwin-arm64.tar.gz) |
-| **chatbot-daemon** 独立二进制 | macOS Intel (`x64`) | [chatbot-daemon-v0.0.5-darwin-x64.tar.gz](https://bot.550max.com/releases/chatbot-daemon-v0.0.5-darwin-x64.tar.gz) |
-| **chatbot-daemon** 独立二进制 | Linux (`amd64` / `arm64`) | [linux-amd64](https://bot.550max.com/releases/chatbot-daemon-v0.0.5-linux-amd64.tar.gz) · [linux-arm64](https://bot.550max.com/releases/chatbot-daemon-v0.0.5-linux-arm64.tar.gz) |
-| **chatbot-daemon** 独立二进制 | Windows (`amd64`) | [chatbot-daemon-v0.0.5-windows-amd64.zip](https://bot.550max.com/releases/chatbot-daemon-v0.0.5-windows-amd64.zip) |
+| **ChatBot 桌面端**（内置 `chatbot-daemon`，默认接入线上服务） | macOS Apple Silicon (`arm64`) | [ChatBot-0.0.6-darwin-arm64.dmg](https://bot.550max.com/releases/ChatBot-0.0.6-darwin-arm64.dmg) |
+| **chatbot-daemon** 独立二进制 | macOS Apple Silicon (`arm64`) | [chatbot-daemon-v0.0.6-darwin-arm64.tar.gz](https://bot.550max.com/releases/chatbot-daemon-v0.0.6-darwin-arm64.tar.gz) |
+| **chatbot-daemon** 独立二进制 | macOS Intel (`x64`) | [chatbot-daemon-v0.0.6-darwin-x64.tar.gz](https://bot.550max.com/releases/chatbot-daemon-v0.0.6-darwin-x64.tar.gz) |
+| **chatbot-daemon** 独立二进制 | Linux (`amd64` / `arm64`) | [linux-amd64](https://bot.550max.com/releases/chatbot-daemon-v0.0.6-linux-amd64.tar.gz) · [linux-arm64](https://bot.550max.com/releases/chatbot-daemon-v0.0.6-linux-arm64.tar.gz) |
+| **chatbot-daemon** 独立二进制 | Windows (`amd64`) | [chatbot-daemon-v0.0.6-windows-amd64.zip](https://bot.550max.com/releases/chatbot-daemon-v0.0.6-windows-amd64.zip) |
 | **SHA-256 校验清单** | 全平台 | [SHA256SUMS.txt](https://bot.550max.com/releases/SHA256SUMS.txt) |
 
 ---

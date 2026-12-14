@@ -44,6 +44,7 @@ import { GuestFileChooserController } from './guest-file-chooser-controller';
 import { GuestWebMcpController } from './guest-webmcp-controller';
 import { IPC_CHANNELS } from './ipc-channels';
 import { readSafeLocalFile } from './local-file-reader';
+import { installMacDmgAndRelaunch } from './mac-dmg-installer';
 import {
   parseAgentActionRequest,
   startSidebarAgentBridgeServer,
@@ -1651,12 +1652,24 @@ async function bootstrap(): Promise<void> {
     endpointUrl: resolveUpdateEndpointUrl(process.env, resolveBackendOrigin()),
     downloadsDir: path.join(app.getPath('userData'), 'updates'),
     fetchFn: (input, init) => net.fetch(input as Parameters<typeof net.fetch>[0], init),
+    installDownloadedFileFn: (filePath) =>
+      installMacDmgAndRelaunch({
+        dmgPath: filePath,
+        execPath: process.execPath,
+        resourcesPath: process.resourcesPath,
+        isPackaged: app.isPackaged,
+        pid: process.pid,
+        requestQuit: requestAppQuit,
+      }),
     openPathFn: (filePath) => shell.openPath(filePath),
     showItemInFolderFn: (filePath) => {
       shell.showItemInFolder(filePath);
     },
     openExternalFn: async (url) => {
       await shell.openExternal(url);
+    },
+    onBeforeInstallQuit: () => {
+      setTimeout(() => requestAppQuit(), 350);
     },
     onStateChange: (state) => {
       sendToRenderer(IPC_CHANNELS.UPDATER_STATE_CHANGED, state);

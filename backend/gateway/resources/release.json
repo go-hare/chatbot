@@ -1,7 +1,7 @@
 {
-  "version": "0.0.5",
-  "publishedAt": "2026-12-14T03:29:54.995Z",
-  "notes": "• 修复 Agent 思考期间聊天区上方出现空白灰色幽灵气泡的问题\n• 修复新建任务后 SSE 流式回复被初始消息覆盖、偶发不显示回复的竞态 Bug\n• 修复 message.completed 在乱序或重连时未自动补写最终消息的问题",
+  "version": "0.0.6",
+  "publishedAt": "2026-12-14T03:37:37.910Z",
+  "notes": "• 实现 macOS 真正的「重启更新」一键静默替换并自动重启（不再提示 App 运行中无法覆盖、无需手动拖拽 DMG）\n• 回退路径打开安装包后自动退出当前进程，避免访达覆盖拦截\n• 包含 v0.0.5 全部聊天流式与幽灵气泡修复",
   "mandatory": false,
   "minSupportedVersion": "0.0.1",
   "downloadUrl": "",
@@ -10,9 +10,9 @@
   "size": 0,
   "assets": {
     "darwin-arm64": {
-      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.5-darwin-arm64.dmg",
-      "sha256": "0fccdc0d215cb08b46ecafd45857b1cf82cfe5db3a863370ae77366a516506dd",
-      "size": 146845452
+      "downloadUrl": "https://bot.550max.com/releases/ChatBot-0.0.6-darwin-arm64.dmg",
+      "sha256": "c32753decf1f0a23c365739064b08a8843371cc63186a245e0b226c41d08ff8d",
+      "size": 146852241
     },
     "darwin-x64": {
       "downloadUrl": "",

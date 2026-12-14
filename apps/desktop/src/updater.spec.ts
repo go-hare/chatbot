@@ -441,6 +441,120 @@ describe('AppUpdaterController', () => {
     );
   });
 
+  it('returns immediately when installDownloadedFileFn handles installation without opening installer or quitting again', async () => {
+    const downloadsDir = createTempDir();
+    const payload = new TextEncoder().encode('dmg-bytes');
+    const installDownloadedFileFn = vi.fn(async () => true);
+    const openPathFn = vi.fn(async () => '');
+    const showItemInFolderFn = vi.fn();
+    const onBeforeInstallQuit = vi.fn();
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: '1.6.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-1.6.0.dmg',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return createChunkedResponse([payload], {
+        'content-length': String(payload.byteLength),
+      });
+    });
+
+    const updater = createAppUpdater({
+      currentVersion: '0.0.5',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      installDownloadedFileFn,
+      openPathFn,
+      showItemInFolderFn,
+      onBeforeInstallQuit,
+    });
+
+    await updater.checkForUpdates();
+    const readyState = await updater.downloadUpdate();
+
+    expect(await updater.installUpdate()).toBe(true);
+    expect(installDownloadedFileFn).toHaveBeenCalledTimes(1);
+    expect(installDownloadedFileFn).toHaveBeenCalledWith(
+      readyState.downloadedFilePath
+    );
+    expect(openPathFn).not.toHaveBeenCalled();
+    expect(showItemInFolderFn).not.toHaveBeenCalled();
+    expect(onBeforeInstallQuit).not.toHaveBeenCalled();
+  });
+
+  it('falls back to openPathFn and invokes onBeforeInstallQuit when installDownloadedFileFn returns false or is omitted', async () => {
+    const downloadsDir = createTempDir();
+    const payload = new TextEncoder().encode('dmg-bytes');
+    const installDownloadedFileFn = vi.fn(async () => false);
+    const openPathFn = vi.fn(async () => '');
+    const onBeforeInstallQuit = vi.fn();
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: '1.7.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-1.7.0.dmg',
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return createChunkedResponse([payload], {
+        'content-length': String(payload.byteLength),
+      });
+    });
+
+    const updaterWithHandler = createAppUpdater({
+      currentVersion: '0.0.5',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      installDownloadedFileFn,
+      openPathFn,
+      onBeforeInstallQuit,
+    });
+
+    await updaterWithHandler.checkForUpdates();
+    const readyState = await updaterWithHandler.downloadUpdate();
+
+    expect(await updaterWithHandler.installUpdate()).toBe(true);
+    expect(installDownloadedFileFn).toHaveBeenCalledWith(
+      readyState.downloadedFilePath
+    );
+    expect(openPathFn).toHaveBeenCalledWith(readyState.downloadedFilePath);
+    expect(onBeforeInstallQuit).toHaveBeenCalledTimes(1);
+
+    const openPathOmitted = vi.fn(async () => '');
+    const onQuitOmitted = vi.fn();
+    const updaterWithoutHandler = createAppUpdater({
+      currentVersion: '0.0.5',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir: createTempDir(),
+      fetchFn: fetchMock,
+      openPathFn: openPathOmitted,
+      onBeforeInstallQuit: onQuitOmitted,
+    });
+
+    await updaterWithoutHandler.checkForUpdates();
+    const readyOmitted = await updaterWithoutHandler.downloadUpdate();
+
+    expect(await updaterWithoutHandler.installUpdate()).toBe(true);
+    expect(openPathOmitted).toHaveBeenCalledWith(readyOmitted.downloadedFilePath);
+    expect(onQuitOmitted).toHaveBeenCalledTimes(1);
+  });
+
   it('handles network errors with clear Chinese error message', async () => {
     const downloadsDir = createTempDir();
     const fetchMock = vi.fn<typeof fetch>(async () => {

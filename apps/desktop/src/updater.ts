@@ -24,9 +24,11 @@ export interface AppUpdaterOptions {
   readonly platform?: NodeJS.Platform | string;
   readonly arch?: string;
   readonly fetchFn?: typeof fetch;
+  readonly installDownloadedFileFn?: (filePath: string) => Promise<boolean>;
   readonly openPathFn?: (filePath: string) => Promise<string>;
   readonly showItemInFolderFn?: (filePath: string) => void;
   readonly openExternalFn?: (url: string) => Promise<void> | void;
+  readonly onBeforeInstallQuit?: () => void;
   readonly onStateChange?: (state: AppUpdateState) => void;
   readonly initialCheckDelayMs?: number;
   readonly checkIntervalMs?: number;
@@ -43,9 +45,11 @@ export interface CreateAppUpdaterOptions {
   readonly platform?: NodeJS.Platform | string;
   readonly arch?: string;
   readonly fetchFn?: typeof fetch;
+  readonly installDownloadedFileFn?: (filePath: string) => Promise<boolean>;
   readonly openPathFn?: (filePath: string) => Promise<string>;
   readonly showItemInFolderFn?: (filePath: string) => void;
   readonly openExternalFn?: (url: string) => Promise<void> | void;
+  readonly onBeforeInstallQuit?: () => void;
   readonly onStateChange?: (state: AppUpdateState) => void;
   readonly initialCheckDelayMs?: number;
   readonly checkIntervalMs?: number;
@@ -228,9 +232,13 @@ export class AppUpdaterController {
   private readonly platform: string;
   private readonly arch: string;
   private readonly fetchFn: typeof fetch;
+  private readonly installDownloadedFileFn?: (
+    filePath: string
+  ) => Promise<boolean>;
   private readonly openPathFn: (filePath: string) => Promise<string>;
   private readonly showItemInFolderFn: (filePath: string) => void;
   private readonly openExternalFn: (url: string) => Promise<void> | void;
+  private readonly onBeforeInstallQuit?: () => void;
   private readonly onStateChange?: (state: AppUpdateState) => void;
   private readonly initialCheckDelayMs: number;
   private readonly checkIntervalMs: number;
@@ -250,9 +258,11 @@ export class AppUpdaterController {
     this.platform = options.platform ?? process.platform;
     this.arch = options.arch ?? process.arch;
     this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.installDownloadedFileFn = options.installDownloadedFileFn;
     this.openPathFn = options.openPathFn ?? (async () => '');
     this.showItemInFolderFn = options.showItemInFolderFn ?? (() => undefined);
     this.openExternalFn = options.openExternalFn ?? (() => undefined);
+    this.onBeforeInstallQuit = options.onBeforeInstallQuit;
     this.onStateChange = options.onStateChange;
     this.initialCheckDelayMs =
       options.initialCheckDelayMs ?? DEFAULT_INITIAL_CHECK_DELAY_MS;
@@ -432,10 +442,25 @@ export class AppUpdaterController {
       this.state.downloadedFilePath &&
       fs.existsSync(this.state.downloadedFilePath)
     ) {
+      if (this.installDownloadedFileFn) {
+        let handled = false;
+        try {
+          handled = await this.installDownloadedFileFn(
+            this.state.downloadedFilePath
+          );
+        } catch {
+          handled = false;
+        }
+        if (handled) {
+          return true;
+        }
+      }
+
       const openError = await this.openPathFn(this.state.downloadedFilePath);
       if (typeof openError === 'string' && openError.trim().length > 0) {
         this.showItemInFolderFn(this.state.downloadedFilePath);
       }
+      this.onBeforeInstallQuit?.();
       return true;
     }
 
@@ -643,9 +668,11 @@ export function createAppUpdater(
     platform: options.platform,
     arch: options.arch,
     fetchFn: options.fetchFn,
+    installDownloadedFileFn: options.installDownloadedFileFn,
     openPathFn: options.openPathFn,
     showItemInFolderFn: options.showItemInFolderFn,
     openExternalFn: options.openExternalFn,
+    onBeforeInstallQuit: options.onBeforeInstallQuit,
     onStateChange: options.onStateChange,
     initialCheckDelayMs: options.initialCheckDelayMs,
     checkIntervalMs: options.checkIntervalMs,
