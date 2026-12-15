@@ -51,7 +51,7 @@ type Model struct {
 // UnavailableModel is a model the runtime named but will not run on this host —
 // today only Claude Code, reporting one that needs a newer CLI than the
 // installed one. Reason is the runtime's own remedy ("Update to 2.1.255+ to use
-// Fable 5.1"), forwarded verbatim so the copy stays right without Multica
+// Fable 5.1"), forwarded verbatim so the copy stays right without ChatBot
 // tracking upstream version floors.
 //
 // It is a distinct type, and travels in a distinct list, precisely so it can
@@ -316,7 +316,7 @@ func ModelSelectorMustBeProviderQualified(providerType string) bool {
 // `provider/id` selector) want the qualified form, but `agent.model` holds
 // whatever was persisted — and for gateway-style providers the bare model id
 // is itself slash-shaped (`claude/claude-opus-5` under provider
-// `multica-anthropic`). The slash is therefore not a provider boundary and
+// `chatbot-anthropic`). The slash is therefore not a provider boundary and
 // cannot be guessed at: the catalog is the only thing that knows which
 // provider owns an id. Callers get the qualified id when exactly one provider
 // claims the value, and the input untouched otherwise.
@@ -387,7 +387,7 @@ func ModelSelectionSupported(providerType string) bool {
 		// ZeroClaw goes further: `session/set_model` is not in
 		// its ACP dispatch table at all (0.8.4 answers -32601) and no handler
 		// reads a model param, so the model comes from the ZeroClaw agent
-		// profile (`agents.<alias>.model_provider`) and nothing Multica sends
+		// profile (`agents.<alias>.model_provider`) and nothing ChatBot sends
 		// can change it. museapp is a single personal agent behind a remote
 		// receptionist: the wire protocol has no model parameter, so the
 		// receptionist's own configuration is the source of truth.
@@ -400,7 +400,7 @@ func ModelSelectionSupported(providerType string) bool {
 // ModelKnownIncompatibleWithProvider reports whether a saved model is a known
 // mismatch for a target runtime provider. Only Claude and Codex are judged, and
 // only by model-family prefix: they gain same-family model IDs through live
-// discovery without a Multica release, so no static list could be an
+// discovery without a ChatBot release, so no static list could be an
 // allow-list here. Unknown/custom model strings still return false because the
 // UI and CLI allow manual entries and the server should not erase values it
 // cannot confidently classify.
@@ -606,8 +606,8 @@ func claudeStaticModels() []Model {
 // list stands in (Catalog.Verified, MUL-7691).
 func codexStaticModels() []Model {
 	// `Default` here is NOT a user-facing "default model" badge — the picker
-	// stopped rendering that (Multica follows the CLI config when the model is
-	// unset). It only marks the current flagship (multica#2009). It is
+	// stopped rendering that (ChatBot follows the CLI config when the model is
+	// unset). It only marks the current flagship (chatbot#2009). It is
 	// deliberately NOT used to validate effort for an empty (follow-CLI-config)
 	// model: that config can resolve to any model, so ValidateThinkingLevel
 	// fails an empty codex model closed rather than borrowing this entry's
@@ -751,7 +751,7 @@ func discoverOpenCodeModels(ctx context.Context, runtimeCmd Command) (Catalog, e
 	// Newer opencode (1.15+) syncs its hosted free-model catalog over the
 	// network on `opencode models`, which can take ~6s; the previous 5s cap
 	// timed out and returned an empty list, so the runtime showed online but
-	// the model picker was empty. See multica-ai/multica#3627.
+	// the model picker was empty. See chatbot-ai/chatbot#3627.
 	return discoverOpenCodeModelsWithin(ctx, runtimeCmd, 15*time.Second)
 }
 
@@ -1098,7 +1098,7 @@ func discoverPiModelsWithin(ctx context.Context, runtimeCmd Command, rpcTimeout,
 
 // discoverPiModelsRPC starts a short-lived Pi RPC session and requests both
 // the available models and current state. The state identifies the model Pi
-// will choose when Multica omits --model; its thinking level is the runtime's
+// will choose when ChatBot omits --model; its thinking level is the runtime's
 // effective default for that selected model.
 func discoverPiModelsRPC(ctx context.Context, runtimeCmd Command, lookedUp string) ([]Model, bool) {
 	runtimeCmd.Path = lookedUp
@@ -1140,8 +1140,8 @@ func discoverPiModelsRPC(ctx context.Context, runtimeCmd Command, lookedUp strin
 
 	encoder := json.NewEncoder(stdin)
 	requests := []map[string]string{
-		{"id": "multica-state", "type": "get_state"},
-		{"id": "multica-models", "type": "get_available_models"},
+		{"id": "chatbot-state", "type": "get_state"},
+		{"id": "chatbot-models", "type": "get_available_models"},
 	}
 	for _, request := range requests {
 		if err := encoder.Encode(request); err != nil {
@@ -1164,12 +1164,12 @@ func discoverPiModelsRPC(ctx context.Context, runtimeCmd Command, lookedUp strin
 			continue
 		}
 		switch {
-		case response.ID == "multica-state" || response.Command == "get_state":
+		case response.ID == "chatbot-state" || response.Command == "get_state":
 			stateDone = true
 			if response.Success {
 				_ = json.Unmarshal(response.Data, &state)
 			}
-		case response.ID == "multica-models" || response.Command == "get_available_models":
+		case response.ID == "chatbot-models" || response.Command == "get_available_models":
 			modelsDone = true
 			if response.Success {
 				var payload struct {
@@ -1237,7 +1237,7 @@ func piModelsFromRPC(rawModels []piRPCModel, state piRPCState) []Model {
 // piThinkingFromRPCModel follows Pi's getSupportedThinkingLevels(model) for
 // reasoning-capable models: off..high are available unless explicitly mapped
 // to null; xhigh/max require an explicit non-null mapping. Pi reports only
-// "off" for reasoning=false; Multica intentionally hides that no-op picker.
+// "off" for reasoning=false; ChatBot intentionally hides that no-op picker.
 func piThinkingFromRPCModel(model piRPCModel) *ModelThinking {
 	if !model.Reasoning {
 		return nil
@@ -1513,7 +1513,7 @@ func parseOmpModels(data []byte) ([]Model, error) {
 }
 
 // ompThinkingFromCatalogEntry maps one `omp models --json` entry's reasoning
-// metadata onto Multica's per-model effort catalog.
+// metadata onto ChatBot's per-model effort catalog.
 //
 // The rules are omp's own, verified against can1357/oh-my-pi v18.2.0:
 //
@@ -1531,7 +1531,7 @@ func parseOmpModels(data []byte) ([]Model, error) {
 //
 // So a reasoning model gets `off` plus exactly the efforts the catalog
 // advertised, and nothing inferred. A non-reasoning model gets no picker at
-// all, matching how Multica hides pi's inert `off`-only control.
+// all, matching how ChatBot hides pi's inert `off`-only control.
 //
 // `auto` is deliberately excluded: omp keeps AUTO_THINKING as a session-level
 // sentinel that is explicitly never an Effort or ThinkingLevel and is resolved
@@ -1592,9 +1592,9 @@ func parseOmpEfforts(raw json.RawMessage) []string {
 func discoverHermesModels(ctx context.Context, runtimeCmd Command) ([]Model, error) {
 	models, err := discoverACPModels(ctx, runtimeCmd, acpDiscoveryProvider{
 		defaultBin:   "hermes",
-		clientName:   "multica-model-discovery",
+		clientName:   "chatbot-model-discovery",
 		extraEnv:     []string{"HERMES_YOLO_MODE=1"},
-		tmpdirPrefix: "multica-hermes-discovery-",
+		tmpdirPrefix: "chatbot-hermes-discovery-",
 		strictErrors: true,
 		timeout:      hermesDiscoveryTimeout,
 		// Session options describe only the current model; probe other models
@@ -1631,7 +1631,7 @@ func discoverHermesModels(ctx context.Context, runtimeCmd Command) ([]Model, err
 // Fixed prose, no interpolation, for the same reason the task hint is: this
 // text is error copy, and nothing user-controlled belongs in a string other
 // code may match on.
-const hermesDiscoveryUnconfiguredHint = " [multica] this is what hermes reported to the daemon, " +
+const hermesDiscoveryUnconfiguredHint = " [chatbot] this is what hermes reported to the daemon, " +
 	"which runs `hermes acp` with its OWN environment — not your login shell. " +
 	"Credentials exported only from a shell rc file are invisible to it. " +
 	"Reproduce with `env -i HOME=\"$HOME\" PATH=\"$PATH\" hermes model`: if that fails while a plain " +
@@ -1692,8 +1692,8 @@ func discoverKimiModels(ctx context.Context, runtimeCmd Command) ([]Model, error
 	var acpVersion string
 	models, err := discoverACPModels(ctx, runtimeCmd, acpDiscoveryProvider{
 		defaultBin:   "kimi",
-		clientName:   "multica-model-discovery",
-		tmpdirPrefix: "multica-kimi-discovery-",
+		clientName:   "chatbot-model-discovery",
+		tmpdirPrefix: "chatbot-kimi-discovery-",
 		inspectInit: func(initResult json.RawMessage) {
 			acpVersion = acpAgentInfoVersion(initResult)
 		},
@@ -1931,8 +1931,8 @@ func acpConfigOptionCurrentValue(raw json.RawMessage, configID string) (string, 
 func discoverCopilotModels(ctx context.Context, runtimeCmd Command) (Catalog, error) {
 	models, err := discoverACPModels(ctx, runtimeCmd, acpDiscoveryProvider{
 		defaultBin:   "copilot",
-		clientName:   "multica-model-discovery",
-		tmpdirPrefix: "multica-copilot-discovery-",
+		clientName:   "chatbot-model-discovery",
+		tmpdirPrefix: "chatbot-copilot-discovery-",
 		acpArgs:      []string{"--acp"},
 	})
 	if err != nil || len(models) == 0 {
@@ -1951,9 +1951,9 @@ func discoverCopilotModels(ctx context.Context, runtimeCmd Command) (Catalog, er
 func discoverQoderModels(ctx context.Context, runtimeCmd Command, defaultBin string) ([]Model, error) {
 	return discoverACPModels(ctx, runtimeCmd, acpDiscoveryProvider{
 		defaultBin:   defaultBin,
-		clientName:   "multica-model-discovery",
+		clientName:   "chatbot-model-discovery",
 		acpArgs:      []string{"--yolo", "--acp"},
-		tmpdirPrefix: "multica-qoder-discovery-",
+		tmpdirPrefix: "chatbot-qoder-discovery-",
 	})
 }
 
@@ -2611,8 +2611,8 @@ func discoverGrokModels(ctx context.Context, runtimeCmd Command) (Catalog, error
 	// after initialize returns the methods this installed CLI actually offers.
 	models, err := discoverACPModels(ctx, runtimeCmd, acpDiscoveryProvider{
 		defaultBin:   "grok",
-		clientName:   "multica-model-discovery",
-		tmpdirPrefix: "multica-grok-discovery-",
+		clientName:   "chatbot-model-discovery",
+		tmpdirPrefix: "chatbot-grok-discovery-",
 		acpArgs:      []string{"--no-auto-update", "agent", "--always-approve", "stdio"},
 		annotate:     annotateGrokThinkingFromACP,
 		selectAuthMethod: func(initResult json.RawMessage, childEnv []string) (string, error) {
@@ -3046,8 +3046,8 @@ func isOpenclawIdentifier(s string) bool {
 func discoverCodebuddyModels(ctx context.Context, runtimeCmd Command) (Catalog, error) {
 	models, err := discoverACPModels(ctx, runtimeCmd, acpDiscoveryProvider{
 		defaultBin:   "codebuddy",
-		clientName:   "multica-model-discovery",
-		tmpdirPrefix: "multica-codebuddy-discovery-",
+		clientName:   "chatbot-model-discovery",
+		tmpdirPrefix: "chatbot-codebuddy-discovery-",
 		acpArgs:      []string{"--acp"},
 		strictErrors: true,
 		annotate:     annotateCodebuddyThinkingFromACP,
@@ -3132,8 +3132,8 @@ func codebuddyStaticModels() []Model {
 func discoverDimModels(ctx context.Context, runtimeCmd Command) (Catalog, error) {
 	models, err := discoverACPModels(ctx, runtimeCmd, acpDiscoveryProvider{
 		defaultBin:   "dim",
-		clientName:   "multica-model-discovery",
-		tmpdirPrefix: "multica-dim-discovery-",
+		clientName:   "chatbot-model-discovery",
+		tmpdirPrefix: "chatbot-dim-discovery-",
 		acpArgs:      []string{"acp"},
 	})
 	if err != nil || len(models) == 0 {

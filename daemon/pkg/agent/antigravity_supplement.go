@@ -20,19 +20,19 @@ import (
 )
 
 // AntigravityHookHelperArg selects the Antigravity hook relay mode of the
-// multica binary. agy runs it before every model call of the turn; it forwards
+// chatbot binary. agy runs it before every model call of the turn; it forwards
 // the hook event to the run's loopback endpoint and prints the hook output agy
 // expects.
-const AntigravityHookHelperArg = "__multica_antigravity_hook"
+const AntigravityHookHelperArg = "__chatbot_antigravity_hook"
 
 // AntigravityHooksFile is the managed hooks file, relative to the run's cwd.
 const AntigravityHooksFile = ".agents/hooks.json"
 
 const (
-	antigravityHookURLEnv   = "MULTICA_ANTIGRAVITY_HOOK_URL"
-	antigravityHookTokenEnv = "MULTICA_ANTIGRAVITY_HOOK_TOKEN"
-	// antigravityHookName keys Multica's entry in the workspace hooks.json.
-	antigravityHookName           = "multica-steering"
+	antigravityHookURLEnv   = "CHATBOT_ANTIGRAVITY_HOOK_URL"
+	antigravityHookTokenEnv = "CHATBOT_ANTIGRAVITY_HOOK_TOKEN"
+	// antigravityHookName keys ChatBot's entry in the workspace hooks.json.
+	antigravityHookName           = "chatbot-steering"
 	antigravityHookTimeoutSeconds = 10
 	antigravityHookRequestLimit   = 64 << 10
 	antigravityHookStdinLimit     = 64 << 20
@@ -55,7 +55,7 @@ type antigravityHookRequest struct {
 
 // antigravitySupplementSession delivers additional guidance through an
 // Antigravity workspace hook. agy print mode reads no input after the prompt,
-// so a managed .agents/hooks.json runs the multica relay before each model
+// so a managed .agents/hooks.json runs the chatbot relay before each model
 // call, and the relay asks this session, over a token-protected loopback
 // endpoint, for guidance to return as PreInvocation injectSteps userMessage
 // entries. agy appends each as a user_input step of the running turn, so the
@@ -132,8 +132,8 @@ func startAntigravitySupplementSession(ctx context.Context, cwd string, hookComm
 	return s, nil
 }
 
-// AntigravityHooksInstallable reports whether a run in cwd can carry Multica's
-// managed .agents/hooks.json. Multica never replaces hooks it did not write: a
+// AntigravityHooksInstallable reports whether a run in cwd can carry ChatBot's
+// managed .agents/hooks.json. ChatBot never replaces hooks it did not write: a
 // workdir with its own keeps them and goes without steering, so the daemon
 // must check this before it offers steering for the run.
 func AntigravityHooksInstallable(cwd string) error {
@@ -157,7 +157,7 @@ func AntigravityHooksInstallable(cwd string) error {
 	return nil
 }
 
-// antigravityManagedHooks reports whether data is exactly a hooks file Multica
+// antigravityManagedHooks reports whether data is exactly a hooks file ChatBot
 // generated, possibly by an earlier daemon binary. Anything a user added to it
 // makes the file theirs.
 func antigravityManagedHooks(data []byte) bool {

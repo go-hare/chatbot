@@ -287,7 +287,6 @@ var blockedExactEnvKeys = map[string]struct{}{
 
 var blockedEnvKeyPrefixes = []string{
 	"CHATBOT_",
-	"MULTICA_",
 	"LD_",
 	"DYLD_",
 }

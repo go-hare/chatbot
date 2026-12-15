@@ -285,8 +285,6 @@ func TestIsBlockedEnvKey(t *testing.T) {
 		"CHATBOT_TOKEN",
 		"CHATBOT_DAEMON_WORKDIR",
 		"chatbot_sidebar_browser_token",
-		"MULTICA_TOKEN",
-		"multica_server_url",
 	}
 	for _, k := range blocked {
 		if !isBlockedEnvKey(k) {

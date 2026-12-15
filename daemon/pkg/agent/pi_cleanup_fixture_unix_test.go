@@ -15,14 +15,14 @@ import (
 	"time"
 )
 
-const piCleanupFixtureMode = "MULTICA_TEST_PI_CLEANUP_MODE"
+const piCleanupFixtureMode = "CHATBOT_TEST_PI_CLEANUP_MODE"
 
 func runPiCleanupFixture() bool {
 	mode := os.Getenv(piCleanupFixtureMode)
 	if mode == "" {
 		return false
 	}
-	dir := os.Getenv("MULTICA_TEST_PI_CLEANUP_DIR")
+	dir := os.Getenv("CHATBOT_TEST_PI_CLEANUP_DIR")
 	if mode == "writer" {
 		signal.Ignore(syscall.SIGTERM)
 		f, err := os.OpenFile(filepath.Join(dir, "receipt"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
@@ -117,5 +117,5 @@ func piCleanupExecutable(t *testing.T, mode string) (string, string, map[string]
 			}
 		}
 	})
-	return fake, dir, map[string]string{piCleanupFixtureMode: mode, "MULTICA_TEST_PI_CLEANUP_DIR": dir}
+	return fake, dir, map[string]string{piCleanupFixtureMode: mode, "CHATBOT_TEST_PI_CLEANUP_DIR": dir}
 }

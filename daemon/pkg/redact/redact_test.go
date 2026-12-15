@@ -222,12 +222,12 @@ func TestRedactGitLabToken(t *testing.T) {
 	}
 }
 
-// TestRedactMulticaTokens guards the mat_/mul_/mdt_/mcn_ credentials minted
+// TestRedactChatBotTokens guards the mat_/mul_/mdt_/mcn_ credentials minted
 // by auth.GeneratePATToken and siblings (prefix + 40 hex characters). The
 // generic TOKEN=/Bearer rules only cover some surrounding syntax, so a bare
 // token in a CLI flag, error string, or JSON field used to reach the
 // database and WebSocket broadcast unredacted.
-func TestRedactMulticaTokens(t *testing.T) {
+func TestRedactChatBotTokens(t *testing.T) {
 	t.Parallel()
 	const hex40 = "0123456789abcdef0123456789abcdef01234567"
 	prefixes := []string{"mat_", "mul_", "mdt_", "mcn_"}
@@ -237,7 +237,7 @@ func TestRedactMulticaTokens(t *testing.T) {
 		if strings.Contains(got, token) || strings.Contains(got, hex40) {
 			t.Fatalf("%s token not redacted: %s", prefix, got)
 		}
-		if got != "retrying with --token [REDACTED_MULTICA_TOKEN] and moving on" {
+		if got != "retrying with --token [REDACTED_CHATBOT_TOKEN] and moving on" {
 			t.Fatalf("%s: surrounding text not preserved: %s", prefix, got)
 		}
 	}
@@ -249,11 +249,11 @@ func TestRedactMulticaTokens(t *testing.T) {
 		"auth_token": token,
 		"args":       []any{"--token", token},
 	})
-	if got["auth_token"] != "[REDACTED_MULTICA_TOKEN]" {
-		t.Fatalf("InputMap auth_token = %#v, want the Multica placeholder", got["auth_token"])
+	if got["auth_token"] != "[REDACTED_CHATBOT_TOKEN]" {
+		t.Fatalf("InputMap auth_token = %#v, want the ChatBot placeholder", got["auth_token"])
 	}
 	args, ok := got["args"].([]any)
-	if !ok || len(args) != 2 || args[1] != "[REDACTED_MULTICA_TOKEN]" {
+	if !ok || len(args) != 2 || args[1] != "[REDACTED_CHATBOT_TOKEN]" {
 		t.Fatalf("InputMap args = %#v, want the flag value redacted", got["args"])
 	}
 
@@ -272,7 +272,7 @@ func TestRedactMulticaTokens(t *testing.T) {
 	}
 }
 
-func TestRedactMulticaTokenContext(t *testing.T) {
+func TestRedactChatBotTokenContext(t *testing.T) {
 	t.Parallel()
 
 	const hex40 = "0123456789abcdef0123456789abcdef01234567"
@@ -282,11 +282,11 @@ func TestRedactMulticaTokenContext(t *testing.T) {
 		input string
 		want  string
 	}{
-		{"environment assignment", "MULTICA_TOKEN=" + token, "MULTICA_[REDACTED CREDENTIAL]"},
+		{"environment assignment", "CHATBOT_TOKEN=" + token, "CHATBOT_[REDACTED CREDENTIAL]"},
 		{
 			name:  "escaped JSON",
 			input: `{"value":"line1\n` + token + `\t` + token + `"}`,
-			want:  `{"value":"line1\n[REDACTED_MULTICA_TOKEN]\t[REDACTED_MULTICA_TOKEN]"}`,
+			want:  `{"value":"line1\n[REDACTED_CHATBOT_TOKEN]\t[REDACTED_CHATBOT_TOKEN]"}`,
 		},
 		{"embedded in an identifier", "prefix_" + token, "prefix_" + token},
 	}

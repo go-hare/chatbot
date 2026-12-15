@@ -9,18 +9,18 @@ import (
 	"strings"
 )
 
-// TaskEnvFileEnv points a daemon-managed `multica` CLI invocation at a private
+// TaskEnvFileEnv points a daemon-managed `chatbot` CLI invocation at a private
 // 0o600 JSON overlay file holding the active turn's volatile per-task
-// environment variables (MULTICA_TOKEN, MULTICA_TASK_ID, etc.).
+// environment variables (CHATBOT_TOKEN, CHATBOT_TASK_ID, etc.).
 //
 // Warm pooled provider processes (Codex app-server, persistent Claude Code)
 // outlive a single task. Rather than baking Task 1's short-lived token into the
 // pooled process's static OS environment — where Turn 2 would inherit a stale
 // credential and an idle process would hold a token on disk/environ — the
 // daemon omits TaskEnvVolatileKeys from the pooled process's static env, sets
-// MULTICA_TASK_ENV_FILE, atomically updates the file before each turn, and
+// CHATBOT_TASK_ENV_FILE, atomically updates the file before each turn, and
 // clears it as soon as the turn finishes.
-const TaskEnvFileEnv = "MULTICA_TASK_ENV_FILE"
+const TaskEnvFileEnv = "CHATBOT_TASK_ENV_FILE"
 
 // TaskEnvVolatileKeys is the exhaustive whitelist of per-task environment
 // variables that change from turn to turn within a warm provider session and
@@ -28,18 +28,18 @@ const TaskEnvFileEnv = "MULTICA_TASK_ENV_FILE"
 //
 // Enforcing this whitelist on both write and read ensures a task-env file can
 // never overwrite static session/host variables such as PATH, HOME,
-// MULTICA_SERVER_URL, or MULTICA_AGENT_ID.
+// CHATBOT_SERVER_URL, or CHATBOT_AGENT_ID.
 var TaskEnvVolatileKeys = []string{
-	"MULTICA_TOKEN",
-	"MULTICA_TASK_ID",
-	"MULTICA_TASK_CONFIG_ROOT",
-	"MULTICA_TASK_SLOT",
-	"MULTICA_AUTOPILOT_RUN_ID",
-	"MULTICA_AUTOPILOT_ID",
-	"MULTICA_QUICK_CREATE_TASK_ID",
-	"MULTICA_QUICK_CREATE_ATTACHMENT_IDS",
-	"MULTICA_QUICK_CREATE_DEFAULT_ASSIGNEE_TYPE",
-	"MULTICA_QUICK_CREATE_DEFAULT_ASSIGNEE_ID",
+	"CHATBOT_TOKEN",
+	"CHATBOT_TASK_ID",
+	"CHATBOT_TASK_CONFIG_ROOT",
+	"CHATBOT_TASK_SLOT",
+	"CHATBOT_AUTOPILOT_RUN_ID",
+	"CHATBOT_AUTOPILOT_ID",
+	"CHATBOT_QUICK_CREATE_TASK_ID",
+	"CHATBOT_QUICK_CREATE_ATTACHMENT_IDS",
+	"CHATBOT_QUICK_CREATE_DEFAULT_ASSIGNEE_TYPE",
+	"CHATBOT_QUICK_CREATE_DEFAULT_ASSIGNEE_ID",
 }
 
 var taskEnvVolatileKeySet = func() map[string]struct{} {

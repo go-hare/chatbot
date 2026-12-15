@@ -40,7 +40,7 @@ func TestSanitizedEnvironAndBuildEnvStripBridgeSecrets(t *testing.T) {
 	t.Setenv("CHATBOT_SIDEBAR_BROWSER_URL", "http://127.0.0.1:51234")
 	t.Setenv("CHATBOT_DAEMON_TOKEN", "daemon-secret-token")
 	t.Setenv("CHATBOT_TOKEN", "pat_secret_env")
-	t.Setenv("CHATBOT_ENV_SANITIZE_KEEP", "keep-value")
+	t.Setenv("UNRELATED_ENV_SANITIZE_KEEP", "keep-value")
 
 	for _, tc := range []struct {
 		name string
@@ -71,12 +71,12 @@ func TestSanitizedEnvironAndBuildEnvStripBridgeSecrets(t *testing.T) {
 				if IsDeniedChildEnvKey(key) {
 					t.Fatalf("denied env key %q leaked into %s", key, tc.name)
 				}
-				if key == "CHATBOT_ENV_SANITIZE_KEEP" && val == "keep-value" {
+				if key == "UNRELATED_ENV_SANITIZE_KEEP" && val == "keep-value" {
 					foundKeep = true
 				}
 			}
 			if !foundKeep {
-				t.Fatalf("expected CHATBOT_ENV_SANITIZE_KEEP to be preserved in %s", tc.name)
+				t.Fatalf("expected UNRELATED_ENV_SANITIZE_KEEP to be preserved in %s", tc.name)
 			}
 		})
 	}

@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 )
 
-// IsManagedPiSessionPath limits transcript relocation to Multica's own store.
+// IsManagedPiSessionPath limits transcript relocation to ChatBot's own store.
 // A user-selected transcript, including a symlink out of the store, stays intact.
 func IsManagedPiSessionPath(path string) bool {
 	dir, err := piSessionDir()

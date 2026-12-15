@@ -13,7 +13,7 @@ import (
 	"time"
 )
 
-var testAntigravityHookCommand = []string{"/opt/multica tools/multica", AntigravityHookHelperArg}
+var testAntigravityHookCommand = []string{"/opt/chatbot tools/chatbot", AntigravityHookHelperArg}
 
 func startTestAntigravitySupplements(t *testing.T, ctx context.Context) (*antigravitySupplementSession, string) {
 	t.Helper()
@@ -157,7 +157,7 @@ func TestAntigravitySupplementDeliversThroughHookRelay(t *testing.T) {
 	if err := json.Unmarshal(data, &hooks); err != nil {
 		t.Fatal(err)
 	}
-	wantCommand := `'/opt/multica tools/multica' '` + AntigravityHookHelperArg + `'`
+	wantCommand := `'/opt/chatbot tools/chatbot' '` + AntigravityHookHelperArg + `'`
 	if got := hooks[antigravityHookName].PreInvocation; len(got) != 1 || got[0].Command != wantCommand || got[0].Type != "command" {
 		t.Fatalf("PreInvocation hooks = %#v, want command %q", got, wantCommand)
 	}
@@ -193,7 +193,7 @@ func TestAntigravitySupplementDeliversThroughHookRelay(t *testing.T) {
 }
 
 // Global and plugin hooks can inject user input into the same conversation.
-// Their user_input step must not count as Multica's delivery.
+// Their user_input step must not count as ChatBot's delivery.
 func TestAntigravitySupplementIgnoresForeignUserInput(t *testing.T) {
 	s, _ := startTestAntigravitySupplements(t, t.Context())
 	s.activate("conv-main")
@@ -377,7 +377,7 @@ func TestAntigravitySupplementKeepsUnmanagedHooksFile(t *testing.T) {
 		t.Fatalf("user hooks.json changed: %s", data)
 	}
 
-	stale, err := antigravityHooksFileData(hookShellCommand([]string{"/old/multica", AntigravityHookHelperArg}))
+	stale, err := antigravityHooksFileData(hookShellCommand([]string{"/old/chatbot", AntigravityHookHelperArg}))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -545,7 +545,7 @@ func antigravityUserInputRecord(t *testing.T, step int, content string, extra ..
 // written after that must still be found.
 func TestAntigravityTranscriptFollowsCompactionRewrite(t *testing.T) {
 	transcript, appDataDir := newTestAntigravityTranscript(t)
-	const first, second = "[MULTICA-GUIDANCE nonce=1111111111111111]", "[MULTICA-GUIDANCE nonce=2222222222222222]"
+	const first, second = "[CHATBOT-GUIDANCE nonce=1111111111111111]", "[CHATBOT-GUIDANCE nonce=2222222222222222]"
 	history := []string{antigravityUserInputRecord(t, 0, "goal")}
 	for i := 1; i < 200; i++ {
 		history = append(history, `{"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","step_index":`+strconv.Itoa(i)+`,"content":"`+strings.Repeat("work ", 30)+`"}`)
