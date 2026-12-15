@@ -1,98 +1,30 @@
 import {
+  memo,
   useCallback,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
+  type ComponentProps,
+  type FC,
   type PointerEvent as ReactPointerEvent,
+  type ReactNode,
 } from 'react';
 import { createPortal } from 'react-dom';
-import { getDesktopBridge } from '@chatbot/shared-util-desktop';
+import { renderMermaidSVG } from 'beautiful-mermaid';
 import { cn } from '@chatbot/shared-ui';
 import {
   AlertCircle,
   Maximize2,
-  Minimize2,
+  Minus,
   PanelRightOpen,
+  Plus,
   RotateCcw,
   X,
-  ZoomIn,
-  ZoomOut,
 } from 'lucide-react';
-
-const INLINE_MIN_ZOOM = 0.5;
-const INLINE_MAX_ZOOM = 2.5;
-const FULLSCREEN_MIN_ZOOM = 0.25;
-const FULLSCREEN_MAX_ZOOM = 4;
-const ZOOM_STEP = 0.25;
-const WHEEL_ZOOM_STEP = 0.15;
-
-let mermaidInitialized = false;
-let mermaidRenderSequence = 0;
-let mermaidRenderQueue: Promise<void> = Promise.resolve();
-
-function enqueueMermaidRender<T>(task: () => Promise<T>): Promise<T> {
-  const next = mermaidRenderQueue.then(task, task);
-  mermaidRenderQueue = next.then(
-    () => undefined,
-    () => undefined
-  );
-  return next;
-}
-
-type MermaidRenderOutcome =
-  | { readonly key: string; readonly status: 'ready'; readonly svg: string }
-  | { readonly key: string; readonly status: 'error' };
-
-interface SvgIntrinsicSize {
-  readonly width: number;
-  readonly height: number;
-}
-
-export function extractSvgIntrinsicSize(svg: string): SvgIntrinsicSize | null {
-  const openTagMatch = /<svg\b[^>]*>/i.exec(svg);
-  if (!openTagMatch) {
-    return null;
-  }
-  const tag = openTagMatch[0];
-
-  const viewBoxMatch = /\bviewBox\s*=\s*["']([^"']+)["']/i.exec(tag);
-  if (viewBoxMatch) {
-    const nums = viewBoxMatch[1]
-      .trim()
-      .split(/[\s,]+/)
-      .map((part) => Number.parseFloat(part));
-    if (
-      nums.length === 4 &&
-      Number.isFinite(nums[2]) &&
-      Number.isFinite(nums[3]) &&
-      nums[2] > 0 &&
-      nums[3] > 0
-    ) {
-      return { width: nums[2], height: nums[3] };
-    }
-  }
-
-  const widthMatch = /\bwidth\s*=\s*["'](\d+(?:\.\d+)?)(?:px)?["']/i.exec(tag);
-  const heightMatch = /\bheight\s*=\s*["'](\d+(?:\.\d+)?)(?:px)?["']/i.exec(
-    tag
-  );
-  if (widthMatch && heightMatch) {
-    const width = Number.parseFloat(widthMatch[1]);
-    const height = Number.parseFloat(heightMatch[1]);
-    if (Number.isFinite(width) && Number.isFinite(height) && width > 0 && height > 0) {
-      return { width, height };
-    }
-  }
-
-  return null;
-}
-
-function clampZoom(value: number, min: number, max: number): number {
-  const rounded = Math.round(value * 100) / 100;
-  return Math.min(max, Math.max(min, rounded));
-}
 
 export interface MermaidDiagramProps {
   readonly code: string;
@@ -102,58 +34,469 @@ export interface MermaidDiagramProps {
   readonly className?: string;
 }
 
-export function MermaidDiagram({
-  code,
-  streaming = false,
-  compact = false,
-  onExpand,
-  className,
-}: MermaidDiagramProps) {
-  const reactId = useId();
-  const [zoom, setZoom] = useState(1);
-  const [outcome, setOutcome] = useState<MermaidRenderOutcome | null>(null);
-  const [isFullscreen, setIsFullscreen] = useState(false);
-  const [needsTrafficLightInset, setNeedsTrafficLightInset] = useState(() => {
-    const caps = getDesktopBridge().getCapabilities();
-    return Boolean(caps.supportsTrafficLightInset && !caps.isFullscreen);
-  });
-  const [fsZoom, setFsZoom] = useState(1);
-  const [fsPan, setFsPan] = useState<{ readonly x: number; readonly y: number }>(
-    { x: 0, y: 0 }
-  );
-  const [isDragging, setIsDragging] = useState(false);
+const MIN_SCALE = 0.5;
+const MAX_SCALE = 4;
 
-  const fsViewportRef = useRef<HTMLDivElement | null>(null);
-  const dragOriginRef = useRef<{
-    readonly pointerId: number;
+const DANGLING_LINK = /(?:--|==|-\.|~~)[-.=~]*[>ox]?\s*(?:\|[^|]*\|)?$/;
+
+const isIncompleteDiagram = (code: string, svg: string): boolean => {
+  if (/^<svg\b[^>]*\swidth="0"/.test(svg)) return true;
+  const lines = code
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith('%%'));
+  return (
+    /^(?:graph|flowchart)\b/i.test(lines[0] ?? '') &&
+    lines.slice(1).some((line) => DANGLING_LINK.test(line))
+  );
+};
+
+const CSS_IMPORT =
+  /@import\s*(?:url\(\s*(?:"[^"]*"|'[^']*'|[^)]*)\s*\)|"[^"]*"|'[^']*')[^;]*(?:;|$)/g;
+
+const SVG_STYLE = /<style\b[^>]*>([\s\S]*?)<\/style>/;
+
+const splitSvgStyles = (svg: string) => {
+  let css = '';
+  let markup = svg;
+  for (
+    let match = SVG_STYLE.exec(markup);
+    match;
+    match = SVG_STYLE.exec(markup)
+  ) {
+    css += match[1];
+    markup =
+      markup.slice(0, match.index) +
+      markup.slice(match.index + match[0].length);
+  }
+  return {
+    markup: markup.replace(
+      /(<[^>]*?)\sstyle="([^"]*)"/g,
+      '$1 data-aui-style="$2"'
+    ),
+    css: css.replace(CSS_IMPORT, '').trim(),
+  };
+};
+
+type StyleRoot = Document | ShadowRoot;
+type AdoptedSheet = { readonly sheet: CSSStyleSheet; count: number };
+
+const adoptedStyles = new WeakMap<StyleRoot, Map<string, AdoptedSheet>>();
+
+const SCOPE = '[data-aui-mermaid-svg]';
+
+const adoptStyles = (root: StyleRoot, css: string) => {
+  const sheets = adoptedStyles.get(root) ?? new Map<string, AdoptedSheet>();
+  adoptedStyles.set(root, sheets);
+  let entry = sheets.get(css);
+  if (!entry) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(css);
+    for (const rule of sheet.cssRules) {
+      if (rule instanceof CSSStyleRule) {
+        rule.selectorText = `:where(${SCOPE}) :is(${rule.selectorText})`;
+      }
+    }
+    root.adoptedStyleSheets = [...root.adoptedStyleSheets, sheet];
+    entry = { sheet, count: 0 };
+    sheets.set(css, entry);
+  }
+  entry.count++;
+  const adopted = entry;
+  return () => {
+    if (--adopted.count > 0) return;
+    root.adoptedStyleSheets = root.adoptedStyleSheets.filter(
+      (s) => s !== adopted.sheet
+    );
+    sheets.delete(css);
+  };
+};
+
+const subscribeNothing = () => () => undefined;
+
+const supportsAdoptedStyles = () =>
+  typeof document !== 'undefined' &&
+  typeof CSSStyleSheet === 'function' &&
+  'replaceSync' in CSSStyleSheet.prototype &&
+  'adoptedStyleSheets' in document;
+
+type MermaidSvgProps = Omit<
+  ComponentProps<'div'>,
+  'dangerouslySetInnerHTML'
+> & {
+  readonly svg: string;
+};
+
+/**
+ * Renders SVG without inline `<style>` or `style=""` when constructable
+ * stylesheets are available (official assistant-ui MermaidSvg strategy).
+ */
+function MermaidSvg({ svg, ...props }: MermaidSvgProps) {
+  const ref = useRef<HTMLDivElement>(null);
+  const constructable = useSyncExternalStore(
+    subscribeNothing,
+    supportsAdoptedStyles,
+    () => false
+  );
+  const { markup, css } = useMemo(() => splitSvgStyles(svg), [svg]);
+
+  useLayoutEffect(() => {
+    const container = ref.current;
+    if (!constructable || !container) return;
+    for (const el of container.querySelectorAll<SVGElement>(
+      '[data-aui-style]'
+    )) {
+      for (const declaration of (el.dataset['auiStyle'] ?? '').split(';')) {
+        const colon = declaration.indexOf(':');
+        if (colon <= 0) continue;
+        el.style.setProperty(
+          declaration.slice(0, colon).trim(),
+          declaration.slice(colon + 1).trim()
+        );
+      }
+    }
+    if (!css) return;
+    const root = container.getRootNode();
+    const styleRoot =
+      root instanceof ShadowRoot ? root : container.ownerDocument;
+    if (!('adoptedStyleSheets' in styleRoot)) return;
+    return adoptStyles(styleRoot, css);
+  }, [constructable, markup, css]);
+
+  return (
+    <div
+      ref={ref}
+      {...props}
+      data-aui-mermaid-svg=""
+      dangerouslySetInnerHTML={{ __html: constructable ? markup : svg }}
+    />
+  );
+}
+
+export interface MermaidZoomProps {
+  readonly svg: string;
+  readonly children: ReactNode;
+}
+
+function MermaidZoom({ svg, children }: MermaidZoomProps) {
+  const [isOpen, setIsOpen] = useState(false);
+  const [transform, setTransform] = useState({ x: 0, y: 0, scale: 1 });
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const closeRef = useRef<HTMLButtonElement>(null);
+  const overlayRef = useRef<HTMLDivElement>(null);
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const drag = useRef<{
     readonly startX: number;
     readonly startY: number;
     readonly originX: number;
     readonly originY: number;
   } | null>(null);
+  const transformRef = useRef(transform);
+  transformRef.current = transform;
 
-  const trimmedCode = code.trim();
+  const zoomSvg = useMemo(
+    () =>
+      svg
+        .replace(/id="([^"]+)"/g, 'id="$1-zoom"')
+        .replace(/url\(#([^)]+)\)/g, 'url(#$1-zoom)')
+        .replace(/(href|xlink:href)="#([^"]+)"/g, '$1="#$2-zoom"'),
+    [svg]
+  );
+
+  const handleClose = useCallback(() => {
+    drag.current = null;
+    setIsOpen(false);
+    setTransform({ x: 0, y: 0, scale: 1 });
+    triggerRef.current?.focus();
+  }, []);
 
   useEffect(() => {
-    if (streaming) {
+    if (!isOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        handleClose();
+        return;
+      }
+      if (e.key !== 'Tab') return;
+      const focusables = overlayRef.current?.querySelectorAll<HTMLElement>(
+        'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      );
+      const first = focusables?.[0];
+      const last = focusables?.[focusables.length - 1];
+      if (!first || !last) return;
+      if (e.shiftKey && document.activeElement === first) {
+        e.preventDefault();
+        last.focus();
+      } else if (!e.shiftKey && document.activeElement === last) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown, true);
+    return () => document.removeEventListener('keydown', handleKeyDown, true);
+  }, [isOpen, handleClose]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    const originalOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = originalOverflow;
+    };
+  }, [isOpen]);
+
+  useEffect(() => {
+    if (isOpen) closeRef.current?.focus();
+  }, [isOpen]);
+
+  const zoomBy = useCallback((factor: number, cx?: number, cy?: number) => {
+    setTransform((t) => {
+      const scale = Math.min(MAX_SCALE, Math.max(MIN_SCALE, t.scale * factor));
+      const ratio = scale / t.scale;
+      if (cx === undefined || cy === undefined) {
+        const viewport = viewportRef.current;
+        cx = (viewport?.clientWidth ?? 0) / 2;
+        cy = (viewport?.clientHeight ?? 0) / 2;
+      }
+      return {
+        scale,
+        x: cx - (cx - t.x) * ratio,
+        y: cy - (cy - t.y) * ratio,
+      };
+    });
+  }, []);
+
+  // Native non-passive wheel listener avoids passive-listener warnings in Chrome/Electron.
+  useEffect(() => {
+    if (!isOpen) return;
+    const viewport = viewportRef.current;
+    if (!viewport) return;
+    const handleWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      const rect = viewport.getBoundingClientRect();
+      zoomBy(
+        Math.exp(-e.deltaY * 0.0015),
+        e.clientX - rect.left,
+        e.clientY - rect.top
+      );
+    };
+    viewport.addEventListener('wheel', handleWheel, { passive: false });
+    return () => viewport.removeEventListener('wheel', handleWheel);
+  }, [isOpen, zoomBy]);
+
+  const onPointerDown = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    if (e.button !== 0) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    e.currentTarget.setPointerCapture?.(e.pointerId);
+    const t = transformRef.current;
+    drag.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      originX: t.x,
+      originY: t.y,
+    };
+  }, []);
+
+  const onPointerMove = useCallback((e: ReactPointerEvent<HTMLDivElement>) => {
+    const d = drag.current;
+    if (!d) return;
+    if (!Number.isFinite(e.clientX) || !Number.isFinite(e.clientY)) return;
+    setTransform((t) => ({
+      ...t,
+      x: d.originX + e.clientX - d.startX,
+      y: d.originY + e.clientY - d.startY,
+    }));
+  }, []);
+
+  const onPointerUp = useCallback(() => {
+    drag.current = null;
+  }, []);
+
+  return (
+    <div
+      data-slot="mermaid-zoom-wrap"
+      className="aui-mermaid-zoom-wrap group/mermaid relative"
+    >
+      {children}
+      <button
+        ref={triggerRef}
+        type="button"
+        data-slot="mermaid-zoom-trigger"
+        aria-label="全屏查看图表"
+        title="全屏查看"
+        onClick={() => setIsOpen(true)}
+        className="aui-mermaid-zoom-trigger absolute top-2.5 right-2.5 z-10 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface/95 text-ink-secondary shadow-sm backdrop-blur-sm transition hover:border-line-strong hover:bg-surface hover:text-ink"
+      >
+        <Maximize2 className="size-3.5" />
+      </button>
+      {isOpen &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={overlayRef}
+            data-slot="mermaid-zoom-overlay"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Mermaid 图表全屏预览"
+            className="aui-mermaid-zoom-overlay fixed inset-0 z-50 bg-surface"
+          >
+            <div
+              ref={viewportRef}
+              data-slot="mermaid-zoom-viewport"
+              className="aui-mermaid-zoom-viewport h-full w-full cursor-grab touch-none overflow-hidden select-none active:cursor-grabbing"
+              onPointerDown={onPointerDown}
+              onPointerMove={onPointerMove}
+              onPointerUp={onPointerUp}
+              onPointerCancel={onPointerUp}
+            >
+              <MermaidSvg
+                data-slot="mermaid-zoom-content"
+                className="aui-mermaid-zoom-content flex h-full w-full items-center justify-center p-10 [&_svg]:max-h-[82vh] [&_svg]:max-w-[90vw]"
+                style={{
+                  transform: `translate(${transform.x}px, ${transform.y}px) scale(${transform.scale})`,
+                  transformOrigin: '0 0',
+                }}
+                svg={zoomSvg}
+              />
+            </div>
+            <div
+              data-slot="mermaid-zoom-toolbar"
+              className="aui-mermaid-zoom-toolbar absolute top-4 right-4 flex items-center gap-1 rounded-lg border border-line bg-surface/95 p-1 shadow-sm backdrop-blur-sm"
+            >
+              <button
+                type="button"
+                aria-label="放大图表"
+                onClick={() => zoomBy(1.25)}
+                className="cursor-pointer rounded-sm p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <Plus className="size-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="缩小图表"
+                onClick={() => zoomBy(0.8)}
+                className="cursor-pointer rounded-sm p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <Minus className="size-4" />
+              </button>
+              <button
+                type="button"
+                aria-label="重置缩放"
+                onClick={() => setTransform({ x: 0, y: 0, scale: 1 })}
+                className="cursor-pointer rounded-sm p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <RotateCcw className="size-4" />
+              </button>
+              <button
+                ref={closeRef}
+                type="button"
+                aria-label="关闭全屏预览"
+                onClick={handleClose}
+                className="cursor-pointer rounded-sm p-1.5 text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
+              >
+                <X className="size-4" />
+              </button>
+            </div>
+          </div>,
+          document.body
+        )}
+    </div>
+  );
+}
+
+// Secondary fallback for diagram types not supported by beautiful-mermaid
+// (e.g. gantt, pie, mindmap, or legacy semicolon header syntax).
+const MAX_FALLBACK_CACHE = 64;
+const mermaidFallbackCache = new Map<string, string>();
+let mermaidInitialized = false;
+let mermaidRenderSequence = 0;
+let mermaidRenderQueue: Promise<void> = Promise.resolve();
+
+function enqueueMermaidFallback<T>(task: () => Promise<T>): Promise<T> {
+  const next = mermaidRenderQueue.then(task, task);
+  mermaidRenderQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
+
+function cacheFallbackSvg(key: string, svg: string): void {
+  if (mermaidFallbackCache.size >= MAX_FALLBACK_CACHE) {
+    const oldest = mermaidFallbackCache.keys().next().value;
+    if (oldest !== undefined) {
+      mermaidFallbackCache.delete(oldest);
+    }
+  }
+  mermaidFallbackCache.set(key, svg);
+}
+
+type FallbackOutcome =
+  | { readonly key: string; readonly status: 'ready'; readonly svg: string }
+  | { readonly key: string; readonly status: 'error' };
+
+const MermaidDiagramImpl: FC<MermaidDiagramProps> = ({
+  code,
+  streaming = false,
+  compact = false,
+  onExpand,
+  className,
+}) => {
+  const reactId = useId();
+  const trimmedCode = code.trim();
+
+  // Primary path: synchronous zero-DOM rendering via beautiful-mermaid (official assistant-ui).
+  const syncResult = useMemo(() => {
+    if (streaming || !trimmedCode) {
+      return null;
+    }
+    try {
+      const svg = renderMermaidSVG(trimmedCode, {
+        bg: 'var(--ui-surface)',
+        fg: 'var(--ui-ink)',
+        muted: 'var(--ui-ink-muted)',
+        border: 'var(--ui-line-strong)',
+        accent: 'var(--ui-ink)',
+        transparent: true,
+      });
+      if (isIncompleteDiagram(trimmedCode, svg)) {
+        return { svg: null, error: true as const };
+      }
+      return { svg, error: false as const };
+    } catch {
+      return { svg: null, error: true as const };
+    }
+  }, [streaming, trimmedCode]);
+
+  const cachedFallbackSvg =
+    !streaming && syncResult?.error
+      ? (mermaidFallbackCache.get(trimmedCode) ?? null)
+      : null;
+
+  const [fallbackOutcome, setFallbackOutcome] =
+    useState<FallbackOutcome | null>(null);
+
+  const needsAsyncFallback = Boolean(
+    !streaming &&
+      trimmedCode &&
+      syncResult?.error &&
+      cachedFallbackSvg === null
+  );
+
+  useEffect(() => {
+    if (!needsAsyncFallback) {
       return;
     }
 
     let cancelled = false;
+    const safePrefix = reactId.replace(/[^a-zA-Z0-9_-]/g, '');
+    const diagramId = `mermaid-${safePrefix}-${++mermaidRenderSequence}`;
 
     void (async () => {
-      if (!trimmedCode) {
-        if (!cancelled) {
-          setOutcome({ key: trimmedCode, status: 'error' });
-        }
-        return;
-      }
-
-      const safePrefix = reactId.replace(/[^a-zA-Z0-9_-]/g, '');
-      const diagramId = `mermaid-${safePrefix}-${++mermaidRenderSequence}`;
-
       try {
-        const rendered = await enqueueMermaidRender(async () => {
+        const rendered = await enqueueMermaidFallback(async () => {
           if (cancelled) {
             return null;
           }
@@ -199,22 +542,20 @@ export function MermaidDiagram({
         if (cancelled || !rendered) {
           return;
         }
-
         const svg = rendered?.svg?.trim() ?? '';
         if (!svg || !svg.includes('<svg')) {
-          setOutcome({ key: trimmedCode, status: 'error' });
+          setFallbackOutcome({ key: trimmedCode, status: 'error' });
           return;
         }
-
-        setOutcome({ key: trimmedCode, status: 'ready', svg });
+        cacheFallbackSvg(trimmedCode, svg);
+        setFallbackOutcome({ key: trimmedCode, status: 'ready', svg });
       } catch {
-        // Clean up any detached temporary error container mermaid may leave behind.
         if (typeof document !== 'undefined') {
           document.getElementById(`d${diagramId}`)?.remove();
           document.getElementById(diagramId)?.remove();
         }
         if (!cancelled) {
-          setOutcome({ key: trimmedCode, status: 'error' });
+          setFallbackOutcome({ key: trimmedCode, status: 'error' });
         }
       }
     })();
@@ -222,202 +563,7 @@ export function MermaidDiagram({
     return () => {
       cancelled = true;
     };
-  }, [reactId, streaming, trimmedCode]);
-
-  const activeOutcome = outcome?.key === trimmedCode ? outcome : null;
-  const readySvg =
-    activeOutcome && activeOutcome.status === 'ready'
-      ? activeOutcome.svg
-      : null;
-
-  const intrinsicSize = useMemo(
-    () => (readySvg ? extractSvgIntrinsicSize(readySvg) : null),
-    [readySvg]
-  );
-
-  const computeFitZoom = useCallback((): number => {
-    const viewport = fsViewportRef.current;
-    if (!viewport || !intrinsicSize) {
-      return 1;
-    }
-    const padding = 64;
-    const availableW = Math.max(200, viewport.clientWidth - padding);
-    const availableH = Math.max(200, viewport.clientHeight - padding);
-    const ratio = Math.min(
-      availableW / intrinsicSize.width,
-      availableH / intrinsicSize.height
-    );
-    return clampZoom(ratio, FULLSCREEN_MIN_ZOOM, 2);
-  }, [intrinsicSize]);
-
-  const handleOpenFullscreen = () => {
-    setFsPan({ x: 0, y: 0 });
-    setFsZoom(1);
-    setIsFullscreen(true);
-  };
-
-  const handleCloseFullscreen = useCallback(() => {
-    dragOriginRef.current = null;
-    setIsDragging(false);
-    setIsFullscreen(false);
-  }, []);
-
-  const handleFitFullscreen = useCallback(() => {
-    setFsPan({ x: 0, y: 0 });
-    setFsZoom(computeFitZoom());
-  }, [computeFitZoom]);
-
-  const handleResetFullscreen = useCallback(() => {
-    setFsPan({ x: 0, y: 0 });
-    setFsZoom(1);
-  }, []);
-
-  useEffect(() => {
-    const bridge = getDesktopBridge();
-    const caps = bridge.getCapabilities();
-    setNeedsTrafficLightInset(
-      Boolean(caps.supportsTrafficLightInset && !caps.isFullscreen)
-    );
-    if (!caps.supportsTrafficLightInset || !bridge.onWindowStateChange) {
-      return;
-    }
-    return bridge.onWindowStateChange((state) => {
-      setNeedsTrafficLightInset(!state.isFullscreen);
-    });
-  }, []);
-
-  // Auto-fit once fullscreen mounts if diagram is larger than viewport
-  useEffect(() => {
-    if (!isFullscreen || !intrinsicSize) {
-      return;
-    }
-    const viewport = fsViewportRef.current;
-    if (!viewport || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) {
-      return;
-    }
-    const padding = 64;
-    if (
-      intrinsicSize.width > viewport.clientWidth - padding ||
-      intrinsicSize.height > viewport.clientHeight - padding
-    ) {
-      setFsZoom(computeFitZoom());
-    }
-  }, [isFullscreen, intrinsicSize, computeFitZoom]);
-
-  useEffect(() => {
-    if (!isFullscreen) {
-      return;
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        handleCloseFullscreen();
-        return;
-      }
-      if (event.key === '+' || event.key === '=') {
-        event.preventDefault();
-        setFsZoom((prev) =>
-          clampZoom(prev + ZOOM_STEP, FULLSCREEN_MIN_ZOOM, FULLSCREEN_MAX_ZOOM)
-        );
-        return;
-      }
-      if (event.key === '-') {
-        event.preventDefault();
-        setFsZoom((prev) =>
-          clampZoom(prev - ZOOM_STEP, FULLSCREEN_MIN_ZOOM, FULLSCREEN_MAX_ZOOM)
-        );
-        return;
-      }
-      if (event.key === '0') {
-        event.preventDefault();
-        handleResetFullscreen();
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown, true);
-    };
-  }, [isFullscreen, handleCloseFullscreen, handleResetFullscreen]);
-
-  const handleZoomOut = () => {
-    setZoom((prev) =>
-      clampZoom(prev - ZOOM_STEP, INLINE_MIN_ZOOM, INLINE_MAX_ZOOM)
-    );
-  };
-
-  const handleZoomIn = () => {
-    setZoom((prev) =>
-      clampZoom(prev + ZOOM_STEP, INLINE_MIN_ZOOM, INLINE_MAX_ZOOM)
-    );
-  };
-
-  const handleResetZoom = () => {
-    setZoom(1);
-  };
-
-  useEffect(() => {
-    if (!isFullscreen) {
-      return;
-    }
-    const viewport = fsViewportRef.current;
-    if (!viewport) {
-      return;
-    }
-    const handleWheel = (event: WheelEvent) => {
-      event.preventDefault();
-      const delta = event.deltaY < 0 ? WHEEL_ZOOM_STEP : -WHEEL_ZOOM_STEP;
-      setFsZoom((prev) =>
-        clampZoom(prev + delta, FULLSCREEN_MIN_ZOOM, FULLSCREEN_MAX_ZOOM)
-      );
-    };
-    viewport.addEventListener('wheel', handleWheel, { passive: false });
-    return () => {
-      viewport.removeEventListener('wheel', handleWheel);
-    };
-  }, [isFullscreen]);
-
-  const handleFsPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
-    if (event.button !== 0) {
-      return;
-    }
-    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) {
-      return;
-    }
-    dragOriginRef.current = {
-      pointerId: event.pointerId,
-      startX: event.clientX,
-      startY: event.clientY,
-      originX: fsPan.x,
-      originY: fsPan.y,
-    };
-    setIsDragging(true);
-    event.currentTarget.setPointerCapture?.(event.pointerId);
-  };
-
-  const handleFsPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragOriginRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) {
-      return;
-    }
-    setFsPan({
-      x: drag.originX + (event.clientX - drag.startX),
-      y: drag.originY + (event.clientY - drag.startY),
-    });
-  };
-
-  const handleFsPointerUp = (event: ReactPointerEvent<HTMLDivElement>) => {
-    const drag = dragOriginRef.current;
-    if (!drag || drag.pointerId !== event.pointerId) {
-      return;
-    }
-    dragOriginRef.current = null;
-    setIsDragging(false);
-    event.currentTarget.releasePointerCapture?.(event.pointerId);
-  };
+  }, [needsAsyncFallback, reactId, trimmedCode]);
 
   if (streaming) {
     return (
@@ -426,55 +572,51 @@ export function MermaidDiagram({
         role="status"
         aria-label="正在生成图表"
         className={cn(
-          'flex flex-col gap-3 rounded-item border border-line bg-surface-muted/70 p-4',
+          'aui-mermaid-skeleton flex h-32 animate-pulse items-center justify-center gap-3 rounded-item border border-line bg-surface-muted/70 p-4',
           className
         )}
       >
-        <div className="flex items-center justify-between">
-          <span className="text-ui-xs font-medium text-ink-muted">
-            正在生成图表…
-          </span>
-          <span className="h-2 w-14 animate-pulse rounded-full bg-surface-active" />
-        </div>
-        <div className="flex h-36 items-center justify-center rounded-chip border border-dashed border-line-strong bg-surface/60">
-          <div className="flex items-center gap-3">
-            <span className="h-10 w-20 animate-pulse rounded-chip bg-surface-hover" />
-            <span className="h-0.5 w-8 animate-pulse bg-line-strong" />
-            <span className="h-10 w-20 animate-pulse rounded-chip bg-surface-hover" />
-          </div>
-        </div>
+        <div className="h-8 w-20 rounded-md bg-surface-hover" />
+        <div className="h-px w-10 bg-line-strong" />
+        <div className="h-8 w-20 rounded-md bg-surface-hover" />
+        <div className="h-px w-10 bg-line-strong" />
+        <div className="h-8 w-20 rounded-md bg-surface-hover" />
       </div>
     );
   }
 
-  if (!activeOutcome) {
+  const activeFallback =
+    fallbackOutcome?.key === trimmedCode ? fallbackOutcome : null;
+
+  const resolvedSvg =
+    syncResult?.svg ??
+    cachedFallbackSvg ??
+    (activeFallback?.status === 'ready' ? activeFallback.svg : null);
+
+  if (needsAsyncFallback && !activeFallback) {
     return (
       <div
         data-slot="mermaid-skeleton"
         role="status"
         aria-label="正在生成图表"
         className={cn(
-          'flex flex-col gap-3 rounded-item border border-line bg-surface-muted/70 p-4',
+          'aui-mermaid-skeleton flex h-32 animate-pulse items-center justify-center gap-3 rounded-item border border-line bg-surface-muted/70 p-4',
           className
         )}
       >
-        <div className="flex items-center justify-between">
-          <span className="text-ui-xs font-medium text-ink-muted">
-            正在渲染图表…
-          </span>
-          <span className="h-2 w-14 animate-pulse rounded-full bg-surface-active" />
-        </div>
-        <div className="h-32 animate-pulse rounded-chip bg-surface-hover/70" />
+        <div className="h-8 w-20 rounded-md bg-surface-hover" />
+        <div className="h-px w-10 bg-line-strong" />
+        <div className="h-8 w-20 rounded-md bg-surface-hover" />
       </div>
     );
   }
 
-  if (activeOutcome.status === 'error') {
+  if (!resolvedSvg) {
     return (
       <div
         data-slot="mermaid-fallback"
         className={cn(
-          'overflow-hidden rounded-item border border-line bg-surface',
+          'aui-mermaid-fallback overflow-hidden rounded-item border border-line bg-surface',
           className
         )}
       >
@@ -501,266 +643,50 @@ export function MermaidDiagram({
     );
   }
 
-  const zoomPercent = `${Math.round(zoom * 100)}%`;
-  const fsZoomPercent = `${Math.round(fsZoom * 100)}%`;
-
-  const fullscreenModal =
-    isFullscreen && typeof document !== 'undefined'
-      ? createPortal(
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Mermaid 图表全屏预览"
-            data-slot="mermaid-fullscreen-modal"
-            data-traffic-light-inset={needsTrafficLightInset ? 'true' : undefined}
-            onClick={(event) => {
-              if (event.target === event.currentTarget) {
-                handleCloseFullscreen();
-              }
-            }}
-            className={cn(
-              'fixed inset-0 z-50 flex items-center justify-center bg-black/75 px-4 pb-4 backdrop-blur-md sm:px-6 sm:pb-6',
-              needsTrafficLightInset ? 'pt-12' : 'pt-4 sm:pt-6'
-            )}
-          >
-            <div className="flex h-full w-full flex-col overflow-hidden rounded-2xl border border-line bg-surface shadow-2xl">
-              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-line-subtle bg-surface-muted/85 px-4 py-2.5">
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span className="font-mono text-ui-xs font-semibold tracking-tight uppercase text-ink">
-                    Mermaid
-                  </span>
-                  <span className="hidden text-2xs text-ink-muted sm:inline">
-                    滚轮缩放 · 拖拽平移 · ESC 关闭
-                  </span>
-                </div>
-                <div className="flex shrink-0 items-center gap-1">
-                  <button
-                    type="button"
-                    aria-label="全屏缩小图表"
-                    disabled={fsZoom <= FULLSCREEN_MIN_ZOOM}
-                    onClick={() =>
-                      setFsZoom((prev) =>
-                        clampZoom(
-                          prev - ZOOM_STEP,
-                          FULLSCREEN_MIN_ZOOM,
-                          FULLSCREEN_MAX_ZOOM
-                        )
-                      )
-                    }
-                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <ZoomOut className="h-3.5 w-3.5" />
-                  </button>
-                  <span
-                    data-slot="mermaid-fullscreen-zoom-label"
-                    className="min-w-12 text-center font-mono text-ui-xs text-ink-secondary tabular-nums"
-                  >
-                    {fsZoomPercent}
-                  </span>
-                  <button
-                    type="button"
-                    aria-label="全屏放大图表"
-                    disabled={fsZoom >= FULLSCREEN_MAX_ZOOM}
-                    onClick={() =>
-                      setFsZoom((prev) =>
-                        clampZoom(
-                          prev + ZOOM_STEP,
-                          FULLSCREEN_MIN_ZOOM,
-                          FULLSCREEN_MAX_ZOOM
-                        )
-                      )
-                    }
-                    className="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
-                  >
-                    <ZoomIn className="h-3.5 w-3.5" />
-                  </button>
-                  {intrinsicSize ? (
-                    <button
-                      type="button"
-                      aria-label="适应屏幕"
-                      onClick={handleFitFullscreen}
-                      className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
-                    >
-                      <Minimize2 className="h-3 w-3" />
-                      <span>适应屏幕</span>
-                    </button>
-                  ) : null}
-                  <button
-                    type="button"
-                    aria-label="全屏重置缩放"
-                    onClick={handleResetFullscreen}
-                    className="inline-flex h-7 cursor-pointer items-center gap-1 rounded-md px-2 text-2xs text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
-                  >
-                    <RotateCcw className="h-3 w-3" />
-                    <span>重置</span>
-                  </button>
-                  <button
-                    type="button"
-                    aria-label="关闭全屏预览"
-                    onClick={handleCloseFullscreen}
-                    className="ml-1 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md border border-line bg-surface text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
-                  >
-                    <X className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-
-              <div
-                ref={fsViewportRef}
-                data-slot="mermaid-fullscreen-viewport"
-                onPointerDown={handleFsPointerDown}
-                onPointerMove={handleFsPointerMove}
-                onPointerUp={handleFsPointerUp}
-                onPointerCancel={handleFsPointerUp}
-                className={cn(
-                  'relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-surface select-none',
-                  isDragging ? 'cursor-grabbing' : 'cursor-grab'
-                )}
-              >
-                <div
-                  data-slot="mermaid-fullscreen-canvas"
-                  style={{
-                    ...(intrinsicSize
-                      ? {
-                          width: intrinsicSize.width,
-                          height: intrinsicSize.height,
-                        }
-                      : {}),
-                    transform: `translate3d(${fsPan.x}px, ${fsPan.y}px, 0) scale(${fsZoom})`,
-                    transformOrigin: 'center center',
-                  }}
-                  className={cn(
-                    'shrink-0 p-6',
-                    !isDragging && 'transition-transform duration-150'
-                  )}
-                  dangerouslySetInnerHTML={{ __html: activeOutcome.svg }}
-                />
-              </div>
-            </div>
-          </div>,
-          document.body
-        )
-      : null;
-
   return (
-    <>
-      <div
-        data-slot="mermaid-diagram"
-        className={cn(
-          'flex flex-col overflow-hidden rounded-item border border-line bg-surface',
-          className
-        )}
-      >
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted/80 px-3 py-1.5">
-          <span className="font-mono text-2xs font-medium tracking-tight uppercase text-ink-muted">
-            Mermaid
-          </span>
-          <div className="flex items-center gap-1">
-            <button
-              type="button"
-              aria-label="缩小图表"
-              disabled={zoom <= INLINE_MIN_ZOOM}
-              onClick={handleZoomOut}
-              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ZoomOut className="h-3.5 w-3.5" />
-            </button>
-            <span
-              data-slot="mermaid-zoom-label"
-              className="min-w-11 text-center font-mono text-2xs text-ink-secondary tabular-nums"
-            >
-              {zoomPercent}
-            </span>
-            <button
-              type="button"
-              aria-label="放大图表"
-              disabled={zoom >= INLINE_MAX_ZOOM}
-              onClick={handleZoomIn}
-              className="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded-md text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink disabled:cursor-not-allowed disabled:opacity-40"
-            >
-              <ZoomIn className="h-3.5 w-3.5" />
-            </button>
-            <button
-              type="button"
-              aria-label="重置缩放"
-              onClick={handleResetZoom}
-              className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-2xs text-ink-secondary transition-colors hover:bg-surface-hover hover:text-ink"
-            >
-              <RotateCcw className="h-3 w-3" />
-              <span>重置</span>
-            </button>
-            {compact && onExpand ? (
-              <button
-                type="button"
-                onClick={onExpand}
-                className="ml-1 inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface px-2 text-2xs font-medium text-ink transition-colors hover:bg-surface-hover"
-              >
-                <PanelRightOpen className="h-3 w-3" />
-                <span>侧栏展开</span>
-              </button>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="group/mermaid relative flex min-h-0 flex-1 flex-col">
+    <div
+      data-slot="mermaid-diagram"
+      className={cn(
+        'flex flex-col overflow-hidden rounded-item border border-line bg-surface-muted/45',
+        className
+      )}
+    >
+      <div className="flex shrink-0 items-center justify-between gap-2 border-b border-line-subtle bg-surface-muted/80 px-3 py-1.5">
+        <span className="font-mono text-2xs font-medium tracking-tight lowercase text-ink-muted">
+          mermaid
+        </span>
+        {compact && onExpand ? (
           <button
             type="button"
-            aria-label="全屏查看图表"
-            title="全屏查看"
-            data-slot="mermaid-fullscreen-trigger"
-            onClick={handleOpenFullscreen}
-            className="absolute top-2.5 right-2.5 z-10 inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-line bg-surface/95 text-ink-secondary shadow-sm backdrop-blur-sm transition-all hover:bg-surface hover:text-ink hover:shadow"
+            onClick={onExpand}
+            className="inline-flex h-6 cursor-pointer items-center gap-1 rounded-md border border-line bg-surface px-2 text-2xs font-medium text-ink transition-colors hover:bg-surface-hover"
           >
-            <Maximize2 className="h-3.5 w-3.5" />
+            <PanelRightOpen className="h-3 w-3" />
+            <span>侧栏展开</span>
           </button>
-
-          <div
-            className={cn(
-              'flex-1 overflow-auto bg-surface p-4',
-              compact && 'max-h-72'
-            )}
-          >
-            {intrinsicSize ? (
-              <div
-                style={{
-                  width: Math.round(intrinsicSize.width * zoom),
-                  height: Math.round(intrinsicSize.height * zoom),
-                  margin: '0 auto',
-                }}
-                className="relative shrink-0"
-              >
-                <div
-                  style={{
-                    width: intrinsicSize.width,
-                    height: intrinsicSize.height,
-                    transform: `scale(${zoom})`,
-                    transformOrigin: 'top left',
-                  }}
-                  className="transition-transform duration-150"
-                  dangerouslySetInnerHTML={{ __html: activeOutcome.svg }}
-                />
-              </div>
-            ) : (
-              <div
-                className={cn(
-                  'flex min-w-full items-start',
-                  zoom > 1 ? 'justify-start' : 'justify-center'
-                )}
-              >
-                <div
-                  style={{
-                    transform: `scale(${zoom})`,
-                    transformOrigin: zoom > 1 ? 'top left' : 'top center',
-                  }}
-                  className="transition-transform duration-150"
-                  dangerouslySetInnerHTML={{ __html: activeOutcome.svg }}
-                />
-              </div>
-            )}
-          </div>
-        </div>
+        ) : null}
       </div>
-      {fullscreenModal}
-    </>
+
+      <MermaidZoom svg={resolvedSvg}>
+        <MermaidSvg
+          className={cn(
+            'aui-mermaid-diagram overflow-x-auto bg-surface p-3 [&_svg]:mx-auto [&_svg]:h-auto [&_svg]:max-w-full',
+            compact && 'max-h-96 overflow-y-auto'
+          )}
+          svg={resolvedSvg}
+        />
+      </MermaidZoom>
+    </div>
   );
-}
+};
+
+const MermaidDiagram = memo(
+  MermaidDiagramImpl
+) as unknown as FC<MermaidDiagramProps> & {
+  Zoom: typeof MermaidZoom;
+};
+
+MermaidDiagram.displayName = 'MermaidDiagram';
+MermaidDiagram.Zoom = MermaidZoom;
+
+export { MermaidDiagram, MermaidZoom };

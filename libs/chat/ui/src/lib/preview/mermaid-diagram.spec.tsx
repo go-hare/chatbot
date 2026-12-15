@@ -6,10 +6,7 @@ import {
   waitFor,
 } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import {
-  MermaidDiagram,
-  extractSvgIntrinsicSize,
-} from './mermaid-diagram';
+import { MermaidDiagram } from './mermaid-diagram';
 
 const { mockInitialize, mockRender } = vi.hoisted(() => ({
   mockInitialize: vi.fn(),
@@ -23,7 +20,7 @@ vi.mock('mermaid', () => ({
   },
 }));
 
-describe('MermaidDiagram', () => {
+describe('MermaidDiagram (official assistant-ui beautiful-mermaid)', () => {
   beforeEach(() => {
     mockInitialize.mockReset();
     mockRender.mockReset();
@@ -33,106 +30,69 @@ describe('MermaidDiagram', () => {
     cleanup();
   });
 
-  it('renders a skeleton while streaming', () => {
-    render(<MermaidDiagram code="graph TD; A-->B;" streaming />);
+  it('renders a skeleton while streaming without invoking renderers', () => {
+    render(<MermaidDiagram code="flowchart TD\n  A-->B" streaming />);
 
     const skeleton = screen.getByRole('status', { name: '正在生成图表' });
     expect(skeleton.getAttribute('data-slot')).toBe('mermaid-skeleton');
     expect(mockRender).not.toHaveBeenCalled();
   });
 
-  it('falls back to raw mermaid source when rendering fails', async () => {
-    mockRender.mockRejectedValueOnce(new Error('Syntax error in text'));
-
-    render(<MermaidDiagram code="invalid >>> mermaid" />);
-
-    await waitFor(() => {
-      expect(screen.getByText('图表无法渲染，已显示源码')).toBeTruthy();
-    });
-
-    const fallback = document.querySelector('[data-slot="mermaid-fallback"]');
-    expect(fallback).toBeTruthy();
-    expect(fallback?.textContent).toContain('invalid >>> mermaid');
-  });
-
-  it('renders SVG diagram with working zoom controls and compact expand trigger', async () => {
-    mockRender.mockResolvedValueOnce({
-      svg: '<svg data-testid="rendered-mermaid"><g><text>Flow</text></g></svg>',
-    });
+  it('synchronously renders flowcharts via beautiful-mermaid on first paint without touching document.body or mermaid fallback', () => {
     const onExpand = vi.fn();
 
     render(
       <MermaidDiagram
-        code="flowchart LR; A[Start] --> B[End];"
+        code={'flowchart LR\n  A[Start] --> B[End]'}
         compact
         onExpand={onExpand}
       />
     );
 
-    await waitFor(() => {
-      expect(screen.getByTestId('rendered-mermaid')).toBeTruthy();
-    });
-
     const diagram = document.querySelector('[data-slot="mermaid-diagram"]');
     expect(diagram).toBeTruthy();
-    expect(screen.getByText('100%')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '放大图表' }));
-    expect(screen.getByText('125%')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '缩小图表' }));
-    expect(screen.getByText('100%')).toBeTruthy();
-
-    fireEvent.click(screen.getByRole('button', { name: '放大图表' }));
-    fireEvent.click(screen.getByRole('button', { name: '重置缩放' }));
-    expect(screen.getByText('100%')).toBeTruthy();
+    expect(diagram?.querySelector('svg')).toBeTruthy();
+    expect(diagram?.textContent).toContain('Start');
+    expect(diagram?.textContent).toContain('End');
+    expect(mockRender).not.toHaveBeenCalled();
 
     fireEvent.click(screen.getByRole('button', { name: '侧栏展开' }));
     expect(onExpand).toHaveBeenCalledTimes(1);
   });
 
-  it('extracts SVG intrinsic dimensions and supports fullscreen lightbox with wheel zoom, drag pan, and Escape close', async () => {
-    expect(
-      extractSvgIntrinsicSize('<svg viewBox="0 0 640 480"></svg>')
-    ).toEqual({ width: 640, height: 480 });
-    expect(
-      extractSvgIntrinsicSize('<svg width="320px" height="200px"></svg>')
-    ).toEqual({ width: 320, height: 200 });
-    expect(extractSvgIntrinsicSize('<svg></svg>')).toBeNull();
+  it('opens official MermaidZoom fullscreen dialog with zoom buttons, wheel zoom, drag pan, and Escape close', () => {
+    render(<MermaidDiagram code={'flowchart TD\n  A[Gateway] --> B[CRM]'} compact />);
 
-    mockRender.mockResolvedValueOnce({
-      svg: '<svg viewBox="0 0 600 400" data-testid="rendered-mermaid"><g><text>Architecture</text></g></svg>',
-    });
-
-    render(<MermaidDiagram code="flowchart TD; A-->B;" compact />);
-
-    await waitFor(() => {
-      expect(screen.getByTestId('rendered-mermaid')).toBeTruthy();
-    });
-
-    // Floating fullscreen trigger opens portal modal
     fireEvent.click(screen.getByRole('button', { name: '全屏查看图表' }));
     const dialog = screen.getByRole('dialog', { name: 'Mermaid 图表全屏预览' });
     expect(dialog).toBeTruthy();
 
-    // Zoom in via button and wheel
-    fireEvent.click(screen.getByRole('button', { name: '全屏放大图表' }));
-    expect(
-      dialog.querySelector('[data-slot="mermaid-fullscreen-zoom-label"]')
-        ?.textContent
-    ).toBe('125%');
-
-    const viewport = dialog.querySelector(
-      '[data-slot="mermaid-fullscreen-viewport"]'
+    const content = dialog.querySelector(
+      '[data-slot="mermaid-zoom-content"]'
     ) as HTMLElement;
-    expect(viewport).toBeTruthy();
-    fireEvent.wheel(viewport, { deltaY: -100 });
-    expect(
-      dialog.querySelector('[data-slot="mermaid-fullscreen-zoom-label"]')
-        ?.textContent
-    ).toBe('140%');
+    expect(content).toBeTruthy();
+    expect(content.style.transform).toContain('scale(1)');
 
-    // Drag to pan updates canvas translate3d (use MouseEvent because jsdom lacks PointerEvent clientX/Y)
+    // Zoom in button scales up
+    fireEvent.click(screen.getByRole('button', { name: '放大图表' }));
+    expect(content.style.transform).toContain('scale(1.25)');
+
+    // Zoom out button scales back down
+    fireEvent.click(screen.getByRole('button', { name: '缩小图表' }));
+    expect(content.style.transform).toContain('scale(1)');
+
+    // Wheel zooms smoothly
+    const viewport = dialog.querySelector(
+      '[data-slot="mermaid-zoom-viewport"]'
+    ) as HTMLElement;
+    fireEvent.wheel(viewport, { deltaY: -120 });
+    expect(content.style.transform).not.toContain('scale(1)');
+
+    // Reset restores identity transform
+    fireEvent.click(screen.getByRole('button', { name: '重置缩放' }));
+    expect(content.style.transform).toBe('translate(0px, 0px) scale(1)');
+
+    // Drag pans viewport
     fireEvent(
       viewport,
       new MouseEvent('pointerdown', {
@@ -146,80 +106,28 @@ describe('MermaidDiagram', () => {
       viewport,
       new MouseEvent('pointermove', {
         bubbles: true,
-        clientX: 145,
-        clientY: 130,
+        clientX: 160,
+        clientY: 140,
       })
     );
     fireEvent(
       viewport,
       new MouseEvent('pointerup', {
         bubbles: true,
-        clientX: 145,
-        clientY: 130,
+        clientX: 160,
+        clientY: 140,
       })
     );
+    expect(content.style.transform).toContain('translate(60px, 40px)');
 
-    const canvas = dialog.querySelector(
-      '[data-slot="mermaid-fullscreen-canvas"]'
-    ) as HTMLElement;
-    expect(canvas.style.transform).toContain('translate3d(45px, 30px, 0)');
-
-    // Reset restores 100% and origin pan
-    fireEvent.click(screen.getByRole('button', { name: '全屏重置缩放' }));
-    expect(
-      dialog.querySelector('[data-slot="mermaid-fullscreen-zoom-label"]')
-        ?.textContent
-    ).toBe('100%');
-    expect(canvas.style.transform).toContain('translate3d(0px, 0px, 0)');
-
-    // Escape closes fullscreen modal
-    fireEvent.keyDown(window, { key: 'Escape' });
+    // Escape closes dialog
+    fireEvent.keyDown(document, { key: 'Escape' });
     expect(
       screen.queryByRole('dialog', { name: 'Mermaid 图表全屏预览' })
     ).toBeNull();
   });
 
-  it('adds top clearance for macOS traffic lights in fullscreen modal when desktop inset is active', async () => {
-    window.chatbotDesktop = {
-      getCapabilities: () => ({
-        isDesktop: true,
-        platform: 'electron-mac',
-        supportsNativeNotifications: true,
-        supportsLocalAgentFallback: true,
-        supportsGlobalShortcut: false,
-        supportsNativeWebView: true,
-        supportsDaemonManager: true,
-        supportsTrafficLightInset: true,
-        isFullscreen: false,
-      }),
-      showNotification: vi.fn(),
-      setBadgeCount: vi.fn(),
-      copyText: vi.fn().mockResolvedValue(true),
-      requestLocalAgentConsent: vi.fn(),
-      openExternal: vi.fn(),
-    };
-
-    try {
-      mockRender.mockResolvedValueOnce({
-        svg: '<svg viewBox="0 0 400 300" data-testid="mac-mermaid"></svg>',
-      });
-      render(<MermaidDiagram code="flowchart LR; A-->B;" />);
-      await waitFor(() => {
-        expect(screen.getByTestId('mac-mermaid')).toBeTruthy();
-      });
-
-      fireEvent.click(screen.getByRole('button', { name: '全屏查看图表' }));
-      const dialog = screen.getByRole('dialog', {
-        name: 'Mermaid 图表全屏预览',
-      });
-      expect(dialog.getAttribute('data-traffic-light-inset')).toBe('true');
-      expect(dialog.className).toContain('pt-12');
-    } finally {
-      delete window.chatbotDesktop;
-    }
-  });
-
-  it('renders Mermaid inside an isolated hidden offscreen sandbox container and always removes it from document.body', async () => {
+  it('falls back to offscreen-sandboxed mermaid v12 for unsupported diagram syntax and always removes the sandbox', async () => {
     let seenHost: HTMLElement | undefined;
     mockRender.mockImplementationOnce(
       async (_id: string, _code: string, host?: HTMLElement) => {
@@ -230,20 +138,34 @@ describe('MermaidDiagram', () => {
         expect(host?.style.overflow).toBe('hidden');
         expect(document.body.contains(host as Node)).toBe(true);
         return {
-          svg: '<svg viewBox="0 0 200 100" data-testid="sandbox-mermaid"></svg>',
+          svg: '<svg viewBox="0 0 200 100" data-testid="fallback-mermaid"></svg>',
         };
       }
     );
 
-    render(<MermaidDiagram code="flowchart TD; X-->Y;" />);
-    await waitFor(() => {
-      expect(screen.getByTestId('sandbox-mermaid')).toBeTruthy();
-    });
+    render(<MermaidDiagram code={'pie\n  "A": 50\n  "B": 50'} />);
 
+    await waitFor(() => {
+      expect(screen.getByTestId('fallback-mermaid')).toBeTruthy();
+    });
     expect(seenHost).toBeTruthy();
     expect(document.body.contains(seenHost as Node)).toBe(false);
     expect(
       document.querySelector('[data-slot="mermaid-render-sandbox"]')
     ).toBeNull();
+  });
+
+  it('falls back to raw source when both beautiful-mermaid and mermaid v12 fail', async () => {
+    mockRender.mockRejectedValueOnce(new Error('Syntax error in text'));
+
+    render(<MermaidDiagram code="invalid >>> mermaid" />);
+
+    await waitFor(() => {
+      expect(screen.getByText('图表无法渲染，已显示源码')).toBeTruthy();
+    });
+
+    const fallback = document.querySelector('[data-slot="mermaid-fallback"]');
+    expect(fallback).toBeTruthy();
+    expect(fallback?.textContent).toContain('invalid >>> mermaid');
   });
 });
