@@ -1084,7 +1084,7 @@ export function App() {
 
   if (authStatus === 'unauthenticated') {
     return (
-      <div className="relative flex min-h-screen w-screen flex-col">
+      <div className="relative flex h-screen w-screen flex-col overflow-y-auto">
         {pendingInviteIntent ? (
           <div
             role="status"

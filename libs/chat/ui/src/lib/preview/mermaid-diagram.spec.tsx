@@ -218,4 +218,32 @@ describe('MermaidDiagram', () => {
       delete window.chatbotDesktop;
     }
   });
+
+  it('renders Mermaid inside an isolated hidden offscreen sandbox container and always removes it from document.body', async () => {
+    let seenHost: HTMLElement | undefined;
+    mockRender.mockImplementationOnce(
+      async (_id: string, _code: string, host?: HTMLElement) => {
+        seenHost = host;
+        expect(host).toBeTruthy();
+        expect(host?.style.position).toBe('fixed');
+        expect(host?.style.visibility).toBe('hidden');
+        expect(host?.style.overflow).toBe('hidden');
+        expect(document.body.contains(host as Node)).toBe(true);
+        return {
+          svg: '<svg viewBox="0 0 200 100" data-testid="sandbox-mermaid"></svg>',
+        };
+      }
+    );
+
+    render(<MermaidDiagram code="flowchart TD; X-->Y;" />);
+    await waitFor(() => {
+      expect(screen.getByTestId('sandbox-mermaid')).toBeTruthy();
+    });
+
+    expect(seenHost).toBeTruthy();
+    expect(document.body.contains(seenHost as Node)).toBe(false);
+    expect(
+      document.querySelector('[data-slot="mermaid-render-sandbox"]')
+    ).toBeNull();
+  });
 });

@@ -30,6 +30,16 @@ const WHEEL_ZOOM_STEP = 0.15;
 
 let mermaidInitialized = false;
 let mermaidRenderSequence = 0;
+let mermaidRenderQueue: Promise<void> = Promise.resolve();
+
+function enqueueMermaidRender<T>(task: () => Promise<T>): Promise<T> {
+  const next = mermaidRenderQueue.then(task, task);
+  mermaidRenderQueue = next.then(
+    () => undefined,
+    () => undefined
+  );
+  return next;
+}
 
 type MermaidRenderOutcome =
   | { readonly key: string; readonly status: 'ready'; readonly svg: string }
@@ -143,21 +153,50 @@ export function MermaidDiagram({
       const diagramId = `mermaid-${safePrefix}-${++mermaidRenderSequence}`;
 
       try {
-        const { default: mermaid } = await import('mermaid');
-        if (cancelled) {
-          return;
-        }
-        if (!mermaidInitialized) {
-          mermaid.initialize({
-            startOnLoad: false,
-            securityLevel: 'strict',
-            theme: 'neutral',
-          });
-          mermaidInitialized = true;
-        }
+        const rendered = await enqueueMermaidRender(async () => {
+          if (cancelled) {
+            return null;
+          }
+          const { default: mermaid } = await import('mermaid');
+          if (cancelled) {
+            return null;
+          }
+          if (!mermaidInitialized) {
+            mermaid.initialize({
+              startOnLoad: false,
+              securityLevel: 'strict',
+              theme: 'neutral',
+              suppressErrorRendering: true,
+            });
+            mermaidInitialized = true;
+          }
 
-        const rendered = await mermaid.render(diagramId, trimmedCode);
-        if (cancelled) {
+          let sandboxHost: HTMLDivElement | null = null;
+          if (typeof document !== 'undefined' && document.body) {
+            sandboxHost = document.createElement('div');
+            sandboxHost.setAttribute('aria-hidden', 'true');
+            sandboxHost.setAttribute('data-slot', 'mermaid-render-sandbox');
+            sandboxHost.style.cssText =
+              'position:fixed;left:-100000px;top:-100000px;width:2000px;height:2000px;overflow:hidden;pointer-events:none;visibility:hidden;z-index:-1;';
+            document.body.appendChild(sandboxHost);
+          }
+
+          try {
+            return await mermaid.render(
+              diagramId,
+              trimmedCode,
+              sandboxHost ?? undefined
+            );
+          } finally {
+            sandboxHost?.remove();
+            if (typeof document !== 'undefined') {
+              document.getElementById(`d${diagramId}`)?.remove();
+              document.getElementById(diagramId)?.remove();
+            }
+          }
+        });
+
+        if (cancelled || !rendered) {
           return;
         }
 
