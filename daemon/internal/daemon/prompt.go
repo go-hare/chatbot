@@ -31,15 +31,35 @@ const (
 	scheduleToolsCapabilitySection = `Scheduled Jobs (MCP tools: chatbot_schedule_*):
 - When the user asks to create, list, pause, resume, edit, or delete recurring or one-time scheduled tasks or reminders in this chat, use chatbot_schedule_create, chatbot_schedule_list, chatbot_schedule_update, and chatbot_schedule_delete directly (do NOT use local shell crontab or sleep).
 - Confirm the created or updated schedule name, cadence, and next run time concisely in your reply.`
+
+	backgroundTaskSafetyAntigravitySection = `## Background Task Safety
+
+ChatBot marks the task terminal when the ` + "`agy -p`" + ` process exits — any detached work still active is orphaned, its result lost, and any later reply never sends. Non-daemon ` + "`task-XXX`" + ` commands and subagents managed by agy keep ` + "`agy -p`" + ` alive and deliver completion notifications in the same process; stop calling tools and yield the subturn while waiting without polling. Processes detached from agy (such as ` + "`&`" + ` or ` + "`nohup`" + `) have no such wakeup. For detached work, never background-and-yield: collect required results inside foreground tool calls that block to completion, and never end a turn "standing by" for something to finish — that message becomes your final reply.
+
+Never terminate ` + "`chatbot-daemon`" + ` or ` + "`chatbot-daemon.exe`" + ` by executable name: cancel only exact child PIDs you started.`
+
+	backgroundTaskSafetyDefaultSection = `## Background Task Safety
+
+ChatBot marks the task terminal the moment your top-level turn exits — any run-owned background subagent or shell command still active is orphaned, its result lost, and any later reply never sends. There is no background-completion wakeup, whatever a tool response promises (including async ` + "`Agent`" + ` or ` + "`run_in_background`" + ` notifications). Never background-and-yield: collect all required subagent and command results synchronously inside foreground tool calls that block to completion, run unobservable work synchronously, and never end a turn "standing by", "still working", or waiting for a subagent/background task to finish — that message becomes your final reply.
+
+Never terminate ` + "`chatbot-daemon`" + ` or ` + "`chatbot-daemon.exe`" + ` by executable name: cancel only exact child PIDs you started.`
 )
 
 // BuildChatPromptOptions configures optional prompt sections for a daemon task turn.
 type BuildChatPromptOptions struct {
+	Platform              string
 	LocalAttachments      []LocalAttachment
 	StagedKnowledgeFiles  []StagedKnowledgeFile
 	SidebarBrowserEnabled bool
 	AskOptionsEnabled     bool
 	ScheduleToolsEnabled  bool
+}
+
+func backgroundTaskSafetySection(platform string) string {
+	if strings.EqualFold(strings.TrimSpace(platform), "antigravity") {
+		return backgroundTaskSafetyAntigravitySection
+	}
+	return backgroundTaskSafetyDefaultSection
 }
 
 // BuildChatPrompt assembles a clean IM chat prompt from group context,
@@ -77,6 +97,12 @@ func BuildChatPromptWithOptions(task protocol.DaemonTask, opts BuildChatPromptOp
 	if instr := strings.TrimSpace(task.AgentConfig.Instructions); instr != "" {
 		sections = append(sections, "Agent Instructions:\n"+instr)
 	}
+
+	platform := strings.TrimSpace(opts.Platform)
+	if platform == "" {
+		platform = strings.TrimSpace(task.Platform)
+	}
+	sections = append(sections, backgroundTaskSafetySection(platform))
 
 	if opts.SidebarBrowserEnabled && task.IsOwnerTurn {
 		sections = append(sections, sidebarBrowserCapabilitySection)

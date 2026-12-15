@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -172,7 +173,16 @@ func newStartCmd() *cobra.Command {
 			if debug {
 				level = slog.LevelDebug
 			}
-			logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: level}))
+			var logWriter io.Writer = os.Stderr
+			var logPath string
+			if p, logPathErr := daemon.DefaultDaemonLogPath(); logPathErr == nil {
+				if rot, openErr := daemon.OpenDaemonLogWriter(p, daemon.DefaultDaemonLogMaxBytes, daemon.DefaultDaemonLogMaxBackups); openErr == nil {
+					defer rot.Close()
+					logWriter = io.MultiWriter(os.Stderr, rot)
+					logPath = p
+				}
+			}
+			logger := slog.New(slog.NewTextHandler(logWriter, &slog.HandlerOptions{Level: level}))
 
 			d, err := daemon.New(cfg, logger)
 			if err != nil {
@@ -187,6 +197,7 @@ func newStartCmd() *cobra.Command {
 				"server", cfg.ServerURL,
 				"workdir", cfg.Workdir,
 				"concurrency", cfg.MaxConcurrency,
+				"log_file", logPath,
 			)
 			if err := d.Run(ctx); err != nil && ctx.Err() == nil {
 				return err
@@ -237,6 +248,9 @@ func newStatusCmd() *cobra.Command {
 			}
 			if saved.Workdir != "" {
 				fmt.Fprintf(out, "Workdir:     %s\n", saved.Workdir)
+			}
+			if logPath, err := daemon.DefaultDaemonLogPath(); err == nil && logPath != "" {
+				fmt.Fprintf(out, "Log file:    %s\n", logPath)
 			}
 			return nil
 		},

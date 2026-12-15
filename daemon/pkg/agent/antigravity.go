@@ -16,6 +16,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	"chatbot/daemon/pkg/taskfailure"
 )
 
 // antigravityBackend implements Backend by spawning Google's Antigravity CLI
@@ -264,6 +266,31 @@ func (t *antigravityTurn) settledResponse() int {
 	return latest
 }
 
+// toolFinished reports whether a tool step finished after this turn's opening
+// user_input. A resumed conversation may replay earlier steps, so a step at or
+// before the turn start does not count.
+func (t *antigravityTurn) toolFinished() bool {
+	if t.start == nil || t.invalid {
+		return false
+	}
+	for index, step := range t.steps {
+		if index > *t.start && step.kind == "tool" && step.state == "DONE" {
+			return true
+		}
+	}
+	return false
+}
+
+// toolSeen reports whether any tool step appeared in this run, finished or not.
+func (t *antigravityTurn) toolSeen() bool {
+	for _, step := range t.steps {
+		if step.kind == "tool" {
+			return true
+		}
+	}
+	return false
+}
+
 func (t *antigravityTurn) completed(response string) bool {
 	latest := t.settledResponse()
 	return !t.invalid && strings.TrimSpace(response) != "" && t.start != nil && t.steps[*t.start].state == "DONE" &&
@@ -365,6 +392,23 @@ func antigravityResultStatus(status string) string {
 // the connection went away. The stream-interrupted sentence also requires a
 // successful process exit, since a DONE step can precede a genuinely interrupted
 // tool call in the same turn.
+const antigravityUpstreamNotFoundError = "NOT_FOUND (code 404): Requested entity was not found."
+
+var antigravityUpstreamRequestFailedRe = regexp.MustCompile(
+	`^API error \(attempt \d+\): request failed: (?:Post|Get) "https://[A-Za-z0-9.-]+\.googleapis\.com/[^"]*": (.+)$`,
+)
+
+func antigravityTransientMidTurnError(providerError string, toolFinishedThisTurn bool) bool {
+	trimmed := strings.TrimSpace(providerError)
+	if strings.EqualFold(trimmed, antigravityNetworkIssueError) || strings.EqualFold(trimmed, antigravityStreamInterruptedError) {
+		return true
+	}
+	if match := antigravityUpstreamRequestFailedRe.FindStringSubmatch(trimmed); match != nil {
+		return antigravityTransportErrorRe.MatchString(match[1])
+	}
+	return toolFinishedThisTurn && trimmed == antigravityUpstreamNotFoundError
+}
+
 func antigravityCompletedDespiteTrailingNetworkError(providerError, response string, agentResponseDone, exitedSuccessfully bool) bool {
 	if strings.EqualFold(strings.TrimSpace(providerError), antigravityStreamInterruptedError) && !exitedSuccessfully {
 		return false
@@ -651,6 +695,11 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 				// non-zero; the process status alone discards the actionable cause.
 				finalStatus = status
 				finalError = streamResultError
+				if finalStatus == "failed" && antigravityTransientMidTurnError(streamResultError, turn.toolFinished()) &&
+					(sessionID != "" || !turn.toolSeen()) &&
+					!antigravityConversationMissing(streamResultError, opts.ResumeSessionID) {
+					finalError = taskfailure.AntigravityTransientFailurePrefix + ": " + streamResultError
+				}
 				if finalError == "" {
 					finalError = fmt.Sprintf("agy returned status %s", streamResultStatus)
 				}
@@ -723,13 +772,22 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 			usageByModel[model] = usage
 		}
 
+		resumeRejected := false
+		if finalStatus == "failed" && antigravityConversationMissing(finalError, opts.ResumeSessionID) {
+			resumeRejected = true
+			if strings.EqualFold(sessionID, opts.ResumeSessionID) {
+				sessionID = ""
+			}
+		}
+
 		resCh <- Result{
-			Status:     finalStatus,
-			Output:     finalOutput,
-			Error:      finalError,
-			DurationMs: duration.Milliseconds(),
-			SessionID:  sessionID,
-			Usage:      usageByModel,
+			Status:         finalStatus,
+			Output:         finalOutput,
+			Error:          finalError,
+			DurationMs:     duration.Milliseconds(),
+			SessionID:      sessionID,
+			Usage:          usageByModel,
+			ResumeRejected: resumeRejected,
 		}
 	}()
 
@@ -759,6 +817,22 @@ func (b *antigravityBackend) Execute(ctx context.Context, prompt string, opts Ex
 var antigravityConversationIDRe = regexp.MustCompile(
 	`conversation=([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`,
 )
+
+var antigravityConversationMissingRe = regexp.MustCompile(
+	`(?i)conversation "([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})" not found`,
+)
+
+func antigravityConversationMissing(errText, resumeID string) bool {
+	if errText == "" || resumeID == "" {
+		return false
+	}
+	for _, match := range antigravityConversationMissingRe.FindAllStringSubmatch(errText, -1) {
+		if strings.EqualFold(match[1], resumeID) {
+			return true
+		}
+	}
+	return false
+}
 
 // antigravityPrintTimeoutRe matches the glog line agy's printmode.go writes when
 // the print-mode wall-clock budget (--print-timeout) elapses before the agent

@@ -8,7 +8,11 @@ import (
 	"chatbot/daemon/pkg/awakeclock"
 )
 
-const silentResumeRetireThreshold = 5 * time.Minute
+// silentResumeRetireThreshold is how long a RESUMED run must stay completely
+// silent before a user cancellation retires its session. Interactive chat users
+// typically cancel a wedged resume within 1-2 minutes, so 60s breaks stuck
+// resume loops while still keeping instant "oops, wrong message" cancels safe.
+const silentResumeRetireThreshold = 60 * time.Second
 
 // taskOutputObserver records when a backend execution started and whether it
 // produced any agent output, measured on awakeclock so host suspend does not

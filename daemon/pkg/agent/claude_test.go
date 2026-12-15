@@ -1691,3 +1691,57 @@ printf '{"type":"result","subtype":"success","result":"ok"}\n'
 		t.Fatalf("restricted --mcp-config contents = %q, want {}", string(mcpBytes))
 	}
 }
+
+func TestClaudeHandleAssistantTreatsRedactedThinkingAsUnderstood(t *testing.T) {
+	b := &claudeBackend{cfg: Config{Logger: slog.Default()}}
+	ch := make(chan Message, 8)
+	msg := claudeSDKMessage{
+		Type: "assistant",
+		Message: json.RawMessage(`{
+			"id": "msg_redacted_1",
+			"role": "assistant",
+			"model": "claude-opus-5-5",
+			"content": [
+				{"type": "redacted_thinking", "data": "opaque"},
+				{"type": "text", "text": "visible answer"}
+			]
+		}`),
+	}
+	turn := b.handleAssistant(msg, ch, map[string]TokenUsage{}, map[string]struct{}{})
+	if !turn.understood {
+		t.Fatal("expected redacted_thinking + text assistant message to remain understood")
+	}
+	if turn.text != "visible answer" {
+		t.Fatalf("turn.text = %q, want %q", turn.text, "visible answer")
+	}
+
+	onlyRedacted := claudeSDKMessage{
+		Type: "assistant",
+		Message: json.RawMessage(`{
+			"id": "msg_redacted_2",
+			"role": "assistant",
+			"model": "claude-opus-5-5",
+			"content": [{"type": "redacted_thinking", "data": "opaque"}]
+		}`),
+	}
+	turn2 := b.handleAssistant(onlyRedacted, ch, map[string]TokenUsage{}, map[string]struct{}{})
+	if !turn2.understood {
+		t.Fatal("expected redacted_thinking-only assistant message to remain understood")
+	}
+	if got := turn2.resolveFallback("prior answer"); got != "prior answer" {
+		t.Fatalf("resolveFallback = %q, want %q", got, "prior answer")
+	}
+}
+
+func TestClaudeConfigDirOverride(t *testing.T) {
+	t.Setenv("CLAUDE_CONFIG_DIR", "/env/claude")
+	if got, ok := ClaudeConfigDirOverride(nil); !ok || got != "/env/claude" {
+		t.Fatalf("ClaudeConfigDirOverride(nil) = (%q, %v), want (/env/claude, true)", got, ok)
+	}
+	if got, ok := ClaudeConfigDirOverride(map[string]string{"CLAUDE_CONFIG_DIR": "/override/claude"}); !ok || got != "/override/claude" {
+		t.Fatalf("ClaudeConfigDirOverride(override) = (%q, %v), want (/override/claude, true)", got, ok)
+	}
+	if got, ok := ClaudeConfigDirOverride(map[string]string{"CLAUDE_CONFIG_DIR": ""}); ok || got != "" {
+		t.Fatalf("ClaudeConfigDirOverride(empty) = (%q, %v), want (\"\", false)", got, ok)
+	}
+}

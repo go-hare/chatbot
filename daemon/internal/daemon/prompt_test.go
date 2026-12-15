@@ -364,3 +364,27 @@ func TestBuildChatPromptWithKnowledgeFiles(t *testing.T) {
 		t.Fatalf("index-only prompt must not mention local paths:\n%s", indexOnlyPrompt)
 	}
 }
+
+func TestBuildChatPromptIncludesBackgroundTaskSafetyByPlatform(t *testing.T) {
+	t.Parallel()
+
+	claudePrompt := BuildChatPromptWithOptions(protocol.DaemonTask{
+		Platform:    "claude",
+		Prompt:      "实现功能",
+		IsOwnerTurn: true,
+	}, BuildChatPromptOptions{Platform: "claude"})
+	if !strings.Contains(claudePrompt, "## Background Task Safety") ||
+		!strings.Contains(claudePrompt, "There is no background-completion wakeup") {
+		t.Fatalf("expected default Background Task Safety section for claude:\n%s", claudePrompt)
+	}
+
+	agyPrompt := BuildChatPromptWithOptions(protocol.DaemonTask{
+		Platform:    "antigravity",
+		Prompt:      "实现功能",
+		IsOwnerTurn: true,
+	}, BuildChatPromptOptions{Platform: "antigravity"})
+	if !strings.Contains(agyPrompt, "## Background Task Safety") ||
+		!strings.Contains(agyPrompt, "`agy -p`") {
+		t.Fatalf("expected antigravity Background Task Safety section:\n%s", agyPrompt)
+	}
+}

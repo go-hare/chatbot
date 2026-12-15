@@ -363,6 +363,7 @@ func (b *grokBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		startTime := time.Now()
 		finalStatus := "completed"
 		var finalError string
+		var promptStopReason string
 		var sessionID string
 		// Set when the ACP runtime refuses the session we asked to
 		// resume. Only that is curable by starting a fresh session, so
@@ -559,16 +560,10 @@ func (b *grokBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		} else {
 			select {
 			case pr := <-promptDone:
-				switch pr.stopReason {
-				case "cancelled":
+				promptStopReason = pr.stopReason
+				if pr.stopReason == "cancelled" {
 					finalStatus = "aborted"
 					finalError = "grok cancelled the prompt"
-				case "max_tokens":
-					finalStatus = "failed"
-					finalError = "grok reached its maximum generated tokens (max_tokens)"
-				case "max_turn_requests":
-					finalStatus = "failed"
-					finalError = "grok reached its maximum turn requests (max_turn_requests)"
 				}
 				// `session/load` carries no model id (only `session/new`
 				// does), so a resumed session with no configured model would
@@ -615,6 +610,7 @@ func (b *grokBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		// the full text stream, not the deliverable, so a give-up turn that
 		// lands before a tool call stays visible.
 		finalStatus, finalError = promoteACPResultOnProviderError(finalStatus, finalError, providerErrorOutput, providerErr)
+		finalStatus, finalError = failACPRunOnStopReason("grok", finalStatus, finalError, promptStopReason)
 
 		u := c.accumulatedUsage()
 

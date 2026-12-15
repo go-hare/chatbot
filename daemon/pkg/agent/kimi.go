@@ -230,6 +230,7 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		startTime := time.Now()
 		finalStatus := "completed"
 		var finalError string
+		var promptStopReason string
 		var sessionID string
 		// Set when the ACP runtime refuses the session we asked to
 		// resume. Only that is curable by starting a fresh session, so
@@ -442,6 +443,7 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 		} else {
 			select {
 			case pr := <-promptDone:
+				promptStopReason = pr.stopReason
 				if pr.stopReason == "cancelled" {
 					finalStatus = "aborted"
 					finalError = "kimi cancelled the prompt"
@@ -558,6 +560,7 @@ func (b *kimiBackend) Execute(ctx context.Context, prompt string, opts ExecOptio
 				}
 			}
 		}
+		finalStatus, finalError = failACPRunOnStopReason("kimi", finalStatus, finalError, promptStopReason)
 
 		resCh <- Result{
 			Status:         finalStatus,

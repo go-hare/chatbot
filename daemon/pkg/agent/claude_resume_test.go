@@ -162,6 +162,25 @@ func TestClaudeResumeIgnoresResultOfReRunInterruptedTurn(t *testing.T) {
 			t.Fatalf("turn took %s; the empty result was ignored until timeout", elapsed)
 		}
 	})
+
+	// An error result emitted before command_lifecycle started on a pooled
+	// modern CLI must surface immediately rather than hanging until timeout.
+	t.Run("early error result before own command starts does not hang warm pool", func(t *testing.T) {
+		pool := NewWarmSessionPool(WarmSessionPoolConfig{IdleTTL: 30 * time.Second, MaxIdle: 4, Logger: discard})
+		defer pool.Close()
+
+		start := time.Now()
+		r := runVersion("early_resume_error", "2.1.332 (Claude Code)", pool, "continue", "claude-resumed")
+		if r.Status != "failed" || !strings.Contains(r.Error, "No conversation found") {
+			t.Fatalf("turn result = %+v, want failed resume error", r)
+		}
+		if !r.ResumeRejected {
+			t.Fatalf("expected ResumeRejected=true on early resume error, got %+v", r)
+		}
+		if elapsed := time.Since(start); elapsed > 5*time.Second {
+			t.Fatalf("turn took %s; early error result was ignored until timeout", elapsed)
+		}
+	})
 }
 
 func TestClaudeReportsCommandLifecycle(t *testing.T) {
@@ -297,6 +316,18 @@ func runFakeClaudeResumeInterruptedTurn() {
 	orphanNotification := func() {
 		emit(map[string]any{"type": "system", "subtype": "task_notification", "status": "stopped"})
 		emit(map[string]any{"type": "result", "subtype": "success", "result": "", "is_error": false})
+	}
+	if slices.Contains(os.Args, "--resume") && variant == "early_resume_error" {
+		emit(map[string]any{"type": "system", "subtype": "init"})
+		emit(map[string]any{
+			"type":     "result",
+			"subtype":  "error_during_execution",
+			"result":   "No conversation found with session ID: claude-resumed",
+			"is_error": true,
+		})
+		// Stay open waiting on stdin like a pooled stream-json CLI.
+		next(func(map[string]any) bool { return false }, time.Hour)
+		return
 	}
 	if slices.Contains(os.Args, "--resume") && variant == "orphan_notification" {
 		orphanNotification()

@@ -349,6 +349,7 @@ func classifyAgentErrorText(lower string) Reason {
 	//    process_failure with the exit wrapper). See isBunFetchTransportFailure.
 	case isPiProviderNetworkError(lower), isCursorProviderNetworkError(lower),
 		isBunFetchTransportFailure(lower),
+		strings.HasPrefix(lower, AntigravityTransientFailurePrefix),
 		containsAny(lower,
 			"stream disconnected",
 			opencodeStreamEndedPrefix,
@@ -702,6 +703,10 @@ func isPiProviderNetworkError(lower string) bool {
 // guard raises (pkg/agent/opencode.go). Exactly one code path emits it, and it
 // is a PREFIX of the whole error rather than a phrase somewhere inside it, so
 // its presence identifies the failure outright.
+// AntigravityTransientFailurePrefix opens the error the Antigravity adapter
+// reports for a provider failure it judges transient (pkg/agent/antigravity.go).
+const AntigravityTransientFailurePrefix = "agy provider request failed mid-turn"
+
 const (
 	opencodeStreamEndedPrefix = "opencode stream ended"
 	codeartsStreamEndedPrefix = "codearts stream ended"

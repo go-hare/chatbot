@@ -90,6 +90,7 @@ type Daemon struct {
 	runtimes       map[string]runtimeBinding // runtimeID -> binding
 	activeTasks    map[string]*activeTaskHandle
 	codexHomes     map[string]string // scopeKey -> isolated CODEX_HOME temp dir
+	codexHomeMu    sync.Mutex        // serializes CODEX_HOME provisioning/sync
 	inFlightWG     sync.WaitGroup
 	probeFn        func(ctx context.Context, filter []string) []ProbedAgent
 	scanSkillsFn   func(platform string) ([]protocol.SkillEntry, error)
@@ -224,7 +225,7 @@ func (d *Daemon) Close() error {
 	d.codexHomes = make(map[string]string)
 	d.mu.Unlock()
 	for _, dir := range homes {
-		_ = os.RemoveAll(dir)
+		_ = cleanupManagedCodexHome(dir)
 	}
 	return closeErr
 }
@@ -843,18 +844,18 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	taskLog = taskLog.With("task_cwd", taskCwd)
 	taskLog.Info("resolved task execution directory", "restricted", restricted)
 
-	if strings.EqualFold(platform, "codex") && hasNonNullJSON(mcpConfig) && strings.TrimSpace(env["CODEX_HOME"]) == "" {
+	if strings.EqualFold(platform, "codex") && strings.TrimSpace(env["CODEX_HOME"]) == "" {
 		scopeMode := "owner"
 		if restricted {
 			scopeMode = "restricted"
 		}
 		codexScopeKey := scopeMode + ":" + strings.TrimSpace(task.GroupID) + ":" + strings.TrimSpace(task.AgentID) + ":" + strings.TrimSpace(task.RuntimeID)
-		if managedHome, homeErr := d.ensureManagedCodexHome(codexScopeKey); homeErr != nil {
+		if managedHome, homeErr := d.ensureManagedCodexHome(codexScopeKey, priorSessionID, binding.version); homeErr != nil {
 			if restricted {
 				d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare isolated CODEX_HOME: %v", homeErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
 				return
 			}
-			taskLog.Warn("failed preparing isolated CODEX_HOME for managed MCP config", "error", homeErr)
+			taskLog.Warn("failed preparing isolated CODEX_HOME", "error", homeErr)
 		} else {
 			env["CODEX_HOME"] = managedHome
 		}
@@ -932,6 +933,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 
 	prompt := BuildChatPromptWithOptions(task, BuildChatPromptOptions{
+		Platform:              platform,
 		LocalAttachments:      localAttachments,
 		StagedKnowledgeFiles:  stagedKnowledgeFiles,
 		SidebarBrowserEnabled: sidebarBrowserEnabled,
@@ -1000,17 +1002,18 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	var fallbackTextBuf strings.Builder
 	var textMu sync.Mutex
 
-	runTurn := func(turnPrompt string, turnOpts agent.ExecOptions) (agent.Result, *taskOutputObserver, bool, error) {
+	runTurn := func(turnPrompt string, turnOpts agent.ExecOptions) (agent.Result, *taskOutputObserver, bool, int32, error) {
 		obs := &taskOutputObserver{}
 		obs.begin()
 		sess, execErr := backend.Execute(withTaskOutputObserver(taskCtx, obs), turnPrompt, turnOpts)
 		if execErr != nil {
-			return agent.Result{}, obs, false, execErr
+			return agent.Result{}, obs, false, 0, execErr
 		}
 
 		var lastActivityAt atomic.Int64
 		lastActivityAt.Store(int64(awakeclock.Now()))
 		var inFlightTools atomic.Int32
+		var totalTools atomic.Int32
 		var wdFired atomic.Bool
 
 		wdCtx, wdCancel := context.WithCancel(taskCtx)
@@ -1022,7 +1025,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		drainDone := make(chan struct{})
 		go func() {
 			defer close(drainDone)
-			d.drainTaskMessages(taskClient, task.TaskID, sess.Messages, obs, &lastActivityAt, &inFlightTools, &textMu, &reasoningBuf, &fallbackTextBuf, pinSessionEarly, taskLog)
+			d.drainTaskMessages(taskClient, task.TaskID, sess.Messages, obs, &lastActivityAt, &inFlightTools, &totalTools, &textMu, &reasoningBuf, &fallbackTextBuf, pinSessionEarly, taskLog)
 		}()
 
 		var turnRes agent.Result
@@ -1052,15 +1055,64 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		case <-time.After(10 * time.Second):
 			taskLog.Warn("message drain timed out before terminal report")
 		}
-		return turnRes, obs, wdFired.Load(), nil
+		return turnRes, obs, wdFired.Load(), totalTools.Load(), nil
 	}
 
-	res, observer, wdFired, err := runTurn(prompt, opts)
+	evictSession := func(sid string) {
+		sid = strings.TrimSpace(sid)
+		if taskWarmPool != nil && sid != "" {
+			taskWarmPool.Evict(platform, sid)
+		}
+	}
+
+	res, observer, wdFired, toolCount, err := runTurn(prompt, opts)
 	if err != nil {
 		cancelled := handle.cancelled.Load() || errors.Is(taskCtx.Err(), context.Canceled)
 		reason := string(taskfailure.Classify(err.Error()))
 		d.reportFailWithClient(taskClient, task.TaskID, err.Error(), reason, cancelled, priorSessionID, time.Since(startedAt))
 		return
+	}
+
+	if !handle.cancelled.Load() && !wdFired && shouldRetryWithFreshSession(res, priorSessionID, toolCount, platform) {
+		firstResult := res
+		firstUsage := res.Usage
+		firstTools := toolCount
+		failedPriorSession := priorSessionID
+		taskLog.Warn("session resume failed, retrying with fresh session",
+			"prior_session_id", failedPriorSession,
+			"error", res.Error,
+		)
+		evictSession(failedPriorSession)
+		if !res.ResumeRejectedTransient {
+			d.deleteSessionID(task.RuntimeID, task.SessionKey)
+		}
+		pinnedSessionMu.Lock()
+		pinnedSessionID = ""
+		pinnedSessionMu.Unlock()
+		textMu.Lock()
+		reasoningBuf.Reset()
+		fallbackTextBuf.Reset()
+		textMu.Unlock()
+
+		retryOpts := opts
+		retryOpts.ResumeSessionID = ""
+		retryOpts.ResumeExpected = false
+		priorSessionID = ""
+
+		retryRes, retryObs, retryWD, retryTools, retryErr := runTurn(prompt, retryOpts)
+		if retryErr != nil {
+			taskLog.Error("fresh session retry failed to start; keeping original failure", "error", retryErr)
+		} else if retryRes.Status != "completed" && retryRes.SessionID == "" {
+			taskLog.Warn("fresh session retry also failed without establishing a new session",
+				"retry_status", retryRes.Status,
+				"retry_error", retryRes.Error,
+			)
+		} else {
+			observer = retryObs
+			wdFired = retryWD
+		}
+		res, toolCount = reconcileFreshRetryResult(firstResult, firstUsage, firstTools, retryRes, retryTools, retryErr)
+		_ = toolCount
 	}
 
 	// Accumulate outputs and token usage across the primary turn and any mid-flight supplement turns.
@@ -1115,7 +1167,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			followOpts.ResumeSessionID = res.SessionID
 			followOpts.ResumeExpected = true
 		}
-		nextRes, nextObs, nextWD, nextErr := runTurn(sb.String(), followOpts)
+		nextRes, nextObs, nextWD, _, nextErr := runTurn(sb.String(), followOpts)
 		if nextErr != nil {
 			taskLog.Warn("supplement follow-up turn failed to start", "error", nextErr)
 			warnNote := fmt.Sprintf("> ⚠️ 补充指令启动失败：%v", nextErr)
@@ -1151,10 +1203,38 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		res.DurationMs = elapsed.Milliseconds()
 	}
 
-	// Retire stale/rejected sessions so future turns start fresh cleanly.
+	textMu.Lock()
+	reasoning := sanitizeText(redact.Text(reasoningBuf.String()))
+	fallbackText := sanitizeText(redact.Text(fallbackTextBuf.String()))
+	textMu.Unlock()
+
+	finalOutput := sanitizeText(redact.Text(strings.Join(combinedOutputs, "\n\n")))
+	if finalOutput == "" {
+		finalOutput = fallbackText
+	}
+
+	// Retire stale, rejected, or poisoned sessions so future turns start fresh cleanly.
 	silentFor, wasSilent := observer.silentFor()
-	if res.ResumeRejected || shouldRetireSilentResume(res.Status, priorSessionID, silentFor, wasSilent) {
+	poisonCheckRes := res
+	if poisonCheckRes.Status == "completed" && strings.TrimSpace(poisonCheckRes.Output) == "" {
+		poisonCheckRes.Output = finalOutput
+	}
+	poisonReason, isPoisoned := classifySessionPoisoning(platform, poisonCheckRes)
+	silentRetire := shouldRetireSilentResume(res.Status, priorSessionID, silentFor, wasSilent)
+	retireSession := res.ResumeRejected || silentRetire || isPoisoned || (wdFired && priorSessionID != "")
+	if retireSession {
+		taskLog.Warn("retiring session for future turns",
+			"prior_session_id", priorSessionID,
+			"result_session_id", res.SessionID,
+			"resume_rejected", res.ResumeRejected,
+			"silent_retire", silentRetire,
+			"poisoned", isPoisoned,
+			"poison_reason", poisonReason,
+			"watchdog_fired", wdFired,
+		)
 		d.deleteSessionID(task.RuntimeID, task.SessionKey)
+		evictSession(priorSessionID)
+		evictSession(res.SessionID)
 	}
 
 	if handle.cancelled.Load() || res.Status == "cancelled" || res.Status == "aborted" {
@@ -1176,23 +1256,16 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		if errMsg == "" {
 			errMsg = fmt.Sprintf("agent finished with status %q", res.Status)
 		}
-		reason := string(taskfailure.Classify(errMsg))
+		reason := poisonReason
+		if reason == "" {
+			reason = string(taskfailure.Classify(errMsg))
+		}
 		d.reportFailWithClient(taskClient, task.TaskID, errMsg, reason, false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
 		return
 	}
 
-	if res.SessionID != "" {
+	if !retireSession && res.SessionID != "" {
 		d.saveSessionID(task.RuntimeID, task.SessionKey, res.SessionID)
-	}
-
-	textMu.Lock()
-	reasoning := sanitizeText(redact.Text(reasoningBuf.String()))
-	fallbackText := sanitizeText(redact.Text(fallbackTextBuf.String()))
-	textMu.Unlock()
-
-	finalOutput := sanitizeText(redact.Text(strings.Join(combinedOutputs, "\n\n")))
-	if finalOutput == "" {
-		finalOutput = fallbackText
 	}
 
 	var usage map[string]protocol.TokenUsageEntry
@@ -1243,6 +1316,7 @@ func (d *Daemon) drainTaskMessages(
 	observer *taskOutputObserver,
 	lastActivityAt *atomic.Int64,
 	inFlightTools *atomic.Int32,
+	totalTools *atomic.Int32,
 	textMu *sync.Mutex,
 	reasoningBuf *strings.Builder,
 	fallbackTextBuf *strings.Builder,
@@ -1371,6 +1445,9 @@ func (d *Daemon) drainTaskMessages(
 		case agent.MessageToolUse:
 			observer.markOutput()
 			inFlightTools.Add(1)
+			if totalTools != nil {
+				totalTools.Add(1)
+			}
 			mu.Lock()
 			sealPendingLocked()
 			if msg.CallID != "" {
@@ -1669,24 +1746,9 @@ func hasNonNullJSON(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
-func (d *Daemon) ensureManagedCodexHome(scopeKey string) (string, error) {
-	d.mu.RLock()
-	if existing := d.codexHomes[scopeKey]; existing != "" {
-		if info, err := os.Stat(existing); err == nil && info.IsDir() {
-			d.mu.RUnlock()
-			return existing, nil
-		}
-	}
-	d.mu.RUnlock()
-
-	dir, err := os.MkdirTemp("", "chatbot-codex-home-*")
-	if err != nil {
-		return "", err
-	}
-	if err := os.Chmod(dir, 0o700); err != nil {
-		_ = os.RemoveAll(dir)
-		return "", err
-	}
+func (d *Daemon) ensureManagedCodexHome(scopeKey, resumeSessionID, codexVersion string) (string, error) {
+	d.codexHomeMu.Lock()
+	defer d.codexHomeMu.Unlock()
 
 	srcDir := strings.TrimSpace(os.Getenv("CODEX_HOME"))
 	if srcDir == "" {
@@ -1694,31 +1756,31 @@ func (d *Daemon) ensureManagedCodexHome(scopeKey string) (string, error) {
 			srcDir = filepath.Join(home, ".codex")
 		}
 	}
-	if srcDir != "" {
-		if entries, readErr := os.ReadDir(srcDir); readErr == nil {
-			for _, entry := range entries {
-				name := entry.Name()
-				srcPath := filepath.Join(srcDir, name)
-				dstPath := filepath.Join(dir, name)
-				if name == "config.toml" {
-					if data, cfgErr := os.ReadFile(srcPath); cfgErr == nil {
-						_ = os.WriteFile(dstPath, data, 0o600)
-					}
-					continue
-				}
-				_ = os.Symlink(srcPath, dstPath)
-			}
+
+	d.mu.RLock()
+	existing := d.codexHomes[scopeKey]
+	d.mu.RUnlock()
+	if existing != "" {
+		if info, err := os.Stat(existing); err == nil && info.IsDir() {
+			syncManagedCodexHome(existing, srcDir, resumeSessionID, codexVersion, d.logger)
+			return existing, nil
 		}
 	}
+
+	dir, err := os.MkdirTemp("", "chatbot-codex-home-*")
+	if err != nil {
+		return "", err
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = cleanupManagedCodexHome(dir)
+		return "", err
+	}
+
+	syncManagedCodexHome(dir, srcDir, resumeSessionID, codexVersion, d.logger)
 
 	d.mu.Lock()
 	if d.codexHomes == nil {
 		d.codexHomes = make(map[string]string)
-	}
-	if existing := d.codexHomes[scopeKey]; existing != "" {
-		d.mu.Unlock()
-		_ = os.RemoveAll(dir)
-		return existing, nil
 	}
 	d.codexHomes[scopeKey] = dir
 	d.mu.Unlock()
