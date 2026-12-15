@@ -23,8 +23,18 @@ export interface UnreadBoundarySnapshot {
   readonly count: number;
 }
 
+export const DEFAULT_MESSAGE_PAGE_LIMIT = 50;
+
+export interface MessagePageMeta {
+  readonly hasMore: boolean;
+  readonly nextBeforeSeq: number | null;
+}
+
 export interface HydrateMessagesInput {
   readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
+  readonly pageMetaByGroup?: Readonly<
+    Record<string, MessagePageMeta | undefined>
+  >;
   readonly unreadBoundaryByGroup?: Readonly<
     Record<string, UnreadBoundarySnapshot | undefined>
   >;
@@ -162,9 +172,14 @@ function streamingMessageRichness(message: ChatMessage): number {
   const partsWeight =
     message.parts?.reduce((sum, part) => {
       if (part.type === 'tool-call') {
-        return sum + part.argsText.length + (part.result?.length ?? 0) + 1;
+        return (
+          sum +
+          (typeof part.argsText === 'string' ? part.argsText.length : 0) +
+          (part.result?.length ?? 0) +
+          1
+        );
       }
-      return sum + part.text.length + 1;
+      return sum + (typeof part.text === 'string' ? part.text.length : 0) + 1;
     }, 0) ?? 0;
   return (
     message.text.length + (message.reasoning?.length ?? 0) + partsWeight
@@ -363,6 +378,9 @@ export interface SendMessageOptions {
 
 export interface MessageStoreState {
   readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
+  readonly hasMoreByGroup: Readonly<Record<string, boolean>>;
+  readonly nextBeforeSeqByGroup: Readonly<Record<string, number | null>>;
+  readonly loadingOlderByGroup: Readonly<Record<string, boolean>>;
   readonly unreadBoundaryByGroup: Readonly<
     Record<string, UnreadBoundarySnapshot | undefined>
   >;
@@ -374,6 +392,7 @@ export interface MessageStoreState {
   readonly thinkingAgentIdsByGroup: Readonly<Record<string, readonly string[]>>;
   readonly hydrateMessages: (input: HydrateMessagesInput) => void;
   readonly loadGroupMessages: (groupId: string) => Promise<void>;
+  readonly loadOlderMessages: (groupId: string) => Promise<void>;
   readonly sendMessage: (
     groupId: string,
     text: string,
@@ -407,6 +426,9 @@ export interface MessageStoreState {
 
 const INITIAL_STATE = {
   messagesByGroup: {} as Readonly<Record<string, readonly ChatMessage[]>>,
+  hasMoreByGroup: {} as Readonly<Record<string, boolean>>,
+  nextBeforeSeqByGroup: {} as Readonly<Record<string, number | null>>,
+  loadingOlderByGroup: {} as Readonly<Record<string, boolean>>,
   unreadBoundaryByGroup: {} as Readonly<
     Record<string, UnreadBoundarySnapshot | undefined>
   >,
@@ -436,13 +458,21 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     loadedHistoryGroupIds.clear();
     loadingHistoryGroupIds.clear();
     const normalizedByGroup: Record<string, readonly ChatMessage[]> = {};
+    const hasMoreByGroup: Record<string, boolean> = {};
+    const nextBeforeSeqByGroup: Record<string, number | null> = {};
     for (const [groupId, messages] of Object.entries(input.messagesByGroup)) {
       normalizedByGroup[groupId] = normalizeMessages(messages);
       loadedHistoryGroupIds.add(groupId);
+      const meta = input.pageMetaByGroup?.[groupId];
+      hasMoreByGroup[groupId] = meta?.hasMore ?? false;
+      nextBeforeSeqByGroup[groupId] = meta?.nextBeforeSeq ?? null;
     }
 
     set({
       messagesByGroup: normalizedByGroup,
+      hasMoreByGroup,
+      nextBeforeSeqByGroup,
+      loadingOlderByGroup: {},
       unreadBoundaryByGroup: input.unreadBoundaryByGroup ?? {},
       replyTargetByGroup: {},
       pendingAttachmentsByGroup: {},
@@ -460,7 +490,20 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     }
     loadingHistoryGroupIds.add(groupId);
     try {
-      const fetched = await getChatTransport().listMessages(groupId);
+      const transport = getChatTransport();
+      let fetched: readonly ChatMessage[];
+      let hasMore = false;
+      let nextBeforeSeq: number | null = null;
+      if (typeof transport.listMessagesPage === 'function') {
+        const page = await transport.listMessagesPage(groupId, {
+          limit: DEFAULT_MESSAGE_PAGE_LIMIT,
+        });
+        fetched = page.messages;
+        hasMore = page.hasMore;
+        nextBeforeSeq = page.nextBeforeSeq;
+      } else {
+        fetched = await transport.listMessages(groupId);
+      }
       loadedHistoryGroupIds.add(groupId);
       set((state) => {
         const normalizedFetched = normalizeMessages(fetched);
@@ -470,10 +513,76 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
             ...state.messagesByGroup,
             [groupId]: mergeNormalizedMessages(normalizedFetched, existing),
           },
+          hasMoreByGroup: {
+            ...state.hasMoreByGroup,
+            [groupId]: hasMore,
+          },
+          nextBeforeSeqByGroup: {
+            ...state.nextBeforeSeqByGroup,
+            [groupId]: nextBeforeSeq,
+          },
         };
       });
     } finally {
       loadingHistoryGroupIds.delete(groupId);
+    }
+  },
+
+  async loadOlderMessages(groupId: string) {
+    const state = get();
+    if (state.loadingOlderByGroup[groupId] || !state.hasMoreByGroup[groupId]) {
+      return;
+    }
+    const transport = getChatTransport();
+    if (typeof transport.listMessagesPage !== 'function') {
+      return;
+    }
+    const existing = state.messagesByGroup[groupId] ?? [];
+    const fallbackOldestSeq =
+      existing.length > 0 && existing[0].seq > 0 ? existing[0].seq : null;
+    const beforeSeq = state.nextBeforeSeqByGroup[groupId] ?? fallbackOldestSeq;
+    if (!beforeSeq || beforeSeq <= 1) {
+      set((prev) => ({
+        hasMoreByGroup: { ...prev.hasMoreByGroup, [groupId]: false },
+        nextBeforeSeqByGroup: { ...prev.nextBeforeSeqByGroup, [groupId]: null },
+      }));
+      return;
+    }
+    set((prev) => ({
+      loadingOlderByGroup: { ...prev.loadingOlderByGroup, [groupId]: true },
+    }));
+    try {
+      const page = await transport.listMessagesPage(groupId, {
+        limit: DEFAULT_MESSAGE_PAGE_LIMIT,
+        beforeSeq,
+      });
+      set((prev) => {
+        const normalizedOlder = normalizeMessages(page.messages);
+        const current = prev.messagesByGroup[groupId] ?? [];
+        return {
+          messagesByGroup: {
+            ...prev.messagesByGroup,
+            [groupId]: mergeNormalizedMessages(normalizedOlder, current),
+          },
+          hasMoreByGroup: {
+            ...prev.hasMoreByGroup,
+            [groupId]: page.hasMore,
+          },
+          nextBeforeSeqByGroup: {
+            ...prev.nextBeforeSeqByGroup,
+            [groupId]: page.nextBeforeSeq,
+          },
+          loadingOlderByGroup: {
+            ...prev.loadingOlderByGroup,
+            [groupId]: false,
+          },
+        };
+      });
+    } catch (error) {
+      set((prev) => ({
+        loadingOlderByGroup: { ...prev.loadingOlderByGroup, [groupId]: false },
+      }));
+      throw error;
     }
   },
 

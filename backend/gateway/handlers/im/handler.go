@@ -38,6 +38,7 @@ type AgentWorkdirStore = imdao.AgentWorkdirStore
 type DaemonTaskStore = imdao.DaemonTaskStore
 type DaemonTokenStore = imdao.DaemonTokenStore
 type DaemonRuntimeStore = imdao.DaemonRuntimeStore
+type MessagePageStore = imdao.MessagePageStore
 type RateLimitBackend = cluster.RateLimitBackend
 
 type Handler struct {
@@ -58,6 +59,8 @@ type Handler struct {
 	daemonTaskStore        DaemonTaskStore
 	daemonTokenMu          sync.Mutex
 	daemonTokenStore       DaemonTokenStore
+	messagePageMu          sync.Mutex
+	messagePageStore       MessagePageStore
 	daemonRuntimeMu        sync.Mutex
 	daemonRuntimeStore     DaemonRuntimeStore
 	rateLimitBackend       RateLimitBackend
@@ -302,6 +305,24 @@ func (h *Handler) getDaemonTokenStore() DaemonTokenStore {
 		h.daemonTokenStore = imdao.NewMemoryDaemonTokenStore()
 	}
 	return h.daemonTokenStore
+}
+
+func (h *Handler) SetMessagePageStore(s MessagePageStore) {
+	if h == nil {
+		return
+	}
+	h.messagePageMu.Lock()
+	h.messagePageStore = s
+	h.messagePageMu.Unlock()
+}
+
+func (h *Handler) getMessagePageStore() MessagePageStore {
+	if h == nil {
+		return nil
+	}
+	h.messagePageMu.Lock()
+	defer h.messagePageMu.Unlock()
+	return h.messagePageStore
 }
 
 func (h *Handler) SetDaemonRuntimeStore(s DaemonRuntimeStore) {

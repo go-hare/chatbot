@@ -276,11 +276,14 @@ export function extractTouchedFilesFromParts(
       continue;
     }
 
-    const op = resolveToolOperation(part.toolName);
+    const op = typeof part.toolName === 'string' ? resolveToolOperation(part.toolName) : null;
     if (!op || op === 'read') {
       continue;
     }
 
+    if (typeof part.argsText !== 'string' || !part.argsText.trim()) {
+      continue;
+    }
     let parsed: unknown;
     try {
       parsed = JSON.parse(part.argsText);

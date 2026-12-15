@@ -18,6 +18,32 @@ import { useChatMessageContext } from './message/message-context';
 import { useIsInProcessTimeline } from './message/process-group';
 
 const MAX_HINT_LENGTH = 48;
+const MAX_DISPLAY_PAYLOAD_CHARS = 16000;
+
+function clipPayloadForDisplay(raw: string): string {
+  if (raw.length <= MAX_DISPLAY_PAYLOAD_CHARS) {
+    return raw;
+  }
+  return `${raw.slice(0, MAX_DISPLAY_PAYLOAD_CHARS)}\n… (已截断显示，共 ${raw.length} 字符)`;
+}
+
+function isEmptyJsonObjectString(raw: string): boolean {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed === '{}') {
+    return true;
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    return (
+      typeof parsed === 'object' &&
+      parsed !== null &&
+      !Array.isArray(parsed) &&
+      Object.keys(parsed).length === 0
+    );
+  } catch {
+    return false;
+  }
+}
 
 function truncateHint(raw: string, maxLen = MAX_HINT_LENGTH): string {
   const collapsed = raw.replace(/\s+/g, ' ').trim();
@@ -91,7 +117,7 @@ export function extractToolSummaryHint(
     return null;
   }
 
-  const lower = toolName.toLowerCase();
+  const lower = (typeof toolName === 'string' ? toolName : '').toLowerCase();
 
   if (
     lower === 'bash' ||
@@ -230,27 +256,40 @@ export function ToolCallCard({
       ctx?.viewingAgent?.id !== sender.id
   );
 
+  const safeToolName =
+    typeof toolName === 'string' && toolName.trim() ? toolName : 'Tool';
   const isRunning =
     status.type === 'running' || (result === undefined && !isError);
-  const summaryHint = useMemo(
-    () =>
-      isRestrictedToOwner
-        ? null
-        : extractToolSummaryHint(toolName, args, argsText),
-    [isRestrictedToOwner, toolName, args, argsText]
-  );
-  const formattedArgs = useMemo(
-    () =>
-      !expanded || isRestrictedToOwner
-        ? ''
-        : formatStructuredPayload(argsText || args),
-    [expanded, isRestrictedToOwner, argsText, args]
-  );
-  const formattedResult = useMemo(
-    () =>
-      !expanded || isRestrictedToOwner ? '' : formatStructuredPayload(result),
-    [expanded, isRestrictedToOwner, result]
-  );
+  const summaryHint = useMemo(() => {
+    if (isRestrictedToOwner) {
+      return null;
+    }
+    const argHint = extractToolSummaryHint(safeToolName, args, argsText);
+    if (argHint) {
+      return argHint;
+    }
+    if (typeof result === 'string' && result.trim()) {
+      return truncateHint(result);
+    }
+    return null;
+  }, [isRestrictedToOwner, safeToolName, args, argsText, result]);
+  const formattedArgs = useMemo(() => {
+    if (!expanded || isRestrictedToOwner) {
+      return '';
+    }
+    const formatted = formatStructuredPayload(argsText || args);
+    if (!formatted || isEmptyJsonObjectString(formatted)) {
+      return '';
+    }
+    return clipPayloadForDisplay(formatted);
+  }, [expanded, isRestrictedToOwner, argsText, args]);
+  const formattedResult = useMemo(() => {
+    if (!expanded || isRestrictedToOwner) {
+      return '';
+    }
+    const formatted = formatStructuredPayload(result);
+    return formatted ? clipPayloadForDisplay(formatted) : '';
+  }, [expanded, isRestrictedToOwner, result]);
 
   const statusBadge = isRunning ? (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ink/[0.05] px-2 py-0.5 text-2xs font-medium text-ink-muted">

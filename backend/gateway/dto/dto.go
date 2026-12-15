@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 
 	"chatbot/backend/kitex_gen/im"
+	"chatbot/backend/services/im/model"
 )
 
 type PingResponse struct {
@@ -210,6 +211,65 @@ type ContentPart struct {
 	ParentCallID string `json:"parentCallId,omitempty"`
 }
 
+func normalizeContentPart(p ContentPart) ContentPart {
+	if p.Type == "tool-call" {
+		if p.ToolName == "" {
+			p.ToolName = "Tool"
+		}
+		if p.ArgsText == "" {
+			p.ArgsText = "{}"
+		}
+	}
+	return p
+}
+
+// MarshalJSON guarantees required string fields per part type are never omitted
+// by omitempty (which would otherwise reach JS clients as undefined and break
+// callers expecting string argsText/toolName/toolCallId/text).
+func (p ContentPart) MarshalJSON() ([]byte, error) {
+	switch p.Type {
+	case "tool-call":
+		argsText := p.ArgsText
+		if argsText == "" {
+			argsText = "{}"
+		}
+		toolName := p.ToolName
+		if toolName == "" {
+			toolName = "Tool"
+		}
+		return json.Marshal(struct {
+			Type         string `json:"type"`
+			ToolCallID   string `json:"toolCallId"`
+			ToolName     string `json:"toolName"`
+			ArgsText     string `json:"argsText"`
+			Result       string `json:"result,omitempty"`
+			IsError      bool   `json:"isError,omitempty"`
+			ParentCallID string `json:"parentCallId,omitempty"`
+		}{
+			Type:         p.Type,
+			ToolCallID:   p.ToolCallID,
+			ToolName:     toolName,
+			ArgsText:     argsText,
+			Result:       p.Result,
+			IsError:      p.IsError,
+			ParentCallID: p.ParentCallID,
+		})
+	case "text", "reasoning":
+		return json.Marshal(struct {
+			Type         string `json:"type"`
+			Text         string `json:"text"`
+			ParentCallID string `json:"parentCallId,omitempty"`
+		}{
+			Type:         p.Type,
+			Text:         p.Text,
+			ParentCallID: p.ParentCallID,
+		})
+	default:
+		type contentPartAlias ContentPart
+		return json.Marshal(contentPartAlias(p))
+	}
+}
+
 func EncodeSubagentChildPart(parentCallID string, child ContentPart) *im.ContentPart {
 	child.ParentCallID = ""
 	encoded, _ := json.Marshal(child)
@@ -290,6 +350,13 @@ type ChatMessage struct {
 	Reactions   []MessageReaction   `json:"reactions,omitempty"`
 	CreatedAt   string              `json:"createdAt"`
 	Status      string              `json:"status"`
+}
+
+type ChatMessagesPage struct {
+	Messages      []ChatMessage `json:"messages"`
+	Limit         int           `json:"limit"`
+	HasMore       bool          `json:"hasMore"`
+	NextBeforeSeq *int64        `json:"nextBeforeSeq"`
 }
 
 type IssueStatusEntry struct {
@@ -686,11 +753,11 @@ func FromMessage(m *im.ChatMessage) ChatMessage {
 		}
 		if p.Type == SubagentChildPartType {
 			if decoded, ok := DecodeSubagentChildPart(p); ok {
-				parts = append(parts, decoded)
+				parts = append(parts, normalizeContentPart(decoded))
 				continue
 			}
 		}
-		parts = append(parts, ContentPart{
+		parts = append(parts, normalizeContentPart(ContentPart{
 			Type:       p.Type,
 			Text:       p.Text,
 			ToolCallID: p.ToolCallId,
@@ -698,7 +765,7 @@ func FromMessage(m *im.ChatMessage) ChatMessage {
 			ArgsText:   p.ArgsText,
 			Result:     p.Result_,
 			IsError:    p.IsError,
-		})
+		}))
 	}
 	atts := make([]MessageAttachment, len(m.Attachments))
 	for i, a := range m.Attachments {
@@ -740,6 +807,89 @@ func FromMessage(m *im.ChatMessage) ChatMessage {
 		Attachments: atts,
 		ReplyToSeq:  m.ReplyToSeq,
 		ReadByIDs:   m.ReadByIds,
+		Reactions:   reactions,
+		CreatedAt:   m.CreatedAt,
+		Status:      m.Status,
+	}
+}
+
+func FromModelMessage(m model.ChatMessage) ChatMessage {
+	parts := make([]ContentPart, 0, len(m.Parts))
+	for _, p := range m.Parts {
+		if p.Type == SubagentChildPartType {
+			if decoded, ok := DecodeSubagentChildPart(&im.ContentPart{
+				Type:       p.Type,
+				Text:       p.Text,
+				ToolCallId: p.ToolCallID,
+			}); ok {
+				parts = append(parts, normalizeContentPart(decoded))
+				continue
+			}
+		}
+		parts = append(parts, normalizeContentPart(ContentPart{
+			Type:       p.Type,
+			Text:       p.Text,
+			ToolCallID: p.ToolCallID,
+			ToolName:   p.ToolName,
+			ArgsText:   p.ArgsText,
+			Result:     p.Result,
+			IsError:    p.IsError,
+		}))
+	}
+	atts := make([]MessageAttachment, len(m.Attachments))
+	for i, a := range m.Attachments {
+		atts[i] = MessageAttachment{
+			ID:       a.ID,
+			Name:     a.Name,
+			MimeType: a.MimeType,
+			Size:     a.Size,
+			URL:      a.URL,
+			Width:    a.Width,
+			Height:   a.Height,
+		}
+	}
+	reactions := make([]MessageReaction, len(m.Reactions))
+	for i, r := range m.Reactions {
+		ids := r.MemberIDs
+		if ids == nil {
+			ids = []string{}
+		}
+		reactions[i] = MessageReaction{Emoji: r.Emoji, MemberIDs: ids}
+	}
+	var wm *WakeMode
+	if m.Sender.WakeModeKind != "" {
+		wm = &WakeMode{Kind: m.Sender.WakeModeKind, IntervalMinutes: m.Sender.WakeIntervalMinutes}
+	}
+	sender := Sender{
+		Kind:                 m.Sender.Kind,
+		ID:                   m.Sender.ID,
+		Name:                 m.Sender.Name,
+		Avatar:               m.Sender.Avatar,
+		IsSelf:               m.Sender.IsSelf,
+		Intro:                m.Sender.Intro,
+		AcceptFriendRequests: m.Sender.AcceptFriendRequests,
+		CardCode:             m.Sender.CardCode,
+		Platform:             m.Sender.Platform,
+		Badge:                m.Sender.Badge,
+		WakeState:            m.Sender.WakeState,
+		WakeMode:             wm,
+		OwnerID:              m.Sender.OwnerID,
+		OwnerName:            m.Sender.OwnerName,
+	}
+	return ChatMessage{
+		ID:          m.ID,
+		GroupID:     m.GroupID,
+		Seq:         m.Seq,
+		OpKey:       m.OpKey,
+		Kind:        m.Kind,
+		Sender:      sender,
+		Text:        m.Text,
+		Parts:       parts,
+		Summary:     m.Summary,
+		Reasoning:   m.Reasoning,
+		Attachments: atts,
+		ReplyToSeq:  m.ReplyToSeq,
+		ReadByIDs:   m.ReadByIDs,
 		Reactions:   reactions,
 		CreatedAt:   m.CreatedAt,
 		Status:      m.Status,

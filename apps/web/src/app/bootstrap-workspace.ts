@@ -1,7 +1,9 @@
 import { resetAgentStore, useAgentStore } from '@chatbot/agent-data-access';
 import {
+  DEFAULT_MESSAGE_PAGE_LIMIT,
   resetMessageStore,
   useMessageStore,
+  type MessagePageMeta,
   type UnreadBoundarySnapshot,
 } from '@chatbot/chat-data-access';
 import {
@@ -212,7 +214,14 @@ async function syncActiveGroupMessages(
   groupId: string,
   generation: number
 ): Promise<void> {
-  const fetched = await transport.listMessages(groupId);
+  const fetched =
+    typeof transport.listMessagesPage === 'function'
+      ? (
+          await transport.listMessagesPage(groupId, {
+            limit: DEFAULT_MESSAGE_PAGE_LIMIT,
+          })
+        ).messages
+      : await transport.listMessages(groupId);
   if (generation !== transportSubscriptionGeneration) {
     return;
   }
@@ -615,6 +624,7 @@ async function hydrateWorkspaceFromTransport(
   const firstGroup = groups[0] ?? null;
   const firstGroupId = firstGroup?.id ?? null;
   const messagesByGroup: Record<string, readonly ChatMessage[]> = {};
+  const pageMetaByGroup: Record<string, MessagePageMeta | undefined> = {};
   const unreadBoundaryByGroup: Record<
     string,
     UnreadBoundarySnapshot | undefined
@@ -622,11 +632,24 @@ async function hydrateWorkspaceFromTransport(
   const knowledgeByGroup: Record<string, readonly KnowledgeFile[]> = {};
 
   if (firstGroupId) {
-    const [initialMessages, initialKnowledge] = await Promise.all([
-      transport.listMessages(firstGroupId),
+    const [initialMessagesResult, initialKnowledge] = await Promise.all([
+      typeof transport.listMessagesPage === 'function'
+        ? transport.listMessagesPage(firstGroupId, {
+            limit: DEFAULT_MESSAGE_PAGE_LIMIT,
+          })
+        : transport.listMessages(firstGroupId).then((messages) => ({
+            messages,
+            limit: DEFAULT_MESSAGE_PAGE_LIMIT,
+            hasMore: false,
+            nextBeforeSeq: null,
+          })),
       transport.listKnowledgeFiles(firstGroupId),
     ]);
-    messagesByGroup[firstGroupId] = initialMessages;
+    messagesByGroup[firstGroupId] = initialMessagesResult.messages;
+    pageMetaByGroup[firstGroupId] = {
+      hasMore: initialMessagesResult.hasMore,
+      nextBeforeSeq: initialMessagesResult.nextBeforeSeq,
+    };
     knowledgeByGroup[firstGroupId] = initialKnowledge;
 
     if (firstGroup && firstGroup.unreadCount > 0) {
@@ -675,6 +698,7 @@ async function hydrateWorkspaceFromTransport(
   useGroupStore.getState().hydrateGroups(groups, firstGroupId);
   useMessageStore.getState().hydrateMessages({
     messagesByGroup,
+    pageMetaByGroup,
     unreadBoundaryByGroup,
     selfUser: currentUser,
     agents: availableAgents,

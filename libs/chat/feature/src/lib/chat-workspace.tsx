@@ -168,6 +168,13 @@ function ChatWorkspaceInner({
   const messages = useMessageStore(
     (s) => s.messagesByGroup[groupId] ?? EMPTY_MESSAGES
   );
+  const hasMoreOlderMessages = useMessageStore(
+    (s) => s.hasMoreByGroup[groupId] ?? false
+  );
+  const isLoadingOlderMessages = useMessageStore(
+    (s) => s.loadingOlderByGroup[groupId] ?? false
+  );
+  const loadOlderMessages = useMessageStore((s) => s.loadOlderMessages);
   const replyTarget = useMessageStore(
     (s) => s.replyTargetByGroup[groupId] ?? null
   );
@@ -490,6 +497,9 @@ function ChatWorkspaceInner({
       thinkingAgents={thinkingAgents}
       isRunning={isRunning}
       replyTarget={replyTarget}
+      hasMoreOlderMessages={hasMoreOlderMessages}
+      isLoadingOlderMessages={isLoadingOlderMessages}
+      onLoadOlderMessages={() => loadOlderMessages(groupId)}
       onClearReply={() => setReplyTarget(groupId, null)}
       onReplyMessage={handleReplyMessage}
       onRecallMessage={handleRecallMessage}

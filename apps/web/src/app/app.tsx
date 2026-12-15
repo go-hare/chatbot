@@ -9,6 +9,7 @@ import {
 import { useAgentStore } from '@chatbot/agent-data-access';
 import { useMessageStore } from '@chatbot/chat-data-access';
 import { ChatWorkspace } from '@chatbot/chat-feature';
+import { ErrorBoundary } from './app-error-boundary';
 import {
   AppUpdateButton,
   CanvasPreviewSidebar,
@@ -1292,20 +1293,22 @@ export function App() {
                     onJumpToMessages={() => ui.setActivePaneTab('messages')}
                   />
                 ) : (
-                  <ChatWorkspace
-                    activeGroup={view.activeGroup}
-                    groupWorkdir={view.boundIssue?.workdir}
-                    currentUser={view.currentUser}
-                    settings={view.settings}
-                    viewingAgent={view.selectedRailAgent}
-                    onSwitchToSelf={ui.switchToSelf}
-                    topBannerSlot={onboardingBanner}
-                    pendingMentionRequest={ui.pendingMentionRequest}
-                    onConsumeMentionRequest={ui.consumeMentionRequest}
-                    pendingQuoteRequest={ui.pendingQuoteRequest}
-                    onConsumeQuoteRequest={ui.consumeQuoteRequest}
-                    onSelectSender={ui.openMemberProfile}
-                  />
+                  <ErrorBoundary resetKeys={[view.activeGroup?.id ?? '']}>
+                    <ChatWorkspace
+                      activeGroup={view.activeGroup}
+                      groupWorkdir={view.boundIssue?.workdir}
+                      currentUser={view.currentUser}
+                      settings={view.settings}
+                      viewingAgent={view.selectedRailAgent}
+                      onSwitchToSelf={ui.switchToSelf}
+                      topBannerSlot={onboardingBanner}
+                      pendingMentionRequest={ui.pendingMentionRequest}
+                      onConsumeMentionRequest={ui.consumeMentionRequest}
+                      pendingQuoteRequest={ui.pendingQuoteRequest}
+                      onConsumeQuoteRequest={ui.consumeQuoteRequest}
+                      onSelectSender={ui.openMemberProfile}
+                    />
+                  </ErrorBoundary>
                 )}
               </div>
 

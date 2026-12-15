@@ -137,3 +137,57 @@ func TestDecodeSubagentChildPartInvalidAndFallback(t *testing.T) {
 		t.Fatalf("expected parentCallId in JSON output, got %s", raw)
 	}
 }
+
+func TestContentPartMarshalJSONPreservesRequiredStringFields(t *testing.T) {
+	msg := dto.FromMessage(&im.ChatMessage{
+		Id:   "msg-orphan-result",
+		Text: "done",
+		Parts: []*im.ContentPart{
+			{
+				Type:       "tool-call",
+				ToolCallId: "call_orphan_1",
+				ToolName:   "",
+				ArgsText:   "",
+				Result_:    "ok",
+			},
+			{
+				Type: "text",
+				Text: "",
+			},
+			{
+				Type: "reasoning",
+				Text: "",
+			},
+		},
+	})
+
+	if msg.Parts[0].ArgsText != "{}" {
+		t.Fatalf("orphan tool-call ArgsText = %q, want {}", msg.Parts[0].ArgsText)
+	}
+	if msg.Parts[0].ToolName != "Tool" {
+		t.Fatalf("orphan tool-call ToolName = %q, want Tool", msg.Parts[0].ToolName)
+	}
+
+	raw, err := json.Marshal(msg.Parts)
+	if err != nil {
+		t.Fatalf("marshal parts failed: %v", err)
+	}
+	var decoded []map[string]any
+	if err := json.Unmarshal(raw, &decoded); err != nil {
+		t.Fatalf("unmarshal parts failed: %v", err)
+	}
+	if len(decoded) != 3 {
+		t.Fatalf("len(decoded) = %d, want 3", len(decoded))
+	}
+	for _, field := range []string{"toolCallId", "toolName", "argsText"} {
+		if _, ok := decoded[0][field].(string); !ok {
+			t.Fatalf("tool-call missing string field %q in %s", field, raw)
+		}
+	}
+	if _, ok := decoded[1]["text"].(string); !ok {
+		t.Fatalf("empty text part missing string field text in %s", raw)
+	}
+	if _, ok := decoded[2]["text"].(string); !ok {
+		t.Fatalf("empty reasoning part missing string field text in %s", raw)
+	}
+}

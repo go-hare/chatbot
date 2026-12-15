@@ -28,6 +28,7 @@ import type {
   JoinGroupByInviteResult,
   JoinWorkspaceResponse,
   KnowledgeFile,
+  MessageContentPart,
   MessagePartDeltaType,
   MessageReaction,
   MessageStatus,
@@ -58,7 +59,9 @@ import type {
   WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 import type {
+  ChatMessagesPage,
   ChatTransport,
+  ListMessagesPageOptions,
   RealtimeEventListener,
   RemoveWorkspaceMemberResult,
 } from './chat-transport';
@@ -145,6 +148,80 @@ function isMessageStatus(value: unknown): value is MessageStatus {
   );
 }
 
+function normalizeIncomingContentPart(raw: unknown): MessageContentPart | null {
+  if (!isRecord(raw) || typeof raw['type'] !== 'string') {
+    return null;
+  }
+  const parentCallId =
+    typeof raw['parentCallId'] === 'string' && raw['parentCallId'].trim().length > 0
+      ? raw['parentCallId'].trim()
+      : undefined;
+  if (raw['type'] === 'tool-call') {
+    const toolCallId =
+      typeof raw['toolCallId'] === 'string' ? raw['toolCallId'] : '';
+    const toolName =
+      typeof raw['toolName'] === 'string' && raw['toolName'].trim().length > 0
+        ? raw['toolName']
+        : 'Tool';
+    const argsText =
+      typeof raw['argsText'] === 'string' && raw['argsText'].length > 0
+        ? raw['argsText']
+        : '{}';
+    return {
+      type: 'tool-call',
+      toolCallId,
+      toolName,
+      argsText,
+      ...(typeof raw['result'] === 'string' ? { result: raw['result'] } : {}),
+      ...(typeof raw['isError'] === 'boolean' ? { isError: raw['isError'] } : {}),
+      ...(parentCallId !== undefined ? { parentCallId } : {}),
+    };
+  }
+  if (raw['type'] === 'text' || raw['type'] === 'reasoning') {
+    return {
+      type: raw['type'],
+      text: typeof raw['text'] === 'string' ? raw['text'] : '',
+      ...(parentCallId !== undefined ? { parentCallId } : {}),
+    };
+  }
+  return null;
+}
+
+export function normalizeIncomingChatMessage(message: ChatMessage): ChatMessage {
+  if (!Array.isArray(message.parts) || message.parts.length === 0) {
+    return message;
+  }
+  let changed = false;
+  const normalizedParts: MessageContentPart[] = [];
+  for (const rawPart of message.parts) {
+    const rec = rawPart as unknown as Record<string, unknown>;
+    const needsFix =
+      !isRecord(rec) ||
+      (rec['type'] === 'tool-call' &&
+        (typeof rec['argsText'] !== 'string' ||
+          typeof rec['toolName'] !== 'string' ||
+          typeof rec['toolCallId'] !== 'string')) ||
+      ((rec['type'] === 'text' || rec['type'] === 'reasoning') &&
+        typeof rec['text'] !== 'string');
+    if (needsFix) {
+      changed = true;
+      const fixed = normalizeIncomingContentPart(rawPart);
+      if (fixed) {
+        normalizedParts.push(fixed);
+      }
+    } else {
+      normalizedParts.push(rawPart);
+    }
+  }
+  if (!changed) {
+    return message;
+  }
+  return {
+    ...message,
+    parts: normalizedParts,
+  };
+}
+
 export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null {
   let parsed: unknown;
   try {
@@ -164,7 +241,9 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
       }
       return {
         type: 'message.created',
-        message: parsed['message'] as unknown as ChatMessage,
+        message: normalizeIncomingChatMessage(
+          parsed['message'] as unknown as ChatMessage
+        ),
       };
     }
 
@@ -250,7 +329,9 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
         messageId: parsed['messageId'],
         status: isMessageStatus(parsed['status']) ? parsed['status'] : undefined,
         message: isRecord(parsed['message'])
-          ? (parsed['message'] as unknown as ChatMessage)
+          ? normalizeIncomingChatMessage(
+              parsed['message'] as unknown as ChatMessage
+            )
           : undefined,
       };
     }
@@ -970,16 +1051,52 @@ export class HttpChatTransport implements ChatTransport {
   // Messages
   // ============================================================================
 
-  listMessages(groupId: string): Promise<ChatMessage[]> {
-    return this.request<ChatMessage[]>(
+  async listMessages(groupId: string): Promise<ChatMessage[]> {
+    const list = await this.request<ChatMessage[]>(
       'GET',
       `/api/v1/groups/${encodeURIComponent(groupId)}/messages`
     );
+    return list.map(normalizeIncomingChatMessage);
   }
 
-  sendMessage(input: SendMessageInput): Promise<ChatMessage> {
+  async listMessagesPage(
+    groupId: string,
+    options?: ListMessagesPageOptions
+  ): Promise<ChatMessagesPage> {
+    const params = new URLSearchParams();
+    if (
+      typeof options?.limit === 'number' &&
+      Number.isFinite(options.limit) &&
+      options.limit > 0
+    ) {
+      params.set('limit', String(Math.floor(options.limit)));
+    }
+    if (
+      typeof options?.beforeSeq === 'number' &&
+      Number.isFinite(options.beforeSeq) &&
+      options.beforeSeq > 0
+    ) {
+      params.set('beforeSeq', String(Math.floor(options.beforeSeq)));
+    }
+    const qs = params.toString();
+    const page = await this.request<ChatMessagesPage>(
+      'GET',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/messages/page${qs ? `?${qs}` : ''}`
+    );
+    return {
+      messages: Array.isArray(page.messages)
+        ? page.messages.map(normalizeIncomingChatMessage)
+        : [],
+      limit: typeof page.limit === 'number' ? page.limit : (options?.limit ?? 50),
+      hasMore: Boolean(page.hasMore),
+      nextBeforeSeq:
+        typeof page.nextBeforeSeq === 'number' ? page.nextBeforeSeq : null,
+    };
+  }
+
+  async sendMessage(input: SendMessageInput): Promise<ChatMessage> {
     this.ensureRealtimeConnected();
-    return this.request<ChatMessage>(
+    const msg = await this.request<ChatMessage>(
       'POST',
       `/api/v1/groups/${encodeURIComponent(input.groupId)}/messages`,
       {
@@ -989,6 +1106,7 @@ export class HttpChatTransport implements ChatTransport {
         opKey: input.opKey ?? '',
       }
     );
+    return normalizeIncomingChatMessage(msg);
   }
 
   async recallMessage(groupId: string, seq: number): Promise<void> {

@@ -65,7 +65,9 @@ import {
   type WorkspaceMember,
 } from '@chatbot/shared-util-domain';
 import type {
+  ChatMessagesPage,
   ChatTransport,
+  ListMessagesPageOptions,
   RealtimeEventListener,
   RemoveWorkspaceMemberResult,
 } from './chat-transport';
@@ -1191,6 +1193,32 @@ export class MockChatTransport implements ChatTransport {
       ...(message.parts ? { parts: [...message.parts] } : {}),
       ...(message.readByIds ? { readByIds: [...message.readByIds] } : {}),
     }));
+  }
+
+  async listMessagesPage(
+    groupId: string,
+    options?: ListMessagesPageOptions
+  ): Promise<ChatMessagesPage> {
+    const limit =
+      typeof options?.limit === 'number' && options.limit > 0
+        ? Math.min(100, Math.floor(options.limit))
+        : 50;
+    const beforeSeq =
+      typeof options?.beforeSeq === 'number' && options.beforeSeq > 0
+        ? Math.floor(options.beforeSeq)
+        : 0;
+    const all = await this.listMessages(groupId);
+    const filtered =
+      beforeSeq > 0 ? all.filter((m) => m.seq < beforeSeq) : all;
+    const hasMore = filtered.length > limit;
+    const slice = hasMore ? filtered.slice(filtered.length - limit) : filtered;
+    const nextBeforeSeq = hasMore && slice.length > 0 ? slice[0].seq : null;
+    return {
+      messages: slice,
+      limit,
+      hasMore,
+      nextBeforeSeq,
+    };
   }
 
   async sendMessage(input: SendMessageInput): Promise<ChatMessage> {

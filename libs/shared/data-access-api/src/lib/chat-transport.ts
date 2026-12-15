@@ -62,6 +62,18 @@ export interface RemoveWorkspaceMemberResult {
   readonly unmountedAgentIds: readonly string[];
 }
 
+export interface ListMessagesPageOptions {
+  readonly limit?: number;
+  readonly beforeSeq?: number;
+}
+
+export interface ChatMessagesPage {
+  readonly messages: readonly ChatMessage[];
+  readonly limit: number;
+  readonly hasMore: boolean;
+  readonly nextBeforeSeq: number | null;
+}
+
 export interface ChatTransport {
   // Auth & Personal Access Tokens
   getAuthSession(): Promise<AuthSessionPayload | null>;
@@ -119,6 +131,10 @@ export interface ChatTransport {
 
   // Messages
   listMessages(groupId: string): Promise<ChatMessage[]>;
+  listMessagesPage?(
+    groupId: string,
+    options?: ListMessagesPageOptions
+  ): Promise<ChatMessagesPage>;
   sendMessage(input: SendMessageInput): Promise<ChatMessage>;
   recallMessage(groupId: string, seq: number): Promise<void>;
   toggleReaction(

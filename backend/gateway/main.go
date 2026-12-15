@@ -156,6 +156,7 @@ func run() error {
 			return fmt.Errorf("初始化 Daemon Runtime 绑定表失败: %w", drtErr)
 		}
 		handler.SetDaemonRuntimeStore(pgDaemonRuntimeStore)
+		handler.SetMessagePageStore(imdao.NewPostgresMessagePageStore(schedDB.GORM()))
 	} else {
 		slog.Warn("网关未配置 DATABASE_DSN，邀请链接、好友关系、任务与 Agent 执行目录存储正运行在隔离的内存回退模式，无法与远程 IM 进程共享状态")
 	}

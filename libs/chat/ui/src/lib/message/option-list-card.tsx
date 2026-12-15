@@ -31,8 +31,8 @@ function normalizeToolSegment(raw: string): string {
     .toLowerCase();
 }
 
-export function isOptionListToolName(toolName: string): boolean {
-  const trimmed = toolName.trim();
+export function isOptionListToolName(toolName?: string): boolean {
+  const trimmed = typeof toolName === 'string' ? toolName.trim() : '';
   if (!trimmed) {
     return false;
   }
@@ -85,12 +85,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function parseArgsObject(
   args: unknown,
-  argsText: string
+  argsText?: string
 ): Record<string, unknown> | null {
   if (isPlainRecord(args) && Object.keys(args).length > 0) {
     return args;
   }
-  const trimmed = argsText.trim();
+  const trimmed = typeof argsText === 'string' ? argsText.trim() : '';
   if (!trimmed) {
     return null;
   }

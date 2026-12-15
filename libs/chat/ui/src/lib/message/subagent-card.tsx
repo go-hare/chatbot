@@ -44,8 +44,8 @@ const SUBAGENT_TOOL_NAMES: ReadonlySet<string> = new Set([
 const MAX_TITLE_FROM_PROMPT_LENGTH = 56;
 const MAX_INLINE_RESULT_LENGTH = 260;
 
-export function isSubagentToolName(toolName: string): boolean {
-  const normalized = toolName.trim().toLowerCase();
+export function isSubagentToolName(toolName?: string): boolean {
+  const normalized = typeof toolName === 'string' ? toolName.trim().toLowerCase() : '';
   if (!normalized) {
     return false;
   }
@@ -71,12 +71,12 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
 
 function parseArgsObject(
   args: unknown,
-  argsText: string
+  argsText?: string
 ): Record<string, unknown> | null {
   if (isPlainRecord(args) && Object.keys(args).length > 0) {
     return args;
   }
-  const trimmed = argsText.trim();
+  const trimmed = typeof argsText === 'string' ? argsText.trim() : '';
   if (!trimmed) {
     return null;
   }

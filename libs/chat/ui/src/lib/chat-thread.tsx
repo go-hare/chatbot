@@ -18,7 +18,7 @@ import {
   type Sender,
 } from '@chatbot/shared-util-domain';
 import { AgentAvatar, cn } from '@chatbot/shared-ui';
-import { ArrowDown, Sparkles } from 'lucide-react';
+import { ArrowDown, Loader2, Sparkles } from 'lucide-react';
 import { ChatComposer, type ComposerCaretRequest } from './chat-composer';
 import {
   ChatMessageContextProvider,
@@ -51,6 +51,9 @@ export interface ChatThreadProps {
   readonly members?: readonly Sender[];
   readonly thinkingAgents: readonly AgentSender[];
   readonly isRunning: boolean;
+  readonly hasMoreOlderMessages?: boolean;
+  readonly isLoadingOlderMessages?: boolean;
+  readonly onLoadOlderMessages?: () => void | Promise<void>;
   readonly replyTarget: ChatMessage | null;
   readonly onClearReply: () => void;
   readonly onReplyMessage: (message: ChatMessage) => void;
@@ -94,6 +97,9 @@ export function ChatThread({
   members = [],
   thinkingAgents,
   isRunning,
+  hasMoreOlderMessages = false,
+  isLoadingOlderMessages = false,
+  onLoadOlderMessages,
   replyTarget,
   onClearReply,
   onReplyMessage,
@@ -152,6 +158,25 @@ export function ChatThread({
       findReplyMessageForSeq,
     ]
   );
+
+  const viewportRef = useRef<HTMLDivElement>(null);
+  const handleLoadOlderClick = async () => {
+    if (!onLoadOlderMessages || isLoadingOlderMessages) {
+      return;
+    }
+    const viewport = viewportRef.current;
+    const prevHeight = viewport?.scrollHeight ?? 0;
+    const prevTop = viewport?.scrollTop ?? 0;
+    await onLoadOlderMessages();
+    if (viewport && typeof requestAnimationFrame === 'function') {
+      requestAnimationFrame(() => {
+        const delta = viewport.scrollHeight - prevHeight;
+        if (delta > 0) {
+          viewport.scrollTop = prevTop + delta;
+        }
+      });
+    }
+  };
 
   const dragCounterRef = useRef(0);
   const [dragKind, setDragKind] = useState<'files' | 'preview-tab' | null>(null);
@@ -274,11 +299,29 @@ export function ChatThread({
         ) : null}
 
         <ThreadPrimitive.Viewport
+          ref={viewportRef}
           className={cn(
             'flex min-h-0 flex-1 flex-col overflow-y-auto pt-4 [mask-image:linear-gradient(transparent_0,#000_22px_100%)]',
             density === 'compact' ? 'space-y-0.5' : 'space-y-1'
           )}
         >
+          {hasMoreOlderMessages && onLoadOlderMessages ? (
+            <div className="mx-auto flex w-full max-w-[820px] justify-center px-6 pt-1 pb-2">
+              <button
+                type="button"
+                disabled={isLoadingOlderMessages}
+                onClick={handleLoadOlderClick}
+                className="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface/90 px-3.5 text-ui-xs font-medium text-ink-secondary shadow-xs transition-colors hover:border-line-strong hover:bg-surface-muted hover:text-ink disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                {isLoadingOlderMessages ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                ) : null}
+                <span>
+                  {isLoadingOlderMessages ? '正在加载更早消息…' : '加载更早消息'}
+                </span>
+              </button>
+            </div>
+          ) : null}
           <ThreadPrimitive.Empty>
             <div className="mx-auto flex max-w-md flex-1 flex-col items-center justify-center px-6 py-16 text-center">
               <div className="mb-4 flex h-12 w-12 items-center justify-center rounded-2xl bg-surface-muted text-ink">

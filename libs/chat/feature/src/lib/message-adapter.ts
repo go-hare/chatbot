@@ -51,8 +51,8 @@ type ReadonlyJsonValue =
 
 type ReadonlyJsonObject = { readonly [key: string]: ReadonlyJsonValue };
 
-function parseToolArgsObject(argsText: string): ReadonlyJsonObject {
-  const trimmed = argsText.trim();
+function parseToolArgsObject(argsText?: string): ReadonlyJsonObject {
+  const trimmed = typeof argsText === 'string' ? argsText.trim() : '';
   if (!trimmed) {
     return {};
   }
@@ -139,8 +139,11 @@ export function convertChatMessageToThreadMessageLike(
         continue;
       }
       if (part.type === 'reasoning') {
-        parts.push({ type: 'reasoning', text: part.text });
+        parts.push({ type: 'reasoning', text: typeof part.text === 'string' ? part.text : '' });
       } else if (part.type === 'tool-call') {
+        const safeArgsText = typeof part.argsText === 'string' ? part.argsText : '';
+        const safeToolName = typeof part.toolName === 'string' && part.toolName ? part.toolName : 'Tool';
+        const safeToolCallId = typeof part.toolCallId === 'string' ? part.toolCallId : '';
         const resolvedResult =
           part.result !== undefined
             ? part.result
@@ -149,15 +152,15 @@ export function convertChatMessageToThreadMessageLike(
               : undefined;
         parts.push({
           type: 'tool-call',
-          toolCallId: part.toolCallId,
-          toolName: part.toolName,
-          argsText: part.argsText,
-          args: parseToolArgsObject(part.argsText),
+          toolCallId: safeToolCallId,
+          toolName: safeToolName,
+          argsText: safeArgsText,
+          args: parseToolArgsObject(safeArgsText),
           ...(resolvedResult !== undefined ? { result: resolvedResult } : {}),
           ...(part.isError !== undefined ? { isError: part.isError } : {}),
         });
       } else if (part.type === 'text') {
-        parts.push({ type: 'text', text: part.text });
+        parts.push({ type: 'text', text: typeof part.text === 'string' ? part.text : '' });
       }
     }
     if (parts.length === 0 && message.text) {

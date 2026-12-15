@@ -319,6 +319,7 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.DELETE("/groups/:id/members/:memberId", handler.RemoveGroupMember)
 	api.POST("/groups/:id/read", handler.MarkGroupRead)
 	api.GET("/groups/:id/messages", handler.ListMessages)
+	api.GET("/groups/:id/messages/page", handler.ListMessagesPage)
 	api.POST("/groups/:id/messages", handler.SendMessage)
 	api.POST("/groups/:id/cancel", handler.CancelStreaming)
 	api.POST("/groups/:id/messages/:seq/recall", handler.RecallMessage)

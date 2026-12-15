@@ -8,6 +8,7 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"chatbot/backend/gateway/daemonws"
 	"chatbot/backend/gateway/dto"
@@ -654,6 +655,19 @@ type daemonTaskEventsBody struct {
 	Events []daemonws.TaskEvent `json:"events"`
 }
 
+const gatewayToolOutputBudget = 8192
+
+func truncateToolOutputUTF8(s string, maxBytes int) string {
+	if maxBytes <= 0 || len(s) <= maxBytes {
+		return s
+	}
+	end := maxBytes
+	for end > 0 && !utf8.RuneStart(s[end]) {
+		end--
+	}
+	return s[:end]
+}
+
 func applyTaskEventsToState(
 	events []daemonws.TaskEvent,
 	restricted bool,
@@ -774,7 +788,7 @@ func applyTaskEventsToState(
 		case "tool_result":
 			callID := strings.TrimSpace(ev.CallID)
 			toolName := ev.Tool
-			outputText := sse.RedactSecrets(ev.Output)
+			outputText := truncateToolOutputUTF8(sse.RedactSecrets(ev.Output), gatewayToolOutputBudget)
 			if restricted {
 				outputText = restrictedToolOutputPlaceholder
 			}
@@ -788,10 +802,14 @@ func applyTaskEventsToState(
 					parentCallID = part.ParentCallID
 				}
 			} else {
+				if toolName == "" {
+					toolName = "Tool"
+				}
 				part := &dto.ContentPart{
 					Type:         "tool-call",
 					ToolCallID:   callID,
 					ToolName:     toolName,
+					ArgsText:     "{}",
 					Result:       outputText,
 					IsError:      ev.IsError,
 					ParentCallID: parentCallID,

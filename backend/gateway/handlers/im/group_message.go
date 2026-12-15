@@ -329,6 +329,106 @@ func (h *Handler) ListMessages(ctx context.Context, c *app.RequestContext) {
 	response.Success(c, out)
 }
 
+const (
+	defaultMessagesPageLimit = 50
+	maxMessagesPageLimit     = 100
+)
+
+func (h *Handler) ListMessagesPage(ctx context.Context, c *app.RequestContext) {
+	groupID := c.Param("id")
+	limit := defaultMessagesPageLimit
+	if rawLimit := strings.TrimSpace(c.Query("limit")); rawLimit != "" {
+		parsed, err := strconv.Atoi(rawLimit)
+		if err != nil || parsed <= 0 {
+			response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "limit 必须为正整数"))
+			return
+		}
+		if parsed > maxMessagesPageLimit {
+			parsed = maxMessagesPageLimit
+		}
+		limit = parsed
+	}
+	var beforeSeq int64
+	if rawBefore := strings.TrimSpace(c.Query("beforeSeq")); rawBefore != "" {
+		parsed, err := strconv.ParseInt(rawBefore, 10, 64)
+		if err != nil || parsed <= 0 {
+			response.Reply(c, nil, errno.New(http.StatusBadRequest, "INVALID_ARGUMENT", "beforeSeq 必须为正整数"))
+			return
+		}
+		beforeSeq = parsed
+	}
+
+	if store := h.getMessagePageStore(); store != nil {
+		if _, err := h.client.GetGroup(ctx, &im.GetGroupRequest{
+			WorkspaceId: "all",
+			GroupId:     groupID,
+		}); err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		models, hasMore, err := store.ListMessagesPage(ctx, groupID, actorID(c), beforeSeq, limit)
+		if err != nil {
+			response.Reply(c, nil, err)
+			return
+		}
+		out := make([]dto.ChatMessage, len(models))
+		for i, m := range models {
+			out[i] = dto.FromModelMessage(m)
+		}
+		var nextBeforeSeq *int64
+		if hasMore && len(out) > 0 {
+			oldest := out[0].Seq
+			nextBeforeSeq = &oldest
+		}
+		response.Success(c, dto.ChatMessagesPage{
+			Messages:      out,
+			Limit:         limit,
+			HasMore:       hasMore,
+			NextBeforeSeq: nextBeforeSeq,
+		})
+		return
+	}
+
+	resp, err := h.client.ListMessages(ctx, &im.ListMessagesRequest{
+		WorkspaceId: "all",
+		GroupId:     groupID,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	all := resp.GetMessages()
+	filtered := make([]*im.ChatMessage, 0, len(all))
+	for _, m := range all {
+		if m == nil {
+			continue
+		}
+		if beforeSeq > 0 && m.Seq >= beforeSeq {
+			continue
+		}
+		filtered = append(filtered, m)
+	}
+	hasMore := len(filtered) > limit
+	if hasMore {
+		filtered = filtered[len(filtered)-limit:]
+	}
+	out := make([]dto.ChatMessage, len(filtered))
+	for i, m := range filtered {
+		out[i] = dto.FromMessage(m)
+	}
+	var nextBeforeSeq *int64
+	if hasMore && len(out) > 0 {
+		oldest := out[0].Seq
+		nextBeforeSeq = &oldest
+	}
+	response.Success(c, dto.ChatMessagesPage{
+		Messages:      out,
+		Limit:         limit,
+		HasMore:       hasMore,
+		NextBeforeSeq: nextBeforeSeq,
+	})
+}
+
 type sendMessageBody struct {
 	Text        string                  `json:"text"`
 	Attachments []dto.MessageAttachment `json:"attachments"`

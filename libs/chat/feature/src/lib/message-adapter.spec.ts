@@ -467,4 +467,42 @@ describe('convertChatMessageToThreadMessageLike', () => {
       expect(streamingLike.content[0]).not.toHaveProperty('result');
     }
   });
+
+  it('handles orphan tool-call parts whose argsText or toolName were omitted in JSON', () => {
+    const malformedMessage = {
+      ...agentStreamingMessage,
+      id: 'm-orphan-tool-result',
+      seq: 118,
+      status: 'sent' as const,
+      text: 'done',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'call_orphan_1',
+          result: 'ok',
+        },
+        {
+          type: 'text',
+        },
+      ],
+    } as unknown as ChatMessage;
+
+    const converted = convertChatMessageToThreadMessageLike(malformedMessage, [
+      malformedMessage,
+    ]);
+    expect(converted.content).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'call_orphan_1',
+        toolName: 'Tool',
+        argsText: '',
+        args: {},
+        result: 'ok',
+      },
+      {
+        type: 'text',
+        text: '',
+      },
+    ]);
+  });
 });
