@@ -1,7 +1,10 @@
 import { describe, expect, it } from 'vitest';
 import { parseMessageCustomMetadata } from '@chatbot/chat-ui';
 import type { ChatMessage } from '@chatbot/shared-util-domain';
-import { convertChatMessageToThreadMessageLike } from './message-adapter';
+import {
+  convertChatMessageToThreadMessageLike,
+  findFirstUnreadSeq,
+} from './message-adapter';
 
 const selfMessage: ChatMessage = {
   id: 'm-1',
@@ -368,7 +371,7 @@ describe('convertChatMessageToThreadMessageLike', () => {
     const parsedMeta = parseMessageCustomMetadata(like.metadata?.custom);
     expect(parsedMeta?.chatMessage.parts).toEqual(subagentMsg.parts);
 
-    // When all parts are child parts: fallback to message.text if non-empty, or empty array while streaming
+    // Orphan parentCallId (no matching rendered subagent parent tool call) falls back to top-level instead of being dropped
     const onlyChildStreaming: ChatMessage = {
       ...agentStreamingMessage,
       id: 'm-subagent-only-child-streaming',
@@ -384,20 +387,193 @@ describe('convertChatMessageToThreadMessageLike', () => {
       onlyChildStreaming,
       [onlyChildStreaming]
     );
-    expect(streamingLike.content).toEqual([]);
+    expect(streamingLike.content).toEqual([
+      { type: 'reasoning', text: '仅子代理思考' },
+    ]);
 
-    const onlyChildWithText: ChatMessage = {
-      ...onlyChildStreaming,
-      id: 'm-subagent-only-child-text',
+    // Child parts referencing a non-subagent tool parent also fall back to top-level instead of disappearing
+    const nonSubagentParent: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-non-subagent-parent',
       seq: 15,
       status: 'sent',
-      text: '兜底文本',
+      text: '结果文本',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-bash-1',
+          toolName: 'Bash',
+          argsText: '{"command":"ls"}',
+          result: 'ok',
+        },
+        {
+          type: 'text',
+          text: '不应被静默丢弃的子片段',
+          parentCallId: 'tc-bash-1',
+        },
+      ],
     };
-    const fallbackLike = convertChatMessageToThreadMessageLike(
-      onlyChildWithText,
-      [onlyChildWithText]
+    const nonSubagentLike = convertChatMessageToThreadMessageLike(
+      nonSubagentParent,
+      [nonSubagentParent]
     );
-    expect(fallbackLike.content).toEqual([{ type: 'text', text: '兜底文本' }]);
+    expect(nonSubagentLike.content).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-bash-1',
+        toolName: 'Bash',
+        argsText: '{"command":"ls"}',
+        args: { command: 'ls' },
+        result: 'ok',
+      },
+      { type: 'text', text: '不应被静默丢弃的子片段' },
+    ]);
+  });
+
+  it('marks unfinished tool calls on cancelled/error messages as interrupted error instead of green completed, and keeps sending tools pending', () => {
+    const cancelledWithUnfinishedTool: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-cancelled-unfinished',
+      seq: 18,
+      status: 'cancelled',
+      text: '部分输出',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-done',
+          toolName: 'Read',
+          argsText: '{"path":"a.ts"}',
+          result: 'content',
+          isError: false,
+        },
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-aborted',
+          toolName: 'Bash',
+          argsText: '{"command":"pnpm test"}',
+        },
+      ],
+    };
+
+    const cancelledLike = convertChatMessageToThreadMessageLike(
+      cancelledWithUnfinishedTool,
+      [cancelledWithUnfinishedTool]
+    );
+    expect(cancelledLike.status).toEqual({
+      type: 'incomplete',
+      reason: 'cancelled',
+    });
+    expect(cancelledLike.content).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-done',
+        toolName: 'Read',
+        argsText: '{"path":"a.ts"}',
+        args: { path: 'a.ts' },
+        result: 'content',
+        isError: false,
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-aborted',
+        toolName: 'Bash',
+        argsText: '{"command":"pnpm test"}',
+        args: { command: 'pnpm test' },
+        result: '已中断',
+        isError: true,
+      },
+    ]);
+
+    const errorWithUnfinishedTool: ChatMessage = {
+      ...cancelledWithUnfinishedTool,
+      id: 'm-error-unfinished',
+      seq: 19,
+      status: 'error',
+    };
+    const errorLike = convertChatMessageToThreadMessageLike(
+      errorWithUnfinishedTool,
+      [errorWithUnfinishedTool]
+    );
+    expect(errorLike.status).toEqual({ type: 'incomplete', reason: 'error' });
+    expect(errorLike.content).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-done',
+        toolName: 'Read',
+        argsText: '{"path":"a.ts"}',
+        args: { path: 'a.ts' },
+        result: 'content',
+        isError: false,
+      },
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-aborted',
+        toolName: 'Bash',
+        argsText: '{"command":"pnpm test"}',
+        args: { command: 'pnpm test' },
+        result: '执行中断',
+        isError: true,
+      },
+    ]);
+
+    const sendingWithPendingTool: ChatMessage = {
+      ...agentStreamingMessage,
+      id: 'm-sending-pending',
+      seq: 20,
+      status: 'sending',
+      text: '',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-sending',
+          toolName: 'Bash',
+          argsText: '{"command":"ls"}',
+        },
+      ],
+    };
+    const sendingLike = convertChatMessageToThreadMessageLike(
+      sendingWithPendingTool,
+      [sendingWithPendingTool]
+    );
+    if (Array.isArray(sendingLike.content)) {
+      expect(sendingLike.content[0]).not.toHaveProperty('result');
+      expect(sendingLike.content[0]).not.toHaveProperty('isError');
+    }
+  });
+
+  it('supports O(N) precomputed firstUnreadSeq without scanning allMessages per message', () => {
+    const all = [selfMessage, teammateMessage, agentStreamingMessage];
+    const firstUnreadSeq = findFirstUnreadSeq(all, 1, 2);
+    expect(firstUnreadSeq).toBe(2);
+
+    // Passing empty allMessages with precomputed firstUnreadSeq still marks the exact unread divider message
+    const firstUnreadLike = convertChatMessageToThreadMessageLike(
+      teammateMessage,
+      [],
+      {
+        unreadBoundarySeq: 1,
+        unreadCount: 2,
+        firstUnreadSeq,
+      }
+    );
+    const laterUnreadLike = convertChatMessageToThreadMessageLike(
+      agentStreamingMessage,
+      [],
+      {
+        unreadBoundarySeq: 1,
+        unreadCount: 2,
+        firstUnreadSeq,
+      }
+    );
+
+    expect(
+      parseMessageCustomMetadata(firstUnreadLike.metadata?.custom)
+        ?.unreadDividerCount
+    ).toBe(2);
+    expect(
+      parseMessageCustomMetadata(laterUnreadLike.metadata?.custom)
+        ?.unreadDividerCount
+    ).toBeUndefined();
   });
 
   it('defaults omitted tool-call results to empty string on terminal messages while keeping streaming tool calls pending', () => {

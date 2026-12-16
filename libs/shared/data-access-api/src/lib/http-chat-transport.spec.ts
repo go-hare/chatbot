@@ -2084,4 +2084,141 @@ describe('HttpChatTransport', () => {
       )
     ).toBeNull();
   });
+
+  it('reconnects immediately on document visibilitychange (visible) and window focus when stale or closed, and probes /api/v1/auth/me after consecutive SSE errors', async () => {
+    vi.useFakeTimers();
+    const windowListeners = new Map<string, Set<() => void>>();
+    const docListeners = new Map<string, Set<() => void>>();
+    const originalWindow = globalThis.window;
+    const originalDocument = globalThis.document;
+    let visibilityState: DocumentVisibilityState = 'hidden';
+
+    Object.defineProperty(globalThis, 'window', {
+      configurable: true,
+      value: {
+        addEventListener: (event: string, fn: () => void) => {
+          const set = windowListeners.get(event) ?? new Set();
+          set.add(fn);
+          windowListeners.set(event, set);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          windowListeners.get(event)?.delete(fn);
+        },
+      },
+    });
+    Object.defineProperty(globalThis, 'document', {
+      configurable: true,
+      value: {
+        get visibilityState() {
+          return visibilityState;
+        },
+        addEventListener: (event: string, fn: () => void) => {
+          const set = docListeners.get(event) ?? new Set();
+          set.add(fn);
+          docListeners.set(event, set);
+        },
+        removeEventListener: (event: string, fn: () => void) => {
+          docListeners.get(event)?.delete(fn);
+        },
+      },
+    });
+
+    try {
+      const createdSources: FakeEventSource[] = [];
+      const onUnauthorized = vi.fn();
+      let authStatus = 200;
+      const fetchMock = vi.fn<typeof fetch>(async (input) => {
+        const url = typeof input === 'string' ? input : input.toString();
+        if (url.endsWith('/api/v1/auth/me')) {
+          if (authStatus === 401) {
+            return createJsonResponse({ code: 401, msg: 'Unauthorized' }, 401);
+          }
+          return createJsonResponse({
+            code: 200,
+            data: { account: DEMO_ACCOUNT, workspaces: [] },
+          });
+        }
+        return createJsonResponse({ code: 200, data: {} });
+      });
+
+      const transport = new HttpChatTransport({
+        baseUrl: 'http://localhost:8888',
+        sseHeartbeatTimeoutMs: 1000,
+        fetchImpl: fetchMock,
+        onUnauthorized,
+        eventSourceFactory: (url) => {
+          const src = new FakeEventSource(url);
+          createdSources.push(src);
+          return src;
+        },
+      });
+
+      const received: RealtimeEvent[] = [];
+      const unsubscribe = transport.subscribe((event) => {
+        received.push(event);
+      });
+      expect(createdSources).toHaveLength(1);
+      createdSources[0]?.emitOpen();
+
+      // Deduplicates replayed delta events with identical eventId
+      createdSources[0]?.emit({
+        type: 'message.delta',
+        groupId: 'grp-1',
+        messageId: 'm-1',
+        textDelta: 'hello',
+        eventId: 'evt-1',
+      });
+      createdSources[0]?.emit({
+        type: 'message.delta',
+        groupId: 'grp-1',
+        messageId: 'm-1',
+        textDelta: 'hello',
+        eventId: 'evt-1',
+      });
+      expect(received).toHaveLength(1);
+
+      // Healthy recently-active SSE is NOT churned by focus
+      for (const fn of [...(windowListeners.get('focus') ?? [])]) {
+        fn();
+      }
+      expect(createdSources).toHaveLength(1);
+
+      // Simulate waking from laptop sleep: Date.now jumps past heartbeat timeout while source is still open
+      vi.setSystemTime(Date.now() + 2000);
+      visibilityState = 'visible';
+      for (const fn of [...(docListeners.get('visibilitychange') ?? [])]) {
+        fn();
+      }
+      expect(createdSources).toHaveLength(2);
+      expect(createdSources[0]?.closed).toBe(true);
+
+      // Simulate 2 consecutive SSE errors with expired 401 auth -> triggers onUnauthorized and stops reconnect loop
+      authStatus = 401;
+      createdSources[1]?.emitError(2);
+      vi.advanceTimersByTime(1000);
+      expect(createdSources).toHaveLength(3);
+      createdSources[2]?.emitError(2);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(onUnauthorized).toHaveBeenCalledTimes(1);
+
+      // No further reconnects after 401 unauthorized teardown
+      vi.advanceTimersByTime(10_000);
+      expect(createdSources).toHaveLength(3);
+
+      unsubscribe();
+      expect(windowListeners.get('focus')?.size ?? 0).toBe(0);
+      expect(docListeners.get('visibilitychange')?.size ?? 0).toBe(0);
+    } finally {
+      Object.defineProperty(globalThis, 'window', {
+        configurable: true,
+        value: originalWindow,
+      });
+      Object.defineProperty(globalThis, 'document', {
+        configurable: true,
+        value: originalDocument,
+      });
+      vi.useRealTimers();
+    }
+  });
 });

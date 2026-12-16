@@ -74,7 +74,9 @@ const DEFAULT_SSE_HEARTBEAT_TIMEOUT_MS = 45_000;
 
 export interface EventSourceLike {
   onopen?: (() => void) | null;
-  onmessage: ((event: { readonly data: string }) => void) | null;
+  onmessage:
+    | ((event: { readonly data: string; readonly lastEventId?: string }) => void)
+    | null;
   onerror: ((event: unknown) => void) | null;
   readonly readyState?: number;
   close(): void;
@@ -254,6 +256,13 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
       ) {
         return null;
       }
+      const eventId =
+        typeof parsed['eventId'] === 'string' && parsed['eventId'].trim()
+          ? parsed['eventId'].trim()
+          : typeof parsed['id'] === 'string' && parsed['id'].trim()
+            ? parsed['id'].trim()
+            : undefined;
+      const seq = typeof parsed['seq'] === 'number' ? parsed['seq'] : undefined;
       return {
         type: 'message.delta',
         groupId: parsed['groupId'],
@@ -266,6 +275,8 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
           typeof parsed['reasoningDelta'] === 'string'
             ? parsed['reasoningDelta']
             : undefined,
+        ...(eventId !== undefined ? { eventId } : {}),
+        ...(seq !== undefined ? { seq } : {}),
       };
     }
 
@@ -288,6 +299,13 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
         parsed['parentCallId'].trim().length > 0
           ? parsed['parentCallId'].trim()
           : undefined;
+      const eventId =
+        typeof parsed['eventId'] === 'string' && parsed['eventId'].trim()
+          ? parsed['eventId'].trim()
+          : typeof parsed['id'] === 'string' && parsed['id'].trim()
+            ? parsed['id'].trim()
+            : undefined;
+      const seq = typeof parsed['seq'] === 'number' ? parsed['seq'] : undefined;
       return {
         type: 'message.part.delta',
         groupId: parsed['groupId'],
@@ -313,6 +331,8 @@ export function parseRealtimeEventPayload(rawData: string): RealtimeEvent | null
             ? parsed['isError']
             : undefined,
         ...(parentCallId !== undefined ? { parentCallId } : {}),
+        ...(eventId !== undefined ? { eventId } : {}),
+        ...(seq !== undefined ? { seq } : {}),
       };
     }
 
@@ -628,8 +648,12 @@ export class HttpChatTransport implements ChatTransport {
   private sseReconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private sseHeartbeatTimer: ReturnType<typeof setTimeout> | null = null;
   private sseReconnectAttempt = 0;
+  private consecutiveSseErrors = 0;
+  private sseAuthProbeInFlight = false;
+  private lastSseActivityAt = 0;
   private hasOpenedSseOnce = false;
   private detachOnlineListener: (() => void) | null = null;
+  private readonly seenSseEventIds = new Set<string>();
 
   constructor(options: HttpChatTransportOptions = {}) {
     this.baseUrl = (options.baseUrl ?? '').replace(/\/+$/, '');
@@ -1634,7 +1658,10 @@ export class HttpChatTransport implements ChatTransport {
       this.listeners.delete(listener);
       if (this.listeners.size === 0) {
         this.sseReconnectAttempt = 0;
+        this.consecutiveSseErrors = 0;
+        this.lastSseActivityAt = 0;
         this.hasOpenedSseOnce = false;
+        this.seenSseEventIds.clear();
         this.detachBrowserOnlineListener();
         this.closeEventSource();
       }
@@ -1645,14 +1672,35 @@ export class HttpChatTransport implements ChatTransport {
     if (this.listeners.size === 0) {
       return;
     }
-    if (!this.eventSource && this.sseReconnectTimer === null) {
-      this.reconnectEventSource();
-      return;
-    }
-    if (this.eventSource?.readyState === SSE_EVENT_SOURCE_CLOSED) {
+    const isStaleAfterSleep =
+      this.lastSseActivityAt > 0 &&
+      Date.now() - this.lastSseActivityAt >= this.sseHeartbeatTimeoutMs;
+    if (
+      !this.eventSource ||
+      this.sseReconnectTimer !== null ||
+      this.eventSource.readyState === SSE_EVENT_SOURCE_CLOSED ||
+      isStaleAfterSleep
+    ) {
       this.sseReconnectAttempt = 0;
       this.reconnectEventSource();
     }
+  }
+
+  private rememberSseEventId(eventId: string | undefined): boolean {
+    if (!eventId) {
+      return true;
+    }
+    if (this.seenSseEventIds.has(eventId)) {
+      return false;
+    }
+    if (this.seenSseEventIds.size >= 512) {
+      const oldest = this.seenSseEventIds.values().next().value;
+      if (oldest !== undefined) {
+        this.seenSseEventIds.delete(oldest);
+      }
+    }
+    this.seenSseEventIds.add(eventId);
+    return true;
   }
 
   private emitToListeners(event: RealtimeEvent): void {
@@ -1662,28 +1710,59 @@ export class HttpChatTransport implements ChatTransport {
   }
 
   private attachBrowserOnlineListener(): void {
-    if (
-      this.detachOnlineListener ||
-      typeof window === 'undefined' ||
-      typeof window.addEventListener !== 'function'
-    ) {
+    if (this.detachOnlineListener) {
       return;
     }
-    const handleOnline = () => {
-      if (this.listeners.size === 0) {
-        return;
-      }
-      const isHealthyOpen =
-        this.eventSource?.readyState === SSE_EVENT_SOURCE_OPEN;
-      if (!isHealthyOpen || this.sseReconnectTimer !== null) {
-        this.sseReconnectAttempt = 0;
-        this.reconnectEventSource();
-      }
-    };
-    window.addEventListener('online', handleOnline);
-    this.detachOnlineListener = () => {
-      window.removeEventListener('online', handleOnline);
-    };
+    const cleanups: Array<() => void> = [];
+    if (
+      typeof window !== 'undefined' &&
+      typeof window.addEventListener === 'function'
+    ) {
+      const handleOnline = () => {
+        if (this.listeners.size === 0) {
+          return;
+        }
+        const isHealthyOpen =
+          this.eventSource?.readyState === SSE_EVENT_SOURCE_OPEN;
+        if (!isHealthyOpen || this.sseReconnectTimer !== null) {
+          this.sseReconnectAttempt = 0;
+          this.reconnectEventSource();
+        }
+      };
+      const handleFocus = () => {
+        this.ensureRealtimeConnected();
+      };
+      window.addEventListener('online', handleOnline);
+      window.addEventListener('focus', handleFocus);
+      cleanups.push(() => {
+        window.removeEventListener('online', handleOnline);
+        window.removeEventListener('focus', handleFocus);
+      });
+    }
+    if (
+      typeof document !== 'undefined' &&
+      typeof document.addEventListener === 'function'
+    ) {
+      const handleVisibilityChange = () => {
+        if (document.visibilityState === 'visible') {
+          this.ensureRealtimeConnected();
+        }
+      };
+      document.addEventListener('visibilitychange', handleVisibilityChange);
+      cleanups.push(() => {
+        document.removeEventListener(
+          'visibilitychange',
+          handleVisibilityChange
+        );
+      });
+    }
+    if (cleanups.length > 0) {
+      this.detachOnlineListener = () => {
+        for (const cleanup of cleanups) {
+          cleanup();
+        }
+      };
+    }
   }
 
   private detachBrowserOnlineListener(): void {
@@ -1713,6 +1792,7 @@ export class HttpChatTransport implements ChatTransport {
 
   private closeEventSource(): void {
     this.clearSseHeartbeatWatchdog();
+    this.lastSseActivityAt = 0;
     if (this.sseReconnectTimer !== null) {
       clearTimeout(this.sseReconnectTimer);
       this.sseReconnectTimer = null;
@@ -1723,6 +1803,33 @@ export class HttpChatTransport implements ChatTransport {
       this.eventSource.onerror = null;
       this.eventSource.close();
       this.eventSource = null;
+    }
+  }
+
+  private async probeSessionAfterSseErrors(): Promise<void> {
+    if (
+      this.sseAuthProbeInFlight ||
+      this.listeners.size === 0 ||
+      !this.onUnauthorized
+    ) {
+      return;
+    }
+    this.sseAuthProbeInFlight = true;
+    try {
+      const session = await this.getAuthSession();
+      if (session === null && this.listeners.size > 0) {
+        this.token = null;
+        this.sseReconnectAttempt = 0;
+        this.consecutiveSseErrors = 0;
+        this.hasOpenedSseOnce = false;
+        this.seenSseEventIds.clear();
+        this.closeEventSource();
+        this.onUnauthorized();
+      }
+    } catch {
+      // Transient network/5xx error: keep retrying SSE reconnects.
+    } finally {
+      this.sseAuthProbeInFlight = false;
     }
   }
 
@@ -1766,6 +1873,8 @@ export class HttpChatTransport implements ChatTransport {
         return;
       }
       this.sseReconnectAttempt = 0;
+      this.consecutiveSseErrors = 0;
+      this.lastSseActivityAt = Date.now();
       this.resetSseHeartbeatWatchdog();
       const isReconnect = this.hasOpenedSseOnce;
       this.hasOpenedSseOnce = true;
@@ -1778,9 +1887,20 @@ export class HttpChatTransport implements ChatTransport {
         return;
       }
       this.sseReconnectAttempt = 0;
+      this.consecutiveSseErrors = 0;
+      this.lastSseActivityAt = Date.now();
       this.resetSseHeartbeatWatchdog();
       const parsed = parseRealtimeEventPayload(msgEvent.data);
       if (!parsed) {
+        return;
+      }
+      const dedupeId =
+        (parsed.type === 'message.delta' ||
+          parsed.type === 'message.part.delta') &&
+        parsed.eventId
+          ? parsed.eventId
+          : msgEvent.lastEventId?.trim() || undefined;
+      if (!this.rememberSseEventId(dedupeId)) {
         return;
       }
       this.emitToListeners(parsed);
@@ -1794,6 +1914,10 @@ export class HttpChatTransport implements ChatTransport {
         source.readyState !== SSE_EVENT_SOURCE_CLOSED
       ) {
         return;
+      }
+      this.consecutiveSseErrors += 1;
+      if (this.consecutiveSseErrors >= 2 && this.onUnauthorized) {
+        void this.probeSessionAfterSseErrors();
       }
       this.scheduleEventSourceReconnect();
     };
@@ -1824,7 +1948,12 @@ export class HttpChatTransport implements ChatTransport {
     };
     nativeSource.onmessage = (event) => {
       if (typeof event.data === 'string') {
-        adapter.onmessage?.({ data: event.data });
+        adapter.onmessage?.({
+          data: event.data,
+          ...(typeof event.lastEventId === 'string' && event.lastEventId
+            ? { lastEventId: event.lastEventId }
+            : {}),
+        });
       }
     };
     nativeSource.onerror = (event) => {

@@ -542,6 +542,8 @@ export type RealtimeEvent =
       readonly messageId: string;
       readonly textDelta?: string;
       readonly reasoningDelta?: string;
+      readonly eventId?: string;
+      readonly seq?: number;
     }
   | {
       readonly type: 'message.part.delta';
@@ -555,6 +557,8 @@ export type RealtimeEvent =
       readonly result?: string;
       readonly isError?: boolean;
       readonly parentCallId?: string;
+      readonly eventId?: string;
+      readonly seq?: number;
     }
   | {
       readonly type: 'message.completed';

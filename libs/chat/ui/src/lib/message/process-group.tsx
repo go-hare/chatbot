@@ -123,16 +123,23 @@ export interface ProcessGroupProps {
 export function ProcessGroup({ part, children }: ProcessGroupProps) {
   const [expanded, setExpanded] = useState(false);
   const messageParts = useAuiState((s) => s.message.parts);
+  const messageStatus = useAuiState((s) => s.message.status);
 
   const summary = useMemo(
     () => summarizeProcessGroup(messageParts, part),
     [messageParts, part]
   );
 
+  const isCancelledMessage =
+    messageStatus?.type === 'incomplete' &&
+    messageStatus.reason === 'cancelled';
+
   const titleText = summary.isRunning
     ? `${summary.activeLabel ? `正在执行 ${summary.activeLabel}` : '正在执行中'} · ${summary.completedSteps}/${summary.totalSteps} 步`
     : summary.hasError
-      ? `执行过程 · ${summary.totalSteps} 步（含失败）`
+      ? isCancelledMessage
+        ? `执行过程 · ${summary.totalSteps} 步（已中断）`
+        : `执行过程 · ${summary.totalSteps} 步（含失败）`
       : `已完成 ${summary.totalSteps} 步操作`;
 
   return (

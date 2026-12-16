@@ -6,10 +6,112 @@ import type {
   GroupCollabConfig,
   HumanSender,
   MessageContentPart,
+  MessageStatus,
   RealtimeEvent,
   Sender,
   WakeMode,
 } from './models';
+
+export function isTerminalMessageStatus(status: MessageStatus): boolean {
+  return (
+    status === 'sent' ||
+    status === 'cancelled' ||
+    status === 'error' ||
+    status === 'recalled'
+  );
+}
+
+export function messageStatusProgressRank(status: MessageStatus): number {
+  switch (status) {
+    case 'recalled':
+      return 3;
+    case 'sent':
+    case 'cancelled':
+    case 'error':
+      return 2;
+    case 'streaming':
+      return 1;
+    case 'sending':
+      return 0;
+  }
+}
+
+export function streamingMessageRichness(message: ChatMessage): number {
+  const partsWeight =
+    message.parts?.reduce((sum, part) => {
+      if (part.type === 'tool-call') {
+        return (
+          sum +
+          (typeof part.argsText === 'string' ? part.argsText.length : 0) +
+          (part.result?.length ?? 0) +
+          (part.result !== undefined ? 4 : 0) +
+          1
+        );
+      }
+      return sum + (typeof part.text === 'string' ? part.text.length : 0) + 1;
+    }, 0) ?? 0;
+  return (
+    message.text.length + (message.reasoning?.length ?? 0) + partsWeight
+  );
+}
+
+function mergeReadByIds(
+  existing?: readonly string[],
+  incoming?: readonly string[]
+): readonly string[] | undefined {
+  if (!existing || existing.length === 0) {
+    return incoming;
+  }
+  if (!incoming || incoming.length === 0) {
+    return existing;
+  }
+  const merged = [...existing];
+  for (const id of incoming) {
+    if (!merged.includes(id)) {
+      merged.push(id);
+    }
+  }
+  return merged;
+}
+
+export function pickPreferredMessage(
+  base: ChatMessage,
+  extra: ChatMessage
+): ChatMessage {
+  const baseRank = messageStatusProgressRank(base.status);
+  const extraRank = messageStatusProgressRank(extra.status);
+
+  let winner: ChatMessage;
+  let loser: ChatMessage;
+  if (extraRank > baseRank) {
+    winner = extra;
+    loser = base;
+  } else if (baseRank > extraRank) {
+    winner = base;
+    loser = extra;
+  } else if (
+    base.status !== 'recalled' &&
+    extra.status !== 'recalled' &&
+    streamingMessageRichness(extra) > streamingMessageRichness(base)
+  ) {
+    winner = extra;
+    loser = base;
+  } else {
+    winner = base;
+    loser = extra;
+  }
+
+  if (
+    loser.readByIds &&
+    loser.readByIds.some((id) => !winner.readByIds?.includes(id))
+  ) {
+    return {
+      ...winner,
+      readByIds: mergeReadByIds(winner.readByIds, loser.readByIds),
+    };
+  }
+  return winner;
+}
 
 export function isAgentSender(sender: Sender): sender is AgentSender {
   return sender.kind === 'agent';
@@ -175,6 +277,10 @@ function applyMessagePartDelta(
   message: ChatMessage,
   event: Extract<RealtimeEvent, { readonly type: 'message.part.delta' }>
 ): ChatMessage {
+  if (isTerminalMessageStatus(message.status)) {
+    return message;
+  }
+
   const existingParts: MessageContentPart[] = message.parts
     ? [...message.parts]
     : [];
@@ -183,6 +289,9 @@ function applyMessagePartDelta(
   switch (event.partType) {
     case 'reasoning': {
       const chunk = event.delta ?? '';
+      if (!chunk && message.status === 'streaming') {
+        return message;
+      }
       const last = existingParts[existingParts.length - 1];
       if (
         last &&
@@ -213,6 +322,9 @@ function applyMessagePartDelta(
 
     case 'text': {
       const chunk = event.delta ?? '';
+      if (!chunk && message.status === 'streaming') {
+        return message;
+      }
       const last = existingParts[existingParts.length - 1];
       if (last && last.type === 'text' && last.parentCallId === parentCallId) {
         existingParts[existingParts.length - 1] = {
@@ -249,19 +361,33 @@ function applyMessagePartDelta(
         (existingPart?.type === 'tool-call'
           ? existingPart.parentCallId
           : undefined);
-      const nextPart: MessageContentPart = {
-        type: 'tool-call',
-        toolCallId,
-        toolName,
-        argsText,
-        ...(effectiveParentCallId
-          ? { parentCallId: effectiveParentCallId }
-          : {}),
-      };
-      if (existingIndex >= 0) {
-        existingParts[existingIndex] = nextPart;
+      if (existingIndex >= 0 && existingPart?.type === 'tool-call') {
+        const nextArgsText =
+          argsText.length > existingPart.argsText.length
+            ? argsText
+            : existingPart.argsText;
+        const nextToolName =
+          event.toolName && event.toolName.trim().length > 0
+            ? event.toolName
+            : existingPart.toolName;
+        existingParts[existingIndex] = {
+          ...existingPart,
+          toolName: nextToolName,
+          argsText: nextArgsText,
+          ...(effectiveParentCallId
+            ? { parentCallId: effectiveParentCallId }
+            : {}),
+        };
       } else {
-        existingParts.push(nextPart);
+        existingParts.push({
+          type: 'tool-call',
+          toolCallId,
+          toolName,
+          argsText,
+          ...(effectiveParentCallId
+            ? { parentCallId: effectiveParentCallId }
+            : {}),
+        });
       }
       return {
         ...message,
@@ -280,6 +406,13 @@ function applyMessagePartDelta(
         const current = existingParts[existingIndex];
         if (current && current.type === 'tool-call') {
           const effectiveParentCallId = current.parentCallId ?? parentCallId;
+          if (
+            !chunk &&
+            effectiveParentCallId === current.parentCallId &&
+            message.status === 'streaming'
+          ) {
+            return message;
+          }
           existingParts[existingIndex] = {
             ...current,
             argsText: current.argsText + chunk,
@@ -350,11 +483,21 @@ export function applyRealtimeEventToMessages(
   switch (event.type) {
     case 'message.created': {
       const existingIndex = messages.findIndex(
-        (m) => m.id === event.message.id || m.opKey === event.message.opKey
+        (m) =>
+          m.id === event.message.id ||
+          (Boolean(event.message.opKey) && m.opKey === event.message.opKey)
       );
       if (existingIndex >= 0) {
+        const existing = messages[existingIndex];
+        if (!existing) {
+          return messages;
+        }
+        const preferred = pickPreferredMessage(existing, event.message);
+        if (preferred === existing) {
+          return messages;
+        }
         const next = messages.slice();
-        next[existingIndex] = event.message;
+        next[existingIndex] = preferred;
         return next;
       }
       return [...messages, event.message].sort((a, b) => a.seq - b.seq);
@@ -364,6 +507,16 @@ export function applyRealtimeEventToMessages(
       let changed = false;
       const next = messages.map((message) => {
         if (message.id !== event.messageId) {
+          return message;
+        }
+        if (isTerminalMessageStatus(message.status)) {
+          return message;
+        }
+        if (
+          !event.textDelta &&
+          !event.reasoningDelta &&
+          message.status === 'streaming'
+        ) {
           return message;
         }
         changed = true;
@@ -385,8 +538,11 @@ export function applyRealtimeEventToMessages(
         if (message.id !== event.messageId) {
           return message;
         }
-        changed = true;
-        return applyMessagePartDelta(message, event);
+        const updated = applyMessagePartDelta(message, event);
+        if (updated !== message) {
+          changed = true;
+        }
+        return updated;
       });
       return changed ? next : messages;
     }
@@ -397,18 +553,22 @@ export function applyRealtimeEventToMessages(
         if (message.id !== event.messageId) {
           return message;
         }
-        changed = true;
         if (message.status === 'recalled') {
           return message;
         }
         const finalStatus = event.status ?? event.message?.status ?? 'sent';
         if (event.message) {
+          changed = true;
           return {
             ...message,
             ...event.message,
             status: finalStatus,
           };
         }
+        if (message.status === finalStatus) {
+          return message;
+        }
+        changed = true;
         return {
           ...message,
           status: finalStatus,

@@ -42,7 +42,10 @@ import {
   type MentionCandidate,
   type MentionTokenSpan,
 } from './mention-popover';
-import { convertChatMessageToThreadMessageLike } from './message-adapter';
+import {
+  convertChatMessageToThreadMessageLike,
+  findFirstUnreadSeq,
+} from './message-adapter';
 
 const EMPTY_MESSAGES: readonly ChatMessage[] = [];
 const EMPTY_ATTACHMENTS: readonly MessageAttachment[] = [];
@@ -489,8 +492,9 @@ function ChatWorkspaceInner({
     [groupId, sendMessage]
   );
 
-  const firstReplyByTargetSeq = useMemo(() => {
+  const replyLookup = useMemo(() => {
     const map = new Map<number, ChatMessage>();
+    const signatureParts: string[] = [];
     for (const msg of messages) {
       if (
         msg.replyToSeq !== undefined &&
@@ -500,14 +504,19 @@ function ChatWorkspaceInner({
         !map.has(msg.replyToSeq)
       ) {
         map.set(msg.replyToSeq, msg);
+        signatureParts.push(`${msg.replyToSeq}:${msg.id}`);
       }
     }
-    return map;
+    return { map, signature: signatureParts.join(',') };
   }, [messages]);
 
+  const firstReplyByTargetSeqRef = useRef(replyLookup.map);
+  firstReplyByTargetSeqRef.current = replyLookup.map;
+
   const findReplyMessageForSeq = useCallback(
-    (seq: number) => firstReplyByTargetSeq.get(seq),
-    [firstReplyByTargetSeq]
+    (seq: number) => firstReplyByTargetSeqRef.current.get(seq),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- keep context callback stable across agent streaming deltas unless human replies change
+    [replyLookup.signature]
   );
 
   const handleResetContext = useCallback(async () => {
@@ -651,6 +660,32 @@ export function ChatWorkspace({
     return map;
   }, [messages]);
 
+  const firstUnreadSeq = useMemo(
+    () =>
+      findFirstUnreadSeq(
+        messages,
+        unreadBoundary?.readSeq,
+        unreadBoundary?.count
+      ),
+    [messages, unreadBoundary]
+  );
+
+  const firstMessageSeq = messages[0]?.seq;
+  const recalledCount = useMemo(() => {
+    let count = 0;
+    for (const msg of messages) {
+      if (msg.status === 'recalled') {
+        count += 1;
+      }
+    }
+    return count;
+  }, [messages]);
+
+  const messagesRef = useRef(messages);
+  messagesRef.current = messages;
+  const messagesBySeqRef = useRef(messagesBySeq);
+  messagesBySeqRef.current = messagesBySeq;
+
   const isRunning = useMemo(() => {
     const anyThinking = (activeGroup?.members ?? []).some(
       (member) => member.kind === 'agent' && member.wakeState === 'thinking'
@@ -662,14 +697,23 @@ export function ChatWorkspace({
 
   const convertMessage = useCallback(
     (message: ChatMessage) =>
-      convertChatMessageToThreadMessageLike(message, messages, {
+      convertChatMessageToThreadMessageLike(message, messagesRef.current, {
         currentUser,
         viewingAgent,
         unreadBoundarySeq: unreadBoundary?.readSeq,
         unreadCount: unreadBoundary?.count,
-        messagesBySeq,
+        firstUnreadSeq,
+        messagesBySeq: messagesBySeqRef.current,
       }),
-    [messages, messagesBySeq, currentUser, viewingAgent, unreadBoundary]
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- read latest messages via ref so streaming deltas do not invalidate conversion cache for older messages
+    [
+      currentUser,
+      viewingAgent,
+      unreadBoundary,
+      firstUnreadSeq,
+      firstMessageSeq,
+      recalledCount,
+    ]
   );
 
   const onNew = useCallback(

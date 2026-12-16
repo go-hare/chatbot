@@ -27,6 +27,8 @@ import {
 import { parseMessageCustomMetadata } from '../message-metadata';
 import { usePreview } from '../preview/preview-context';
 import {
+  MAX_PRETTY_PRINT_PAYLOAD_CHARS,
+  clipPayloadForDisplay,
   extractToolSummaryHint,
   formatStructuredPayload,
 } from '../tool-call-card';
@@ -77,7 +79,7 @@ function parseArgsObject(
     return args;
   }
   const trimmed = typeof argsText === 'string' ? argsText.trim() : '';
-  if (!trimmed) {
+  if (!trimmed || trimmed.length > MAX_PRETTY_PRINT_PAYLOAD_CHARS) {
     return null;
   }
   try {
@@ -276,6 +278,9 @@ export function formatSubagentResultText(result: unknown): string {
     if (!trimmed) {
       return '';
     }
+    if (trimmed.length > MAX_PRETTY_PRINT_PAYLOAD_CHARS) {
+      return clipPayloadForDisplay(trimmed);
+    }
     if (
       trimmed.startsWith('[') ||
       trimmed.startsWith('"') ||
@@ -356,12 +361,21 @@ function buildOneLineSnippet(text: string, maxLength = 56): string {
 interface TimelineToolRowProps {
   readonly part: Extract<MessageContentPart, { readonly type: 'tool-call' }>;
   readonly parentRunning: boolean;
+  readonly parentAborted?: boolean;
+  readonly parentCancelled?: boolean;
 }
 
-function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
+function TimelineToolRow({
+  part,
+  parentRunning,
+  parentAborted = false,
+  parentCancelled = false,
+}: TimelineToolRowProps) {
   const [expanded, setExpanded] = useState(false);
 
-  const isError = part.isError === true;
+  const isAbortedUnfinished =
+    part.result === undefined && !part.isError && !parentRunning && parentAborted;
+  const isError = part.isError === true || isAbortedUnfinished;
   const isStepRunning = part.result === undefined && !isError && parentRunning;
   const summaryHint = useMemo(
     () => extractToolSummaryHint(part.toolName, undefined, part.argsText),
@@ -372,8 +386,15 @@ function TimelineToolRow({ part, parentRunning }: TimelineToolRowProps) {
     [expanded, part.argsText]
   );
   const formattedResult = useMemo(
-    () => (expanded ? formatStructuredPayload(part.result) : ''),
-    [expanded, part.result]
+    () =>
+      expanded
+        ? isAbortedUnfinished
+          ? parentCancelled
+            ? '已中断'
+            : '执行中断'
+          : formatStructuredPayload(part.result)
+        : '',
+    [expanded, isAbortedUnfinished, parentCancelled, part.result]
   );
 
   return (
@@ -556,6 +577,8 @@ export interface SubagentStepTimelineProps {
   readonly steps: readonly MessageContentPart[];
   readonly compact?: boolean;
   readonly isRunning?: boolean;
+  readonly isAborted?: boolean;
+  readonly isCancelled?: boolean;
   readonly className?: string;
 }
 
@@ -563,6 +586,8 @@ export function SubagentStepTimeline({
   steps,
   compact = false,
   isRunning = false,
+  isAborted = false,
+  isCancelled = false,
   className,
 }: SubagentStepTimelineProps) {
   const visibleSteps = useMemo(
@@ -590,6 +615,8 @@ export function SubagentStepTimeline({
                 key={`${step.toolCallId}-${index}`}
                 part={step}
                 parentRunning={isRunning}
+                parentAborted={isAborted}
+                parentCancelled={isCancelled}
               />
             );
           }
@@ -723,6 +750,21 @@ export function SubagentCard({
     );
   }
 
+  const isMessageCancelled = chatMessage?.status === 'cancelled';
+  const isMessageAborted =
+    isMessageCancelled || chatMessage?.status === 'error';
+  const isInterruptedSubagent =
+    isErrorState &&
+    (result === '已中断' ||
+      result === '已取消' ||
+      result === '执行中断' ||
+      result === '未完成');
+  const errorLabel = isInterruptedSubagent
+    ? isMessageCancelled
+      ? '已中断'
+      : '执行中断'
+    : '失败';
+
   const activityLabel = isRunning
     ? stepsSummary.activeStepLabel
       ? `正在执行 ${stepsSummary.activeStepLabel} · 第 ${stepsSummary.totalSteps} 步`
@@ -731,10 +773,10 @@ export function SubagentCard({
         : '执行中'
     : stepsSummary.totalSteps > 0
       ? isErrorState
-        ? `${stepsSummary.totalSteps} 步 · 失败`
+        ? `${stepsSummary.totalSteps} 步 · ${errorLabel}`
         : `${stepsSummary.totalSteps} 步`
       : isErrorState
-        ? '失败'
+        ? errorLabel
         : '已完成';
 
   const handleOpenSidebar = () => {
@@ -841,6 +883,8 @@ export function SubagentCard({
                 steps={childSteps}
                 compact
                 isRunning={isRunning}
+                isAborted={isMessageAborted || isErrorState}
+                isCancelled={isMessageCancelled}
               />
             </div>
 

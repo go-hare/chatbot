@@ -18,9 +18,10 @@ import { useChatMessageContext } from './message/message-context';
 import { useIsInProcessTimeline } from './message/process-group';
 
 const MAX_HINT_LENGTH = 48;
-const MAX_DISPLAY_PAYLOAD_CHARS = 16000;
+const MAX_DISPLAY_PAYLOAD_CHARS = 16_000;
+export const MAX_PRETTY_PRINT_PAYLOAD_CHARS = 128 * 1024;
 
-function clipPayloadForDisplay(raw: string): string {
+export function clipPayloadForDisplay(raw: string): string {
   if (raw.length <= MAX_DISPLAY_PAYLOAD_CHARS) {
     return raw;
   }
@@ -78,8 +79,12 @@ function parseArgsRecord(
     return args;
   }
   if (typeof argsText === 'string' && argsText.trim()) {
+    const trimmed = argsText.trim();
+    if (trimmed.length > MAX_PRETTY_PRINT_PAYLOAD_CHARS) {
+      return null;
+    }
     try {
-      const parsed: unknown = JSON.parse(argsText.trim());
+      const parsed: unknown = JSON.parse(trimmed);
       if (
         typeof parsed === 'object' &&
         parsed !== null &&
@@ -210,17 +215,20 @@ export function formatStructuredPayload(
     if (!trimmed) {
       return '';
     }
+    if (trimmed.length > MAX_PRETTY_PRINT_PAYLOAD_CHARS) {
+      return clipPayloadForDisplay(trimmed);
+    }
     try {
-      return JSON.stringify(JSON.parse(trimmed), null, 2);
+      return clipPayloadForDisplay(JSON.stringify(JSON.parse(trimmed), null, 2));
     } catch {
-      return trimmed;
+      return clipPayloadForDisplay(trimmed);
     }
   }
   if (value !== undefined && value !== null) {
     try {
-      return JSON.stringify(value, null, 2);
+      return clipPayloadForDisplay(JSON.stringify(value, null, 2));
     } catch {
-      return String(value);
+      return clipPayloadForDisplay(String(value));
     }
   }
   if (fallbackText) {
@@ -291,6 +299,19 @@ export function ToolCallCard({
     return formatted ? clipPayloadForDisplay(formatted) : '';
   }, [expanded, isRestrictedToOwner, result]);
 
+  const isMessageCancelled = parsed?.chatMessage.status === 'cancelled';
+  const isInterruptedTool =
+    Boolean(isError) &&
+    (result === '已中断' ||
+      result === '已取消' ||
+      result === '执行中断' ||
+      result === '未完成');
+  const errorBadgeLabel = isInterruptedTool
+    ? isMessageCancelled
+      ? '已中断'
+      : '执行中断'
+    : '失败';
+
   const statusBadge = isRunning ? (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-ink/[0.05] px-2 py-0.5 text-2xs font-medium text-ink-muted">
       <Loader2 className="h-3 w-3 animate-spin text-brand-violet" />
@@ -299,7 +320,7 @@ export function ToolCallCard({
   ) : isError ? (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-danger-bg px-2 py-0.5 text-2xs font-medium text-danger">
       <XCircle className="h-3 w-3" />
-      <span>失败</span>
+      <span>{errorBadgeLabel}</span>
     </span>
   ) : (
     <span className="inline-flex shrink-0 items-center gap-1 rounded-full bg-status-online-bg px-2 py-0.5 text-2xs font-medium text-status-online-ink">

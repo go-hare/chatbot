@@ -106,6 +106,30 @@ export const MORE_PLATFORM_OPTIONS: readonly AgentPlatformMeta[] = [
     platform: 'minimax',
     badge: 'MiniMax',
   },
+  {
+    id: 'opencode',
+    displayName: 'OpenCode',
+    localizedName: '开源终端编程助手',
+    platform: 'opencode',
+    badge: 'OpenCode',
+    aliases: ['open_code', 'open-code'],
+  },
+  {
+    id: 'copilot',
+    displayName: 'GitHub Copilot',
+    localizedName: '代码副驾驶',
+    platform: 'copilot',
+    badge: 'Copilot',
+    aliases: ['github-copilot', 'github_copilot', 'gh-copilot'],
+  },
+  {
+    id: 'pi',
+    displayName: 'Pi',
+    localizedName: '轻量编码代理',
+    platform: 'pi',
+    badge: 'Pi',
+    aliases: ['pi-agent', 'pi_agent'],
+  },
 ];
 
 export const OTHER_PLATFORM_OPTION: AgentPlatformMeta = {

@@ -293,9 +293,14 @@ async function syncActiveGroupMessages(
       },
     };
   });
+  useMessageStore.getState().clearStaleThinkingAgents(groupId);
 }
 
 function scheduleReconnectCatchUpSync(transport: ChatTransport): void {
+  const activeGroupId = useGroupStore.getState().activeGroupId;
+  useMessageStore.getState().invalidateHistoryForReconnect(activeGroupId);
+  useMessageStore.getState().clearStaleThinkingAgents();
+
   const now = Date.now();
   if (
     reconnectSyncInFlight !== null ||
@@ -306,7 +311,7 @@ function scheduleReconnectCatchUpSync(transport: ChatTransport): void {
   lastReconnectSyncAt = now;
   const generation = transportSubscriptionGeneration;
   const run = async (): Promise<void> => {
-    const activeGroupId = useGroupStore.getState().activeGroupId;
+    const currentActiveGroupId = useGroupStore.getState().activeGroupId;
     const activeWorkspaceId = useSettingsStore.getState().activeWorkspaceId;
     const tasks: Array<Promise<unknown>> = [
       refreshGlobalInbox().catch(() => undefined),
@@ -328,17 +333,20 @@ function scheduleReconnectCatchUpSync(transport: ChatTransport): void {
           .catch(() => undefined)
       );
     }
-    if (activeGroupId) {
+    if (currentActiveGroupId) {
       tasks.push(
-        syncActiveGroupMessages(transport, activeGroupId, generation).catch(
-          () => undefined
-        )
+        syncActiveGroupMessages(
+          transport,
+          currentActiveGroupId,
+          generation
+        ).catch(() => undefined)
       );
     }
     await Promise.all(tasks);
     if (generation !== transportSubscriptionGeneration) {
       return;
     }
+    useMessageStore.getState().clearStaleThinkingAgents();
     syncActiveGroupReadIfVisible();
   };
   reconnectSyncInFlight = run().finally(() => {
@@ -698,6 +706,7 @@ async function hydrateWorkspaceFromTransport(
   useGroupStore.getState().hydrateGroups(groups, firstGroupId);
   useMessageStore.getState().hydrateMessages({
     messagesByGroup,
+    activeGroupId: firstGroupId,
     pageMetaByGroup,
     unreadBoundaryByGroup,
     selfUser: currentUser,

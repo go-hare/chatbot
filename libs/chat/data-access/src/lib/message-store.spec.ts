@@ -1457,4 +1457,94 @@ describe('useMessageStore', () => {
     expect(last?.opKey?.startsWith('sys:context_reset:')).toBe(true);
     expect(last?.text).toContain('开启了新会话');
   });
+
+  it('invalidates non-active loadedHistoryGroupIds and clears stale thinking agents on stream.reconnected', async () => {
+    const transport = await hydrateArchGroup();
+    const emitted: DomainEvent[] = [];
+    domainEventBus.subscribe((event) => emitted.push(event));
+
+    // Load a second group so both grp-arch (active) and grp-workbench (non-active) are marked loaded
+    const listMessagesSpy = vi.spyOn(transport, 'listMessages');
+    await useMessageStore.getState().loadGroupMessages('grp-workbench');
+    expect(listMessagesSpy).toHaveBeenCalledTimes(1);
+
+    // Selecting grp-arch keeps grp-arch active
+    domainEventBus.emit({
+      type: 'group.selected',
+      groupId: 'grp-arch',
+      prevReadSeq: 0,
+      unreadCount: 0,
+      lastSeq: 1,
+    });
+
+    // Mark agent-claude thinking in grp-workbench (stale, no streaming msg) and agent-codex thinking in grp-arch (has active streaming msg)
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'agent.thinking',
+      groupId: 'grp-workbench',
+      agentId: 'agent-claude',
+      thinking: true,
+    });
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'message.created',
+      message: {
+        id: 'msg-active-stream',
+        groupId: 'grp-arch',
+        seq: 999,
+        opKey: 'op-active-stream',
+        sender: {
+          ...AGENT_CLAUDE,
+          id: 'agent-codex',
+          name: 'Codex',
+        },
+        text: '流式输出中',
+        attachments: [],
+        createdAt: '2026-12-16T00:00:00.000Z',
+        status: 'streaming',
+      },
+    });
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'agent.thinking',
+      groupId: 'grp-arch',
+      agentId: 'agent-codex',
+      thinking: true,
+    });
+    useMessageStore.getState().applyRealtimeEvent({
+      type: 'agent.thinking',
+      groupId: 'grp-arch',
+      agentId: 'agent-claude',
+      thinking: true,
+    });
+
+    // Trigger stream.reconnected
+    useMessageStore.getState().applyRealtimeEvent({ type: 'stream.reconnected' });
+
+    // Stale thinking agents without active streaming messages are cleared and emit group.thinking: false
+    expect(
+      useMessageStore.getState().thinkingAgentIdsByGroup['grp-workbench']
+    ).toBeUndefined();
+    expect(
+      useMessageStore.getState().thinkingAgentIdsByGroup['grp-arch']
+    ).toEqual(['agent-codex']);
+    expect(emitted).toContainEqual({
+      type: 'group.thinking',
+      groupId: 'grp-workbench',
+      agentId: 'agent-claude',
+      thinking: false,
+    });
+    expect(emitted).toContainEqual({
+      type: 'group.thinking',
+      groupId: 'grp-arch',
+      agentId: 'agent-claude',
+      thinking: false,
+    });
+
+    // Non-active grp-workbench was invalidated from loadedHistoryGroupIds -> re-loading fetches again
+    await useMessageStore.getState().loadGroupMessages('grp-workbench');
+    expect(listMessagesSpy).toHaveBeenCalledTimes(2);
+    expect(listMessagesSpy).toHaveBeenLastCalledWith('grp-workbench');
+
+    // Active grp-arch remained loaded -> does not redundantly re-fetch via loadGroupMessages
+    await useMessageStore.getState().loadGroupMessages('grp-arch');
+    expect(listMessagesSpy).toHaveBeenCalledTimes(2);
+  });
 });

@@ -4,6 +4,7 @@ import type {
 } from '@assistant-ui/react';
 import {
   buildMessageCustomMetadata,
+  isSubagentToolName,
   type ChatMessageMetadataFlags,
   type ReplyQuoteMetadata,
 } from '@chatbot/chat-ui';
@@ -21,7 +22,24 @@ export interface ConvertMessageOptions {
   readonly viewingAgent?: AgentSender | null;
   readonly unreadBoundarySeq?: number;
   readonly unreadCount?: number;
+  readonly firstUnreadSeq?: number;
   readonly messagesBySeq?: ReadonlyMap<number, ChatMessage>;
+}
+
+export function findFirstUnreadSeq(
+  messages: readonly ChatMessage[],
+  unreadBoundarySeq?: number,
+  unreadCount = 0
+): number | undefined {
+  if (unreadBoundarySeq === undefined || unreadCount <= 0) {
+    return undefined;
+  }
+  return messages.find(
+    (item) =>
+      item.seq > unreadBoundarySeq &&
+      item.status !== 'recalled' &&
+      item.kind !== 'system'
+  )?.seq;
 }
 
 function mapMessageStatus(
@@ -125,7 +143,9 @@ export function convertChatMessageToThreadMessageLike(
     | { readonly type: 'text'; readonly text: string }
   > = [];
 
-  const isMessageTerminal = message.status !== 'streaming';
+  const isMessageCompleted = message.status === 'sent';
+  const isMessageCancelled = message.status === 'cancelled';
+  const isMessageError = message.status === 'error';
 
   if (
     !isSystem &&
@@ -134,8 +154,24 @@ export function convertChatMessageToThreadMessageLike(
     message.parts &&
     message.parts.length > 0
   ) {
+    const renderedSubagentParentIds = new Set<string>();
     for (const part of message.parts) {
-      if (part.parentCallId) {
+      if (
+        part.type === 'tool-call' &&
+        !part.parentCallId &&
+        typeof part.toolCallId === 'string' &&
+        part.toolCallId.length > 0 &&
+        isSubagentToolName(part.toolName)
+      ) {
+        renderedSubagentParentIds.add(part.toolCallId);
+      }
+    }
+
+    for (const part of message.parts) {
+      if (
+        part.parentCallId &&
+        renderedSubagentParentIds.has(part.parentCallId)
+      ) {
         continue;
       }
       if (part.type === 'reasoning') {
@@ -144,12 +180,22 @@ export function convertChatMessageToThreadMessageLike(
         const safeArgsText = typeof part.argsText === 'string' ? part.argsText : '';
         const safeToolName = typeof part.toolName === 'string' && part.toolName ? part.toolName : 'Tool';
         const safeToolCallId = typeof part.toolCallId === 'string' ? part.toolCallId : '';
-        const resolvedResult =
-          part.result !== undefined
-            ? part.result
-            : isMessageTerminal
-              ? ''
-              : undefined;
+        const hasRecordedResult = part.result !== undefined;
+        let resolvedResult: string | undefined;
+        let resolvedIsError: boolean | undefined = part.isError;
+
+        if (hasRecordedResult) {
+          resolvedResult = part.result;
+        } else if (isMessageCancelled) {
+          resolvedResult = '已中断';
+          resolvedIsError = true;
+        } else if (isMessageError) {
+          resolvedResult = '执行中断';
+          resolvedIsError = true;
+        } else if (isMessageCompleted) {
+          resolvedResult = '';
+        }
+
         parts.push({
           type: 'tool-call',
           toolCallId: safeToolCallId,
@@ -157,7 +203,7 @@ export function convertChatMessageToThreadMessageLike(
           argsText: safeArgsText,
           args: parseToolArgsObject(safeArgsText),
           ...(resolvedResult !== undefined ? { result: resolvedResult } : {}),
-          ...(part.isError !== undefined ? { isError: part.isError } : {}),
+          ...(resolvedIsError !== undefined ? { isError: resolvedIsError } : {}),
         });
       } else if (part.type === 'text') {
         parts.push({ type: 'text', text: typeof part.text === 'string' ? part.text : '' });
@@ -188,15 +234,10 @@ export function convertChatMessageToThreadMessageLike(
   const unreadBoundarySeq = options?.unreadBoundarySeq;
   const unreadCount = options?.unreadCount ?? 0;
 
-  let firstUnreadSeq: number | undefined;
-  if (unreadBoundarySeq !== undefined && unreadCount > 0) {
-    firstUnreadSeq = allMessages.find(
-      (item) =>
-        item.seq > unreadBoundarySeq &&
-        item.status !== 'recalled' &&
-        item.kind !== 'system'
-    )?.seq;
-  }
+  const firstUnreadSeq =
+    options && 'firstUnreadSeq' in options
+      ? options.firstUnreadSeq
+      : findFirstUnreadSeq(allMessages, unreadBoundarySeq, unreadCount);
 
   const viewingAgent = options?.viewingAgent ?? null;
   const isViewerSender = viewingAgent

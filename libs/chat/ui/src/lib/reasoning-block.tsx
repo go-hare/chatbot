@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReasoningMessagePartProps } from '@assistant-ui/react';
 import { CHATBOT_TOKENS, cn } from '@chatbot/shared-ui';
 import { AnimatePresence, motion } from 'framer-motion';
@@ -16,7 +16,26 @@ function buildReasoningSnippet(text: string): string {
 export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
   const isStreaming = status.type === 'running';
   const [expanded, setExpanded] = useState(isStreaming);
+  const userToggledRef = useRef(false);
+  const prevStatusTypeRef = useRef(status.type);
   const inTimeline = useIsInProcessTimeline();
+
+  useEffect(() => {
+    const prevType = prevStatusTypeRef.current;
+    prevStatusTypeRef.current = status.type;
+    if (
+      prevType === 'running' &&
+      status.type === 'complete' &&
+      !userToggledRef.current
+    ) {
+      setExpanded(false);
+    }
+  }, [status.type]);
+
+  const handleToggle = () => {
+    userToggledRef.current = true;
+    setExpanded((prev) => !prev);
+  };
 
   if (!text.trim() && !isStreaming) {
     return null;
@@ -45,7 +64,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
         <button
           type="button"
           aria-expanded={expanded}
-          onClick={() => setExpanded((prev) => !prev)}
+          onClick={handleToggle}
           className="flex w-full cursor-pointer items-center gap-1.5 rounded-chip px-1.5 py-0.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
         >
           <span className="shrink-0 font-medium text-ink/85">
@@ -92,7 +111,7 @@ export function ReasoningBlock({ text, status }: ReasoningMessagePartProps) {
       <button
         type="button"
         aria-expanded={expanded}
-        onClick={() => setExpanded((prev) => !prev)}
+        onClick={handleToggle}
         className="flex w-full cursor-pointer items-center gap-2 px-3 py-1.5 text-left text-ui-xs text-ink-muted transition-colors hover:bg-ink/[0.04]"
       >
         <Sparkles

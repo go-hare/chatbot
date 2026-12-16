@@ -19,6 +19,7 @@ import {
   Users,
   X,
 } from 'lucide-react';
+import { ExpandableDescriptionField } from './expandable-description-field';
 import { IssueStatusIconBadge } from './status-icon';
 
 const PRIORITY_OPTIONS: readonly {
@@ -525,22 +526,13 @@ export function CreateIssueModal({
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <label
-                  htmlFor="issue-description-input"
-                  className="block text-ui font-semibold text-ink"
-                >
-                  任务描述（可选）
-                </label>
-                <textarea
-                  id="issue-description-input"
-                  rows={2}
-                  value={description}
-                  onChange={(event) => setDescription(event.target.value)}
-                  placeholder="补充目标、验收标准或相关上下文"
-                  className="ui-input w-full resize-none px-3.5 py-2.5 text-ui-base placeholder:text-ink-subtle"
-                />
-              </div>
+              <ExpandableDescriptionField
+                id="issue-description-input"
+                value={description}
+                onChange={setDescription}
+                placeholder="补充目标、验收标准或相关上下文"
+                disabled={submitting}
+              />
 
               <div className="space-y-1.5">
                 <label

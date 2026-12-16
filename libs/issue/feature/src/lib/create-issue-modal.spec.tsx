@@ -5,6 +5,7 @@ import {
   render,
   screen,
   waitFor,
+  within,
 } from '@testing-library/react';
 import type {
   DesktopBridge,
@@ -792,5 +793,158 @@ describe('CreateIssueModal', () => {
       });
     });
     expect(onCreateIssue.mock.calls[0]?.[0]).not.toHaveProperty('collab');
+  });
+
+  it('expands the description editor with synced text, updates live counts, and submits the edited description', async () => {
+    const onCreateIssue = vi.fn().mockResolvedValue(undefined);
+    const onOpenChange = vi.fn();
+
+    render(
+      <CreateIssueModal
+        isOpen
+        onOpenChange={onOpenChange}
+        statuses={FIXTURE_STATUSES}
+        members={FIXTURE_MEMBERS}
+        availableAgents={FIXTURE_AGENTS}
+        onCreateIssue={onCreateIssue}
+      />
+    );
+
+    const inlineDescription = screen.getByLabelText('任务描述（可选）');
+    fireEvent.change(inlineDescription, {
+      target: { value: '第一行目标' },
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '放大编辑任务描述' }));
+
+    const expandedDialog = screen.getByRole('dialog', {
+      name: '放大编辑任务描述',
+    });
+    expect(within(expandedDialog).getByText('5 字 · 1 行')).toBeInTheDocument();
+
+    const expandedTextarea = within(expandedDialog).getByRole('textbox', {
+      name: '任务描述',
+    }) as HTMLTextAreaElement;
+    expect(expandedTextarea).toHaveValue('第一行目标');
+    expect(document.activeElement).toBe(expandedTextarea);
+    expect(expandedTextarea.selectionStart).toBe(5);
+    expect(expandedTextarea.selectionEnd).toBe(5);
+
+    fireEvent.change(expandedTextarea, {
+      target: { value: '第一行目标\n第二行验收标准' },
+    });
+    expect(within(expandedDialog).getByText('13 字 · 2 行')).toBeInTheDocument();
+
+    fireEvent.click(within(expandedDialog).getByRole('button', { name: '完成' }));
+
+    expect(
+      screen.queryByRole('dialog', { name: '放大编辑任务描述' })
+    ).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByLabelText('任务描述（可选）')).toHaveValue(
+      '第一行目标\n第二行验收标准'
+    );
+
+    fireEvent.change(screen.getByLabelText('任务标题'), {
+      target: { value: '放大编辑描述提交' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '创建任务' }));
+
+    await waitFor(() => {
+      expect(onCreateIssue).toHaveBeenCalledWith({
+        title: '放大编辑描述提交',
+        description: '第一行目标\n第二行验收标准',
+        status: 'todo',
+        priority: 'medium',
+        assigneeIds: [],
+      });
+    });
+  });
+
+  it('closes only the expanded description editor on Escape, Ctrl+Enter, Meta+Enter, and backdrop click while keeping CreateIssueModal open', () => {
+    const onOpenChange = vi.fn();
+
+    render(
+      <CreateIssueModal
+        isOpen
+        onOpenChange={onOpenChange}
+        statuses={FIXTURE_STATUSES}
+        members={FIXTURE_MEMBERS}
+        availableAgents={FIXTURE_AGENTS}
+        onCreateIssue={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '放大编辑任务描述' }));
+    let expandedDialog = screen.getByRole('dialog', {
+      name: '放大编辑任务描述',
+    });
+    let expandedTextarea = within(expandedDialog).getByRole('textbox', {
+      name: '任务描述',
+    });
+    fireEvent.change(expandedTextarea, {
+      target: { value: '按 Esc 收起保留文本' },
+    });
+
+    fireEvent.keyDown(expandedTextarea, { key: 'Escape' });
+    expect(
+      screen.queryByRole('dialog', { name: '放大编辑任务描述' })
+    ).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByLabelText('任务描述（可选）')).toHaveValue(
+      '按 Esc 收起保留文本'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '放大编辑任务描述' }));
+    expandedDialog = screen.getByRole('dialog', { name: '放大编辑任务描述' });
+    expandedTextarea = within(expandedDialog).getByRole('textbox', {
+      name: '任务描述',
+    });
+    fireEvent.change(expandedTextarea, {
+      target: { value: '按 Ctrl+Enter 收起保留文本' },
+    });
+
+    fireEvent.keyDown(expandedTextarea, { key: 'Enter', ctrlKey: true });
+    expect(
+      screen.queryByRole('dialog', { name: '放大编辑任务描述' })
+    ).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByLabelText('任务描述（可选）')).toHaveValue(
+      '按 Ctrl+Enter 收起保留文本'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '放大编辑任务描述' }));
+    expandedDialog = screen.getByRole('dialog', { name: '放大编辑任务描述' });
+    expandedTextarea = within(expandedDialog).getByRole('textbox', {
+      name: '任务描述',
+    });
+    fireEvent.change(expandedTextarea, {
+      target: { value: '按 Cmd+Enter 收起保留文本' },
+    });
+
+    fireEvent.keyDown(expandedTextarea, { key: 'Enter', metaKey: true });
+    expect(
+      screen.queryByRole('dialog', { name: '放大编辑任务描述' })
+    ).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByLabelText('任务描述（可选）')).toHaveValue(
+      '按 Cmd+Enter 收起保留文本'
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '放大编辑任务描述' }));
+    expandedDialog = screen.getByRole('dialog', { name: '放大编辑任务描述' });
+    const expandedBackdrop = expandedDialog.closest(
+      '[data-slot="modal-backdrop"]'
+    );
+    expect(expandedBackdrop).not.toBeNull();
+    fireEvent.mouseDown(expandedBackdrop as HTMLElement);
+    fireEvent.mouseUp(expandedBackdrop as HTMLElement);
+    fireEvent.click(expandedBackdrop as HTMLElement);
+
+    expect(
+      screen.queryByRole('dialog', { name: '放大编辑任务描述' })
+    ).toBeNull();
+    expect(onOpenChange).not.toHaveBeenCalledWith(false);
+    expect(screen.getByLabelText('任务标题')).toBeInTheDocument();
   });
 });

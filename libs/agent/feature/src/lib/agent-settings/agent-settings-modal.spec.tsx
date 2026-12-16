@@ -8,6 +8,7 @@ import type {
   SelectDaemonWorkdirResult,
 } from '@chatbot/shared-util-desktop';
 import type { AgentSender } from '@chatbot/shared-util-domain';
+import { parseCustomArgsInput } from './agent-all-settings-view';
 import { AgentSettingsModal } from './agent-settings-modal';
 
 function createDaemonStatus(
@@ -888,5 +889,105 @@ describe('AgentSettingsModal', () => {
     expect(screen.queryByText('daemon-other-pc:claude')).toBeNull();
     expect(screen.queryByText('/Users/other/secret-project')).toBeNull();
     expect(screen.queryByRole('button', { name: '更改目录' })).toBeNull();
+  });
+
+  it('omits mcpConfigJson on save when mcpConfigRedacted is true and untouched, and preserves comma-delimited customArgs flags', async () => {
+    const redactedClaude: AgentSender = {
+      ...CLAUDE_AGENT,
+      ownerId: 'human-self',
+      instructions: '原指令',
+      mcpConfigRedacted: true,
+      customArgs: ['--allowedTools', 'Bash,Read'],
+    };
+    const updateAgentConfigSpy = vi
+      .fn()
+      .mockImplementation(async (_agentId, patch) => ({
+        ...redactedClaude,
+        ...patch,
+      }));
+    useAgentStore.getState().hydrateAgents([redactedClaude]);
+    useAgentStore.setState({
+      updateAgentConfig: updateAgentConfigSpy,
+      loadAvailableRuntimes: vi.fn().mockResolvedValue([]),
+    });
+
+    render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={redactedClaude}
+        groupCount={1}
+        currentUserId="human-self"
+        onOpenWakeModal={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+
+    const mcpTextarea = screen.getByLabelText('MCP 配置');
+    expect(mcpTextarea).toHaveValue('');
+    expect(mcpTextarea).toHaveAttribute(
+      'placeholder',
+      '已保存 MCP 配置（脱敏隐藏）；不修改将保持原配置，输入新 JSON 将覆盖'
+    );
+    expect(
+      screen.getByText(
+        '已保存 MCP 配置（脱敏隐藏）；不修改将保持原配置，输入新 JSON 将覆盖'
+      )
+    ).toBeTruthy();
+
+    // Verify customArgs input preserves comma-delimited flags and quoted tokens
+    const customArgsInput = screen.getByLabelText('自定义参数');
+    expect(customArgsInput).toHaveValue('--allowedTools Bash,Read');
+    fireEvent.change(customArgsInput, {
+      target: { value: '--allowedTools Bash,Read --prompt "hello world"' },
+    });
+
+    // Edit instructions and save WITHOUT touching MCP textarea -> mcpConfigJson MUST be omitted
+    fireEvent.change(screen.getByLabelText('系统指令'), {
+      target: { value: '更新后的指令' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+
+    await waitFor(() => {
+      expect(updateAgentConfigSpy).toHaveBeenCalledTimes(1);
+    });
+    const firstPatch = updateAgentConfigSpy.mock.calls[0]?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect('mcpConfigJson' in firstPatch).toBe(false);
+    expect(firstPatch['customArgs']).toEqual([
+      '--allowedTools',
+      'Bash,Read',
+      '--prompt',
+      'hello world',
+    ]);
+
+    // Explicitly editing MCP textarea marks it dirty and includes mcpConfigJson in payload
+    fireEvent.change(mcpTextarea, {
+      target: { value: '{"mcpServers":{"github":{"command":"npx"}}}' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: '保存配置' }));
+
+    await waitFor(() => {
+      expect(updateAgentConfigSpy).toHaveBeenCalledTimes(2);
+    });
+    const secondPatch = updateAgentConfigSpy.mock.calls[1]?.[1] as Record<
+      string,
+      unknown
+    >;
+    expect(secondPatch['mcpConfigJson']).toBe(
+      '{"mcpServers":{"github":{"command":"npx"}}}'
+    );
+
+    // Unit-check parseCustomArgsInput edge cases directly
+    expect(parseCustomArgsInput('--allowedTools Bash,Read,Edit')).toEqual([
+      '--allowedTools',
+      'Bash,Read,Edit',
+    ]);
+    expect(
+      parseCustomArgsInput(`--tag='a, b' --msg "hello \\"world\\""`)
+    ).toEqual(['--tag=a, b', '--msg', 'hello "world"']);
   });
 });

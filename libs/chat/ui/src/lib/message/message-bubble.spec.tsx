@@ -234,6 +234,42 @@ describe('MessageBubble surface differentiation', () => {
     expect(claudeBubble.className).toContain('bg-bubble-claude');
     expect(claudeBubble.className).not.toContain('bg-bubble-self');
   });
+
+  it('renders subtle status footers for cancelled (已停止生成) and error (生成失败) messages even when body is empty', () => {
+    const messages: readonly ChatMessage[] = [
+      {
+        id: 'msg-cancelled-partial',
+        groupId: 'grp-h2h',
+        seq: 1,
+        opKey: 'op-c1',
+        sender: AGENT_CLAUDE,
+        text: '这是被中途停止的内容',
+        attachments: [],
+        createdAt: '2026-12-16T05:00:00.000Z',
+        status: 'cancelled',
+      },
+      {
+        id: 'msg-error-empty',
+        groupId: 'grp-h2h',
+        seq: 2,
+        opKey: 'op-e1',
+        sender: AGENT_CLAUDE,
+        text: '',
+        attachments: [],
+        createdAt: '2026-12-16T05:01:00.000Z',
+        status: 'error',
+      },
+    ];
+
+    render(<MessageSurfaceHarness messages={messages} />);
+
+    const footers = screen.getAllByTestId('message-status-footer');
+    expect(footers).toHaveLength(2);
+    expect(footers[0]?.getAttribute('data-message-status')).toBe('cancelled');
+    expect(footers[0]?.textContent).toContain('已停止生成');
+    expect(footers[1]?.getAttribute('data-message-status')).toBe('error');
+    expect(footers[1]?.textContent).toContain('生成失败');
+  });
 });
 
 describe('resolveReadReceipts', () => {

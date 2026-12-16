@@ -1,4 +1,4 @@
-import { memo, useState, type MouseEvent } from 'react';
+import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react';
 import {
   canRecallMessage,
@@ -91,10 +91,20 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
   const selfId = currentUser?.id ?? selfHuman?.id ?? '';
 
   const [copied, setCopied] = useState(false);
+  const copyTimerRef = useRef<number | null>(null);
   const [localReactions, setLocalReactions] = useState<
     readonly ReactionEntry[]
   >(() => toReactionEntries(parsed?.chatMessage?.reactions, selfId));
   const [contextMenu, setContextMenu] = useState({ open: false, x: 0, y: 0 });
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+        copyTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const chatMessage = parsed?.chatMessage;
   if (!chatMessage && messageState.content.length === 0) {
@@ -155,7 +165,13 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
 
   const triggerCopyFeedback = () => {
     setCopied(true);
-    window.setTimeout(() => setCopied(false), 1500);
+    if (copyTimerRef.current !== null) {
+      window.clearTimeout(copyTimerRef.current);
+    }
+    copyTimerRef.current = window.setTimeout(() => {
+      setCopied(false);
+      copyTimerRef.current = null;
+    }, 1500);
   };
 
   const handleToggleReaction = (emoji: string) => {

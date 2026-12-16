@@ -71,6 +71,77 @@ function formatRuntimeOptionLabel(runtime: DaemonRuntimeStatus): string {
   return `${host} · ${runtime.platform} (在线)`;
 }
 
+export function parseCustomArgsInput(raw: string): string[] {
+  const args: string[] = [];
+  let current = '';
+  let inToken = false;
+  let quote: "'" | '"' | null = null;
+
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i];
+    if (quote !== null) {
+      if (ch === quote) {
+        quote = null;
+        continue;
+      }
+      if (quote === '"' && ch === '\\' && i + 1 < raw.length) {
+        const next = raw[i + 1];
+        if (next === '"' || next === '\\') {
+          current += next;
+          i += 1;
+          continue;
+        }
+      }
+      current += ch;
+      continue;
+    }
+
+    if (ch === "'" || ch === '"') {
+      quote = ch;
+      inToken = true;
+      continue;
+    }
+
+    if (ch === '\\' && i + 1 < raw.length) {
+      current += raw[i + 1];
+      inToken = true;
+      i += 1;
+      continue;
+    }
+
+    if (/\s/.test(ch)) {
+      if (inToken) {
+        args.push(current);
+        current = '';
+        inToken = false;
+      }
+      continue;
+    }
+
+    current += ch;
+    inToken = true;
+  }
+
+  if (inToken) {
+    args.push(current);
+  }
+  return args;
+}
+
+export function formatCustomArgsInput(args?: readonly string[]): string {
+  if (!args || args.length === 0) {
+    return '';
+  }
+  return args
+    .map((arg) => {
+      if (/[\s"']/.test(arg)) {
+        return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
+      }
+      return arg;
+    })
+    .join(' ');
+}
+
 export interface AgentAllSettingsViewProps {
   readonly initialAgent: AgentSender;
   readonly ownAgents: readonly AgentSender[];
@@ -134,10 +205,14 @@ export function AgentAllSettingsView({
     () => activeAgent.maxConcurrentTasks ?? 3
   );
   const [customArgsText, setCustomArgsText] = useState(() =>
-    (activeAgent.customArgs ?? []).join(' ')
+    formatCustomArgsInput(activeAgent.customArgs)
   );
   const [mcpConfigJson, setMcpConfigJson] = useState(
     () => activeAgent.mcpConfigJson ?? ''
+  );
+  const [mcpConfigDirty, setMcpConfigDirty] = useState(false);
+  const isMcpConfigRedacted = Boolean(
+    activeAgent.mcpConfigRedacted && !activeAgent.mcpConfigJson
   );
   const [permissionMode, setPermissionMode] = useState<AgentPermissionMode>(
     () => activeAgent.permissionMode ?? 'public_to'
@@ -239,8 +314,9 @@ export function AgentAllSettingsView({
     setWorkdir(target.workdir ?? '');
     setWorkdirError(null);
     setMaxConcurrentTasks(target.maxConcurrentTasks ?? 3);
-    setCustomArgsText((target.customArgs ?? []).join(' '));
+    setCustomArgsText(formatCustomArgsInput(target.customArgs));
     setMcpConfigJson(target.mcpConfigJson ?? '');
+    setMcpConfigDirty(false);
     setPermissionMode(target.permissionMode ?? 'public_to');
     setToolDetailsVisibility(target.toolDetailsVisibility ?? 'everyone');
     setIsArchived(Boolean(target.archivedAt));
@@ -378,10 +454,8 @@ export function AgentAllSettingsView({
       const cleanedStarters = starters
         .map((s) => ({ label: s.label.trim(), prompt: s.prompt.trim() }))
         .filter((s) => s.label.length > 0 || s.prompt.length > 0);
-      const parsedArgs = customArgsText
-        .split(/[\s,]+/)
-        .map((arg) => arg.trim())
-        .filter(Boolean);
+      const parsedArgs = parseCustomArgsInput(customArgsText);
+      const shouldOmitMcpConfig = isMcpConfigRedacted && !mcpConfigDirty;
 
       await updateAgentConfig(activeAgent.id, {
         instructions: instructions.trim(),
@@ -392,7 +466,7 @@ export function AgentAllSettingsView({
         workdir: workdir.trim(),
         maxConcurrentTasks: Math.max(1, Math.min(20, maxConcurrentTasks || 1)),
         customArgs: parsedArgs,
-        mcpConfigJson: mcpConfigJson.trim(),
+        ...(shouldOmitMcpConfig ? {} : { mcpConfigJson: mcpConfigJson.trim() }),
         permissionMode,
         toolDetailsVisibility,
         archived: isArchived,
@@ -914,10 +988,22 @@ export function AgentAllSettingsView({
           id="agent-cfg-mcp"
           rows={3}
           value={mcpConfigJson}
-          onChange={(event) => setMcpConfigJson(event.target.value)}
-          placeholder='{"mcpServers": {"github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}}}'
+          onChange={(event) => {
+            setMcpConfigJson(event.target.value);
+            setMcpConfigDirty(true);
+          }}
+          placeholder={
+            isMcpConfigRedacted
+              ? '已保存 MCP 配置（脱敏隐藏）；不修改将保持原配置，输入新 JSON 将覆盖'
+              : '{"mcpServers": {"github": {"command": "npx", "args": ["-y", "@modelcontextprotocol/server-github"]}}}'
+          }
           className="ui-input w-full px-3 py-2 font-mono text-ui-xs leading-relaxed"
         />
+        {isMcpConfigRedacted && !mcpConfigDirty ? (
+          <p className="text-2xs text-ink-muted">
+            已保存 MCP 配置（脱敏隐藏）；不修改将保持原配置，输入新 JSON 将覆盖
+          </p>
+        ) : null}
       </section>
 
       {/* 5. 权限与隐私 */}

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { resolveAgentPlatformMeta } from './agent-platform-catalog';
 import type { ChatGroup, ChatMessage, Sender } from './models';
 import {
   applyRealtimeEventToGroups,
@@ -638,5 +639,187 @@ describe('domain state machines', () => {
     expect(deduped).toHaveLength(2);
     expect(deduped[1]?.status).toBe('cancelled');
     expect(deduped[1]?.text).toBe('已更新内容');
+  });
+
+  it('prevents late message.delta and message.part.delta from resurrecting terminal messages', () => {
+    const terminalStatuses = ['sent', 'cancelled', 'error', 'recalled'] as const;
+
+    for (const status of terminalStatuses) {
+      const terminalMsg: ChatMessage = {
+        id: `msg-term-${status}`,
+        groupId: 'grp-1',
+        seq: 20,
+        opKey: `op-term-${status}`,
+        sender: claudeAgent,
+        text: status === 'recalled' ? '' : '最终文本',
+        reasoning: status === 'recalled' ? undefined : '最终思考',
+        parts:
+          status === 'recalled'
+            ? undefined
+            : [{ type: 'text', text: '最终文本' }],
+        attachments: [],
+        createdAt: '2026-12-16T00:00:00.000Z',
+        status,
+      };
+
+      const afterDelta = applyRealtimeEventToMessages([terminalMsg], {
+        type: 'message.delta',
+        groupId: 'grp-1',
+        messageId: terminalMsg.id,
+        textDelta: '迟到文本',
+        reasoningDelta: '迟到思考',
+      });
+      expect(afterDelta).toBe(afterDelta);
+      expect(afterDelta[0]).toEqual(terminalMsg);
+      expect(afterDelta[0]?.status).toBe(status);
+
+      const afterPartDelta = applyRealtimeEventToMessages([terminalMsg], {
+        type: 'message.part.delta',
+        groupId: 'grp-1',
+        messageId: terminalMsg.id,
+        partType: 'text',
+        delta: '迟到片段',
+      });
+      expect(afterPartDelta[0]).toEqual(terminalMsg);
+      expect(afterPartDelta[0]?.status).toBe(status);
+
+      const afterToolStart = applyRealtimeEventToMessages([terminalMsg], {
+        type: 'message.part.delta',
+        groupId: 'grp-1',
+        messageId: terminalMsg.id,
+        partType: 'tool-call-start',
+        toolCallId: 'tc-late',
+        toolName: 'Bash',
+        argsText: '{"command":"ls"}',
+      });
+      expect(afterToolStart[0]).toEqual(terminalMsg);
+      expect(afterToolStart[0]?.status).toBe(status);
+    }
+  });
+
+  it('preserves recorded result, isError, and richer argsText on duplicate tool-call-start', () => {
+    const initial: ChatMessage = {
+      id: 'msg-dup-tool',
+      groupId: 'grp-1',
+      seq: 21,
+      opKey: 'op-dup-tool',
+      sender: claudeAgent,
+      text: '',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-1',
+          toolName: 'Bash',
+          argsText: '{"command":"pnpm test"}',
+          result: 'PASS 10 tests',
+          isError: false,
+          parentCallId: 'tc-sub-1',
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-16T00:01:00.000Z',
+      status: 'streaming',
+    };
+
+    const afterDuplicateStart = applyRealtimeEventToMessages([initial], {
+      type: 'message.part.delta',
+      groupId: 'grp-1',
+      messageId: 'msg-dup-tool',
+      partType: 'tool-call-start',
+      toolCallId: 'tc-1',
+      toolName: 'Bash',
+      argsText: '',
+    });
+
+    expect(afterDuplicateStart[0]?.parts).toEqual([
+      {
+        type: 'tool-call',
+        toolCallId: 'tc-1',
+        toolName: 'Bash',
+        argsText: '{"command":"pnpm test"}',
+        result: 'PASS 10 tests',
+        isError: false,
+        parentCallId: 'tc-sub-1',
+      },
+    ]);
+  });
+
+  it('merges duplicate message.created via pickPreferredMessage without wiping streamed parts or terminal status', () => {
+    const richStreaming: ChatMessage = {
+      id: 'msg-dup-create',
+      groupId: 'grp-1',
+      seq: 22,
+      opKey: 'op-dup-create',
+      sender: claudeAgent,
+      text: '已经流式输出很长一段内容',
+      parts: [
+        { type: 'reasoning', text: '详细推理过程' },
+        { type: 'text', text: '已经流式输出很长一段内容' },
+      ],
+      readByIds: ['u-self'],
+      attachments: [],
+      createdAt: '2026-12-16T00:02:00.000Z',
+      status: 'streaming',
+    };
+
+    const staleShell: ChatMessage = {
+      id: 'msg-dup-create',
+      groupId: 'grp-1',
+      seq: 22,
+      opKey: 'op-dup-create',
+      sender: claudeAgent,
+      text: '',
+      readByIds: ['u-peer'],
+      attachments: [],
+      createdAt: '2026-12-16T00:02:00.000Z',
+      status: 'streaming',
+    };
+
+    const afterStaleDuplicate = applyRealtimeEventToMessages([richStreaming], {
+      type: 'message.created',
+      message: staleShell,
+    });
+    expect(afterStaleDuplicate).toHaveLength(1);
+    expect(afterStaleDuplicate[0]?.text).toBe('已经流式输出很长一段内容');
+    expect(afterStaleDuplicate[0]?.parts).toEqual(richStreaming.parts);
+    expect(afterStaleDuplicate[0]?.readByIds).toEqual(['u-self', 'u-peer']);
+
+    const completedMsg: ChatMessage = {
+      ...richStreaming,
+      status: 'sent',
+    };
+    const afterStaleOverCompleted = applyRealtimeEventToMessages(
+      [completedMsg],
+      {
+        type: 'message.created',
+        message: staleShell,
+      }
+    );
+    expect(afterStaleOverCompleted[0]?.status).toBe('sent');
+    expect(afterStaleOverCompleted[0]?.text).toBe('已经流式输出很长一段内容');
+  });
+
+  it('resolves Tier-1 daemon platforms opencode, copilot, and pi in agent-platform-catalog', () => {
+    expect(
+      resolveAgentPlatformMeta({
+        ...claudeAgent,
+        platform: 'opencode',
+        badge: 'OpenCode',
+      }).displayName
+    ).toBe('OpenCode');
+    expect(
+      resolveAgentPlatformMeta({
+        ...claudeAgent,
+        platform: 'copilot',
+        badge: 'Copilot',
+      }).displayName
+    ).toBe('GitHub Copilot');
+    expect(
+      resolveAgentPlatformMeta({
+        ...claudeAgent,
+        platform: 'pi',
+        badge: 'Pi',
+      }).displayName
+    ).toBe('Pi');
   });
 });

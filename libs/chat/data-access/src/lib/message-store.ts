@@ -8,6 +8,7 @@ import {
   applyRealtimeEventToMessages,
   formatMessagePreview,
   isSelfSender,
+  pickPreferredMessage,
   type AgentSender,
   type ChatMessage,
   type HumanSender,
@@ -32,6 +33,7 @@ export interface MessagePageMeta {
 
 export interface HydrateMessagesInput {
   readonly messagesByGroup: Readonly<Record<string, readonly ChatMessage[]>>;
+  readonly activeGroupId?: string | null;
   readonly pageMetaByGroup?: Readonly<
     Record<string, MessagePageMeta | undefined>
   >;
@@ -51,6 +53,7 @@ let attachmentCounter = 1;
 let systemMessageCounter = 1;
 const loadedHistoryGroupIds = new Set<string>();
 const loadingHistoryGroupIds = new Set<string>();
+let activeHistoryGroupId: string | null = null;
 let knownSelfUser: HumanSender | null = null;
 const knownAgentsById = new Map<string, AgentSender>();
 const pendingUploadsById = new Map<string, PendingUploadEntry>();
@@ -151,78 +154,6 @@ function isSameMessage(a: ChatMessage, b: ChatMessage): boolean {
     (Boolean(a.opKey) && a.opKey === b.opKey) ||
     (a.seq > 0 && a.seq === b.seq)
   );
-}
-
-function messageStatusProgressRank(status: ChatMessage['status']): number {
-  switch (status) {
-    case 'recalled':
-      return 3;
-    case 'sent':
-    case 'cancelled':
-    case 'error':
-      return 2;
-    case 'streaming':
-      return 1;
-    case 'sending':
-      return 0;
-  }
-}
-
-function streamingMessageRichness(message: ChatMessage): number {
-  const partsWeight =
-    message.parts?.reduce((sum, part) => {
-      if (part.type === 'tool-call') {
-        return (
-          sum +
-          (typeof part.argsText === 'string' ? part.argsText.length : 0) +
-          (part.result?.length ?? 0) +
-          1
-        );
-      }
-      return sum + (typeof part.text === 'string' ? part.text.length : 0) + 1;
-    }, 0) ?? 0;
-  return (
-    message.text.length + (message.reasoning?.length ?? 0) + partsWeight
-  );
-}
-
-function pickPreferredMessage(
-  base: ChatMessage,
-  extra: ChatMessage
-): ChatMessage {
-  const baseRank = messageStatusProgressRank(base.status);
-  const extraRank = messageStatusProgressRank(extra.status);
-
-  let winner: ChatMessage;
-  let loser: ChatMessage;
-  if (extraRank > baseRank) {
-    winner = extra;
-    loser = base;
-  } else if (baseRank > extraRank) {
-    winner = base;
-    loser = extra;
-  } else if (
-    base.status === 'streaming' &&
-    extra.status === 'streaming' &&
-    streamingMessageRichness(extra) > streamingMessageRichness(base)
-  ) {
-    winner = extra;
-    loser = base;
-  } else {
-    winner = base;
-    loser = extra;
-  }
-
-  if (
-    loser.readByIds &&
-    loser.readByIds.some((id) => !winner.readByIds?.includes(id))
-  ) {
-    return {
-      ...winner,
-      readByIds: mergeReadByIds(winner.readByIds, loser.readByIds),
-    };
-  }
-  return winner;
 }
 
 export function mergeNormalizedMessages(
@@ -423,6 +354,10 @@ export interface MessageStoreState {
     text: string,
     actor?: Sender | null
   ) => void;
+  readonly invalidateHistoryForReconnect: (
+    activeGroupId?: string | null
+  ) => void;
+  readonly clearStaleThinkingAgents: (groupId?: string) => void;
   readonly applyRealtimeEvent: (event: RealtimeEvent) => void;
   readonly resetMessageStore: () => void;
 }
@@ -461,6 +396,11 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
 
     loadedHistoryGroupIds.clear();
     loadingHistoryGroupIds.clear();
+    const hydratedGroupIds = Object.keys(input.messagesByGroup);
+    activeHistoryGroupId =
+      input.activeGroupId !== undefined
+        ? input.activeGroupId
+        : (hydratedGroupIds[0] ?? null);
     const normalizedByGroup: Record<string, readonly ChatMessage[]> = {};
     const hasMoreByGroup: Record<string, boolean> = {};
     const nextBeforeSeqByGroup: Record<string, number | null> = {};
@@ -528,6 +468,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
           },
         };
       });
+      get().clearStaleThinkingAgents(groupId);
     } finally {
       loadingHistoryGroupIds.delete(groupId);
     }
@@ -1159,7 +1100,80 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     }));
   },
 
+  invalidateHistoryForReconnect(activeGroupId?: string | null) {
+    const keepGroupId =
+      activeGroupId !== undefined ? activeGroupId : activeHistoryGroupId;
+    if (activeGroupId !== undefined) {
+      activeHistoryGroupId = activeGroupId;
+    }
+    for (const groupId of [...loadedHistoryGroupIds]) {
+      if (groupId !== keepGroupId) {
+        loadedHistoryGroupIds.delete(groupId);
+      }
+    }
+  },
+
+  clearStaleThinkingAgents(targetGroupId?: string) {
+    const cleared: Array<{
+      readonly groupId: string;
+      readonly agentId: string;
+    }> = [];
+    set((state) => {
+      const groupIds =
+        targetGroupId !== undefined
+          ? [targetGroupId]
+          : Object.keys(state.thinkingAgentIdsByGroup);
+      let changed = false;
+      const nextThinking = { ...state.thinkingAgentIdsByGroup };
+      for (const groupId of groupIds) {
+        const thinkingIds = state.thinkingAgentIdsByGroup[groupId];
+        if (!thinkingIds || thinkingIds.length === 0) {
+          continue;
+        }
+        const messages = state.messagesByGroup[groupId] ?? [];
+        const activeStreamingAgentIds = new Set<string>();
+        for (const message of messages) {
+          if (
+            message.status === 'streaming' &&
+            message.sender.kind === 'agent'
+          ) {
+            activeStreamingAgentIds.add(message.sender.id);
+          }
+        }
+        const remainingIds = thinkingIds.filter((agentId) => {
+          if (activeStreamingAgentIds.has(agentId)) {
+            return true;
+          }
+          cleared.push({ groupId, agentId });
+          return false;
+        });
+        if (remainingIds.length !== thinkingIds.length) {
+          changed = true;
+          if (remainingIds.length === 0) {
+            delete nextThinking[groupId];
+          } else {
+            nextThinking[groupId] = remainingIds;
+          }
+        }
+      }
+      return changed ? { thinkingAgentIdsByGroup: nextThinking } : state;
+    });
+    for (const entry of cleared) {
+      domainEventBus.emit({
+        type: 'group.thinking',
+        groupId: entry.groupId,
+        agentId: entry.agentId,
+        thinking: false,
+      });
+    }
+  },
+
   applyRealtimeEvent(event: RealtimeEvent) {
+    if (event.type === 'stream.reconnected') {
+      get().invalidateHistoryForReconnect();
+      get().clearStaleThinkingAgents();
+      return;
+    }
     let normalizedEvent: RealtimeEvent = event;
     if (event.type === 'message.created') {
       const nextSender = normalizeSender(event.message.sender);
@@ -1396,6 +1410,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
     }
     loadedHistoryGroupIds.clear();
     loadingHistoryGroupIds.clear();
+    activeHistoryGroupId = null;
     pendingUploadsById.clear();
     resolvedUploadsById.clear();
     probedDimensionsById.clear();
@@ -1427,6 +1442,7 @@ export function ensureMessageStoreSubscriptions(): void {
       }
 
       case 'group.selected': {
+        activeHistoryGroupId = event.groupId;
         if (event.unreadCount > 0) {
           useMessageStore.setState((state) => ({
             unreadBoundaryByGroup: {
@@ -1475,6 +1491,9 @@ export function ensureMessageStoreSubscriptions(): void {
       case 'group.removed': {
         loadedHistoryGroupIds.delete(event.groupId);
         loadingHistoryGroupIds.delete(event.groupId);
+        if (activeHistoryGroupId === event.groupId) {
+          activeHistoryGroupId = null;
+        }
         useMessageStore.setState((state) => {
           const nextMessages = { ...state.messagesByGroup };
           const nextUnread = { ...state.unreadBoundaryByGroup };

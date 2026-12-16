@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { Component, useMemo, type ReactNode } from 'react';
 import {
   isSelfSender,
   type ChatMessage,
@@ -19,6 +19,56 @@ import { MessageGroupedParts } from './message-grouped-parts';
 import { MessageReactions, type ReactionEntry } from './message-reactions';
 import { MessageTldrCard } from './message-tldr-card';
 import { isOptionListToolName } from './option-list-card';
+
+interface MessageContentErrorBoundaryProps {
+  readonly resetKey: string;
+  readonly fallbackText: string;
+  readonly children: ReactNode;
+}
+
+interface MessageContentErrorBoundaryState {
+  readonly hasError: boolean;
+}
+
+class MessageContentErrorBoundary extends Component<
+  MessageContentErrorBoundaryProps,
+  MessageContentErrorBoundaryState
+> {
+  override state: MessageContentErrorBoundaryState = { hasError: false };
+
+  static getDerivedStateFromError(): MessageContentErrorBoundaryState {
+    return { hasError: true };
+  }
+
+  override componentDidUpdate(
+    prevProps: MessageContentErrorBoundaryProps
+  ): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false });
+    }
+  }
+
+  override render(): ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div
+          data-testid="message-render-fallback"
+          className="space-y-1.5 text-ui-md leading-relaxed text-ink-secondary"
+        >
+          {this.props.fallbackText ? (
+            <div className="whitespace-pre-wrap break-words">
+              {this.props.fallbackText}
+            </div>
+          ) : null}
+          <div className="text-2xs text-ink-subtle">
+            内容渲染异常，已切换为纯文本显示
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 function BubbleStreamingDots() {
   return (
@@ -160,7 +210,10 @@ export function MessageBubble({
       touchedFiles.length > 0;
   const isEmptyStreaming =
     chatMessage?.status === 'streaming' && !hasPrimaryBody;
-  const hasTextBody = hasPrimaryBody || Boolean(replyTo) || isEmptyStreaming;
+  const isCancelledOrError =
+    chatMessage?.status === 'cancelled' || chatMessage?.status === 'error';
+  const hasTextBody =
+    hasPrimaryBody || Boolean(replyTo) || isEmptyStreaming || isCancelledOrError;
 
   const bubbleCornerClass = isRightAligned
     ? 'rounded-card rounded-tr-[6px]'
@@ -233,14 +286,51 @@ export function MessageBubble({
             ) : null}
 
             {hasPrimaryBody ? (
-              isCollapsibleLongMessage && chatMessage ? (
-                <MessageTldrCard
-                  message={chatMessage}
-                  isRightAligned={isRightAligned}
+              <MessageContentErrorBoundary
+                resetKey={`${chatMessage?.id ?? 'unknown'}:${chatMessage?.text ?? ''}`}
+                fallbackText={chatMessage?.text ?? ''}
+              >
+                {isCollapsibleLongMessage && chatMessage ? (
+                  <MessageTldrCard
+                    message={chatMessage}
+                    isRightAligned={isRightAligned}
+                  />
+                ) : (
+                  <MessageGroupedParts />
+                )}
+              </MessageContentErrorBoundary>
+            ) : null}
+
+            {chatMessage?.status === 'cancelled' ? (
+              <div
+                data-testid="message-status-footer"
+                data-message-status="cancelled"
+                className={cn(
+                  'flex items-center gap-1.5 text-2xs font-medium text-ink-subtle',
+                  hasPrimaryBody && 'mt-2 border-t border-line-subtle pt-1.5'
+                )}
+              >
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-ink-faint"
+                  aria-hidden="true"
                 />
-              ) : (
-                <MessageGroupedParts />
-              )
+                <span>已停止生成</span>
+              </div>
+            ) : chatMessage?.status === 'error' ? (
+              <div
+                data-testid="message-status-footer"
+                data-message-status="error"
+                className={cn(
+                  'flex items-center gap-1.5 text-2xs font-medium text-danger',
+                  hasPrimaryBody && 'mt-2 border-t border-danger/15 pt-1.5'
+                )}
+              >
+                <span
+                  className="h-1.5 w-1.5 shrink-0 rounded-full bg-danger"
+                  aria-hidden="true"
+                />
+                <span>生成失败</span>
+              </div>
             ) : null}
 
             {touchedFiles.length > 0 && chatMessage ? (

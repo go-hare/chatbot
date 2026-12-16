@@ -25,6 +25,11 @@ import {
   type ReplyQuoteMetadata,
 } from './message-metadata';
 import { PreviewProvider, type OpenPreviewOptions } from './preview';
+import { ReasoningBlock } from './reasoning-block';
+import {
+  MAX_PRETTY_PRINT_PAYLOAD_CHARS,
+  formatStructuredPayload,
+} from './tool-call-card';
 
 if (typeof window !== 'undefined' && !window.ResizeObserver) {
   class ResizeObserverStub {
@@ -1039,5 +1044,103 @@ describe('ToolCallCard inside @assistant-ui/react MessagePrimitive.Parts', () =>
       }),
       { preview: false }
     );
+  });
+
+  it('skips JSON.parse on payloads > 128 KB and clips display to 16,000 chars', () => {
+    const hugeJson = JSON.stringify({
+      data: 'x'.repeat(MAX_PRETTY_PRINT_PAYLOAD_CHARS + 1000),
+    });
+    const parseSpy = vi.spyOn(JSON, 'parse');
+    try {
+      const formatted = formatStructuredPayload(hugeJson);
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(formatted.length).toBeLessThan(16_100);
+      expect(formatted).toContain('已截断显示');
+    } finally {
+      parseSpy.mockRestore();
+    }
+  });
+
+  it('renders interrupted tool badge (已中断) instead of green 已完成 on cancelled messages', () => {
+    const cancelledMessage: ChatMessage = {
+      id: 'm-tool-cancelled',
+      groupId: 'grp-1',
+      seq: 20,
+      opKey: 'op-20',
+      sender: {
+        kind: 'agent',
+        id: 'agent-claude',
+        ownerId: 'human-self',
+        name: 'Claude 架构师',
+        platform: 'claude',
+        badge: 'Claude',
+        wakeState: 'online',
+        toolDetailsVisibility: 'everyone',
+      },
+      text: '',
+      parts: [
+        {
+          type: 'tool-call',
+          toolCallId: 'tc-aborted',
+          toolName: 'Bash',
+          argsText: '{"command":"pnpm test"}',
+          result: '已中断',
+          isError: true,
+        },
+      ],
+      attachments: [],
+      createdAt: '2026-12-16T10:00:00.000Z',
+      status: 'cancelled',
+    };
+
+    render(<ThreadHarness message={cancelledMessage} />);
+
+    const card = screen.getByTestId('tool-call-card');
+    expect(card.textContent).toContain('已中断');
+    expect(card.textContent).not.toContain('已完成');
+  });
+
+  it('auto-collapses ReasoningBlock when status transitions from running to complete unless user toggled it', () => {
+    const { rerender } = render(
+      <ReasoningBlock
+        type="reasoning"
+        text="正在分析依赖图"
+        status={{ type: 'running' }}
+      />
+    );
+    const toggleBtn = screen.getByRole('button');
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('true');
+
+    rerender(
+      <ReasoningBlock
+        type="reasoning"
+        text="正在分析依赖图"
+        status={{ type: 'complete' }}
+      />
+    );
+    expect(toggleBtn.getAttribute('aria-expanded')).toBe('false');
+
+    // If user explicitly toggled open during running, preserve user choice on completion
+    cleanup();
+    const { rerender: rerenderManual } = render(
+      <ReasoningBlock
+        type="reasoning"
+        text="手动展开的推理"
+        status={{ type: 'running' }}
+      />
+    );
+    const manualBtn = screen.getByRole('button');
+    fireEvent.click(manualBtn); // collapse
+    fireEvent.click(manualBtn); // explicitly re-open
+    expect(manualBtn.getAttribute('aria-expanded')).toBe('true');
+
+    rerenderManual(
+      <ReasoningBlock
+        type="reasoning"
+        text="手动展开的推理"
+        status={{ type: 'complete' }}
+      />
+    );
+    expect(manualBtn.getAttribute('aria-expanded')).toBe('true');
   });
 });
