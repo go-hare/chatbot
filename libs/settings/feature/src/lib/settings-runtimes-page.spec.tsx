@@ -4,7 +4,9 @@ import {
   useSettingsStore,
 } from '@chatbot/settings-data-access';
 import type {
+  CuaDriverStatus,
   DesktopBridge,
+  DesktopCuaDriverBridge,
   DesktopDaemonBridge,
   ManagedDaemonStatus,
   SelectDaemonWorkdirResult,
@@ -40,6 +42,7 @@ function installDesktopDaemonBridge(
   options?: {
     readonly selectWorkdir?: () => Promise<SelectDaemonWorkdirResult>;
     readonly backendOrigin?: string;
+    readonly cuaDriver?: DesktopCuaDriverBridge;
   }
 ) {
   let statusListener: ((status: ManagedDaemonStatus) => void) | null = null;
@@ -125,6 +128,7 @@ function installDesktopDaemonBridge(
     requestLocalAgentConsent: vi.fn().mockResolvedValue({ granted: true }),
     openExternal: vi.fn().mockResolvedValue(true),
     daemon,
+    ...(options?.cuaDriver ? { cuaDriver: options.cuaDriver } : {}),
   };
 
   window.chatbotDesktop = bridge;
@@ -612,6 +616,87 @@ describe('SettingsRuntimesPage', () => {
         token: 'pat_prod_1_secret',
         ownerUserId: 'user-self',
       });
+    });
+  });
+
+  it('renders Cua Driver desktop control panel, toggles enabled state, and opens macOS permission panes', async () => {
+    const initialCuaStatus: CuaDriverStatus = {
+      state: 'running',
+      enabled: true,
+      binaryFound: true,
+      binaryPath: '/Applications/ChatBot.app/Contents/Resources/bin/cua-driver',
+      version: '0.73.7',
+      socketPath: '/tmp/chatbot-cua-driver-501.sock',
+      pid: 6789,
+      lastError: null,
+      permissions: {
+        accessibility: false,
+        screenRecording: true,
+        platformNeedsGrant: true,
+      },
+    };
+
+    const cuaDriver: DesktopCuaDriverBridge = {
+      getStatus: vi.fn().mockResolvedValue(initialCuaStatus),
+      setEnabled: vi.fn(async (enabled: boolean) => ({
+        ...initialCuaStatus,
+        enabled,
+        state: enabled ? 'running' : 'stopped',
+        pid: enabled ? 6789 : null,
+      })),
+      openPermissions: vi.fn().mockResolvedValue(true),
+      refreshPermissions: vi.fn().mockResolvedValue({
+        ...initialCuaStatus,
+        permissions: {
+          accessibility: true,
+          screenRecording: true,
+          platformNeedsGrant: true,
+        },
+      }),
+      onStatusChange: vi.fn(() => () => undefined),
+    };
+
+    installDesktopDaemonBridge(
+      createDaemonStatus({
+        state: 'running',
+        configured: true,
+        serverUrl: 'https://bot.550max.com',
+        pid: 4242,
+      }),
+      { cuaDriver }
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('cua-driver-panel')).toBeTruthy();
+      expect(screen.getByTestId('cua-driver-state-badge').textContent).toContain(
+        '运行中'
+      );
+    });
+    expect(screen.getByRole('heading', { name: '桌面操控' })).toBeTruthy();
+    expect(screen.getByTestId('cua-driver-panel').textContent).not.toMatch(
+      /cua|v0\.73\.7/i
+    );
+    expect(screen.getByText('辅助功能（Accessibility）')).toBeTruthy();
+    expect(screen.getByText('录屏权限（Screen Recording）')).toBeTruthy();
+
+    fireEvent.click(screen.getByRole('button', { name: '去授权' }));
+    await waitFor(() => {
+      expect(cuaDriver.openPermissions).toHaveBeenCalledWith('accessibility');
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+    await waitFor(() => {
+      expect(cuaDriver.refreshPermissions).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.click(screen.getByTestId('cua-driver-toggle'));
+    await waitFor(() => {
+      expect(cuaDriver.setEnabled).toHaveBeenCalledWith(false);
+      expect(screen.getByTestId('cua-driver-state-badge').textContent).toContain(
+        '已停用'
+      );
     });
   });
 });

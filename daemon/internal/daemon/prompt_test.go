@@ -388,3 +388,51 @@ func TestBuildChatPromptIncludesBackgroundTaskSafetyByPlatform(t *testing.T) {
 		t.Fatalf("expected antigravity Background Task Safety section:\n%s", agyPrompt)
 	}
 }
+
+func TestBuildChatPromptWithCuaDriverOptions(t *testing.T) {
+	t.Parallel()
+
+	ownerTask := protocol.DaemonTask{
+		GroupName:   "Desktop",
+		SenderName:  "Alice",
+		Prompt:      "帮我打开系统设置",
+		IsOwnerTurn: true,
+	}
+
+	withCua := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		CuaDriverEnabled: true,
+	})
+	for _, want := range []string{
+		"MCP server: chatbot_desktop",
+		"chatbot_desktop MCP tools",
+		"list_apps",
+		"check_permissions",
+		"本地运行环境 -> 桌面操控",
+	} {
+		if !strings.Contains(withCua, want) {
+			t.Errorf("owner desktop-control prompt missing %q:\n%s", want, withCua)
+		}
+	}
+	if strings.Contains(strings.ToLower(withCua), "cua") {
+		t.Errorf("owner desktop-control prompt must not expose cua wording:\n%s", withCua)
+	}
+
+	withoutCua := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		CuaDriverEnabled: false,
+	})
+	if strings.Contains(withoutCua, "MCP server: chatbot_desktop") {
+		t.Errorf("prompt with CuaDriverEnabled=false must not mention chatbot_desktop:\n%s", withoutCua)
+	}
+
+	nonOwnerTask := ownerTask
+	nonOwnerTask.IsOwnerTurn = false
+	nonOwnerPrompt := BuildChatPromptWithOptions(nonOwnerTask, BuildChatPromptOptions{
+		CuaDriverEnabled: true,
+	})
+	if strings.Contains(nonOwnerPrompt, "MCP server: chatbot_desktop") {
+		t.Errorf("non-owner prompt must never include chatbot_desktop even if option is true:\n%s", nonOwnerPrompt)
+	}
+	if !strings.Contains(nonOwnerPrompt, "non-owner chat participant") {
+		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
+	}
+}

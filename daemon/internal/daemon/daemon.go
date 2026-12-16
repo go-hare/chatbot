@@ -69,6 +69,7 @@ type Daemon struct {
 	client         *Client
 	sidebarBrowser *SidebarBrowserClient
 	sidebarMcp     *SidebarBrowserMcpServer
+	cuaDriver      *CuaDriverConfig
 	logger         *slog.Logger
 	bootID         string
 	warmPool       *agent.WarmSessionPool
@@ -145,6 +146,11 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		logger.Info("sidebar browser bridge configured", "url", sidebarBrowser.BaseURL())
 	}
 
+	cuaDriver := CaptureCuaDriverConfigFromEnv()
+	if cuaDriver != nil {
+		logger.Info("cua-driver desktop automation configured", "bin", cuaDriver.BinaryPath, "socket", cuaDriver.SocketPath)
+	}
+
 	client := NewClient(cfg.ServerURL, cfg.Token)
 
 	var sidebarMcp *SidebarBrowserMcpServer
@@ -183,6 +189,7 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		client:               client,
 		sidebarBrowser:       sidebarBrowser,
 		sidebarMcp:           sidebarMcp,
+		cuaDriver:            cuaDriver,
 		logger:               logger,
 		warmPool:             agent.NewWarmSessionPool(agent.WarmSessionPoolConfig{Logger: logger}),
 		wsRPC:                newWSRPCClient(wsRPCResponseGrace),
@@ -741,6 +748,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	sidebarBrowserEnabled := false
 	askOptionsEnabled := false
 	scheduleToolsEnabled := false
+	cuaDriverEnabled := false
 
 	if restricted {
 		sandboxDir, sandboxErr := EnsureNonOwnerSandboxDir(d.cfg.Workdir, task.GroupID)
@@ -837,6 +845,21 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 					sidebarBrowserEnabled = allowBrowser
 					scheduleToolsEnabled = d.client != nil && strings.TrimSpace(task.GroupID) != ""
 				}
+			}
+		}
+
+		// Security boundary: only owner turns receive bundled Cua Driver native
+		// desktop control (stdio MCP + CLI PATH/socket). Non-owner group
+		// participants must never be able to control the owner's local desktop.
+		if d.cuaDriver != nil {
+			merged, mergeErr := MergeCuaDriverMcpConfig(mcpConfig, d.cuaDriver)
+			if mergeErr != nil {
+				taskLog.Warn("failed merging cua-driver into existing mcp_config", "error", mergeErr)
+			}
+			if len(merged) > 0 {
+				mcpConfig = merged
+				ApplyCuaDriverCLIEnv(env, d.cuaDriver)
+				cuaDriverEnabled = true
 			}
 		}
 	}
@@ -939,6 +962,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		SidebarBrowserEnabled: sidebarBrowserEnabled,
 		AskOptionsEnabled:     askOptionsEnabled,
 		ScheduleToolsEnabled:  scheduleToolsEnabled,
+		CuaDriverEnabled:      cuaDriverEnabled,
 	})
 
 	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)

@@ -32,6 +32,11 @@ const (
 - When the user asks to create, list, pause, resume, edit, or delete recurring or one-time scheduled tasks or reminders in this chat, use chatbot_schedule_create, chatbot_schedule_list, chatbot_schedule_update, and chatbot_schedule_delete directly (do NOT use local shell crontab or sleep).
 - Confirm the created or updated schedule name, cadence, and next run time concisely in your reply.`
 
+	cuaDriverCapabilitySection = `Native Desktop Control (MCP server: chatbot_desktop):
+- You have native desktop automation access on the owner's machine via the bundled chatbot_desktop MCP tools (list_apps, list_windows, get_window_state, get_desktop_state, launch_app, click, type_text, verify_state, check_permissions, get_guide).
+- For ordinary web browsing or inspecting web pages inside ChatBot, prefer the sidebar browser (chatbot_browser_*) when available; use chatbot_desktop MCP tools for native desktop apps (Finder, Notes, Excel, WeChat, IDE, system dialogs) or when the user explicitly asks to control their desktop.
+- Before driving macOS apps, if check_permissions reports missing Accessibility or Screen Recording access, tell the user to grant ChatBot those permissions in ChatBot Settings -> 本地运行环境 -> 桌面操控.`
+
 	backgroundTaskSafetyAntigravitySection = `## Background Task Safety
 
 ChatBot marks the task terminal when the ` + "`agy -p`" + ` process exits — any detached work still active is orphaned, its result lost, and any later reply never sends. Non-daemon ` + "`task-XXX`" + ` commands and subagents managed by agy keep ` + "`agy -p`" + ` alive and deliver completion notifications in the same process; stop calling tools and yield the subturn while waiting without polling. Processes detached from agy (such as ` + "`&`" + ` or ` + "`nohup`" + `) have no such wakeup. For detached work, never background-and-yield: collect required results inside foreground tool calls that block to completion, and never end a turn "standing by" for something to finish — that message becomes your final reply.
@@ -53,6 +58,7 @@ type BuildChatPromptOptions struct {
 	SidebarBrowserEnabled bool
 	AskOptionsEnabled     bool
 	ScheduleToolsEnabled  bool
+	CuaDriverEnabled      bool
 }
 
 func backgroundTaskSafetySection(platform string) string {
@@ -114,6 +120,10 @@ func BuildChatPromptWithOptions(task protocol.DaemonTask, opts BuildChatPromptOp
 
 	if opts.ScheduleToolsEnabled && task.IsOwnerTurn {
 		sections = append(sections, scheduleToolsCapabilitySection)
+	}
+
+	if opts.CuaDriverEnabled && task.IsOwnerTurn {
+		sections = append(sections, cuaDriverCapabilitySection)
 	}
 
 	if !task.IsOwnerTurn {

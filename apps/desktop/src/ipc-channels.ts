@@ -64,6 +64,12 @@ export const IPC_CHANNELS = {
   UPDATER_DOWNLOAD: 'desktop:updater-download',
   UPDATER_INSTALL: 'desktop:updater-install',
   UPDATER_STATE_CHANGED: 'desktop:updater-state-changed',
+
+  CUA_DRIVER_GET_STATUS: 'desktop:cua-driver:get-status',
+  CUA_DRIVER_SET_ENABLED: 'desktop:cua-driver:set-enabled',
+  CUA_DRIVER_OPEN_PERMISSIONS: 'desktop:cua-driver:open-permissions',
+  CUA_DRIVER_REFRESH_PERMISSIONS: 'desktop:cua-driver:refresh-permissions',
+  CUA_DRIVER_STATUS_CHANGED: 'desktop:cua-driver:status-changed',
 } as const;
 
 export type IpcChannel = (typeof IPC_CHANNELS)[keyof typeof IPC_CHANNELS];

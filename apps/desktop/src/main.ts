@@ -4,6 +4,7 @@ import path from 'node:path';
 import {
   isSafeExternalHttpUrl,
   type ConfigureDaemonOptions,
+  type CuaDriverPermissionKind,
   type DesktopCapabilities,
   type DesktopLocalFileResult,
   type DesktopNotificationPayload,
@@ -29,9 +30,11 @@ import {
   net,
   session,
   shell,
+  systemPreferences,
   type IpcMainInvokeEvent,
   type MenuItemConstructorOptions,
 } from 'electron';
+import { CuaDriverManager } from './cua-driver-manager';
 import { DaemonManager, validateSafeDaemonWorkdir } from './daemon-manager';
 import {
   CHATBOT_PROTOCOL,
@@ -407,6 +410,20 @@ const daemonManager = new DaemonManager({
   resourcesPath: process.resourcesPath,
   workspaceRoot: resolveDevWorkspaceRoot(),
 });
+
+let cuaDriverManager: CuaDriverManager | null = null;
+
+function syncDaemonExtraEnv(): void {
+  const extra: Record<string, string> = {};
+  if (sidebarAgentBridgeServer) {
+    extra['CHATBOT_SIDEBAR_BROWSER_URL'] = sidebarAgentBridgeServer.url;
+    extra['CHATBOT_SIDEBAR_BROWSER_TOKEN'] = sidebarAgentBridgeServer.token;
+  }
+  if (cuaDriverManager) {
+    Object.assign(extra, cuaDriverManager.getDaemonEnvVars());
+  }
+  daemonManager.setExtraEnv(extra);
+}
 
 function sendToRenderer(channel: string, payload: unknown): void {
   if (
@@ -1631,6 +1648,52 @@ function registerIpcHandlers(): void {
     }
     return appUpdater.installUpdate();
   });
+
+  ipcMain.handle(IPC_CHANNELS.CUA_DRIVER_GET_STATUS, (event) => {
+    assertHubSender(event);
+    if (!cuaDriverManager) {
+      throw new Error('Cua Driver manager is not initialized');
+    }
+    return cuaDriverManager.getStatus();
+  });
+
+  ipcMain.handle(
+    IPC_CHANNELS.CUA_DRIVER_SET_ENABLED,
+    async (event, rawEnabled: unknown) => {
+      assertHubSender(event);
+      if (!cuaDriverManager) {
+        throw new Error('Cua Driver manager is not initialized');
+      }
+      const nextEnabled = Boolean(rawEnabled);
+      const nextStatus = await cuaDriverManager.setEnabled(nextEnabled);
+      syncDaemonExtraEnv();
+      if (daemonManager.getSnapshot().state === 'running') {
+        void daemonManager.restart();
+      }
+      return nextStatus;
+    }
+  );
+
+  ipcMain.handle(
+    IPC_CHANNELS.CUA_DRIVER_OPEN_PERMISSIONS,
+    (event, rawKind: unknown) => {
+      assertHubSender(event);
+      if (!cuaDriverManager) {
+        throw new Error('Cua Driver manager is not initialized');
+      }
+      const kind: CuaDriverPermissionKind =
+        rawKind === 'screen' ? 'screen' : 'accessibility';
+      return cuaDriverManager.openPermissions(kind);
+    }
+  );
+
+  ipcMain.handle(IPC_CHANNELS.CUA_DRIVER_REFRESH_PERMISSIONS, (event) => {
+    assertHubSender(event);
+    if (!cuaDriverManager) {
+      throw new Error('Cua Driver manager is not initialized');
+    }
+    return cuaDriverManager.refreshPermissions();
+  });
 }
 
 async function resolveStartUrl(): Promise<{
@@ -1809,10 +1872,64 @@ async function bootstrap(): Promise<void> {
     },
   });
 
-  daemonManager.setExtraEnv({
-    CHATBOT_SIDEBAR_BROWSER_URL: sidebarAgentBridgeServer.url,
-    CHATBOT_SIDEBAR_BROWSER_TOKEN: sidebarAgentBridgeServer.token,
+  cuaDriverManager = new CuaDriverManager({
+    userDataDir: app.getPath('userData'),
+    resourcesPath: process.resourcesPath,
+    devWorkspaceRoot: resolveDevWorkspaceRoot(),
+    checkPermissions: () => {
+      if (process.platform !== 'darwin') {
+        return {
+          accessibility: true,
+          screenRecording: true,
+          platformNeedsGrant: false,
+        };
+      }
+      let accessibility = false;
+      let screenRecording = false;
+      try {
+        accessibility = systemPreferences.isTrustedAccessibilityClient(false);
+      } catch {
+        accessibility = false;
+      }
+      try {
+        screenRecording =
+          systemPreferences.getMediaAccessStatus('screen') === 'granted';
+      } catch {
+        screenRecording = false;
+      }
+      return {
+        accessibility,
+        screenRecording,
+        platformNeedsGrant: true,
+      };
+    },
+    openPermissions: async (kind) => {
+      if (process.platform !== 'darwin') {
+        return;
+      }
+      if (kind === 'accessibility') {
+        try {
+          systemPreferences.isTrustedAccessibilityClient(true);
+        } catch {
+          // Ignore prompt errors; fall through to System Settings URL.
+        }
+        await shell.openExternal(
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
+        );
+      } else {
+        await shell.openExternal(
+          'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
+        );
+      }
+    },
   });
+
+  cuaDriverManager.onStatusChange((status) => {
+    sendToRenderer(IPC_CHANNELS.CUA_DRIVER_STATUS_CHANGED, status);
+  });
+
+  await cuaDriverManager.prepareOnBoot();
+  syncDaemonExtraEnv();
 
   trayController = createDesktopTray(
     {
@@ -1907,12 +2024,14 @@ if (singleInstanceLock) {
         appUpdater = null;
         await Promise.allSettled([
           sidebarAgentBridgeServer?.close(),
+          cuaDriverManager?.dispose(),
           daemonManager.dispose(),
           staticServer?.close(),
         ]);
       } catch (error) {
         console.error('[desktop] Error during before-quit cleanup:', error);
       } finally {
+        cuaDriverManager = null;
         sidebarAgentBridgeServer = null;
         staticServer = null;
         app.exit(0);

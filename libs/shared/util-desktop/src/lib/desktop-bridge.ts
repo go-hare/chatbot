@@ -473,6 +473,40 @@ export interface DesktopUpdaterBridge {
   onStateChange(listener: (state: AppUpdateState) => void): () => void;
 }
 
+export type CuaDriverRunState =
+  | 'running'
+  | 'starting'
+  | 'stopped'
+  | 'unavailable'
+  | 'error';
+
+export type CuaDriverPermissionKind = 'accessibility' | 'screen';
+
+export interface CuaDriverPermissionState {
+  readonly accessibility: boolean;
+  readonly screenRecording: boolean;
+  readonly platformNeedsGrant: boolean;
+}
+
+export interface CuaDriverStatus {
+  readonly state: CuaDriverRunState;
+  readonly enabled: boolean;
+  readonly bundled: boolean;
+  readonly binaryPath: string | null;
+  readonly version: string | null;
+  readonly socketPath: string | null;
+  readonly permissions: CuaDriverPermissionState;
+  readonly lastError: string | null;
+}
+
+export interface DesktopCuaDriverBridge {
+  getStatus(): Promise<CuaDriverStatus>;
+  setEnabled(enabled: boolean): Promise<CuaDriverStatus>;
+  openPermissions(kind: CuaDriverPermissionKind): Promise<void>;
+  refreshPermissions(): Promise<CuaDriverStatus>;
+  onStatusChange(listener: (status: CuaDriverStatus) => void): () => void;
+}
+
 export interface DesktopBridge {
   getCapabilities(): DesktopCapabilities;
   showNotification(payload: DesktopNotificationPayload): Promise<void>;
@@ -490,6 +524,7 @@ export interface DesktopBridge {
   readonly webView?: DesktopWebViewBridge;
   readonly daemon?: DesktopDaemonBridge;
   readonly updater?: DesktopUpdaterBridge;
+  readonly cuaDriver?: DesktopCuaDriverBridge;
 }
 
 declare global {

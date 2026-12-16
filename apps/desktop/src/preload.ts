@@ -2,8 +2,11 @@ import {
   isSafeExternalHttpUrl,
   type AppUpdateState,
   type ConfigureDaemonOptions,
+  type CuaDriverPermissionKind,
+  type CuaDriverStatus,
   type DesktopBridge,
   type DesktopCapabilities,
+  type DesktopCuaDriverBridge,
   type DesktopDaemonBridge,
   type DesktopLocalFileResult,
   type DesktopNotificationPayload,
@@ -360,6 +363,31 @@ const updaterBridge: DesktopUpdaterBridge = {
   },
 };
 
+const cuaDriverBridge: DesktopCuaDriverBridge = {
+  getStatus(): Promise<CuaDriverStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.CUA_DRIVER_GET_STATUS);
+  },
+
+  setEnabled(enabled: boolean): Promise<CuaDriverStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.CUA_DRIVER_SET_ENABLED, enabled);
+  },
+
+  openPermissions(kind: CuaDriverPermissionKind): Promise<void> {
+    return ipcRenderer.invoke(IPC_CHANNELS.CUA_DRIVER_OPEN_PERMISSIONS, kind);
+  },
+
+  refreshPermissions(): Promise<CuaDriverStatus> {
+    return ipcRenderer.invoke(IPC_CHANNELS.CUA_DRIVER_REFRESH_PERMISSIONS);
+  },
+
+  onStatusChange(listener: (status: CuaDriverStatus) => void): () => void {
+    return subscribeChannel<CuaDriverStatus>(
+      IPC_CHANNELS.CUA_DRIVER_STATUS_CHANGED,
+      listener
+    );
+  },
+};
+
 const desktopBridge: DesktopBridge = {
   getCapabilities(): DesktopCapabilities {
     return {
@@ -434,6 +462,7 @@ const desktopBridge: DesktopBridge = {
   webView: webViewBridge,
   daemon: daemonBridge,
   updater: updaterBridge,
+  cuaDriver: cuaDriverBridge,
 };
 
 contextBridge.exposeInMainWorld('chatbotDesktop', desktopBridge);

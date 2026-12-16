@@ -3,6 +3,9 @@ import { useSettingsStore } from '@chatbot/settings-data-access';
 import {
   getDesktopBridge,
   isSafeExternalHttpUrl,
+  type CuaDriverPermissionKind,
+  type CuaDriverRunState,
+  type CuaDriverStatus,
   type ManagedDaemonRunState,
   type ManagedDaemonStatus,
 } from '@chatbot/shared-util-desktop';
@@ -20,6 +23,7 @@ import {
   FolderOpen,
   KeyRound,
   Loader2,
+  Monitor,
   Play,
   RefreshCw,
   RotateCw,
@@ -167,6 +171,43 @@ const DAEMON_STATE_META: Readonly<
   },
 };
 
+const CUA_DRIVER_STATE_META: Readonly<
+  Record<
+    CuaDriverRunState,
+    {
+      readonly label: string;
+      readonly dotClass: string;
+      readonly pillClass: string;
+    }
+  >
+> = {
+  running: {
+    label: '运行中',
+    dotClass: 'bg-status-online',
+    pillClass: 'bg-status-online-bg text-status-online-ink',
+  },
+  starting: {
+    label: '启动中',
+    dotClass: 'bg-status-warn animate-pulse',
+    pillClass: 'bg-status-warn-bg text-status-warn-ink',
+  },
+  stopped: {
+    label: '已停用',
+    dotClass: 'bg-ink-subtle/60',
+    pillClass: 'bg-surface-hover text-ink-muted',
+  },
+  unavailable: {
+    label: '未安装',
+    dotClass: 'bg-ink-subtle/60',
+    pillClass: 'bg-surface-hover text-ink-muted',
+  },
+  error: {
+    label: '启动失败',
+    dotClass: 'bg-danger',
+    pillClass: 'bg-danger-bg text-danger',
+  },
+};
+
 function resolveErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.trim().length > 0) {
     return error.message;
@@ -181,6 +222,7 @@ export function SettingsRuntimesPage({
   const daemonBridge = desktopBridge.getCapabilities().supportsDaemonManager
     ? desktopBridge.daemon
     : undefined;
+  const cuaDriverBridge = desktopBridge.cuaDriver;
 
   const currentUser = useSettingsStore((s) => s.currentUser);
   const daemonRuntimes = useSettingsStore((s) => s.daemonRuntimes);
@@ -209,6 +251,9 @@ export function SettingsRuntimesPage({
   );
   const [logsOpen, setLogsOpen] = useState(false);
   const prevDaemonStateRef = useRef<ManagedDaemonRunState | null>(null);
+  const [cuaStatus, setCuaStatus] = useState<CuaDriverStatus | null>(null);
+  const [cuaBusy, setCuaBusy] = useState(false);
+  const [cuaError, setCuaError] = useState<string | null>(null);
 
   const [createdToken, setCreatedToken] =
     useState<CreatedPersonalAccessToken | null>(null);
@@ -266,6 +311,83 @@ export function SettingsRuntimesPage({
       unsubscribe();
     };
   }, [daemonBridge, loadDaemonRuntimes]);
+
+  useEffect(() => {
+    if (!cuaDriverBridge) {
+      return;
+    }
+    let active = true;
+    void cuaDriverBridge
+      .getStatus()
+      .then((status) => {
+        if (active) {
+          setCuaStatus(status);
+        }
+      })
+      .catch((error: unknown) => {
+        if (active) {
+          setCuaError(resolveErrorMessage(error, '读取桌面操控服务状态失败。'));
+        }
+      });
+
+    const unsubscribe = cuaDriverBridge.onStatusChange((nextStatus) => {
+      if (active) {
+        setCuaStatus(nextStatus);
+        setCuaError(null);
+      }
+    });
+    return () => {
+      active = false;
+      unsubscribe();
+    };
+  }, [cuaDriverBridge]);
+
+  const handleToggleCuaDriver = useCallback(async () => {
+    if (!cuaDriverBridge || !cuaStatus || cuaBusy) {
+      return;
+    }
+    setCuaBusy(true);
+    setCuaError(null);
+    try {
+      const next = await cuaDriverBridge.setEnabled(!cuaStatus.enabled);
+      setCuaStatus(next);
+    } catch (error: unknown) {
+      setCuaError(resolveErrorMessage(error, '切换桌面操控服务状态失败。'));
+    } finally {
+      setCuaBusy(false);
+    }
+  }, [cuaDriverBridge, cuaStatus, cuaBusy]);
+
+  const handleOpenCuaPermissions = useCallback(
+    async (kind: CuaDriverPermissionKind) => {
+      if (!cuaDriverBridge) {
+        return;
+      }
+      setCuaError(null);
+      try {
+        await cuaDriverBridge.openPermissions(kind);
+      } catch (error: unknown) {
+        setCuaError(resolveErrorMessage(error, '打开系统权限设置失败。'));
+      }
+    },
+    [cuaDriverBridge]
+  );
+
+  const handleRefreshCuaPermissions = useCallback(async () => {
+    if (!cuaDriverBridge || cuaBusy) {
+      return;
+    }
+    setCuaBusy(true);
+    setCuaError(null);
+    try {
+      const next = await cuaDriverBridge.refreshPermissions();
+      setCuaStatus(next);
+    } catch (error: unknown) {
+      setCuaError(resolveErrorMessage(error, '刷新系统权限状态失败。'));
+    } finally {
+      setCuaBusy(false);
+    }
+  }, [cuaDriverBridge, cuaBusy]);
 
   const handleConfigureAndStart = async () => {
     if (!daemonBridge || daemonBusy) {
@@ -851,6 +973,139 @@ export function SettingsRuntimesPage({
                 className="rounded-item bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
               >
                 {managedErrorText}
+              </div>
+            ) : null}
+          </div>
+        </section>
+      ) : null}
+
+      {cuaDriverBridge && cuaStatus ? (
+        <section
+          aria-label="桌面操控"
+          data-testid="cua-driver-panel"
+          className="space-y-2.5"
+        >
+          <div className="flex items-center justify-between px-1">
+            <div className="flex items-center gap-2">
+              <Monitor className="h-4 w-4 text-ink-muted" aria-hidden="true" />
+              <h3 className="text-ui font-medium text-ink-muted">
+                桌面操控
+              </h3>
+              <span
+                data-testid="cua-driver-state-badge"
+                className={cn(
+                  'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium',
+                  CUA_DRIVER_STATE_META[cuaStatus.state].pillClass
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'h-1.5 w-1.5 rounded-full',
+                    CUA_DRIVER_STATE_META[cuaStatus.state].dotClass
+                  )}
+                />
+                <span>{CUA_DRIVER_STATE_META[cuaStatus.state].label}</span>
+              </span>
+            </div>
+
+            <button
+              type="button"
+              data-testid="cua-driver-toggle"
+              disabled={cuaBusy || cuaStatus.state === 'unavailable'}
+              onClick={() => {
+                void handleToggleCuaDriver();
+              }}
+              className={cn(
+                'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-ui-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                cuaStatus.enabled
+                  ? 'border-line bg-surface text-ink hover:bg-surface-muted'
+                  : 'ui-btn-primary border-transparent'
+              )}
+            >
+              {cuaBusy ? (
+                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
+              ) : null}
+              <span>{cuaStatus.enabled ? '停用' : '启用'}</span>
+            </button>
+          </div>
+
+          <div className="ui-card-muted space-y-3 p-4">
+            <p className="text-ui-xs leading-relaxed text-ink-secondary">
+              内置独立桌面操控 CLI / MCP，支持跨应用后台操作。仅在你本人对话中向你的 Agent 开放，群聊中其他成员无法调用。
+            </p>
+
+            {cuaStatus.permissions.platformNeedsGrant ? (
+              <div className="space-y-2 rounded-item border border-line-subtle bg-surface/70 p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-ui-xs font-medium text-ink">
+                    macOS 系统权限
+                  </span>
+                  <button
+                    type="button"
+                    disabled={cuaBusy}
+                    onClick={() => {
+                      void handleRefreshCuaPermissions();
+                    }}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-chip px-2 py-0.5 text-2xs font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                    <span>重新检测</span>
+                  </button>
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-ui-xs">
+                  <span className="text-ink-secondary">
+                    辅助功能（Accessibility）
+                  </span>
+                  {cuaStatus.permissions.accessibility ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-status-online-ink">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>已授权</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleOpenCuaPermissions('accessibility');
+                      }}
+                      className="cursor-pointer rounded-chip border border-line bg-surface px-2.5 py-0.5 text-2xs font-medium text-ink hover:bg-surface-muted"
+                    >
+                      去授权
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex items-center justify-between gap-2 text-ui-xs">
+                  <span className="text-ink-secondary">
+                    录屏权限（Screen Recording）
+                  </span>
+                  {cuaStatus.permissions.screenRecording ? (
+                    <span className="inline-flex items-center gap-1 font-medium text-status-online-ink">
+                      <Check className="h-3.5 w-3.5" aria-hidden="true" />
+                      <span>已授权</span>
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void handleOpenCuaPermissions('screen');
+                      }}
+                      className="cursor-pointer rounded-chip border border-line bg-surface px-2.5 py-0.5 text-2xs font-medium text-ink hover:bg-surface-muted"
+                    >
+                      去授权
+                    </button>
+                  )}
+                </div>
+              </div>
+            ) : null}
+
+            {cuaError || cuaStatus.lastError ? (
+              <div
+                role="alert"
+                className="rounded-item bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
+              >
+                {cuaError || cuaStatus.lastError}
               </div>
             ) : null}
           </div>

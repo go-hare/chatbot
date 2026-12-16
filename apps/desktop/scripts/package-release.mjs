@@ -20,6 +20,7 @@ import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { ensureBundledCuaDriver } from './fetch-cua-driver.mjs';
 
 const APP_NAME = 'ChatBot';
 const BUNDLE_IDENTIFIER = 'com.chatbot.desktop';
@@ -328,7 +329,12 @@ function buildDaemonArtifacts(appVersion, outputDir, stagingRoot) {
   return { artifacts, binaryByTarget };
 }
 
-function buildMacAppAndDmg(appVersion, outputDir, hostArch, hostDaemonBinPath) {
+async function buildMacAppAndDmg(
+  appVersion,
+  outputDir,
+  hostArch,
+  hostDaemonBinPath
+) {
   const electronBinary = require('electron');
   if (typeof electronBinary !== 'string' || electronBinary.length === 0) {
     throw new Error('Failed to resolve Electron binary path from node_modules');
@@ -402,6 +408,18 @@ function buildMacAppAndDmg(appVersion, outputDir, hostArch, hostDaemonBinPath) {
   const bundledDaemonPath = path.join(binTargetDir, 'chatbot-daemon');
   copyFileSync(hostDaemonBinPath, bundledDaemonPath);
   chmodSync(bundledDaemonPath, 0o755);
+
+  if (process.env.CHATBOT_SKIP_CUA_DRIVER !== '1') {
+    const cuaResult = await ensureBundledCuaDriver({
+      platform: 'darwin',
+      arch: hostArch,
+      repoRoot,
+      outDir: binTargetDir,
+    });
+    console.log(
+      `[package-release] Bundled cua-driver v${cuaResult.version}: ${cuaResult.files.join(', ')}`
+    );
+  }
 
   setPlistString(plistPath, 'CFBundleName', APP_NAME);
   setPlistString(plistPath, 'CFBundleDisplayName', APP_NAME);
@@ -517,7 +535,7 @@ async function main() {
 
     if (process.platform === 'darwin') {
       const hostDaemonBin = binaryByTarget.get(`darwin-${hostArch}`);
-      dmgFilename = buildMacAppAndDmg(
+      dmgFilename = await buildMacAppAndDmg(
         appVersion,
         outputDir,
         hostArch,
