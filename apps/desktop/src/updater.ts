@@ -15,7 +15,10 @@ const DEFAULT_API_ORIGIN = 'http://127.0.0.1:7900';
 const DEFAULT_INITIAL_CHECK_DELAY_MS = 8_000;
 const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
 const DEFAULT_PROGRESS_THROTTLE_MS = 120;
+const DEFAULT_CHECK_TIMEOUT_MS = 20_000;
+const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30_000;
 const MAX_FILENAME_LENGTH = 180;
+const SHA256_HEX_REGEX = /^[a-f0-9]{64}$/;
 
 export interface AppUpdaterOptions {
   readonly currentVersion: string;
@@ -28,11 +31,14 @@ export interface AppUpdaterOptions {
   readonly openPathFn?: (filePath: string) => Promise<string>;
   readonly showItemInFolderFn?: (filePath: string) => void;
   readonly openExternalFn?: (url: string) => Promise<void> | void;
+  readonly beforeInstall?: () => Promise<void> | void;
   readonly onBeforeInstallQuit?: () => void;
   readonly onStateChange?: (state: AppUpdateState) => void;
   readonly initialCheckDelayMs?: number;
   readonly checkIntervalMs?: number;
   readonly progressThrottleMs?: number;
+  readonly checkTimeoutMs?: number;
+  readonly downloadTimeoutMs?: number;
   readonly nowFn?: () => number;
 }
 
@@ -49,11 +55,14 @@ export interface CreateAppUpdaterOptions {
   readonly openPathFn?: (filePath: string) => Promise<string>;
   readonly showItemInFolderFn?: (filePath: string) => void;
   readonly openExternalFn?: (url: string) => Promise<void> | void;
+  readonly beforeInstall?: () => Promise<void> | void;
   readonly onBeforeInstallQuit?: () => void;
   readonly onStateChange?: (state: AppUpdateState) => void;
   readonly initialCheckDelayMs?: number;
   readonly checkIntervalMs?: number;
   readonly progressThrottleMs?: number;
+  readonly checkTimeoutMs?: number;
+  readonly downloadTimeoutMs?: number;
   readonly nowFn?: () => number;
 }
 
@@ -225,6 +234,59 @@ function formatErrorReason(error: unknown): string {
   return String(error || '未知错误');
 }
 
+function normalizeValidSha256(raw: string | null | undefined): string | null {
+  const normalized = raw?.trim().toLowerCase() ?? '';
+  return SHA256_HEX_REGEX.test(normalized) ? normalized : null;
+}
+
+function computeFileSha256(filePath: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    const stream = fs.createReadStream(filePath);
+    stream.on('data', (chunk: Buffer | string) => {
+      hash.update(chunk);
+    });
+    stream.on('error', reject);
+    stream.on('end', () => {
+      resolve(hash.digest('hex').toLowerCase());
+    });
+  });
+}
+
+function raceWithAbort<T>(
+  promise: Promise<T>,
+  signal: AbortSignal,
+  timeoutMessage: string
+): Promise<T> {
+  if (signal.aborted) {
+    const reason =
+      signal.reason instanceof Error
+        ? signal.reason
+        : new Error(timeoutMessage);
+    return Promise.reject(reason);
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = (): void => {
+      const reason =
+        signal.reason instanceof Error
+          ? signal.reason
+          : new Error(timeoutMessage);
+      reject(reason);
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 export class AppUpdaterController {
   private readonly currentVersion: string;
   private readonly endpointUrl: string;
@@ -238,11 +300,14 @@ export class AppUpdaterController {
   private readonly openPathFn: (filePath: string) => Promise<string>;
   private readonly showItemInFolderFn: (filePath: string) => void;
   private readonly openExternalFn: (url: string) => Promise<void> | void;
+  private readonly beforeInstall?: () => Promise<void> | void;
   private readonly onBeforeInstallQuit?: () => void;
   private readonly onStateChange?: (state: AppUpdateState) => void;
   private readonly initialCheckDelayMs: number;
   private readonly checkIntervalMs: number;
   private readonly progressThrottleMs: number;
+  private readonly checkTimeoutMs: number;
+  private readonly downloadTimeoutMs: number;
   private readonly nowFn: () => number;
 
   private state: AppUpdateState;
@@ -262,6 +327,7 @@ export class AppUpdaterController {
     this.openPathFn = options.openPathFn ?? (async () => '');
     this.showItemInFolderFn = options.showItemInFolderFn ?? (() => undefined);
     this.openExternalFn = options.openExternalFn ?? (() => undefined);
+    this.beforeInstall = options.beforeInstall;
     this.onBeforeInstallQuit = options.onBeforeInstallQuit;
     this.onStateChange = options.onStateChange;
     this.initialCheckDelayMs =
@@ -270,6 +336,9 @@ export class AppUpdaterController {
       options.checkIntervalMs ?? DEFAULT_CHECK_INTERVAL_MS;
     this.progressThrottleMs =
       options.progressThrottleMs ?? DEFAULT_PROGRESS_THROTTLE_MS;
+    this.checkTimeoutMs = options.checkTimeoutMs ?? DEFAULT_CHECK_TIMEOUT_MS;
+    this.downloadTimeoutMs =
+      options.downloadTimeoutMs ?? DEFAULT_DOWNLOAD_TIMEOUT_MS;
     this.nowFn = options.nowFn ?? (() => Date.now());
 
     this.state = {
@@ -306,6 +375,13 @@ export class AppUpdaterController {
         error: null,
       });
 
+      const controller = new AbortController();
+      const timeoutErrorMessage = `更新检查超时（${this.checkTimeoutMs}ms）`;
+      const timeoutTimer = setTimeout(() => {
+        controller.abort(new Error(timeoutErrorMessage));
+      }, this.checkTimeoutMs);
+      timeoutTimer.unref?.();
+
       try {
         if (!isSafeExternalHttpUrl(this.endpointUrl)) {
           throw new Error('更新检查地址无效');
@@ -315,14 +391,24 @@ export class AppUpdaterController {
         requestUrl.searchParams.set('arch', this.arch);
         requestUrl.searchParams.set('currentVersion', this.currentVersion);
 
-        const response = await this.fetchFn(requestUrl.toString(), {
-          headers: { Accept: 'application/json' },
-        });
+        const response = await raceWithAbort(
+          this.fetchFn(requestUrl.toString(), {
+            headers: { Accept: 'application/json' },
+            signal: controller.signal,
+          }),
+          controller.signal,
+          timeoutErrorMessage
+        );
         if (!response.ok) {
           throw new Error(`HTTP ${response.status}`);
         }
 
-        const parsed = parseAppVersionPayload(await response.json());
+        const payload = await raceWithAbort(
+          response.json(),
+          controller.signal,
+          timeoutErrorMessage
+        );
+        const parsed = parseAppVersionPayload(payload);
         if (!parsed) {
           throw new Error('版本响应缺少有效版本号');
         }
@@ -376,6 +462,7 @@ export class AppUpdaterController {
           error: `检查更新失败：${formatErrorReason(error)}`,
         });
       } finally {
+        clearTimeout(timeoutTimer);
         this.inFlightCheck = null;
       }
     })();
@@ -442,12 +529,59 @@ export class AppUpdaterController {
       this.state.downloadedFilePath &&
       fs.existsSync(this.state.downloadedFilePath)
     ) {
+      const downloadedPath = this.state.downloadedFilePath;
+      const expectedSha256 = normalizeValidSha256(this.state.available?.sha256);
+      if (!expectedSha256) {
+        console.error(
+          '[updater] Refusing to install update without a valid SHA-256 digest in manifest.'
+        );
+        this.setState({
+          ...this.state,
+          status: 'error',
+          downloadedFilePath: null,
+          error: '安装包缺少有效的 SHA-256 校验值，已拒绝安装',
+        });
+        return false;
+      }
+
+      try {
+        const actualSha256 = await computeFileSha256(downloadedPath);
+        if (actualSha256 !== expectedSha256) {
+          console.error(
+            `[updater] SHA-256 mismatch before install (expected=${expectedSha256}, actual=${actualSha256})`
+          );
+          await safeUnlink(downloadedPath);
+          this.setState({
+            ...this.state,
+            status: 'error',
+            downloadedFilePath: null,
+            error: '安装包校验失败（SHA-256 不匹配）',
+          });
+          return false;
+        }
+      } catch (error) {
+        console.error('[updater] Failed to verify installer SHA-256:', error);
+        this.setState({
+          ...this.state,
+          status: 'error',
+          downloadedFilePath: null,
+          error: `安装包校验失败：${formatErrorReason(error)}`,
+        });
+        return false;
+      }
+
+      if (this.beforeInstall) {
+        try {
+          await this.beforeInstall();
+        } catch (error) {
+          console.warn('[updater] beforeInstall hook failed:', error);
+        }
+      }
+
       if (this.installDownloadedFileFn) {
         let handled = false;
         try {
-          handled = await this.installDownloadedFileFn(
-            this.state.downloadedFilePath
-          );
+          handled = await this.installDownloadedFileFn(downloadedPath);
         } catch {
           handled = false;
         }
@@ -456,9 +590,9 @@ export class AppUpdaterController {
         }
       }
 
-      const openError = await this.openPathFn(this.state.downloadedFilePath);
+      const openError = await this.openPathFn(downloadedPath);
       if (typeof openError === 'string' && openError.trim().length > 0) {
-        this.showItemInFolderFn(this.state.downloadedFilePath);
+        this.showItemInFolderFn(downloadedPath);
       }
       this.onBeforeInstallQuit?.();
       return true;
@@ -508,6 +642,21 @@ export class AppUpdaterController {
   private async performDownload(
     available: AppUpdateInfo
   ): Promise<AppUpdateState> {
+    const expectedSha256 = normalizeValidSha256(available.sha256);
+    if (!expectedSha256) {
+      console.error(
+        `[updater] Refusing to download ${available.version}: manifest is missing a valid sha256 digest.`
+      );
+      return this.setState({
+        ...this.state,
+        status: 'error',
+        progressPercent: 0,
+        transferredBytes: 0,
+        downloadedFilePath: null,
+        error: '安装包缺少有效的 SHA-256 校验值，已拒绝下载',
+      });
+    }
+
     const downloadUrl = available.downloadUrl?.trim() ?? '';
     const fileName = sanitizeInstallerFileName(
       downloadUrl,
@@ -531,10 +680,34 @@ export class AppUpdaterController {
       error: null,
     });
 
+    const controller = new AbortController();
+    const timeoutMessage = `下载超时（${this.downloadTimeoutMs}ms 无响应）`;
+    let inactivityTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearInactivityTimer = (): void => {
+      if (inactivityTimer !== null) {
+        clearTimeout(inactivityTimer);
+        inactivityTimer = null;
+      }
+    };
+    const armInactivityTimer = (): void => {
+      clearInactivityTimer();
+      inactivityTimer = setTimeout(() => {
+        inactivityTimer = null;
+        controller.abort(new Error(timeoutMessage));
+      }, this.downloadTimeoutMs);
+      inactivityTimer.unref?.();
+    };
+
     let writeStream: fs.WriteStream | null = null;
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
       await fs.promises.mkdir(this.downloadsDir, { recursive: true });
-      const response = await this.fetchFn(downloadUrl);
+      armInactivityTimer();
+      const response = await raceWithAbort(
+        this.fetchFn(downloadUrl, { signal: controller.signal }),
+        controller.signal,
+        timeoutMessage
+      );
       if (!response.ok) {
         throw new Error(`HTTP ${response.status}`);
       }
@@ -574,9 +747,14 @@ export class AppUpdaterController {
       };
 
       if (response.body && typeof response.body.getReader === 'function') {
-        const reader = response.body.getReader();
+        reader = response.body.getReader();
         while (true) {
-          const { done, value } = await reader.read();
+          armInactivityTimer();
+          const { done, value } = await raceWithAbort(
+            reader.read(),
+            controller.signal,
+            timeoutMessage
+          );
           if (done) {
             break;
           }
@@ -588,8 +766,16 @@ export class AppUpdaterController {
           transferredBytes += value.byteLength;
           emitProgress();
         }
+        reader = null;
       } else {
-        const bytes = new Uint8Array(await response.arrayBuffer());
+        armInactivityTimer();
+        const bytes = new Uint8Array(
+          await raceWithAbort(
+            response.arrayBuffer(),
+            controller.signal,
+            timeoutMessage
+          )
+        );
         if (bytes.byteLength > 0) {
           hash.update(bytes);
           await writeChunkToStream(writeStream, bytes, streamErrorRef);
@@ -598,24 +784,25 @@ export class AppUpdaterController {
         }
       }
 
+      clearInactivityTimer();
       await finishWriteStream(writeStream, streamErrorRef);
       writeStream = null;
 
-      if (available.sha256 && available.sha256.trim().length > 0) {
-        const expected = available.sha256.trim().toLowerCase();
-        const actual = hash.digest('hex').toLowerCase();
-        if (actual !== expected) {
-          await safeUnlink(partPath);
-          return this.setState({
-            ...this.state,
-            status: 'error',
-            progressPercent: 0,
-            transferredBytes: 0,
-            totalBytes,
-            downloadedFilePath: null,
-            error: '安装包校验失败（SHA-256 不匹配）',
-          });
-        }
+      const actual = hash.digest('hex').toLowerCase();
+      if (actual !== expectedSha256) {
+        console.error(
+          `[updater] Downloaded installer SHA-256 mismatch (expected=${expectedSha256}, actual=${actual})`
+        );
+        await safeUnlink(partPath);
+        return this.setState({
+          ...this.state,
+          status: 'error',
+          progressPercent: 0,
+          transferredBytes: 0,
+          totalBytes,
+          downloadedFilePath: null,
+          error: '安装包校验失败（SHA-256 不匹配）',
+        });
       }
 
       await fs.promises.rename(partPath, finalPath);
@@ -630,6 +817,9 @@ export class AppUpdaterController {
         error: null,
       });
     } catch (error) {
+      if (reader) {
+        void reader.cancel().catch(() => undefined);
+      }
       if (writeStream) {
         writeStream.destroy();
       }
@@ -640,6 +830,8 @@ export class AppUpdaterController {
         downloadedFilePath: null,
         error: `下载更新失败：${formatErrorReason(error)}`,
       });
+    } finally {
+      clearInactivityTimer();
     }
   }
 
@@ -672,11 +864,14 @@ export function createAppUpdater(
     openPathFn: options.openPathFn,
     showItemInFolderFn: options.showItemInFolderFn,
     openExternalFn: options.openExternalFn,
+    beforeInstall: options.beforeInstall,
     onBeforeInstallQuit: options.onBeforeInstallQuit,
     onStateChange: options.onStateChange,
     initialCheckDelayMs: options.initialCheckDelayMs,
     checkIntervalMs: options.checkIntervalMs,
     progressThrottleMs: options.progressThrottleMs,
+    checkTimeoutMs: options.checkTimeoutMs,
+    downloadTimeoutMs: options.downloadTimeoutMs,
     nowFn: options.nowFn,
   });
 }

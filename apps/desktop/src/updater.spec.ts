@@ -384,6 +384,7 @@ describe('AppUpdaterController', () => {
   it('installs downloaded file via openPathFn and falls back to showItemInFolderFn or openExternalFn', async () => {
     const downloadsDir = createTempDir();
     const payload = new TextEncoder().encode('installer-bytes');
+    const payloadSha256 = createHash('sha256').update(payload).digest('hex');
     const openPathFn = vi.fn(async () => '');
     const showItemInFolderFn = vi.fn();
     const openExternalFn = vi.fn();
@@ -397,6 +398,7 @@ describe('AppUpdaterController', () => {
               version: '1.5.0',
               downloadUrl: 'https://cdn.example.com/ChatBot-1.5.0.dmg',
               releasePageUrl: 'https://example.com/releases/1.5.0',
+              sha256: payloadSha256,
             },
           }),
           { status: 200 }
@@ -444,6 +446,7 @@ describe('AppUpdaterController', () => {
   it('returns immediately when installDownloadedFileFn handles installation without opening installer or quitting again', async () => {
     const downloadsDir = createTempDir();
     const payload = new TextEncoder().encode('dmg-bytes');
+    const payloadSha256 = createHash('sha256').update(payload).digest('hex');
     const installDownloadedFileFn = vi.fn(async () => true);
     const openPathFn = vi.fn(async () => '');
     const showItemInFolderFn = vi.fn();
@@ -457,6 +460,7 @@ describe('AppUpdaterController', () => {
             data: {
               version: '1.6.0',
               downloadUrl: 'https://cdn.example.com/ChatBot-1.6.0.dmg',
+              sha256: payloadSha256,
             },
           }),
           { status: 200 }
@@ -494,6 +498,7 @@ describe('AppUpdaterController', () => {
   it('falls back to openPathFn and invokes onBeforeInstallQuit when installDownloadedFileFn returns false or is omitted', async () => {
     const downloadsDir = createTempDir();
     const payload = new TextEncoder().encode('dmg-bytes');
+    const payloadSha256 = createHash('sha256').update(payload).digest('hex');
     const installDownloadedFileFn = vi.fn(async () => false);
     const openPathFn = vi.fn(async () => '');
     const onBeforeInstallQuit = vi.fn();
@@ -506,6 +511,7 @@ describe('AppUpdaterController', () => {
             data: {
               version: '1.7.0',
               downloadUrl: 'https://cdn.example.com/ChatBot-1.7.0.dmg',
+              sha256: payloadSha256,
             },
           }),
           { status: 200 }
@@ -603,5 +609,186 @@ describe('AppUpdaterController', () => {
     updater.stop();
     await vi.advanceTimersByTimeAsync(180_000);
     expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts hung checkForUpdates and performDownload via timeouts without wedging subsequent retries', async () => {
+    const downloadsDir = createTempDir();
+    const payload = new TextEncoder().encode('valid-installer-payload');
+    const payloadSha256 = createHash('sha256').update(payload).digest('hex');
+
+    let checkAttempt = 0;
+    let downloadAttempt = 0;
+    const fetchMock = vi.fn<typeof fetch>((input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        checkAttempt += 1;
+        if (checkAttempt === 1) {
+          return new Promise<Response>(() => undefined); // Stalled check
+        }
+        return Promise.resolve(
+          new Response(
+            JSON.stringify({
+              data: {
+                version: '2.0.0',
+                downloadUrl: 'https://cdn.example.com/ChatBot-2.0.0.dmg',
+                sha256: payloadSha256,
+              },
+            }),
+            { status: 200 }
+          )
+        );
+      }
+
+      downloadAttempt += 1;
+      if (downloadAttempt === 1) {
+        // Stream sends one chunk then hangs forever
+        const stalledStream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(new TextEncoder().encode('partial'));
+          },
+        });
+        return Promise.resolve(new Response(stalledStream, { status: 200 }));
+      }
+      return Promise.resolve(
+        createChunkedResponse([payload], {
+          'content-length': String(payload.byteLength),
+        })
+      );
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '1.0.0',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      checkTimeoutMs: 40,
+      downloadTimeoutMs: 50,
+    });
+
+    const timedOutCheck = await updater.checkForUpdates();
+    expect(timedOutCheck.status).toBe('error');
+    expect(timedOutCheck.error).toContain('超时');
+
+    // inFlightCheck was cleared; second check succeeds
+    const available = await updater.checkForUpdates();
+    expect(available.status).toBe('available');
+
+    const timedOutDownload = await updater.downloadUpdate();
+    expect(timedOutDownload.status).toBe('error');
+    expect(timedOutDownload.error).toContain('超时');
+    expect(fs.readdirSync(downloadsDir)).toEqual([]);
+
+    // inFlightDownload was cleared; retry succeeds
+    const downloaded = await updater.downloadUpdate();
+    expect(downloaded.status).toBe('ready');
+  });
+
+  it('fails closed when sha256 is missing or when downloaded file is tampered before installUpdate', async () => {
+    const downloadsDir = createTempDir();
+    const payload = new TextEncoder().encode('good-bytes');
+    const payloadSha256 = createHash('sha256').update(payload).digest('hex');
+
+    const fetchMock = vi
+      .fn<typeof fetch>()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              version: '3.0.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-3.0.0.dmg',
+            },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            data: {
+              version: '3.1.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-3.1.0.dmg',
+              sha256: payloadSha256,
+            },
+          }),
+          { status: 200 }
+        )
+      )
+      .mockResolvedValueOnce(createChunkedResponse([payload]));
+
+    const beforeInstall = vi.fn();
+    const openPathFn = vi.fn(async () => '');
+
+    const updater = new AppUpdaterController({
+      currentVersion: '1.0.0',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      beforeInstall,
+      openPathFn,
+    });
+
+    // Missing sha256 rejected on download without even fetching installer
+    await updater.checkForUpdates();
+    const missingSha = await updater.downloadUpdate();
+    expect(missingSha.status).toBe('error');
+    expect(missingSha.error).toContain('SHA-256');
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Tampered file on disk rejected before running beforeInstall or installer
+    await updater.checkForUpdates();
+    const ready = await updater.downloadUpdate();
+    expect(ready.status).toBe('ready');
+    fs.writeFileSync(ready.downloadedFilePath as string, 'tampered-bytes');
+
+    expect(await updater.installUpdate()).toBe(false);
+    expect(beforeInstall).not.toHaveBeenCalled();
+    expect(openPathFn).not.toHaveBeenCalled();
+    expect(updater.getState().status).toBe('error');
+    expect(updater.getState().error).toContain('SHA-256');
+  });
+
+  it('invokes beforeInstall hook before launching installer on installUpdate', async () => {
+    const downloadsDir = createTempDir();
+    const payload = new TextEncoder().encode('installer-exe');
+    const payloadSha256 = createHash('sha256').update(payload).digest('hex');
+    const order: string[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      if (String(input).includes('/api/v1/app/version')) {
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: '4.0.0',
+              downloadUrl: 'https://cdn.example.com/ChatBot-4.0.0.exe',
+              sha256: payloadSha256,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return createChunkedResponse([payload]);
+    });
+
+    const updater = createAppUpdater({
+      currentVersion: '1.0.0',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      beforeInstall: async () => {
+        order.push('beforeInstall');
+      },
+      openPathFn: async () => {
+        order.push('openPath');
+        return '';
+      },
+      onBeforeInstallQuit: () => {
+        order.push('quit');
+      },
+    });
+
+    await updater.checkForUpdates();
+    await updater.downloadUpdate();
+    expect(await updater.installUpdate()).toBe(true);
+    expect(order).toEqual(['beforeInstall', 'openPath', 'quit']);
   });
 });

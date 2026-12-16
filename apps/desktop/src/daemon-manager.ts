@@ -12,8 +12,22 @@ import {
   type ManagedDaemonRunState,
   type ManagedDaemonStatus,
 } from '@chatbot/shared-util-desktop';
+import {
+  AsyncOperationGate,
+  CrashBackoffPolicy,
+  isProcessAlive,
+  readPidFile,
+  removePidFileSafe,
+  stopPidGracefully,
+  terminateProcessTree,
+  writePidFileAtomic,
+  type CrashBackoffPolicyOptions,
+} from './lifecycle-utils';
+import { buildCleanChildEnv } from './shell-env';
 
 const MAX_LOG_LINES = 80;
+const MAX_PARTIAL_LINE_LENGTH = 64 * 1024;
+const DEFAULT_LOG_EMIT_THROTTLE_MS = 150;
 const STOP_GRACE_MS = 3000;
 const LOGIN_TIMEOUT_MS = 20_000;
 const PROBE_TIMEOUT_MS = 20_000;
@@ -275,6 +289,8 @@ export interface DaemonManagerOptions {
   readonly defaultWorkdir?: string;
   readonly platform?: NodeJS.Platform;
   readonly detectExternalPid?: () => Promise<number | null>;
+  readonly crashBackoff?: CrashBackoffPolicyOptions;
+  readonly logEmitThrottleMs?: number;
 }
 
 export function stripAnsiAndRedactSecrets(input: string): string {
@@ -341,6 +357,10 @@ export function resolveDaemonConfigPath(
 
 export function resolveDaemonOwnerMetaPath(configPath: string): string {
   return path.join(path.dirname(configPath), 'desktop-owner.json');
+}
+
+export function resolveDaemonPidFilePath(configPath: string): string {
+  return path.join(path.dirname(configPath), 'desktop-daemon.pid');
 }
 
 export function readDaemonOwnerUserId(configPath: string): string | null {
@@ -483,11 +503,13 @@ export function resolveDaemonBinaryPath(
   return null;
 }
 
-function buildDaemonEnv(
+export function buildDaemonEnv(
   baseEnv: NodeJS.ProcessEnv,
-  configPath: string
+  configPath: string,
+  platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
-  const existingNoProxy = baseEnv.NO_PROXY ?? baseEnv.no_proxy ?? '';
+  const sanitized = buildCleanChildEnv(baseEnv, {}, platform);
+  const existingNoProxy = sanitized.NO_PROXY ?? sanitized.no_proxy ?? '';
   const mergedSet = new Set(
     existingNoProxy
       .split(',')
@@ -499,14 +521,14 @@ function buildDaemonEnv(
   const mergedNoProxy = Array.from(mergedSet).join(',');
 
   const nextEnv: NodeJS.ProcessEnv = {
-    ...baseEnv,
+    ...sanitized,
     NO_PROXY: mergedNoProxy,
     no_proxy: mergedNoProxy,
   };
 
   if (
-    baseEnv.CHATBOT_DAEMON_CONFIG?.trim() &&
-    !baseEnv.CHATBOT_DAEMON_HOME?.trim()
+    sanitized.CHATBOT_DAEMON_CONFIG?.trim() &&
+    !sanitized.CHATBOT_DAEMON_HOME?.trim()
   ) {
     nextEnv.CHATBOT_DAEMON_HOME = path.dirname(configPath);
   }
@@ -573,21 +595,6 @@ async function detectUnixExternalDaemonPid(
   }
 }
 
-function isProcessAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function waitMs(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
-  });
-}
-
 export class DaemonManager {
   private readonly env: NodeJS.ProcessEnv;
   private readonly homeDir: string;
@@ -595,17 +602,24 @@ export class DaemonManager {
   private readonly workspaceRoot?: string;
   private readonly platform: NodeJS.Platform;
   private readonly customDetectExternalPid?: () => Promise<number | null>;
+  private readonly operationGate = new AsyncOperationGate();
+  private readonly crashPolicy: CrashBackoffPolicy;
+  private readonly logEmitThrottleMs: number;
 
   private state: ManagedDaemonRunState = 'stopped';
   private child: ChildProcess | null = null;
   private externalPid: number | null = null;
   private stoppingManaged = false;
+  private disposed = false;
   private workdir: string;
   private lastError: string | null = null;
   private extraEnv: Readonly<Record<string, string>> = {};
   private detectedClis: string[] = [];
   private recentLogs: string[] = [];
-  private syncQueue: Promise<void> = Promise.resolve();
+  private partialStdout = '';
+  private partialStderr = '';
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
+  private logEmitTimer: ReturnType<typeof setTimeout> | null = null;
   private readonly listeners = new Set<(status: ManagedDaemonStatus) => void>();
 
   constructor(options: DaemonManagerOptions = {}) {
@@ -615,6 +629,9 @@ export class DaemonManager {
     this.workspaceRoot = options.workspaceRoot;
     this.platform = options.platform ?? process.platform;
     this.customDetectExternalPid = options.detectExternalPid;
+    this.crashPolicy = new CrashBackoffPolicy(options.crashBackoff);
+    this.logEmitThrottleMs =
+      options.logEmitThrottleMs ?? DEFAULT_LOG_EMIT_THROTTLE_MS;
 
     const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
     const summary = readDaemonConfigSummary(configPath);
@@ -736,7 +753,7 @@ export class DaemonManager {
     const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
     try {
       const { stdout } = await execFileAsync(binaryPath, ['probe'], {
-        env: buildDaemonEnv(this.env, configPath),
+        env: buildDaemonEnv(this.env, configPath, this.platform),
         timeout: PROBE_TIMEOUT_MS,
       });
       this.detectedClis = parseProbeOutput(stdout);
@@ -752,7 +769,15 @@ export class DaemonManager {
     }
   }
 
-  async configureAndStart(
+  configureAndStart(
+    options: ConfigureDaemonOptions
+  ): Promise<ManagedDaemonStatus> {
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
+    return this.operationGate.run(() => this.configureAndStartUnlocked(options));
+  }
+
+  private async configureAndStartUnlocked(
     options: ConfigureDaemonOptions
   ): Promise<ManagedDaemonStatus> {
     const serverUrl = options.serverUrl.trim().replace(/\/+$/, '');
@@ -791,12 +816,12 @@ export class DaemonManager {
         binaryPath,
         ['login', '--server', serverUrl, '--token', token],
         {
-          env: buildDaemonEnv(this.env, configPath),
+          env: buildDaemonEnv(this.env, configPath, this.platform),
           timeout: LOGIN_TIMEOUT_MS,
         }
       );
-      this.appendChunk(stdout);
-      this.appendChunk(stderr);
+      this.appendCompletedLines(stdout);
+      this.appendCompletedLines(stderr);
       this.lastError = null;
     } catch (error) {
       this.state = 'error';
@@ -837,16 +862,26 @@ export class DaemonManager {
     }
 
     if (this.child || this.state === 'external') {
-      return this.restart({ workdir: this.workdir });
+      return this.restartUnlocked({ workdir: this.workdir });
     }
-    return this.start({ workdir: this.workdir });
+    return this.startUnlocked({ workdir: this.workdir });
   }
 
   setExtraEnv(env: Readonly<Record<string, string>>): void {
     this.extraEnv = { ...env };
   }
 
-  async setWorkdir(candidate: string): Promise<SetDaemonWorkdirResult> {
+  syncExtraEnv(env: Readonly<Record<string, string>>): void {
+    this.setExtraEnv(env);
+  }
+
+  setWorkdir(candidate: string): Promise<SetDaemonWorkdirResult> {
+    return this.operationGate.run(() => this.setWorkdirUnlocked(candidate));
+  }
+
+  private async setWorkdirUnlocked(
+    candidate: string
+  ): Promise<SetDaemonWorkdirResult> {
     const validation = validateSafeDaemonWorkdir(
       candidate,
       this.homeDir,
@@ -901,7 +936,9 @@ export class DaemonManager {
       this.child.exitCode === null &&
       this.state === 'running'
     ) {
-      const restarted = await this.restart({ workdir: nextWorkdir });
+      this.cancelScheduledRestart();
+      this.crashPolicy.reset();
+      const restarted = await this.restartUnlocked({ workdir: nextWorkdir });
       if (restarted.state === 'error') {
         return {
           ok: false,
@@ -928,9 +965,21 @@ export class DaemonManager {
     };
   }
 
-  async start(options?: {
+  start(options?: {
     readonly workdir?: string;
   }): Promise<ManagedDaemonStatus> {
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
+    return this.operationGate.run(() => this.startUnlocked(options));
+  }
+
+  private async startUnlocked(options?: {
+    readonly workdir?: string;
+  }): Promise<ManagedDaemonStatus> {
+    if (this.disposed) {
+      return this.getSnapshot();
+    }
+
     const candidateWorkdir = options?.workdir?.trim()
       ? options.workdir.trim()
       : this.workdir;
@@ -953,6 +1002,7 @@ export class DaemonManager {
     }
 
     const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
+    const pidFilePath = resolveDaemonPidFilePath(configPath);
     const config = readDaemonConfigSummary(configPath);
     if (!config.configured) {
       this.state = 'not_configured';
@@ -1007,20 +1057,40 @@ export class DaemonManager {
     this.state = 'starting';
     this.lastError = null;
     this.stoppingManaged = false;
+    this.partialStdout = '';
+    this.partialStderr = '';
     this.emitStatus();
 
     const child = spawn(binaryPath, ['start', '--workdir', this.workdir], {
-      env: buildDaemonEnv({ ...this.env, ...this.extraEnv }, configPath),
+      env: buildDaemonEnv(
+        { ...this.env, ...this.extraEnv },
+        configPath,
+        this.platform
+      ),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
     });
     this.child = child;
 
     child.stdout?.on('data', (chunk: Buffer | string) => {
-      this.appendChunk(chunk.toString());
+      if (this.child === child) {
+        this.appendStreamChunk('stdout', chunk.toString());
+      }
+    });
+    child.stdout?.on('end', () => {
+      if (this.child === child) {
+        this.flushPartialStream('stdout');
+      }
     });
     child.stderr?.on('data', (chunk: Buffer | string) => {
-      this.appendChunk(chunk.toString());
+      if (this.child === child) {
+        this.appendStreamChunk('stderr', chunk.toString());
+      }
+    });
+    child.stderr?.on('end', () => {
+      if (this.child === child) {
+        this.flushPartialStream('stderr');
+      }
     });
 
     const startupSettled = new Promise<void>((resolve) => {
@@ -1034,6 +1104,10 @@ export class DaemonManager {
 
       child.once('spawn', () => {
         if (this.child === child && child.exitCode === null) {
+          if (child.pid) {
+            writePidFileAtomic(pidFilePath, child.pid);
+          }
+          this.crashPolicy.markRunning();
           this.state = 'running';
           this.lastError = null;
           this.emitStatus();
@@ -1043,6 +1117,9 @@ export class DaemonManager {
 
       child.once('error', (error) => {
         if (this.child === child) {
+          if (child.pid && readPidFile(pidFilePath) === child.pid) {
+            removePidFileSafe(pidFilePath);
+          }
           this.child = null;
           this.state = 'error';
           this.lastError = stripAnsiAndRedactSecrets(error.message);
@@ -1055,6 +1132,11 @@ export class DaemonManager {
       child.once('exit', (code, signal) => {
         const wasExpectedStop = this.stoppingManaged;
         if (this.child === child) {
+          this.flushPartialStream('stdout');
+          this.flushPartialStream('stderr');
+          if (child.pid && readPidFile(pidFilePath) === child.pid) {
+            removePidFileSafe(pidFilePath);
+          }
           this.child = null;
           this.stoppingManaged = false;
           if (wasExpectedStop || code === 0) {
@@ -1063,9 +1145,24 @@ export class DaemonManager {
           } else {
             this.state = 'error';
             const tail = this.recentLogs[this.recentLogs.length - 1];
-            this.lastError =
+            const baseError =
               tail ||
               `chatbot-daemon exited unexpectedly (code=${String(code)}, signal=${String(signal)})`;
+            this.lastError = baseError;
+            if (!this.disposed) {
+              const decision = this.crashPolicy.recordCrash();
+              if (decision.shouldRestart) {
+                this.appendLog(
+                  `chatbot-daemon exited unexpectedly (code=${String(code)}, signal=${String(signal)}); restarting in ${decision.delayMs}ms (attempt ${decision.attempt}/${decision.maxAttempts})`
+                );
+                this.scheduleCrashRestart(decision.delayMs);
+              } else {
+                this.lastError = `chatbot-daemon 连续崩溃超过上限，已暂停自动重启（${baseError}）`;
+                this.appendLog(
+                  `chatbot-daemon crash recovery exhausted after ${decision.maxAttempts} attempts`
+                );
+              }
+            }
           }
           this.emitStatus();
         }
@@ -1077,7 +1174,14 @@ export class DaemonManager {
     return this.getSnapshot();
   }
 
-  async stop(): Promise<ManagedDaemonStatus> {
+  stop(): Promise<ManagedDaemonStatus> {
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
+    return this.operationGate.run(() => this.stopUnlocked());
+  }
+
+  private async stopUnlocked(): Promise<ManagedDaemonStatus> {
+    this.cancelScheduledRestart();
     if (this.child) {
       await this.stopManagedChild();
       return this.getSnapshot();
@@ -1102,11 +1206,19 @@ export class DaemonManager {
     return this.getSnapshot();
   }
 
-  async restart(options?: {
+  restart(options?: {
     readonly workdir?: string;
   }): Promise<ManagedDaemonStatus> {
-    await this.stop();
-    return this.start(options);
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
+    return this.operationGate.run(() => this.restartUnlocked(options));
+  }
+
+  private async restartUnlocked(options?: {
+    readonly workdir?: string;
+  }): Promise<ManagedDaemonStatus> {
+    await this.stopUnlocked();
+    return this.startUnlocked(options);
   }
 
   async prepareOnBoot(): Promise<ManagedDaemonStatus> {
@@ -1119,15 +1231,10 @@ export class DaemonManager {
   }
 
   syncAccount(userId: string | null): Promise<ManagedDaemonStatus> {
-    const run = this.syncQueue.then(() => this.runSyncAccount(userId));
-    this.syncQueue = run.then(
-      () => undefined,
-      () => undefined
-    );
-    return run;
+    return this.operationGate.run(() => this.runSyncAccountUnlocked(userId));
   }
 
-  private async runSyncAccount(
+  private async runSyncAccountUnlocked(
     userId: string | null
   ): Promise<ManagedDaemonStatus> {
     const normalizedUserId = userId?.trim() || null;
@@ -1137,6 +1244,8 @@ export class DaemonManager {
     }
 
     if (normalizedUserId === null) {
+      this.cancelScheduledRestart();
+      this.crashPolicy.reset();
       if (this.child) {
         await this.stopManagedChild();
         this.appendLog('stopped managed chatbot-daemon on logout');
@@ -1153,12 +1262,16 @@ export class DaemonManager {
         status.configured &&
         status.state === 'stopped'
       ) {
-        return this.start();
+        this.cancelScheduledRestart();
+        this.crashPolicy.reset();
+        return this.startUnlocked();
       }
       this.emitStatus();
       return this.getSnapshot();
     }
 
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
     if (this.child) {
       await this.stopManagedChild();
       this.appendLog('stopped managed chatbot-daemon due to account switch');
@@ -1167,7 +1280,11 @@ export class DaemonManager {
     return this.getSnapshot();
   }
 
-  async autoStartIfConfigured(): Promise<ManagedDaemonStatus> {
+  autoStartIfConfigured(): Promise<ManagedDaemonStatus> {
+    return this.operationGate.run(() => this.autoStartIfConfiguredUnlocked());
+  }
+
+  private async autoStartIfConfiguredUnlocked(): Promise<ManagedDaemonStatus> {
     const status = await this.getStatus();
     if (status.binaryFound) {
       void this.probe();
@@ -1177,23 +1294,70 @@ export class DaemonManager {
       status.configured &&
       status.state === 'stopped'
     ) {
-      return this.start();
+      this.cancelScheduledRestart();
+      this.crashPolicy.reset();
+      return this.startUnlocked();
     }
     this.emitStatus();
     return status;
   }
 
   async dispose(): Promise<void> {
-    // Only stop the child process spawned by this Electron app; never kill an external daemon.
-    if (this.child) {
-      await this.stopManagedChild();
+    this.disposed = true;
+    this.cancelScheduledRestart();
+    this.clearLogEmitTimer();
+    await this.operationGate.run(async () => {
+      // Only stop the child process spawned by this Electron app; never kill an external daemon.
+      if (this.child) {
+        await this.stopManagedChild();
+      }
+      this.listeners.clear();
+    });
+  }
+
+  private cancelScheduledRestart(): void {
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
     }
-    this.listeners.clear();
+  }
+
+  private scheduleCrashRestart(delayMs: number): void {
+    this.cancelScheduledRestart();
+    if (this.disposed) {
+      return;
+    }
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      if (this.disposed) {
+        return;
+      }
+      void this.operationGate.run(() => this.startUnlocked());
+    }, delayMs);
+    this.restartTimer.unref?.();
   }
 
   private async findExternalPid(): Promise<number | null> {
     if (this.customDetectExternalPid) {
       return this.customDetectExternalPid();
+    }
+
+    const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
+    const pidFilePath = resolveDaemonPidFilePath(configPath);
+    const persistedPid = readPidFile(pidFilePath);
+    if (
+      persistedPid !== null &&
+      persistedPid !== process.pid &&
+      persistedPid !== this.child?.pid
+    ) {
+      if (isProcessAlive(persistedPid)) {
+        return persistedPid;
+      }
+      removePidFileSafe(pidFilePath);
+    }
+
+    if (this.platform === 'win32') {
+      return null;
     }
     return detectUnixExternalDaemonPid(this.child?.pid ?? null);
   }
@@ -1204,8 +1368,15 @@ export class DaemonManager {
       return;
     }
 
+    const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
+    const pidFilePath = resolveDaemonPidFilePath(configPath);
+    const managedPid = child.pid ?? null;
+
     this.stoppingManaged = true;
     if (child.exitCode !== null) {
+      if (managedPid !== null && readPidFile(pidFilePath) === managedPid) {
+        removePidFileSafe(pidFilePath);
+      }
       this.child = null;
       this.stoppingManaged = false;
       return;
@@ -1223,26 +1394,45 @@ export class DaemonManager {
 
       child.once('exit', done);
 
-      try {
-        child.kill('SIGTERM');
-      } catch {
-        done();
-        return;
+      if (this.platform === 'win32' && managedPid !== null) {
+        void terminateProcessTree(managedPid, {
+          platform: 'win32',
+          force: true,
+        });
+      } else {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          done();
+          return;
+        }
       }
 
       const forceTimer = setTimeout(() => {
         if (child.exitCode === null) {
-          try {
-            child.kill('SIGKILL');
-          } catch {
-            // Process already exited.
+          if (this.platform === 'win32' && managedPid !== null) {
+            void terminateProcessTree(managedPid, {
+              platform: 'win32',
+              force: true,
+            });
+          } else {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // Process already exited.
+            }
           }
         }
         done();
       }, STOP_GRACE_MS);
     });
 
-    const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
+    this.flushPartialStream('stdout');
+    this.flushPartialStream('stderr');
+    if (managedPid !== null && readPidFile(pidFilePath) === managedPid) {
+      removePidFileSafe(pidFilePath);
+    }
+
     const config = readDaemonConfigSummary(configPath);
     this.child = null;
     this.stoppingManaged = false;
@@ -1252,56 +1442,120 @@ export class DaemonManager {
   }
 
   private async stopExternalPid(pid: number): Promise<void> {
-    try {
-      process.kill(pid, 'SIGTERM');
-    } catch {
-      return;
-    }
-    const deadline = Date.now() + STOP_GRACE_MS;
-    while (Date.now() < deadline) {
-      if (!isProcessAlive(pid)) {
-        return;
-      }
-      await waitMs(100);
-    }
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Process already exited.
+    await stopPidGracefully(pid, {
+      platform: this.platform,
+      graceMs: STOP_GRACE_MS,
+    });
+    const configPath = resolveDaemonConfigPath(this.env, this.homeDir);
+    const pidFilePath = resolveDaemonPidFilePath(configPath);
+    if (readPidFile(pidFilePath) === pid) {
+      removePidFileSafe(pidFilePath);
     }
   }
 
-  private appendChunk(chunk: string): void {
-    const lines = chunk.split(/\r?\n/);
+  private appendStreamChunk(stream: 'stdout' | 'stderr', chunk: string): void {
+    const combined =
+      (stream === 'stdout' ? this.partialStdout : this.partialStderr) + chunk;
+    const parts = combined.split(/\r?\n/);
+    const remainder = parts.pop() ?? '';
+
     let appended = false;
-    for (const rawLine of lines) {
-      const cleaned = stripAnsiAndRedactSecrets(rawLine).trim();
-      if (!cleaned) {
-        continue;
+    for (const line of parts) {
+      if (this.pushRedactedLogLine(line)) {
+        appended = true;
       }
-      this.recentLogs.push(cleaned);
-      if (this.recentLogs.length > MAX_LOG_LINES) {
-        this.recentLogs.splice(0, this.recentLogs.length - MAX_LOG_LINES);
+    }
+
+    if (remainder.length > MAX_PARTIAL_LINE_LENGTH) {
+      if (this.pushRedactedLogLine(remainder)) {
+        appended = true;
       }
-      appended = true;
+      if (stream === 'stdout') {
+        this.partialStdout = '';
+      } else {
+        this.partialStderr = '';
+      }
+    } else if (stream === 'stdout') {
+      this.partialStdout = remainder;
+    } else {
+      this.partialStderr = remainder;
+    }
+
+    if (appended) {
+      this.scheduleLogEmit();
+    }
+  }
+
+  private flushPartialStream(stream: 'stdout' | 'stderr'): void {
+    const buffered =
+      stream === 'stdout' ? this.partialStdout : this.partialStderr;
+    if (stream === 'stdout') {
+      this.partialStdout = '';
+    } else {
+      this.partialStderr = '';
+    }
+    if (buffered) {
+      this.pushRedactedLogLine(buffered);
+    }
+  }
+
+  private appendCompletedLines(text: string): void {
+    let appended = false;
+    for (const rawLine of text.split(/\r?\n/)) {
+      if (this.pushRedactedLogLine(rawLine)) {
+        appended = true;
+      }
     }
     if (appended) {
-      this.emitStatus();
+      this.scheduleLogEmit();
     }
   }
 
-  private appendLog(line: string): void {
-    const cleaned = stripAnsiAndRedactSecrets(line).trim();
+  private pushRedactedLogLine(rawLine: string): boolean {
+    const cleaned = stripAnsiAndRedactSecrets(rawLine).trim();
     if (!cleaned) {
-      return;
+      return false;
     }
     this.recentLogs.push(cleaned);
     if (this.recentLogs.length > MAX_LOG_LINES) {
       this.recentLogs.splice(0, this.recentLogs.length - MAX_LOG_LINES);
     }
+    return true;
+  }
+
+  private appendLog(line: string): void {
+    this.pushRedactedLogLine(line);
+  }
+
+  private clearLogEmitTimer(): void {
+    if (this.logEmitTimer !== null) {
+      clearTimeout(this.logEmitTimer);
+      this.logEmitTimer = null;
+    }
+  }
+
+  private scheduleLogEmit(): void {
+    if (this.disposed || this.listeners.size === 0) {
+      return;
+    }
+    if (this.logEmitThrottleMs <= 0) {
+      this.emitStatus();
+      return;
+    }
+    if (this.logEmitTimer !== null) {
+      return;
+    }
+    this.logEmitTimer = setTimeout(() => {
+      this.logEmitTimer = null;
+      if (!this.disposed) {
+        this.emitStatus();
+      }
+    }, this.logEmitThrottleMs);
+    this.logEmitTimer.unref?.();
   }
 
   private emitStatus(): void {
+    this.clearLogEmitTimer();
     const snapshot = this.getSnapshot();
     for (const listener of this.listeners) {
       listener(snapshot);

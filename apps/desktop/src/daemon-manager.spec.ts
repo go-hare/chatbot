@@ -14,12 +14,14 @@ import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   DaemonManager,
+  buildDaemonEnv,
   parseProbeOutput,
   readDaemonConfigSummary,
   readDaemonOwnerUserId,
   resolveDaemonBinaryPath,
   resolveDaemonConfigPath,
   resolveDaemonOwnerMetaPath,
+  resolveDaemonPidFilePath,
   resolveDefaultDaemonWorkdir,
   stripAnsiAndRedactSecrets,
   validateSafeDaemonWorkdir,
@@ -748,5 +750,296 @@ if (cmd === 'start') {
     if (process.platform !== 'win32') {
       expect(statSync(configPath).mode & 0o777).toBe(0o600);
     }
+  });
+
+  it('serializes concurrent start() calls without double-spawning chatbot-daemon', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-serial-'));
+    tempDirs.push(dir);
+    const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
+    const spawnLog = path.join(dir, 'spawns.log');
+    const scriptPath = path.join(dir, 'counting-daemon');
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      path.join(daemonHome, 'config.json'),
+      JSON.stringify({ serverUrl: 'http://127.0.0.1:7900', token: 'pat_serial_tok' }),
+      'utf8'
+    );
+    writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv[2] === 'start') {
+  fs.appendFileSync(${JSON.stringify(spawnLog)}, process.pid + '\\n');
+  const t = setInterval(() => {}, 1000);
+  process.on('SIGTERM', () => { clearInterval(t); process.exit(0); });
+}
+`,
+      'utf8'
+    );
+    chmodSync(scriptPath, 0o755);
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: scriptPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => null,
+    });
+    managers.push(manager);
+
+    const [s1, s2, s3] = await Promise.all([
+      manager.start(),
+      manager.start(),
+      manager.start(),
+    ]);
+
+    expect(s1.state).toBe('running');
+    expect(s2.state).toBe('running');
+    expect(s3.state).toBe('running');
+    expect(s1.pid).toBe(s2.pid);
+    expect(s2.pid).toBe(s3.pid);
+
+    const spawnedPids = readFileSync(spawnLog, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    expect(spawnedPids).toHaveLength(1);
+    expect(readFileSync(resolveDaemonPidFilePath(path.join(daemonHome, 'config.json')), 'utf8').trim()).toBe(
+      String(s1.pid)
+    );
+  });
+
+  it('auto-restarts on unexpected crash with bounded backoff and settles in error once exhausted', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-crash-'));
+    tempDirs.push(dir);
+    const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
+    const attemptFile = path.join(dir, 'attempts.txt');
+    const scriptPath = path.join(dir, 'flaky-daemon');
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      path.join(daemonHome, 'config.json'),
+      JSON.stringify({ serverUrl: 'http://127.0.0.1:7900', token: 'pat_crash_tok' }),
+      'utf8'
+    );
+    writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv[2] === 'start') {
+  fs.appendFileSync(${JSON.stringify(attemptFile)}, 'run\\n');
+  setTimeout(() => {
+    console.error('fatal crash boom');
+    process.exit(1);
+  }, 30);
+}
+`,
+      'utf8'
+    );
+    chmodSync(scriptPath, 0o755);
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: scriptPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => null,
+      crashBackoff: {
+        backoffDelaysMs: [25, 25],
+        maxCrashesInWindow: 2,
+        crashWindowMs: 60_000,
+        healthyResetMs: 60_000,
+      },
+    });
+    managers.push(manager);
+
+    await manager.start();
+    // Wait for initial run + 2 retries (3 total runs) to crash and exhaust budget.
+    await new Promise((resolve) => setTimeout(resolve, 650));
+
+    const runs = readFileSync(attemptFile, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    expect(runs.length).toBe(3);
+    const snap = manager.getSnapshot();
+    expect(snap.state).toBe('error');
+    expect(snap.lastError).toContain('连续崩溃');
+  });
+
+  it('cancels pending crash-recovery timer cleanly on stop()', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-cancel-retry-'));
+    tempDirs.push(dir);
+    const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
+    const attemptFile = path.join(dir, 'attempts.txt');
+    const scriptPath = path.join(dir, 'crash-once-daemon');
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      path.join(daemonHome, 'config.json'),
+      JSON.stringify({ serverUrl: 'http://127.0.0.1:7900', token: 'pat_cancel_tok' }),
+      'utf8'
+    );
+    writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node
+const fs = require('node:fs');
+if (process.argv[2] === 'start') {
+  fs.appendFileSync(${JSON.stringify(attemptFile)}, 'run\\n');
+  setTimeout(() => process.exit(1), 20);
+}
+`,
+      'utf8'
+    );
+    chmodSync(scriptPath, 0o755);
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: scriptPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => null,
+      crashBackoff: {
+        backoffDelaysMs: [200],
+        maxCrashesInWindow: 3,
+      },
+    });
+    managers.push(manager);
+
+    await manager.start();
+    await new Promise((resolve) => setTimeout(resolve, 100));
+    await manager.stop();
+    await new Promise((resolve) => setTimeout(resolve, 300));
+
+    const runs = readFileSync(attemptFile, 'utf8')
+      .trim()
+      .split(/\r?\n/)
+      .filter(Boolean);
+    expect(runs).toHaveLength(1);
+    expect(manager.getSnapshot().state).toBe('stopped');
+  });
+
+  it('buffers split stdout/stderr chunks before redacting secrets and throttles burst status emissions', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-chunks-'));
+    tempDirs.push(dir);
+    const daemonHome = path.join(dir, 'home');
+    const workdir = path.join(dir, 'workspace');
+    const scriptPath = path.join(dir, 'chunked-log-daemon');
+
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      path.join(daemonHome, 'config.json'),
+      JSON.stringify({ serverUrl: 'http://127.0.0.1:7900', token: 'pat_chunk_tok' }),
+      'utf8'
+    );
+    writeFileSync(
+      scriptPath,
+      `#!/usr/bin/env node
+if (process.argv[2] === 'start') {
+  process.stdout.write('auth token=pat_split');
+  setTimeout(() => {
+    process.stdout.write('_secret_across_chunks_999\\n');
+    for (let i = 0; i < 20; i++) {
+      process.stderr.write('burst-line-' + i + '\\n');
+    }
+  }, 20);
+  const t = setInterval(() => {}, 1000);
+  process.on('SIGTERM', () => { clearInterval(t); process.exit(0); });
+}
+`,
+      'utf8'
+    );
+    chmodSync(scriptPath, 0o755);
+
+    const manager = new DaemonManager({
+      env: {
+        ...process.env,
+        CHATBOT_DAEMON_BIN: scriptPath,
+        CHATBOT_DAEMON_HOME: daemonHome,
+      },
+      homeDir: dir,
+      defaultWorkdir: workdir,
+      detectExternalPid: async () => null,
+      logEmitThrottleMs: 120,
+    });
+    managers.push(manager);
+
+    let emitCount = 0;
+    manager.onStatusChange(() => {
+      emitCount += 1;
+    });
+
+    await manager.start();
+    const emitsAfterStart = emitCount;
+    await new Promise((resolve) => setTimeout(resolve, 250));
+
+    const snap = manager.getSnapshot();
+    const joined = snap.recentLogs.join('\n');
+    expect(joined).toContain('auth token=pat_[REDACTED]');
+    expect(joined).not.toContain('pat_split');
+    expect(joined).not.toContain('secret_across_chunks_999');
+    expect(joined).toContain('burst-line-19');
+    // 20+ lines emitted in a burst should coalesce into at most a couple of status events.
+    expect(emitCount - emitsAfterStart).toBeLessThanOrEqual(3);
+  });
+
+  it('strips dev launcher env vars in buildDaemonEnv and detects external PID from PID file on win32', async () => {
+    const dir = mkdtempSync(path.join(os.tmpdir(), 'chatbot-win-pid-'));
+    tempDirs.push(dir);
+    const daemonHome = path.join(dir, 'home');
+    const configPath = path.join(daemonHome, 'config.json');
+    mkdirSync(daemonHome, { recursive: true });
+    writeFileSync(
+      configPath,
+      JSON.stringify({ serverUrl: 'http://127.0.0.1:7900', token: 'pat_win_tok' }),
+      'utf8'
+    );
+
+    const built = buildDaemonEnv(
+      {
+        NODE_ENV: 'development',
+        NODE_PATH: '/some/dev/node_modules',
+        ELECTRON_RUN_AS_NODE: '1',
+        npm_lifecycle_event: 'desktop:dev',
+        pnpm_config_hoist: 'true',
+        PATH: '/usr/bin',
+      },
+      configPath,
+      'darwin'
+    );
+    expect(built.NODE_ENV).toBeUndefined();
+    expect(built.NODE_PATH).toBeUndefined();
+    expect(built.ELECTRON_RUN_AS_NODE).toBeUndefined();
+    expect(built.npm_lifecycle_event).toBeUndefined();
+    expect(built.pnpm_config_hoist).toBeUndefined();
+    expect(built.NO_PROXY).toContain('127.0.0.1');
+
+    // Write a live external PID (use parent PID, guaranteed alive & != process.pid)
+    const liveOtherPid = process.ppid > 0 && process.ppid !== process.pid ? process.ppid : 1;
+    writeFileSync(resolveDaemonPidFilePath(configPath), `${liveOtherPid}\n`, 'utf8');
+
+    const winManager = new DaemonManager({
+      env: { CHATBOT_DAEMON_HOME: daemonHome },
+      homeDir: dir,
+      platform: 'win32',
+    });
+    managers.push(winManager);
+
+    const status = await winManager.getStatus();
+    expect(status.state).toBe('external');
+    expect(status.pid).toBe(liveOtherPid);
   });
 });

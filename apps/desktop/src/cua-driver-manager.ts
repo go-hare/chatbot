@@ -12,9 +12,22 @@ import type {
   CuaDriverRunState,
   CuaDriverStatus,
 } from '@chatbot/shared-util-desktop';
+import {
+  AsyncOperationGate,
+  CrashBackoffPolicy,
+  isProcessAlive,
+  readPidFile,
+  removePidFileSafe,
+  stopPidGracefully,
+  terminateProcessTree,
+  writePidFileAtomic,
+  type CrashBackoffPolicyOptions,
+} from './lifecycle-utils';
+import { buildCleanChildEnv } from './shell-env';
 
 const HOST_BUNDLE_ID = 'com.chatbot.desktop';
 const START_READY_TIMEOUT_MS = 8_000;
+const STALE_PID_GRACE_MS = 1_500;
 const STOP_GRACE_MS = 3_000;
 const VERSION_TIMEOUT_MS = 4_000;
 
@@ -119,6 +132,9 @@ export interface CuaDriverManagerOptions {
   readonly resourcesPath?: string;
   readonly devWorkspaceRoot?: string;
   readonly platform?: NodeJS.Platform;
+  readonly socketPath?: string;
+  readonly startReadyTimeoutMs?: number;
+  readonly crashBackoff?: CrashBackoffPolicyOptions;
   readonly checkPermissions?: () => CuaDriverPermissionState;
   readonly openPermissions?: (kind: CuaDriverPermissionKind) => Promise<void>;
 }
@@ -134,16 +150,20 @@ export class CuaDriverManager {
   private readonly resourcesPath?: string;
   private readonly devWorkspaceRoot?: string;
   private readonly platform: NodeJS.Platform;
+  private readonly customSocketPath?: string;
+  private readonly startReadyTimeoutMs: number;
   private readonly checkPermissionsFn: () => CuaDriverPermissionState;
   private readonly openPermissionsFn: (
     kind: CuaDriverPermissionKind
   ) => Promise<void>;
+  private readonly operationGate = new AsyncOperationGate();
+  private readonly crashPolicy: CrashBackoffPolicy;
 
   private readonly listeners = new Set<(status: CuaDriverStatus) => void>();
   private child: ChildProcess | null = null;
-  private startPromise: Promise<CuaDriverStatus> | null = null;
-  private stopPromise: Promise<void> | null = null;
   private stopping = false;
+  private disposed = false;
+  private restartTimer: ReturnType<typeof setTimeout> | null = null;
 
   private state: CuaDriverRunState = 'stopped';
   private enabled = true;
@@ -160,6 +180,10 @@ export class CuaDriverManager {
     this.resourcesPath = options.resourcesPath;
     this.devWorkspaceRoot = options.devWorkspaceRoot;
     this.platform = options.platform ?? process.platform;
+    this.customSocketPath = options.socketPath;
+    this.startReadyTimeoutMs =
+      options.startReadyTimeoutMs ?? START_READY_TIMEOUT_MS;
+    this.crashPolicy = new CrashBackoffPolicy(options.crashBackoff);
     this.checkPermissionsFn =
       options.checkPermissions ??
       (() => ({
@@ -228,11 +252,14 @@ export class CuaDriverManager {
         ['--version'],
         {
           timeout: VERSION_TIMEOUT_MS,
-          env: {
-            ...process.env,
-            CUA_TELEMETRY_ENABLED: '0',
-            DO_NOT_TRACK: '1',
-          },
+          env: buildCleanChildEnv(
+            process.env,
+            {
+              CUA_TELEMETRY_ENABLED: '0',
+              DO_NOT_TRACK: '1',
+            },
+            this.platform
+          ),
         },
         (err, stdout) => {
           if (err) {
@@ -267,7 +294,7 @@ export class CuaDriverManager {
     }
     return {
       CHATBOT_CUA_DRIVER_BIN: this.binaryPath,
-      ...(this.socketPath
+      ...(this.state === 'running' && this.socketPath
         ? { CHATBOT_CUA_DRIVER_SOCKET: this.socketPath }
         : {}),
     };
@@ -291,22 +318,25 @@ export class CuaDriverManager {
     }
   }
 
-  async prepareOnBoot(): Promise<CuaDriverStatus> {
-    const resolved = this.detectBinary();
-    if (!resolved) {
-      this.state = 'unavailable';
-      this.socketPath = null;
-      this.emitStatus();
-      return this.getSnapshot();
-    }
-    await this.probeVersion(resolved.binaryPath);
-    if (!this.enabled) {
-      this.state = 'stopped';
-      this.socketPath = null;
-      this.emitStatus();
-      return this.getSnapshot();
-    }
-    return this.start();
+  prepareOnBoot(): Promise<CuaDriverStatus> {
+    return this.operationGate.run(async () => {
+      const resolved = this.detectBinary();
+      if (!resolved) {
+        this.state = 'unavailable';
+        this.socketPath = null;
+        this.emitStatus();
+        return this.getSnapshot();
+      }
+      await this.probeVersion(resolved.binaryPath);
+      if (!this.enabled) {
+        this.state = 'stopped';
+        this.socketPath = null;
+        this.emitStatus();
+        return this.getSnapshot();
+      }
+      this.crashPolicy.reset();
+      return this.startUnlocked();
+    });
   }
 
   async getStatus(): Promise<CuaDriverStatus> {
@@ -330,14 +360,18 @@ export class CuaDriverManager {
     await this.openPermissionsFn(kind);
   }
 
-  async setEnabled(enabled: boolean): Promise<CuaDriverStatus> {
-    this.enabled = enabled;
-    this.writePersistedEnabled(enabled);
-    if (!enabled) {
-      await this.stop();
-      return this.getSnapshot();
-    }
-    return this.start();
+  setEnabled(enabled: boolean): Promise<CuaDriverStatus> {
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
+    return this.operationGate.run(async () => {
+      this.enabled = enabled;
+      this.writePersistedEnabled(enabled);
+      if (!enabled) {
+        await this.stopUnlocked();
+        return this.getSnapshot();
+      }
+      return this.startUnlocked();
+    });
   }
 
   private async waitForSocketReady(
@@ -346,10 +380,12 @@ export class CuaDriverManager {
   ): Promise<boolean> {
     if (this.platform === 'win32') {
       // Named pipes do not appear on the filesystem; wait briefly and confirm process stayed alive.
-      await new Promise((r) => setTimeout(r, 400));
+      await new Promise((r) =>
+        setTimeout(r, Math.min(400, this.startReadyTimeoutMs))
+      );
       return child.exitCode === null && !child.killed;
     }
-    const deadline = Date.now() + START_READY_TIMEOUT_MS;
+    const deadline = Date.now() + this.startReadyTimeoutMs;
     while (Date.now() < deadline) {
       if (child.exitCode !== null || child.killed) {
         return false;
@@ -357,14 +393,88 @@ export class CuaDriverManager {
       if (fs.existsSync(socketPath)) {
         return true;
       }
-      await new Promise((r) => setTimeout(r, 120));
+      await new Promise((r) => setTimeout(r, 80));
     }
-    return fs.existsSync(socketPath);
+    return child.exitCode === null && !child.killed && fs.existsSync(socketPath);
   }
 
-  async start(): Promise<CuaDriverStatus> {
-    if (this.startPromise) {
-      return this.startPromise;
+  private async cleanupStaleOrphanPid(): Promise<void> {
+    const stalePid = readPidFile(this.pidFilePath);
+    if (
+      stalePid !== null &&
+      stalePid !== process.pid &&
+      stalePid !== this.child?.pid
+    ) {
+      if (isProcessAlive(stalePid)) {
+        await stopPidGracefully(stalePid, {
+          platform: this.platform,
+          graceMs: STALE_PID_GRACE_MS,
+        });
+      }
+      removePidFileSafe(this.pidFilePath);
+    }
+  }
+
+  private async terminateChildProcess(child: ChildProcess): Promise<void> {
+    if (child.exitCode !== null) {
+      return;
+    }
+    const childPid = child.pid ?? null;
+    await new Promise<void>((resolvePromise) => {
+      let settled = false;
+      const done = (): void => {
+        if (settled) {
+          return;
+        }
+        settled = true;
+        clearTimeout(timer);
+        resolvePromise();
+      };
+
+      child.once('exit', done);
+
+      const timer = setTimeout(() => {
+        if (child.exitCode === null) {
+          if (this.platform === 'win32' && childPid !== null) {
+            void terminateProcessTree(childPid, {
+              platform: 'win32',
+              force: true,
+            });
+          } else {
+            try {
+              child.kill('SIGKILL');
+            } catch {
+              // Process may have already exited.
+            }
+          }
+        }
+        done();
+      }, STOP_GRACE_MS);
+
+      if (this.platform === 'win32' && childPid !== null) {
+        void terminateProcessTree(childPid, {
+          platform: 'win32',
+          force: true,
+        });
+      } else {
+        try {
+          child.kill('SIGTERM');
+        } catch {
+          done();
+        }
+      }
+    });
+  }
+
+  start(): Promise<CuaDriverStatus> {
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
+    return this.operationGate.run(() => this.startUnlocked());
+  }
+
+  private async startUnlocked(): Promise<CuaDriverStatus> {
+    if (this.disposed || !this.enabled) {
+      return this.getSnapshot();
     }
     if (this.child && this.child.exitCode === null && this.state === 'running') {
       return this.getSnapshot();
@@ -379,109 +489,150 @@ export class CuaDriverManager {
       return this.getSnapshot();
     }
 
-    this.startPromise = (async () => {
+    await this.probeVersion(resolved.binaryPath);
+    fs.mkdirSync(this.userDataDir, { recursive: true });
+
+    // Clean up any stale orphan cua-driver process before removing the socket file.
+    await this.cleanupStaleOrphanPid();
+
+    const socketPath =
+      this.customSocketPath ?? resolveCuaDriverSocketPath(this.platform);
+    if (this.platform !== 'win32') {
       try {
-        await this.probeVersion(resolved.binaryPath);
-        fs.mkdirSync(this.userDataDir, { recursive: true });
-        const socketPath = resolveCuaDriverSocketPath(this.platform);
-        if (this.platform !== 'win32') {
-          try {
-            fs.rmSync(socketPath, { force: true });
-          } catch {
-            // Ignore stale socket cleanup error.
-          }
-        }
-
-        this.state = 'starting';
-        this.lastError = null;
-        this.socketPath = socketPath;
-        this.emitStatus();
-
-        const args = [
-          'serve',
-          '--embedded',
-          '--host-bundle-id',
-          HOST_BUNDLE_ID,
-          '--socket',
-          socketPath,
-          '--pid-file',
-          this.pidFilePath,
-          '--no-permissions-gate',
-          '--no-overlay',
-        ];
-
-        let stderrTail = '';
-        const child = spawn(resolved.binaryPath, args, {
-          stdio: ['ignore', 'ignore', 'pipe'],
-          windowsHide: true,
-          env: {
-            ...process.env,
-            CUA_DRIVER_EMBEDDED: '1',
-            CUA_TELEMETRY_ENABLED: '0',
-            DO_NOT_TRACK: '1',
-          },
-        });
-        this.child = child;
-        this.stopping = false;
-
-        child.stderr?.on('data', (chunk: Buffer) => {
-          stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-1000);
-        });
-
-        child.once('error', (err) => {
-          if (this.child !== child) {
-            return;
-          }
-          this.child = null;
-          this.state = 'error';
-          this.lastError = err.message || '启动桌面操控服务失败';
-          this.emitStatus();
-        });
-
-        child.once('exit', (code, signal) => {
-          if (this.child !== child) {
-            return;
-          }
-          this.child = null;
-          if (this.stopping || !this.enabled) {
-            this.state = 'stopped';
-            this.lastError = null;
-          } else {
-            this.state = 'error';
-            const detail = stderrTail.trim().split(/\r?\n/).pop() || '';
-            this.lastError =
-              detail ||
-              `桌面操控服务意外退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
-          }
-          this.emitStatus();
-        });
-
-        const ready = await this.waitForSocketReady(socketPath, child);
-        if (ready && this.child === child && child.exitCode === null) {
-          this.state = 'running';
-          this.lastError = null;
-          this.emitStatus();
-        } else if (this.state === 'starting') {
-          this.state = 'error';
-          this.lastError =
-            stderrTail.trim().split(/\r?\n/).pop() ||
-            '桌面操控服务启动超时，未监听本地通信通道';
-          this.emitStatus();
-        }
-
-        return this.getSnapshot();
-      } finally {
-        this.startPromise = null;
+        fs.rmSync(socketPath, { force: true });
+      } catch {
+        // Ignore stale socket cleanup error.
       }
-    })();
+    }
 
-    return this.startPromise;
+    this.state = 'starting';
+    this.lastError = null;
+    this.socketPath = socketPath;
+    this.emitStatus();
+
+    const args = [
+      'serve',
+      '--embedded',
+      '--host-bundle-id',
+      HOST_BUNDLE_ID,
+      '--socket',
+      socketPath,
+      '--pid-file',
+      this.pidFilePath,
+      '--no-permissions-gate',
+      '--no-overlay',
+    ];
+
+    let stderrTail = '';
+    const child = spawn(resolved.binaryPath, args, {
+      stdio: ['ignore', 'ignore', 'pipe'],
+      windowsHide: true,
+      env: buildCleanChildEnv(
+        process.env,
+        {
+          CUA_DRIVER_EMBEDDED: '1',
+          CUA_TELEMETRY_ENABLED: '0',
+          DO_NOT_TRACK: '1',
+        },
+        this.platform
+      ),
+    });
+    this.child = child;
+    this.stopping = false;
+
+    if (child.pid) {
+      writePidFileAtomic(this.pidFilePath, child.pid);
+    }
+
+    child.stderr?.on('data', (chunk: Buffer) => {
+      stderrTail = `${stderrTail}${chunk.toString('utf8')}`.slice(-1000);
+    });
+
+    child.once('error', (err) => {
+      if (this.child !== child) {
+        return;
+      }
+      if (child.pid && readPidFile(this.pidFilePath) === child.pid) {
+        removePidFileSafe(this.pidFilePath);
+      }
+      this.child = null;
+      this.socketPath = null;
+      this.state = 'error';
+      this.lastError = err.message || '启动桌面操控服务失败';
+      this.emitStatus();
+    });
+
+    child.once('exit', (code, signal) => {
+      if (this.child !== child) {
+        return;
+      }
+      if (child.pid && readPidFile(this.pidFilePath) === child.pid) {
+        removePidFileSafe(this.pidFilePath);
+      }
+      this.child = null;
+      this.socketPath = null;
+      if (this.stopping || !this.enabled || this.disposed) {
+        this.state = 'stopped';
+        this.lastError = null;
+      } else {
+        this.state = 'error';
+        const detail = stderrTail.trim().split(/\r?\n/).pop() || '';
+        const baseError =
+          detail ||
+          `桌面操控服务意外退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})`;
+        this.lastError = baseError;
+
+        const decision = this.crashPolicy.recordCrash();
+        if (decision.shouldRestart) {
+          this.scheduleCrashRestart(decision.delayMs);
+        } else {
+          this.lastError = `桌面操控服务连续崩溃超过上限，已暂停自动重启（${baseError}）`;
+        }
+      }
+      this.emitStatus();
+    });
+
+    const ready = await this.waitForSocketReady(socketPath, child);
+    if (ready && this.child === child && child.exitCode === null) {
+      this.crashPolicy.markRunning();
+      this.state = 'running';
+      this.lastError = null;
+      this.emitStatus();
+    } else if (this.child === child && this.state === 'starting') {
+      // Timed out waiting for socket readiness: kill the hung child so it never leaks.
+      this.stopping = true;
+      await this.terminateChildProcess(child);
+      if (this.child === child) {
+        this.child = null;
+      }
+      this.stopping = false;
+      if (this.platform !== 'win32') {
+        try {
+          fs.rmSync(socketPath, { force: true });
+        } catch {
+          // Ignore cleanup failure.
+        }
+      }
+      removePidFileSafe(this.pidFilePath);
+      this.socketPath = null;
+      this.state = 'error';
+      this.lastError =
+        stderrTail.trim().split(/\r?\n/).pop() ||
+        '桌面操控服务启动超时，未监听本地通信通道';
+      this.emitStatus();
+    }
+
+    return this.getSnapshot();
   }
 
-  async stop(): Promise<void> {
-    if (this.stopPromise) {
-      return this.stopPromise;
-    }
+  stop(): Promise<void> {
+    this.cancelScheduledRestart();
+    this.crashPolicy.reset();
+    return this.operationGate.run(() => this.stopUnlocked());
+  }
+
+  private async stopUnlocked(): Promise<void> {
+    this.cancelScheduledRestart();
     const child = this.child;
     if (!child) {
       this.state = this.binaryPath ? 'stopped' : 'unavailable';
@@ -492,64 +643,53 @@ export class CuaDriverManager {
     }
 
     this.stopping = true;
-    this.stopPromise = new Promise<void>((resolvePromise) => {
-      let settled = false;
-      const finish = () => {
-        if (settled) {
-          return;
-        }
-        settled = true;
-        if (this.child === child) {
-          this.child = null;
-        }
-        if (this.platform !== 'win32' && this.socketPath) {
-          try {
-            fs.rmSync(this.socketPath, { force: true });
-          } catch {
-            // Ignore cleanup failure.
-          }
-        }
-        try {
-          fs.rmSync(this.pidFilePath, { force: true });
-        } catch {
-          // Ignore cleanup failure.
-        }
-        this.socketPath = null;
-        this.state = this.binaryPath ? 'stopped' : 'unavailable';
-        this.lastError = null;
-        this.stopping = false;
-        this.stopPromise = null;
-        this.emitStatus();
-        resolvePromise();
-      };
-
-      const timer = setTimeout(() => {
-        try {
-          child.kill('SIGKILL');
-        } catch {
-          // Process may have already exited.
-        }
-        finish();
-      }, STOP_GRACE_MS);
-
-      child.once('exit', () => {
-        clearTimeout(timer);
-        finish();
-      });
-
+    await this.terminateChildProcess(child);
+    if (this.child === child) {
+      this.child = null;
+    }
+    if (this.platform !== 'win32' && this.socketPath) {
       try {
-        child.kill('SIGTERM');
+        fs.rmSync(this.socketPath, { force: true });
       } catch {
-        clearTimeout(timer);
-        finish();
+        // Ignore cleanup failure.
       }
-    });
-
-    return this.stopPromise;
+    }
+    removePidFileSafe(this.pidFilePath);
+    this.socketPath = null;
+    this.state = this.binaryPath ? 'stopped' : 'unavailable';
+    this.lastError = null;
+    this.stopping = false;
+    this.emitStatus();
   }
 
   async dispose(): Promise<void> {
-    await this.stop();
-    this.listeners.clear();
+    this.disposed = true;
+    this.cancelScheduledRestart();
+    await this.operationGate.run(async () => {
+      await this.stopUnlocked();
+      this.listeners.clear();
+    });
+  }
+
+  private cancelScheduledRestart(): void {
+    if (this.restartTimer !== null) {
+      clearTimeout(this.restartTimer);
+      this.restartTimer = null;
+    }
+  }
+
+  private scheduleCrashRestart(delayMs: number): void {
+    this.cancelScheduledRestart();
+    if (this.disposed || !this.enabled) {
+      return;
+    }
+    this.restartTimer = setTimeout(() => {
+      this.restartTimer = null;
+      if (this.disposed || !this.enabled) {
+        return;
+      }
+      void this.operationGate.run(() => this.startUnlocked());
+    }, delayMs);
+    this.restartTimer.unref?.();
   }
 }

@@ -48,6 +48,8 @@ import { GuestWebMcpController } from './guest-webmcp-controller';
 import { IPC_CHANNELS } from './ipc-channels';
 import { readSafeLocalFile } from './local-file-reader';
 import { installMacDmgAndRelaunch } from './mac-dmg-installer';
+import { installHubRendererRecovery } from './renderer-recovery';
+import { applyLoginShellPath, installStdioErrorGuard } from './shell-env';
 import {
   parseAgentActionRequest,
   startSidebarAgentBridgeServer,
@@ -74,6 +76,12 @@ import { WebViewDownloadRouter } from './webview-download-routing';
 import { isProtectedAutomationUrl } from './webview-upload-validation';
 
 declare const __CHATBOT_DEFAULT_BACKEND_ORIGIN__: string | undefined;
+
+// Guard broken stdout/stderr pipes before anything can log, and recover
+// the user's login-shell PATH on macOS/Linux GUI launches before spawning
+// chatbot-daemon or cua-driver.
+installStdioErrorGuard();
+applyLoginShellPath();
 
 const DEFAULT_BACKEND_ORIGIN = 'http://127.0.0.1:7900';
 
@@ -381,6 +389,7 @@ let guestDialogController: GuestDialogController | null = null;
 let deviceChooserController: DeviceChooserController | null = null;
 let downloadRouter: WebViewDownloadRouter | null = null;
 let cleanupGuestSessionHandlers: (() => void) | null = null;
+let cleanupHubRendererRecovery: (() => void) | null = null;
 let guestFileChooserController: GuestFileChooserController | null = null;
 let tabControlLockManager: TabControlLockManager | null = null;
 let guestWebMcpController: GuestWebMcpController | null = null;
@@ -422,7 +431,7 @@ function syncDaemonExtraEnv(): void {
   if (cuaDriverManager) {
     Object.assign(extra, cuaDriverManager.getDaemonEnvVars());
   }
-  daemonManager.setExtraEnv(extra);
+  daemonManager.syncExtraEnv(extra);
 }
 
 function sendToRenderer(channel: string, payload: unknown): void {
@@ -878,6 +887,8 @@ function createMainWindow(): BaseWindow {
   });
 
   win.on('closed', () => {
+    cleanupHubRendererRecovery?.();
+    cleanupHubRendererRecovery = null;
     cleanupGuestSessionHandlers?.();
     cleanupGuestSessionHandlers = null;
     sidebarBrowserAgent?.dispose();
@@ -923,9 +934,16 @@ function createMainWindow(): BaseWindow {
       deepLinkCoordinator.markRendererUnready();
     }
   });
-  primaryHubView.webContents.on('render-process-gone', () => {
-    deepLinkCoordinator.markRendererUnready();
-  });
+  cleanupHubRendererRecovery?.();
+  cleanupHubRendererRecovery = installHubRendererRecovery(
+    primaryHubView.webContents,
+    {
+      isQuitting: () => isQuitting,
+      onRendererGone: () => {
+        deepLinkCoordinator.markRendererUnready();
+      },
+    }
+  );
   primaryHubView.webContents.on('did-finish-load', () => broadcastWindowState());
 
   return win;
@@ -1749,6 +1767,18 @@ async function bootstrap(): Promise<void> {
     openExternalFn: async (url) => {
       await shell.openExternal(url);
     },
+    beforeInstall: async () => {
+      await Promise.race([
+        Promise.allSettled([
+          daemonManager.stop(),
+          cuaDriverManager?.stop(),
+        ]),
+        new Promise<void>((resolve) => {
+          const timer = setTimeout(resolve, 8_000);
+          timer.unref?.();
+        }),
+      ]);
+    },
     onBeforeInstallQuit: () => {
       setTimeout(() => requestAppQuit(), 350);
     },
@@ -1925,6 +1955,7 @@ async function bootstrap(): Promise<void> {
   });
 
   cuaDriverManager.onStatusChange((status) => {
+    syncDaemonExtraEnv();
     sendToRenderer(IPC_CHANNELS.CUA_DRIVER_STATUS_CHANGED, status);
   });
 
@@ -1989,16 +2020,22 @@ if (singleInstanceLock) {
     }
   });
 
-  app.on('before-quit', (event) => {
+  const runShutdownCleanup = (exitCode = 0): void => {
     isQuitting = true;
     if (cleanupStarted) {
       return;
     }
     cleanupStarted = true;
-    event.preventDefault();
 
     void (async () => {
+      const hardExitTimer = setTimeout(() => {
+        app.exit(exitCode);
+      }, 6_000);
+      hardExitTimer.unref?.();
+
       try {
+        cleanupHubRendererRecovery?.();
+        cleanupHubRendererRecovery = null;
         cleanupGuestSessionHandlers?.();
         cleanupGuestSessionHandlers = null;
         sidebarBrowserAgent?.dispose();
@@ -2029,14 +2066,32 @@ if (singleInstanceLock) {
           staticServer?.close(),
         ]);
       } catch (error) {
-        console.error('[desktop] Error during before-quit cleanup:', error);
+        console.error('[desktop] Error during shutdown cleanup:', error);
       } finally {
+        clearTimeout(hardExitTimer);
         cuaDriverManager = null;
         sidebarAgentBridgeServer = null;
         staticServer = null;
-        app.exit(0);
+        app.exit(exitCode);
       }
     })();
+  };
+
+  app.on('before-quit', (event) => {
+    isQuitting = true;
+    if (cleanupStarted) {
+      return;
+    }
+    event.preventDefault();
+    runShutdownCleanup(0);
+  });
+
+  process.on('SIGINT', () => {
+    runShutdownCleanup(0);
+  });
+
+  process.on('SIGTERM', () => {
+    runShutdownCleanup(0);
   });
 
   void app.whenReady().then(() => bootstrap());

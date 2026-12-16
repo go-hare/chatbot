@@ -183,6 +183,7 @@ export class SidebarBrowserAgentDriver {
   >();
   private readonly activeActionCount = new Map<string, number>();
   private readonly controlledTabs = new Set<string>();
+  private readonly attachedDebuggers = new Set<WebContents['debugger']>();
 
   constructor(deps: SidebarBrowserAgentDriverDeps) {
     this.deps = deps;
@@ -272,12 +273,29 @@ export class SidebarBrowserAgentDriver {
     for (const tabKey of allTabs) {
       this.takeOverControl(tabKey);
     }
+    for (const dbg of this.attachedDebuggers) {
+      this.safeDetachDebugger(dbg);
+    }
+    this.attachedDebuggers.clear();
     if (this.ownsLockManager) {
       this.lockManager.dispose();
     }
     this.controlHoldTimers.clear();
     this.activeActionCount.clear();
     this.controlledTabs.clear();
+  }
+
+  private safeDetachDebugger(dbg: WebContents['debugger'] | undefined): void {
+    if (!dbg || typeof dbg.detach !== 'function') {
+      return;
+    }
+    try {
+      if (typeof dbg.isAttached !== 'function' || dbg.isAttached()) {
+        dbg.detach();
+      }
+    } catch {
+      // Ignore errors if debugger or WebContents is already destroyed/detached.
+    }
   }
 
   private clearControlHoldTimer(tabKey: string): void {
@@ -433,6 +451,7 @@ export class SidebarBrowserAgentDriver {
           error: 'Failed to attach guest CDP debugger.',
         };
       }
+      this.attachedDebuggers.add(dbg);
 
       switch (request.kind) {
         case 'snapshot': {
@@ -746,6 +765,8 @@ export class SidebarBrowserAgentDriver {
           return;
         }
         settled = true;
+        this.safeDetachDebugger(dbg);
+        this.attachedDebuggers.delete(dbg);
         reject(
           new Error(`CDP command "${method}" timed out after ${timeoutMs}ms.`)
         );

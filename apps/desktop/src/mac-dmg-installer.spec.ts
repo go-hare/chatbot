@@ -7,6 +7,7 @@ import {
   buildMacDmgSwapScript,
   installMacDmgAndRelaunch,
   resolveInstalledMacAppBundlePath,
+  verifyMacAppSignature,
 } from './mac-dmg-installer';
 
 const tempDirs: string[] = [];
@@ -160,6 +161,7 @@ describe('buildMacDmgSwapScript', () => {
     expect(script).toContain('hdiutil detach -quiet "$mount_point"');
     expect(script).toContain('rmdir "$mount_point"');
     expect(script).toContain('open -n "$dst_app"');
+    expect(script).toContain('.chatbot-daemon/updater-rollback.log');
 
     if (process.platform !== 'win32') {
       const syntaxCheck = spawnSync('/bin/sh', ['-n'], {
@@ -168,6 +170,73 @@ describe('buildMacDmgSwapScript', () => {
       });
       expect(syntaxCheck.status).toBe(0);
     }
+  });
+
+  it('writes diagnostic rollback log and relaunches restored bundle when ditto fails', () => {
+    if (process.platform === 'win32') {
+      return;
+    }
+    const dir = createTempDir();
+    const fakeHome = path.join(dir, 'home');
+    const fakeBin = path.join(dir, 'bin');
+    const mountPoint = path.join(dir, 'mnt');
+    const srcApp = path.join(mountPoint, 'ChatBot.app');
+    const dstApp = path.join(dir, 'Applications', 'ChatBot.app');
+    const openLog = path.join(dir, 'open-calls.log');
+
+    fs.mkdirSync(fakeHome, { recursive: true });
+    fs.mkdirSync(fakeBin, { recursive: true });
+    fs.mkdirSync(srcApp, { recursive: true });
+    fs.mkdirSync(dstApp, { recursive: true });
+    fs.writeFileSync(path.join(dstApp, 'marker.txt'), 'original-version');
+
+    // Stub ditto (fails), hdiutil (noop), and open (records call)
+    fs.writeFileSync(path.join(fakeBin, 'ditto'), '#!/bin/sh\nexit 1\n', {
+      mode: 0o755,
+    });
+    fs.writeFileSync(path.join(fakeBin, 'hdiutil'), '#!/bin/sh\nexit 0\n', {
+      mode: 0o755,
+    });
+    fs.writeFileSync(
+      path.join(fakeBin, 'open'),
+      `#!/bin/sh\nprintf '%s\\n' "$*" >> ${JSON.stringify(openLog)}\nexit 0\n`,
+      { mode: 0o755 }
+    );
+
+    // Use a dead PID (999999) so wait loop exits immediately
+    const res = spawnSync(
+      '/bin/sh',
+      [
+        '-c',
+        buildMacDmgSwapScript(),
+        'chatbot-dmg-updater',
+        '999999',
+        mountPoint,
+        srcApp,
+        dstApp,
+      ],
+      {
+        encoding: 'utf8',
+        env: {
+          ...process.env,
+          HOME: fakeHome,
+          PATH: `${fakeBin}:${process.env.PATH ?? '/usr/bin:/bin'}`,
+        },
+      }
+    );
+
+    expect(res.status).toBe(1);
+    expect(fs.readFileSync(path.join(dstApp, 'marker.txt'), 'utf8')).toBe(
+      'original-version'
+    );
+    const rollbackLogPath = path.join(
+      fakeHome,
+      '.chatbot-daemon',
+      'updater-rollback.log'
+    );
+    expect(fs.existsSync(rollbackLogPath)).toBe(true);
+    expect(fs.readFileSync(rollbackLogPath, 'utf8')).toContain('ditto failed');
+    expect(fs.readFileSync(openLog, 'utf8')).toContain(`-n ${dstApp}`);
   });
 });
 
@@ -235,5 +304,54 @@ describe('installMacDmgAndRelaunch', () => {
     } finally {
       fs.chmodSync(readonlyAppsDir, 0o755);
     }
+  });
+
+  it('verifies mounted macOS app signature via codesign --verify --deep and aborts without quitting on failure', async () => {
+    const execCalls: Array<{ file: string; args: readonly string[] }> = [];
+    const ok = await verifyMacAppSignature('/Volumes/Test/ChatBot.app', async (file, args) => {
+      execCalls.push({ file, args });
+      return { stdout: '', stderr: '' };
+    });
+    expect(ok).toBe(true);
+    expect(execCalls).toEqual([
+      { file: 'codesign', args: ['--verify', '--deep', '/Volumes/Test/ChatBot.app'] },
+    ]);
+
+    const dir = createTempDir();
+    const dmgPath = path.join(dir, 'ChatBot-1.0.0.dmg');
+    const appsDir = path.join(dir, 'Applications');
+    fs.mkdirSync(appsDir, { recursive: true });
+    fs.writeFileSync(dmgPath, 'fake-dmg');
+
+    const detachedMounts: string[] = [];
+    const requestQuit = vi.fn();
+
+    const installed = await installMacDmgAndRelaunch({
+      dmgPath,
+      execPath: path.join(appsDir, 'ChatBot.app', 'Contents', 'MacOS', 'Electron'),
+      isPackaged: true,
+      platform: 'darwin',
+      requestQuit,
+      execFileFn: async (file, args) => {
+        if (file === 'hdiutil' && args[0] === 'attach') {
+          const mpIdx = args.indexOf('-mountpoint');
+          const mp = args[mpIdx + 1];
+          fs.mkdirSync(path.join(mp, 'ChatBot.app'), { recursive: true });
+          return { stdout: '', stderr: '' };
+        }
+        if (file === 'codesign') {
+          throw new Error('code object is not signed at all');
+        }
+        if (file === 'hdiutil' && args[0] === 'detach') {
+          detachedMounts.push(args[args.length - 1]);
+          return { stdout: '', stderr: '' };
+        }
+        return { stdout: '', stderr: '' };
+      },
+    });
+
+    expect(installed).toBe(false);
+    expect(requestQuit).not.toHaveBeenCalled();
+    expect(detachedMounts).toHaveLength(1);
   });
 });

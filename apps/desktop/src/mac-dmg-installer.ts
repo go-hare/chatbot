@@ -15,6 +15,11 @@ export interface ResolveInstalledMacAppBundleOptions {
   readonly existsSync?: (targetPath: string) => boolean;
 }
 
+export type MacExecFileAsync = (
+  file: string,
+  args: readonly string[]
+) => Promise<{ readonly stdout: string; readonly stderr: string }>;
+
 export interface InstallMacDmgOptions {
   readonly dmgPath: string;
   readonly execPath?: string;
@@ -23,6 +28,8 @@ export interface InstallMacDmgOptions {
   readonly pid?: number;
   readonly platform?: NodeJS.Platform;
   readonly requestQuit: () => void;
+  readonly execFileFn?: MacExecFileAsync;
+  readonly verifyAppSignature?: (appBundlePath: string) => Promise<boolean>;
 }
 
 export function resolveInstalledMacAppBundlePath(
@@ -83,6 +90,12 @@ export function buildMacDmgSwapScript(): string {
     'src_app="$3"',
     'dst_app="$4"',
     'backup_app="${dst_app}.updating-backup"',
+    'rollback_log="${HOME:-/tmp}/.chatbot-daemon/updater-rollback.log"',
+    '',
+    'log_rollback() {',
+    '  mkdir -p "$(dirname "$rollback_log")" 2>/dev/null || true',
+    '  printf \'%s [updater] %s (dst=%s backup=%s)\\n\' "$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || echo unknown)" "$1" "$dst_app" "$backup_app" >> "$rollback_log" 2>/dev/null || true',
+    '}',
     '',
     'cleanup_mount() {',
     '  hdiutil detach -quiet "$mount_point" >/dev/null 2>&1 || hdiutil detach -force -quiet "$mount_point" >/dev/null 2>&1 || true',
@@ -99,6 +112,7 @@ export function buildMacDmgSwapScript(): string {
     'done',
     '',
     'if kill -0 "$pid" 2>/dev/null; then',
+    '  log_rollback "timed out waiting for previous process pid=$pid to exit"',
     '  cleanup_mount',
     '  exit 1',
     'fi',
@@ -106,7 +120,9 @@ export function buildMacDmgSwapScript(): string {
     'rm -rf "$backup_app"',
     'if [ -e "$dst_app" ]; then',
     '  if ! mv "$dst_app" "$backup_app"; then',
+    '    log_rollback "failed to move current app bundle to backup"',
     '    cleanup_mount',
+    '    open -n "$dst_app" >/dev/null 2>&1 || true',
     '    exit 1',
     '  fi',
     'fi',
@@ -118,13 +134,37 @@ export function buildMacDmgSwapScript(): string {
     '  exit 0',
     'fi',
     '',
+    'log_rollback "ditto failed; attempting rollback to previous bundle"',
     'rm -rf "$dst_app"',
     'if [ -e "$backup_app" ]; then',
-    '  mv "$backup_app" "$dst_app" || true',
+    '  if ! mv "$backup_app" "$dst_app"; then',
+    '    log_rollback "rollback mv failed; backup remains at $backup_app"',
+    '  fi',
+    'else',
+    '  log_rollback "rollback backup missing"',
     'fi',
     'cleanup_mount',
+    'if [ -e "$dst_app" ]; then',
+    '  open -n "$dst_app" >/dev/null 2>&1 || true',
+    'fi',
     'exit 1',
   ].join('\n');
+}
+
+export async function verifyMacAppSignature(
+  appBundlePath: string,
+  execFn: MacExecFileAsync = (file, args) => execFileAsync(file, [...args])
+): Promise<boolean> {
+  try {
+    await execFn('codesign', ['--verify', '--deep', appBundlePath]);
+    return true;
+  } catch (error) {
+    console.error(
+      `[updater] macOS app code signature verification failed for ${appBundlePath}:`,
+      error instanceof Error ? error.message : error
+    );
+    return false;
+  }
 }
 
 function isDirectory(targetPath: string): boolean {
@@ -164,19 +204,15 @@ function findMountedAppBundle(mountPoint: string): string | null {
 
 async function detachAndRemoveMountPoint(
   mountPoint: string,
-  mounted: boolean
+  mounted: boolean,
+  execFn: MacExecFileAsync = (file, args) => execFileAsync(file, [...args])
 ): Promise<void> {
   if (mounted) {
     try {
-      await execFileAsync('hdiutil', ['detach', '-quiet', mountPoint]);
+      await execFn('hdiutil', ['detach', '-quiet', mountPoint]);
     } catch {
       try {
-        await execFileAsync('hdiutil', [
-          'detach',
-          '-force',
-          '-quiet',
-          mountPoint,
-        ]);
+        await execFn('hdiutil', ['detach', '-force', '-quiet', mountPoint]);
       } catch {
         // Ignore best-effort detach failure.
       }
@@ -226,9 +262,15 @@ export async function installMacDmgAndRelaunch(
     return false;
   }
 
+  const execFn: MacExecFileAsync =
+    options.execFileFn ?? ((file, args) => execFileAsync(file, [...args]));
+  const verifySignatureFn =
+    options.verifyAppSignature ??
+    ((appBundlePath: string) => verifyMacAppSignature(appBundlePath, execFn));
+
   let mounted = false;
   try {
-    await execFileAsync('hdiutil', [
+    await execFn('hdiutil', [
       'attach',
       '-nobrowse',
       '-readonly',
@@ -240,7 +282,13 @@ export async function installMacDmgAndRelaunch(
 
     const sourceApp = findMountedAppBundle(mountPoint);
     if (!sourceApp) {
-      await detachAndRemoveMountPoint(mountPoint, mounted);
+      await detachAndRemoveMountPoint(mountPoint, mounted, execFn);
+      return false;
+    }
+
+    const signatureOk = await verifySignatureFn(sourceApp);
+    if (!signatureOk) {
+      await detachAndRemoveMountPoint(mountPoint, mounted, execFn);
       return false;
     }
 
@@ -267,7 +315,7 @@ export async function installMacDmgAndRelaunch(
     options.requestQuit();
     return true;
   } catch {
-    await detachAndRemoveMountPoint(mountPoint, mounted);
+    await detachAndRemoveMountPoint(mountPoint, mounted, execFn);
     return false;
   }
 }

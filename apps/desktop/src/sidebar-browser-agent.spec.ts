@@ -696,6 +696,91 @@ describe('SidebarBrowserAgentDriver', () => {
     driver.dispose();
     lockManager.dispose();
   });
+
+  it('detaches CDP debugger on command timeout to recover and detaches cleanly on dispose', async () => {
+    let attached = false;
+    let callNum = 0;
+    const attach = vi.fn(() => {
+      attached = true;
+    });
+    const detach = vi.fn(() => {
+      attached = false;
+    });
+    const sendCommand = vi.fn(async (method: string) => {
+      callNum += 1;
+      if (callNum === 1) {
+        return new Promise(() => undefined); // Hung command
+      }
+      if (method === 'Runtime.evaluate') {
+        return {
+          result: {
+            value: {
+              url: 'https://app.example.test',
+              title: 'Recovered',
+              textSnapshot: 'OK',
+              elements: [],
+            },
+          },
+        };
+      }
+      return undefined;
+    });
+
+    const dbg = Object.assign(new EventEmitter(), {
+      attach,
+      detach,
+      isAttached: () => attached,
+      sendCommand,
+    });
+    const view = {
+      webContents: {
+        id: 777,
+        isDestroyed: () => false,
+        getURL: () => 'https://app.example.test',
+        getTitle: () => 'Recovered',
+        mainFrame: {
+          url: 'https://app.example.test',
+          origin: 'https://app.example.test',
+          isDestroyed: () => false,
+          framesInSubtree: [],
+        },
+        capturePage: vi.fn(),
+        debugger: dbg,
+      },
+    } as unknown as WebContentsView;
+
+    const driver = new SidebarBrowserAgentDriver({
+      getTargetByTabKey: () => ({
+        view,
+        visible: true,
+        url: 'https://app.example.test',
+      }),
+      navigateTab: vi.fn(),
+      setAgentControlled: vi.fn(),
+      onAgentStateChange: vi.fn(),
+      cdpTimeoutMs: 25,
+      controlHoldMs: 0,
+    });
+
+    // First command times out -> debugger is detached to break wedged session
+    const timedOut = await driver.execute({ tabKey: 'grp:cdp', kind: 'snapshot' });
+    expect(timedOut.ok).toBe(false);
+    expect(timedOut.error).toContain('timed out');
+    expect(attach).toHaveBeenCalledTimes(1);
+    expect(detach).toHaveBeenCalledTimes(1);
+    expect(attached).toBe(false);
+
+    // Next command re-attaches fresh and succeeds
+    const recovered = await driver.execute({ tabKey: 'grp:cdp', kind: 'snapshot' });
+    expect(recovered.ok).toBe(true);
+    expect(attach).toHaveBeenCalledTimes(2);
+    expect(attached).toBe(true);
+
+    // dispose() cleanly detaches the active debugger
+    driver.dispose();
+    expect(detach).toHaveBeenCalledTimes(2);
+    expect(attached).toBe(false);
+  });
 });
 
 describe('startSidebarAgentBridgeServer', () => {
