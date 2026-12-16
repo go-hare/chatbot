@@ -26,8 +26,9 @@ type claudeSettingsFile struct {
 }
 
 type claudePluginManifest struct {
-	Name   string          `json:"name"`
-	Skills json.RawMessage `json:"skills"`
+	Name       string          `json:"name"`
+	Skills     json.RawMessage `json:"skills"`
+	MCPServers json.RawMessage `json:"mcpServers"`
 }
 
 // listEnabledClaudePlugins resolves the current user-scope plugin installs

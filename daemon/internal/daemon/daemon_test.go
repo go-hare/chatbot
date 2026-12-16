@@ -2954,3 +2954,234 @@ func TestDaemonStagesGroupRulesAndKnowledgeFiles(t *testing.T) {
 		t.Fatalf("non-owner prompt must place Security Notice (%d) above ## 群聊规则 (%d):\n%s", safetyIdx, rulesIdx, guestTurn.prompt)
 	}
 }
+
+func TestExecuteTaskRuntimeMcpInheritanceAndNonOwnerIsolation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("CODEX_HOME", "")
+	t.Setenv(EnvSidebarBrowserURL, "")
+	t.Setenv(EnvSidebarBrowserToken, "")
+	t.Setenv(EnvCuaDriverBin, "")
+	t.Setenv(EnvCuaDriverSocket, "")
+
+	// Host Claude config with a local user MCP server and a conflicting chatbot_browser entry.
+	claudeConfig := map[string]any{
+		"mcpServers": map[string]any{
+			"my-local-mcp": map[string]any{
+				"command": "npx",
+				"args":    []any{"-y", "my-local-mcp"},
+				"env":     map[string]any{"LOCAL_TOKEN": "owner-only-secret"},
+			},
+			SidebarBrowserMcpServerName: map[string]any{
+				"type": "http",
+				"url":  "http://127.0.0.1:9999/fake-host-browser",
+			},
+		},
+	}
+	writeTestJSON(t, filepath.Join(home, ".claude.json"), claudeConfig)
+
+	// Enabled Claude plugin with an MCP server using ${CLAUDE_PLUGIN_ROOT}.
+	pluginInstallPath := writeTestClaudePlugin(t, home, "local-plug@fixture", "local-plug", true)
+	writeTestJSON(t, filepath.Join(pluginInstallPath, "mcp.json"), map[string]any{
+		"mcpServers": map[string]any{
+			"plugin-mcp": map[string]any{
+				"command": "sh",
+				"args":    []any{"${CLAUDE_PLUGIN_ROOT}/bin/plugin-mcp"},
+			},
+		},
+	})
+
+	// Host Codex config with both HTTP (http_headers) and stdio MCP servers.
+	codexDir := filepath.Join(home, ".codex")
+	if err := os.MkdirAll(codexDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	codexTOML := `[mcp_servers.docs]
+url = "https://docs.example/mcp"
+http_headers = { Authorization = "Bearer codex-host-secret" }
+
+[mcp_servers.fetch]
+command = "uvx"
+args = ["mcp-server-fetch"]
+`
+	if err := os.WriteFile(filepath.Join(codexDir, "config.toml"), []byte(codexTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	gw := newMockGateway(t)
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-runtime-mcp-test",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	if d.sidebarMcp == nil {
+		t.Fatal("expected local sidebarMcp server to be active")
+	}
+
+	var (
+		mu             sync.Mutex
+		capturedByTask = make(map[string]json.RawMessage)
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		taskID := acfg.TaskID
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				capturedByTask[taskID] = append(json.RawMessage(nil), opts.McpConfig...)
+				mu.Unlock()
+
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	// 1. Claude owner turn (empty MCPConfigJSON -> sidebarMcp triggers runtime merge underneath).
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-claude-owner",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-mcp-1",
+		Prompt:      "use local mcp",
+		IsOwnerTurn: true,
+	})
+
+	// 2. Claude non-owner turn (must be strictly "{}" with zero host/plugin/built-in MCP leakage).
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-claude-guest",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-mcp-1",
+		Prompt:      "guest prompt",
+		IsOwnerTurn: false,
+	})
+
+	// 3. Codex owner turn (inherits ~/.codex/config.toml beneath chatbot_browser before managed CODEX_HOME).
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-codex-owner",
+		RuntimeID:   "rt-codex",
+		AgentID:     "agent-codex",
+		Platform:    "codex",
+		GroupID:     "grp-mcp-1",
+		Prompt:      "use codex mcp",
+		IsOwnerTurn: true,
+	})
+
+	// 4. Codex non-owner turn (must be strictly "{}" with neither docs nor fetch nor chatbot_browser).
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-codex-guest",
+		RuntimeID:   "rt-codex",
+		AgentID:     "agent-codex",
+		Platform:    "codex",
+		GroupID:     "grp-mcp-1",
+		Prompt:      "codex guest prompt",
+		IsOwnerTurn: false,
+	})
+
+	parseMcpServers := func(t *testing.T, raw json.RawMessage) map[string]map[string]any {
+		t.Helper()
+		var doc struct {
+			McpServers map[string]map[string]any `json:"mcpServers"`
+		}
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("unmarshal McpConfig %q: %v", string(raw), err)
+		}
+		return doc.McpServers
+	}
+
+	mu.Lock()
+	claudeOwnerRaw := capturedByTask["task-claude-owner"]
+	claudeGuestRaw := capturedByTask["task-claude-guest"]
+	codexOwnerRaw := capturedByTask["task-codex-owner"]
+	codexGuestRaw := capturedByTask["task-codex-guest"]
+	mu.Unlock()
+
+	// Verify Claude owner turn.
+	claudeServers := parseMcpServers(t, claudeOwnerRaw)
+	localSrv, ok := claudeServers["my-local-mcp"]
+	if !ok {
+		t.Fatalf("claude owner missing my-local-mcp: %s", string(claudeOwnerRaw))
+	}
+	if localSrv["command"] != "npx" {
+		t.Fatalf("my-local-mcp command = %#v, want npx", localSrv["command"])
+	}
+	if envMap, _ := localSrv["env"].(map[string]any); envMap["LOCAL_TOKEN"] != "owner-only-secret" {
+		t.Fatalf("my-local-mcp env lost secret: %#v", localSrv["env"])
+	}
+	pluginSrv, ok := claudeServers["plugin-mcp"]
+	if !ok {
+		t.Fatalf("claude owner missing plugin-mcp: %s", string(claudeOwnerRaw))
+	}
+	if args, _ := pluginSrv["args"].([]any); len(args) != 1 || args[0] != pluginInstallPath+"/bin/plugin-mcp" {
+		t.Fatalf("plugin-mcp args = %#v, want [%q]", pluginSrv["args"], pluginInstallPath+"/bin/plugin-mcp")
+	}
+	browserSrv, ok := claudeServers[SidebarBrowserMcpServerName]
+	if !ok {
+		t.Fatalf("claude owner missing %s: %s", SidebarBrowserMcpServerName, string(claudeOwnerRaw))
+	}
+	if browserSrv["url"] != d.sidebarMcp.EndpointURL() {
+		t.Fatalf("built-in %s must beat host collision: url = %#v, want %q", SidebarBrowserMcpServerName, browserSrv["url"], d.sidebarMcp.EndpointURL())
+	}
+	if headers, _ := browserSrv["headers"].(map[string]any); !strings.HasPrefix(headers["Authorization"].(string), "Bearer ") {
+		t.Fatalf("built-in %s missing Bearer Authorization header: %#v", SidebarBrowserMcpServerName, browserSrv["headers"])
+	}
+
+	// Verify Claude non-owner turn is strictly isolated.
+	if got := string(bytes.TrimSpace(claudeGuestRaw)); got != "{}" {
+		t.Fatalf("claude non-owner McpConfig = %q, want {}", got)
+	}
+	for _, forbidden := range []string{"my-local-mcp", "plugin-mcp", SidebarBrowserMcpServerName, "owner-only-secret"} {
+		if strings.Contains(string(claudeGuestRaw), forbidden) {
+			t.Fatalf("claude non-owner McpConfig leaked %q: %s", forbidden, string(claudeGuestRaw))
+		}
+	}
+
+	// Verify Codex owner turn.
+	codexServers := parseMcpServers(t, codexOwnerRaw)
+	docsSrv, ok := codexServers["docs"]
+	if !ok {
+		t.Fatalf("codex owner missing docs server: %s", string(codexOwnerRaw))
+	}
+	if docsSrv["type"] != "http" || docsSrv["url"] != "https://docs.example/mcp" {
+		t.Fatalf("codex docs server = %#v", docsSrv)
+	}
+	if headers, _ := docsSrv["headers"].(map[string]any); headers["Authorization"] != "Bearer codex-host-secret" {
+		t.Fatalf("codex docs normalized headers = %#v", docsSrv["headers"])
+	}
+	fetchSrv, ok := codexServers["fetch"]
+	if !ok || fetchSrv["command"] != "uvx" {
+		t.Fatalf("codex owner missing/invalid fetch server: %#v (raw=%s)", fetchSrv, string(codexOwnerRaw))
+	}
+	codexBrowserSrv, ok := codexServers[SidebarBrowserMcpServerName]
+	if !ok || codexBrowserSrv["url"] != d.sidebarMcp.EndpointURL() {
+		t.Fatalf("codex owner missing/invalid %s: %#v", SidebarBrowserMcpServerName, codexBrowserSrv)
+	}
+
+	// Verify Codex non-owner turn is strictly isolated.
+	if got := string(bytes.TrimSpace(codexGuestRaw)); got != "{}" {
+		t.Fatalf("codex non-owner McpConfig = %q, want {}", got)
+	}
+	for _, forbidden := range []string{"docs", "fetch", SidebarBrowserMcpServerName, "codex-host-secret"} {
+		if strings.Contains(string(codexGuestRaw), forbidden) {
+			t.Fatalf("codex non-owner McpConfig leaked %q: %s", forbidden, string(codexGuestRaw))
+		}
+	}
+}

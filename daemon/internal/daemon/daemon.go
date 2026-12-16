@@ -862,6 +862,18 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 				cuaDriverEnabled = true
 			}
 		}
+
+		// Security boundary: only owner turns inherit host-configured local MCP
+		// servers (Claude ~/.claude.json + enabled plugins, Codex config.toml,
+		// Cursor, OpenClaw, CodeArts) beneath managed ChatBot/Agent MCP servers.
+		// Runs before ensureManagedCodexHome mutates env["CODEX_HOME"].
+		if len(bytes.TrimSpace(mcpConfig)) > 0 {
+			if merged, mergeErr := mergeRuntimeAndAgentMcpConfig(strings.ToLower(strings.TrimSpace(platform)), binding.version, mcpConfig, env); mergeErr != nil {
+				taskLog.Warn("mcp_config: runtime merge failed; using managed configuration only", "provider", platform, "error", mergeErr)
+			} else {
+				mcpConfig = merged
+			}
+		}
 	}
 
 	taskLog = taskLog.With("task_cwd", taskCwd)
