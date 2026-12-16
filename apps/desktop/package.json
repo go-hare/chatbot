@@ -1,7 +1,7 @@
 {
   "name": "@chatbot/desktop",
   "productName": "ChatBot",
-  "version": "0.0.15",
+  "version": "0.0.16",
   "private": true,
   "type": "commonjs",
   "main": "dist/main.cjs",
