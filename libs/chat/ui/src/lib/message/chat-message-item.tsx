@@ -1,9 +1,12 @@
 import { memo, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { MessagePrimitive, useAuiState } from '@assistant-ui/react';
+import { getDesktopBridge } from '@chatbot/shared-util-desktop';
 import {
   canRecallMessage,
   isAgentSender,
   resolveCollabRoleLabel,
+  type ChatMessage,
+  type MessageContentPart,
   type Sender,
 } from '@chatbot/shared-util-domain';
 import {
@@ -71,6 +74,103 @@ function SenderAvatarSlot({
 
 const EMPTY_MEMBERS: readonly Sender[] = [];
 
+export function resolveMessageCopyText(msg: ChatMessage): string {
+  if (msg.text?.trim()) {
+    return msg.text;
+  }
+  if (!msg.parts || msg.parts.length === 0) {
+    return '';
+  }
+  const topLevelTextParts = msg.parts
+    .filter(
+      (part): part is Extract<MessageContentPart, { readonly type: 'text' }> =>
+        part.type === 'text' && !part.parentCallId && part.text.trim().length > 0
+    )
+    .map((part) => part.text.trim());
+  if (topLevelTextParts.length > 0) {
+    return topLevelTextParts.join('\n\n');
+  }
+  return msg.parts
+    .filter(
+      (part): part is Extract<MessageContentPart, { readonly type: 'text' }> =>
+        part.type === 'text' && part.text.trim().length > 0
+    )
+    .map((part) => part.text.trim())
+    .join('\n\n');
+}
+
+export async function copyTextReliably(text: string): Promise<boolean> {
+  if (!text) {
+    return false;
+  }
+
+  try {
+    const bridge = getDesktopBridge();
+    const clipboardWriter = (
+      bridge as {
+        readonly clipboard?: {
+          readonly writeText?: (value: string) => Promise<boolean> | boolean;
+        };
+      }
+    ).clipboard?.writeText;
+    if (typeof clipboardWriter === 'function') {
+      const result = await clipboardWriter(text);
+      if (result !== false) {
+        return true;
+      }
+    }
+    if (
+      bridge.getCapabilities().isDesktop &&
+      typeof bridge.copyText === 'function'
+    ) {
+      const ok = await bridge.copyText(text);
+      if (ok) {
+        return true;
+      }
+    }
+  } catch {
+    // Fall through to browser clipboard APIs
+  }
+
+  if (
+    typeof navigator !== 'undefined' &&
+    navigator.clipboard &&
+    typeof navigator.clipboard.writeText === 'function'
+  ) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to temporary textarea execCommand fallback
+    }
+  }
+
+  if (typeof document !== 'undefined' && document.body) {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.setAttribute('readonly', '');
+    textarea.style.position = 'fixed';
+    textarea.style.left = '-9999px';
+    textarea.style.top = '0';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    try {
+      textarea.focus({ preventScroll: true });
+      textarea.select();
+      textarea.setSelectionRange(0, text.length);
+      return typeof document.execCommand === 'function'
+        ? Boolean(document.execCommand('copy'))
+        : false;
+    } catch {
+      return false;
+    } finally {
+      document.body.removeChild(textarea);
+    }
+  }
+
+  return false;
+}
+
 const ChatMessageItemBody = memo(function ChatMessageItemBody({
   currentUser = null,
   viewingAgent = null,
@@ -95,7 +195,12 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
   const [localReactions, setLocalReactions] = useState<
     readonly ReactionEntry[]
   >(() => toReactionEntries(parsed?.chatMessage?.reactions, selfId));
-  const [contextMenu, setContextMenu] = useState({ open: false, x: 0, y: 0 });
+  const [contextMenu, setContextMenu] = useState<{
+    readonly open: boolean;
+    readonly x: number;
+    readonly y: number;
+    readonly selectedText: string;
+  }>({ open: false, x: 0, y: 0, selectedText: '' });
 
   useEffect(() => {
     return () => {
@@ -187,25 +292,38 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
     setLocalReactions((prev) => toggleReactionEntry(prev, emoji));
   };
 
+  const fullCopyText = chatMessage ? resolveMessageCopyText(chatMessage) : '';
+
   const handleContextMenu = (event: MouseEvent<HTMLDivElement>) => {
     if (!chatMessage) {
       return;
     }
     event.preventDefault();
-    setContextMenu({ open: true, x: event.clientX, y: event.clientY });
+    const selectedText = window.getSelection()?.toString().trim() ?? '';
+    setContextMenu({
+      open: true,
+      x: event.clientX,
+      y: event.clientY,
+      selectedText,
+    });
   };
 
-  const handleCopyText = async () => {
-    if (!chatMessage?.text) {
+  const handleCopyText = async (overrideText?: string) => {
+    const textToCopy = overrideText ?? fullCopyText;
+    if (!textToCopy) {
       return;
     }
-    try {
-      await navigator.clipboard.writeText(chatMessage.text);
+    const ok = await copyTextReliably(textToCopy);
+    if (ok) {
       triggerCopyFeedback();
-    } catch {
-      // Ignore clipboard errors in restricted frames
     }
   };
+
+  const hasSelectedText = contextMenu.selectedText.length > 0;
+  const showCopyFullMessage =
+    hasSelectedText &&
+    fullCopyText.trim().length > 0 &&
+    fullCopyText.trim() !== contextMenu.selectedText;
 
   const menuItems: ContextMenuItem[] = chatMessage
     ? [
@@ -213,10 +331,25 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
           id: 'copy',
           label: '复制内容',
           icon: <Copy className="h-3.5 w-3.5" />,
+          disabled: !hasSelectedText && !fullCopyText,
           onSelect: () => {
-            void handleCopyText();
+            void handleCopyText(
+              hasSelectedText ? contextMenu.selectedText : fullCopyText
+            );
           },
         },
+        ...(showCopyFullMessage
+          ? [
+              {
+                id: 'copy-full',
+                label: '复制整条消息',
+                icon: <Copy className="h-3.5 w-3.5" />,
+                onSelect: () => {
+                  void handleCopyText(fullCopyText);
+                },
+              },
+            ]
+          : []),
         ...(!isViewingAgentPerspective && onReply
           ? [
               {
@@ -288,7 +421,9 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
               mentionsSelf={mentionsSelf}
               canRecall={canRecall}
               copied={copied}
-              onCopyFeedback={triggerCopyFeedback}
+              onCopyFeedback={() => {
+                void handleCopyText(fullCopyText);
+              }}
               onReply={onReply}
               onRecall={onRecall}
               onSelectSender={onSelectSender}

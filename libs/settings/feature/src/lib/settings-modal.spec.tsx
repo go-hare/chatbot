@@ -766,6 +766,8 @@ describe('SettingsModal', () => {
       />
     );
     expect(screen.getByText('发现新版本 v0.2.0')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole('button', { name: '下载更新' }));
     expect(onDownloadUpdate).toHaveBeenCalledTimes(1);
 
@@ -834,6 +836,8 @@ describe('SettingsModal', () => {
       />
     );
     expect(screen.getByText('新版本 v0.2.0 已就绪')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '检查更新' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(3);
     fireEvent.click(screen.getByRole('button', { name: '安装新版' }));
     expect(onInstallUpdate).toHaveBeenCalledTimes(2);
 

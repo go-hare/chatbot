@@ -304,4 +304,112 @@ describe('AppUpdateButton', () => {
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
   });
+
+  it('triggers onCheckForUpdates when opening popover and exposes 重新检查 in available, ready, and error states', () => {
+    const onCheckForUpdates = vi.fn();
+
+    const { rerender } = render(
+      <AppUpdateButton
+        state={makeUpdateState({
+          status: 'available',
+          available: {
+            version: '0.2.0',
+            downloadUrl: 'https://example.com/ChatBot-0.2.0.dmg',
+          },
+        })}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownload={vi.fn()}
+        onInstall={vi.fn()}
+      />
+    );
+
+    const pill = screen.getByRole('button', { name: '更新 v0.2.0' });
+    fireEvent.click(pill);
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(1);
+
+    // Popover stays open while re-check transitions transiently to checking with available preserved
+    rerender(
+      <AppUpdateButton
+        state={makeUpdateState({
+          status: 'checking',
+          available: {
+            version: '0.2.0',
+            downloadUrl: 'https://example.com/ChatBot-0.2.0.dmg',
+          },
+        })}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownload={vi.fn()}
+        onInstall={vi.fn()}
+      />
+    );
+    expect(screen.getByRole('dialog', { name: '版本更新' })).toBeTruthy();
+    expect(
+      (
+        screen.getByRole('button', {
+          name: '正在检查更新...',
+        }) as HTMLButtonElement
+      ).disabled
+    ).toBe(true);
+
+    // Back to available -> 重新检查 button is clickable
+    rerender(
+      <AppUpdateButton
+        state={makeUpdateState({
+          status: 'available',
+          available: {
+            version: '0.2.1',
+            downloadUrl: 'https://example.com/ChatBot-0.2.1.dmg',
+          },
+        })}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownload={vi.fn()}
+        onInstall={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(2);
+
+    // Closing popover via pill does NOT trigger another check
+    fireEvent.click(screen.getByRole('button', { name: '更新 v0.2.1' }));
+    expect(screen.queryByRole('dialog', { name: '版本更新' })).toBeNull();
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(2);
+
+    // Ready state with active agent task opens popover -> auto checks + exposes 重新检查
+    rerender(
+      <AppUpdateButton
+        state={makeUpdateState({
+          status: 'ready',
+          supportsAutoInstall: false,
+          available: { version: '0.2.1' },
+        })}
+        hasActiveAgentTask={true}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownload={vi.fn()}
+        onInstall={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '安装新版' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(3);
+    fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(4);
+
+    // Close popover, switch to error state -> opening popover auto checks + exposes 重新检查
+    fireEvent.click(screen.getByRole('button', { name: '稍后' }));
+    rerender(
+      <AppUpdateButton
+        state={makeUpdateState({
+          status: 'error',
+          available: { version: '0.2.1' },
+          error: '下载失败',
+        })}
+        onCheckForUpdates={onCheckForUpdates}
+        onDownload={vi.fn()}
+        onInstall={vi.fn()}
+      />
+    );
+    fireEvent.click(screen.getByRole('button', { name: '更新失败' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(5);
+    fireEvent.click(screen.getByRole('button', { name: '重新检查' }));
+    expect(onCheckForUpdates).toHaveBeenCalledTimes(6);
+  });
 });

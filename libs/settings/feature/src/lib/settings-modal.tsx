@@ -677,17 +677,26 @@ export function SettingsModal({
                       </div>
 
                       {updateStatus === 'available' ? (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void (hasDirectDownloadUrl
-                              ? handleDownloadUpdateClick()
-                              : handleInstallUpdateClick())
-                          }
-                          className="ui-btn-primary inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-semibold"
-                        >
-                          {hasDirectDownloadUrl ? '下载更新' : '前往下载'}
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCheckForUpdatesClick()}
+                            className="ui-btn-secondary inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item px-2.5 text-ui-xs font-medium"
+                          >
+                            检查更新
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void (hasDirectDownloadUrl
+                                ? handleDownloadUpdateClick()
+                                : handleInstallUpdateClick())
+                            }
+                            className="ui-btn-primary inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-semibold"
+                          >
+                            {hasDirectDownloadUrl ? '下载更新' : '前往下载'}
+                          </button>
+                        </div>
                       ) : updateStatus === 'downloading' ? (
                         <button
                           type="button"
@@ -697,13 +706,22 @@ export function SettingsModal({
                           下载中 {updateProgressPercent}%
                         </button>
                       ) : updateStatus === 'ready' ? (
-                        <button
-                          type="button"
-                          onClick={() => void handleInstallUpdateClick()}
-                          className="inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item bg-status-online-bg px-3 text-ui-xs font-semibold text-status-online-ink transition-opacity hover:opacity-85"
-                        >
-                          安装新版
-                        </button>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => void handleCheckForUpdatesClick()}
+                            className="ui-btn-secondary inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item px-2.5 text-ui-xs font-medium"
+                          >
+                            检查更新
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleInstallUpdateClick()}
+                            className="inline-flex h-[32px] shrink-0 cursor-pointer items-center justify-center rounded-item bg-status-online-bg px-3 text-ui-xs font-semibold text-status-online-ink transition-opacity hover:opacity-85"
+                          >
+                            安装新版
+                          </button>
+                        </div>
                       ) : (
                         <button
                           type="button"

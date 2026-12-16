@@ -15,6 +15,7 @@ export interface AppUpdateButtonProps {
   readonly state: AppUpdateState | null;
   readonly isDismissed?: boolean;
   readonly hasActiveAgentTask?: boolean;
+  readonly onCheckForUpdates?: () => Promise<void> | void;
   readonly onDownload: () => void | Promise<void>;
   readonly onInstall: () => void | Promise<void>;
   readonly onDismiss?: (version: string) => void;
@@ -78,9 +79,9 @@ function shouldRenderUpdatePill(
   }
   switch (state.status) {
     case 'idle':
-    case 'checking':
     case 'up-to-date':
       return false;
+    case 'checking':
     case 'available':
       if (!state.available) {
         return false;
@@ -101,6 +102,7 @@ export function AppUpdateButton({
   state,
   isDismissed = false,
   hasActiveAgentTask = false,
+  onCheckForUpdates,
   onDownload,
   onInstall,
   onDismiss,
@@ -162,7 +164,16 @@ export function AppUpdateButton({
       void onInstall();
       return;
     }
-    setPopoverOpen((prev) => !prev);
+    const nextOpen = !popoverOpen;
+    setPopoverOpen(nextOpen);
+    if (
+      nextOpen &&
+      (state.status === 'available' ||
+        state.status === 'ready' ||
+        state.status === 'error')
+    ) {
+      void onCheckForUpdates?.();
+    }
   };
 
   const handleAvailablePrimaryAction = () => {
@@ -209,7 +220,7 @@ export function AppUpdateButton({
         onClick={handlePillClick}
         className={cn(
           'desktop-no-drag relative inline-flex h-[32px] cursor-pointer items-center gap-1.5 overflow-hidden rounded-full px-3 text-ui-sm font-semibold whitespace-nowrap transition-colors active:scale-[0.97]',
-          state.status === 'available' &&
+          (state.status === 'available' || state.status === 'checking') &&
             'bg-surface-subtle text-ink hover:bg-surface-hover',
           state.status === 'downloading' &&
             'bg-surface-subtle text-ink hover:bg-surface-hover',
@@ -228,6 +239,16 @@ export function AppUpdateButton({
         ) : null}
 
         <span className="relative z-10 inline-flex items-center gap-1.5">
+          {state.status === 'checking' ? (
+            <>
+              <Loader2
+                className="h-3.5 w-3.5 shrink-0 animate-spin text-ink-secondary"
+                aria-hidden="true"
+              />
+              <span>{targetVersion ? `更新 v${targetVersion}` : '检查更新中'}</span>
+            </>
+          ) : null}
+
           {state.status === 'available' ? (
             <>
               <span
@@ -306,7 +327,11 @@ export function AppUpdateButton({
               </div>
               <p className="mt-0.5 text-ui-xs text-ink-muted tabular-nums">
                 当前 v{currentVersion}
-                {publishedDate ? ` · ${publishedDate}` : ''}
+                {state.status === 'checking'
+                  ? ' · 正在检查最新版本...'
+                  : publishedDate
+                    ? ` · ${publishedDate}`
+                    : ''}
               </p>
             </div>
           </div>
@@ -369,78 +394,136 @@ export function AppUpdateButton({
             </p>
           ) : null}
 
-          {state.status === 'available' ? (
-            <div className="mt-4 flex items-center gap-2">
+          {state.status === 'checking' ? (
+            <div className="mt-4 flex items-center justify-end">
               <button
                 type="button"
-                onClick={handleAvailablePrimaryAction}
-                className="ui-btn-primary inline-flex h-[34px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-item px-3 text-ui-xs font-semibold"
+                disabled={true}
+                className="inline-flex cursor-not-allowed items-center gap-1.5 rounded-item px-2 py-1 text-ui-xs font-medium text-ink-muted opacity-60"
               >
-                {hasDirectDownload ? (
-                  <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                ) : hasReleasePage ? (
-                  <ExternalLink
-                    className="h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <ArrowUpCircle
-                    className="h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
-                <span>{availablePrimaryLabel}</span>
+                <Loader2
+                  className="h-3 w-3 shrink-0 animate-spin"
+                  aria-hidden="true"
+                />
+                <span>正在检查更新...</span>
               </button>
-              {!isMandatory ? (
+            </div>
+          ) : null}
+
+          {state.status === 'available' ? (
+            <div className="mt-4 space-y-2">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleDismissClick}
-                  className="ui-btn-secondary inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-medium"
+                  onClick={handleAvailablePrimaryAction}
+                  className="ui-btn-primary inline-flex h-[34px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-item px-3 text-ui-xs font-semibold"
                 >
-                  稍后提醒
+                  {hasDirectDownload ? (
+                    <Download className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  ) : hasReleasePage ? (
+                    <ExternalLink
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <ArrowUpCircle
+                      className="h-3.5 w-3.5 shrink-0"
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{availablePrimaryLabel}</span>
                 </button>
+                {!isMandatory ? (
+                  <button
+                    type="button"
+                    onClick={handleDismissClick}
+                    className="ui-btn-secondary inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-medium"
+                  >
+                    稍后提醒
+                  </button>
+                ) : null}
+              </div>
+              {onCheckForUpdates ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void onCheckForUpdates()}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-item px-2 py-1 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                  >
+                    <RotateCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>重新检查</span>
+                  </button>
+                </div>
               ) : null}
             </div>
           ) : null}
 
           {state.status === 'ready' ? (
-            <div className="mt-4 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleConfirmInstall}
-                className="ui-btn-primary inline-flex h-[34px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-item px-3 text-ui-xs font-semibold"
-              >
-                <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>{hasActiveAgentTask ? '仍要安装' : '立即安装'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setPopoverOpen(false)}
-                className="ui-btn-secondary inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-medium"
-              >
-                稍后
-              </button>
+            <div className="mt-4 space-y-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleConfirmInstall}
+                  className="ui-btn-primary inline-flex h-[34px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-item px-3 text-ui-xs font-semibold"
+                >
+                  <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>{hasActiveAgentTask ? '仍要安装' : '立即安装'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPopoverOpen(false)}
+                  className="ui-btn-secondary inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-medium"
+                >
+                  稍后
+                </button>
+              </div>
+              {onCheckForUpdates ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void onCheckForUpdates()}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-item px-2 py-1 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                  >
+                    <RotateCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>重新检查</span>
+                  </button>
+                </div>
+              ) : null}
             </div>
           ) : null}
 
           {state.status === 'error' ? (
-            <div className="mt-4 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => void onDownload()}
-                className="ui-btn-primary inline-flex h-[34px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-item px-3 text-ui-xs font-semibold"
-              >
-                <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                <span>重试下载</span>
-              </button>
-              {!isMandatory && onDismiss ? (
+            <div className="mt-4 space-y-2">
+              <div className="flex items-center gap-2">
                 <button
                   type="button"
-                  onClick={handleDismissClick}
-                  className="ui-btn-secondary inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-medium"
+                  onClick={() => void onDownload()}
+                  className="ui-btn-primary inline-flex h-[34px] flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-item px-3 text-ui-xs font-semibold"
                 >
-                  稍后提醒
+                  <RotateCw className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                  <span>重试下载</span>
                 </button>
+                {!isMandatory && onDismiss ? (
+                  <button
+                    type="button"
+                    onClick={handleDismissClick}
+                    className="ui-btn-secondary inline-flex h-[34px] shrink-0 cursor-pointer items-center justify-center rounded-item px-3 text-ui-xs font-medium"
+                  >
+                    稍后提醒
+                  </button>
+                ) : null}
+              </div>
+              {onCheckForUpdates ? (
+                <div className="flex justify-end">
+                  <button
+                    type="button"
+                    onClick={() => void onCheckForUpdates()}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-item px-2 py-1 text-ui-xs font-medium text-ink-muted transition-colors hover:bg-surface-hover hover:text-ink"
+                  >
+                    <RotateCw className="h-3 w-3 shrink-0" aria-hidden="true" />
+                    <span>重新检查</span>
+                  </button>
+                </div>
               ) : null}
             </div>
           ) : null}

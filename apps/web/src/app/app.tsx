@@ -1272,6 +1272,7 @@ export function App() {
                     state={updater.updateState}
                     isDismissed={updater.isDismissed}
                     hasActiveAgentTask={hasActiveAgentTask}
+                    onCheckForUpdates={updater.checkForUpdates}
                     onDownload={updater.downloadUpdate}
                     onInstall={updater.installUpdate}
                     onDismiss={updater.dismissVersion}

@@ -50,6 +50,31 @@
   }
 }
 
+@keyframes thinking-shimmer {
+  0% {
+    background-position: 130% 0;
+  }
+  100% {
+    background-position: -130% 0;
+  }
+}
+
+@keyframes thinking-dot-orbit {
+  0%,
+  100% {
+    opacity: 0.22;
+    transform: scale(0.84);
+  }
+  28% {
+    opacity: 0.88;
+    transform: scale(1.06);
+  }
+  58% {
+    opacity: 0.34;
+    transform: scale(0.9);
+  }
+}
+
 .animate-crosspet-float {
   animation: crosspet-float 2.2s ease-in-out infinite;
 }
@@ -70,12 +95,48 @@
   animation: fu-float-slow 5.2s ease-in-out infinite;
 }
 
+.thinking-shimmer-text {
+  background-image: linear-gradient(
+    90deg,
+    var(--ui-ink-subtle) 0%,
+    var(--ui-ink-subtle) 34%,
+    var(--ui-ink) 50%,
+    var(--ui-ink-subtle) 66%,
+    var(--ui-ink-subtle) 100%
+  );
+  background-size: 240% 100%;
+  background-position: 130% 0;
+  background-clip: text;
+  -webkit-background-clip: text;
+  color: transparent;
+  -webkit-text-fill-color: transparent;
+  animation: thinking-shimmer 2.1s linear infinite;
+}
+
+.thinking-matrix-dot {
+  animation: thinking-dot-orbit 1.2s ease-in-out infinite;
+  will-change: opacity, transform;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-crosspet-float,
   .fu-twinkle,
   .fu-radar-sweep,
   .fu-pulse,
-  .fu-float-slow {
+  .fu-float-slow,
+  .thinking-matrix-dot {
     animation: none;
+  }
+
+  .thinking-matrix-dot {
+    opacity: 0.72;
+    transform: none;
+  }
+
+  .thinking-shimmer-text {
+    animation: none;
+    background-image: none;
+    color: var(--ui-ink-secondary);
+    -webkit-text-fill-color: currentColor;
   }
 }

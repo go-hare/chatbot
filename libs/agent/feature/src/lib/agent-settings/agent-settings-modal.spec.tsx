@@ -990,4 +990,37 @@ describe('AgentSettingsModal', () => {
       parseCustomArgsInput(`--tag='a, b' --msg "hello \\"world\\""`)
     ).toEqual(['--tag=a, b', '--msg', 'hello "world"']);
   });
+
+  it('defaults maxConcurrentTasks fallback to 20 when unset on initial and switched agents', async () => {
+    const claudeUnset: AgentSender = {
+      ...CLAUDE_AGENT,
+      ownerId: 'human-self',
+    };
+    const deepSeekUnset: AgentSender = {
+      ...DEEPSEEK_CHECKIN_AGENT,
+      ownerId: 'human-self',
+    };
+
+    useAgentStore.getState().hydrateAgents([claudeUnset, deepSeekUnset]);
+
+    render(
+      <AgentSettingsModal
+        isOpen={true}
+        onOpenChange={vi.fn()}
+        agent={claudeUnset}
+        groupCount={1}
+        currentUserId="human-self"
+        onOpenWakeModal={vi.fn()}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: '设置' }));
+    const concurrencyInput = screen.getByLabelText('最大并发任务');
+    expect(concurrencyInput).toHaveValue(20);
+
+    fireEvent.click(screen.getByRole('tab', { name: 'DeepSeek 调研员' }));
+    await waitFor(() => {
+      expect(concurrencyInput).toHaveValue(20);
+    });
+  });
 });

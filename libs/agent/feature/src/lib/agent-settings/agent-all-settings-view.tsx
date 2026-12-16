@@ -202,7 +202,7 @@ export function AgentAllSettingsView({
   const [pickingWorkdir, setPickingWorkdir] = useState(false);
   const [workdirError, setWorkdirError] = useState<string | null>(null);
   const [maxConcurrentTasks, setMaxConcurrentTasks] = useState<number>(
-    () => activeAgent.maxConcurrentTasks ?? 3
+    () => activeAgent.maxConcurrentTasks ?? 20
   );
   const [customArgsText, setCustomArgsText] = useState(() =>
     formatCustomArgsInput(activeAgent.customArgs)
@@ -313,7 +313,7 @@ export function AgentAllSettingsView({
     setThinkingLevel(target.thinkingLevel ?? '');
     setWorkdir(target.workdir ?? '');
     setWorkdirError(null);
-    setMaxConcurrentTasks(target.maxConcurrentTasks ?? 3);
+    setMaxConcurrentTasks(target.maxConcurrentTasks ?? 20);
     setCustomArgsText(formatCustomArgsInput(target.customArgs));
     setMcpConfigJson(target.mcpConfigJson ?? '');
     setMcpConfigDirty(false);

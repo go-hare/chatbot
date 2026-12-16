@@ -448,4 +448,70 @@ describe('GroupSidebar', () => {
         Node.DOCUMENT_POSITION_FOLLOWING
     ).toBeTruthy();
   });
+
+  it('preserves the message preview with shimmer and renders the 2x2 thinking matrix indicator when agents are thinking', () => {
+    const secondAgent = {
+      ...claudeAgent,
+      id: 'agent-codex',
+      name: 'Codex 助手',
+      wakeState: 'thinking' as const,
+    };
+    const thinkingGroups: ChatGroup[] = [
+      {
+        ...sampleGroups[0],
+        id: 'grp-thinking-1',
+        name: 'Claude Code',
+        lastMessagePreview: '正在排查数据库迁移脚本',
+        members: [
+          selfUser,
+          { ...claudeAgent, wakeState: 'thinking' },
+        ],
+      },
+      {
+        ...sampleGroups[1],
+        id: 'grp-thinking-2',
+        name: '双 Agent 协作群',
+        lastMessagePreview: '',
+        topic: '',
+        members: [
+          selfUser,
+          { ...claudeAgent, wakeState: 'thinking' },
+          secondAgent,
+        ],
+      },
+    ];
+
+    render(
+      <GroupSidebar
+        currentUser={selfUser}
+        groups={thinkingGroups}
+        activeGroupId="grp-thinking-1"
+        onSelectGroup={vi.fn()}
+        onOpenCreateGroup={vi.fn()}
+        onOpenProfile={vi.fn()}
+      />
+    );
+
+    const preview = screen.getByText('正在排查数据库迁移脚本');
+    expect(preview).toHaveClass('thinking-shimmer-text');
+    expect(screen.queryByText(/位 Agent 正在思考/)).toBeNull();
+
+    const singleIndicator = screen.getByRole('status', {
+      name: `${claudeAgent.name} 正在思考…`,
+    });
+    expect(singleIndicator).toHaveAttribute(
+      'data-slot',
+      'group-thinking-indicator'
+    );
+    expect(singleIndicator.querySelectorAll('.thinking-matrix-dot')).toHaveLength(
+      4
+    );
+
+    const fallbackPreview = screen.getByText('正在思考…');
+    expect(fallbackPreview).toHaveClass('thinking-shimmer-text');
+    const multiIndicator = screen.getByRole('status', {
+      name: `${claudeAgent.name}、Codex 助手 正在思考…`,
+    });
+    expect(multiIndicator).toHaveTextContent('2');
+  });
 });

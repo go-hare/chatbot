@@ -103,6 +103,7 @@ export function ContextMenu({
               type="button"
               role="menuitem"
               disabled={item.disabled}
+              onMouseDown={(event) => event.preventDefault()}
               onClick={() => {
                 item.onSelect();
                 onClose();

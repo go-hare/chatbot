@@ -69,6 +69,48 @@ const CONTEXT_MENU_ESTIMATED_WIDTH = 184;
 const CONTEXT_MENU_ESTIMATED_HEIGHT = 230;
 const CONTEXT_MENU_EDGE_PADDING = 8;
 
+const THINKING_MATRIX_DELAYS = ['0ms', '300ms', '900ms', '600ms'] as const;
+
+function ThinkingMatrixIndicator({
+  thinkingAgents,
+}: {
+  readonly thinkingAgents: readonly AgentSender[];
+}) {
+  const count = thinkingAgents.length;
+  const label =
+    count === 1
+      ? `${thinkingAgents[0].name} 正在思考…`
+      : `${thinkingAgents.map((agent) => agent.name).join('、')} 正在思考…`;
+
+  return (
+    <span
+      role="status"
+      aria-label={label}
+      title={label}
+      data-slot="group-thinking-indicator"
+      className="inline-flex shrink-0 items-center gap-1"
+    >
+      <span
+        aria-hidden="true"
+        className="grid grid-cols-2 gap-[2.5px] p-[1px]"
+      >
+        {THINKING_MATRIX_DELAYS.map((delay, index) => (
+          <span
+            key={index}
+            style={{ animationDelay: delay }}
+            className="thinking-matrix-dot h-[4px] w-[4px] rounded-full bg-ink-strong"
+          />
+        ))}
+      </span>
+      {count > 1 ? (
+        <span className="text-[10px] leading-none font-semibold text-ink-secondary tabular-nums">
+          {count}
+        </span>
+      ) : null}
+    </span>
+  );
+}
+
 function isDirectChatGroup(group: ChatGroup): boolean {
   const agents = group.members.filter(isAgentSender);
   return (
@@ -378,9 +420,10 @@ export function GroupSidebar({
   const renderGroupRow = (group: ChatGroup, isPinnedSection: boolean) => {
     const isActive = group.id === activeGroupId;
     const agents = group.members.filter(isAgentSender);
-    const thinkingCount = agents.filter(
+    const thinkingAgents = agents.filter(
       (agent) => agent.wakeState === 'thinking'
-    ).length;
+    );
+    const isThinking = thinkingAgents.length > 0;
     const isDirectAgentChat = group.members.length <= 2 && agents.length === 1;
     const isDirectChat = isDirectChatGroup(group);
     const directPeerForAgent =
@@ -399,10 +442,9 @@ export function GroupSidebar({
     const rowTitle = isDirectWithSelf
       ? '你'
       : (directPeerForAgent?.name ?? group.name);
+    const rawPreview = (group.lastMessagePreview ?? group.topic ?? '').trim();
     const subtitleText =
-      thinkingCount > 0
-        ? `${thinkingCount} 位 Agent 正在思考…`
-        : (group.lastMessagePreview ?? group.topic);
+      rawPreview.length > 0 ? rawPreview : isThinking ? '正在思考…' : '';
     const workspaceLabel =
       !isDirectChat && group.workspaceId
         ? workspaceNamesById?.[group.workspaceId]
@@ -496,11 +538,21 @@ export function GroupSidebar({
                   {workspaceLabel}
                 </span>
               ) : null}
-              <p className="truncate text-ui-xs text-ink-muted">
+              <p
+                className={cn(
+                  'truncate text-ui-xs',
+                  isThinking
+                    ? 'thinking-shimmer-text font-medium'
+                    : 'text-ink-muted'
+                )}
+              >
                 {subtitleText}
               </p>
             </div>
-            <div className="flex shrink-0 items-center gap-1">
+            <div className="flex shrink-0 items-center gap-1.5">
+              {isThinking ? (
+                <ThinkingMatrixIndicator thinkingAgents={thinkingAgents} />
+              ) : null}
               {group.muted ? (
                 <BellOff
                   aria-label="消息免打扰"
