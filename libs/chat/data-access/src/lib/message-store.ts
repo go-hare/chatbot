@@ -385,6 +385,7 @@ export interface MessageStoreState {
     Record<string, UnreadBoundarySnapshot | undefined>
   >;
   readonly replyTargetByGroup: Readonly<Record<string, ChatMessage | null>>;
+  readonly composerDraftByGroup: Readonly<Record<string, string>>;
   readonly pendingAttachmentsByGroup: Readonly<
     Record<string, readonly MessageAttachment[]>
   >;
@@ -411,6 +412,7 @@ export interface MessageStoreState {
     groupId: string,
     message: ChatMessage | null
   ) => void;
+  readonly setComposerDraft: (groupId: string, text: string) => void;
   readonly addPendingAttachments: (
     groupId: string,
     files: FileList | readonly File[]
@@ -434,6 +436,7 @@ const INITIAL_STATE = {
     Record<string, UnreadBoundarySnapshot | undefined>
   >,
   replyTargetByGroup: {} as Readonly<Record<string, ChatMessage | null>>,
+  composerDraftByGroup: {} as Readonly<Record<string, string>>,
   pendingAttachmentsByGroup: {} as Readonly<
     Record<string, readonly MessageAttachment[]>
   >,
@@ -476,6 +479,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       loadingOlderByGroup: {},
       unreadBoundaryByGroup: input.unreadBoundaryByGroup ?? {},
       replyTargetByGroup: {},
+      composerDraftByGroup: {},
       pendingAttachmentsByGroup: {},
       attachmentErrorByGroup: {},
       thinkingAgentIdsByGroup: {},
@@ -667,34 +671,39 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       }
     }
 
-    set((state) => ({
-      ...(hasExplicitReplyToSeq
-        ? {}
-        : {
-            replyTargetByGroup: {
-              ...state.replyTargetByGroup,
-              [groupId]: null,
-            },
-          }),
-      unreadBoundaryByGroup: {
-        ...state.unreadBoundaryByGroup,
-        [groupId]: undefined,
-      },
-      ...(includePendingAttachments
-        ? {
-            pendingAttachmentsByGroup: {
-              ...state.pendingAttachmentsByGroup,
-              [groupId]: (state.pendingAttachmentsByGroup[groupId] ?? []).filter(
-                (att) => !sentAttachmentIds.has(att.id)
-              ),
-            },
-            attachmentErrorByGroup: {
-              ...state.attachmentErrorByGroup,
-              [groupId]: null,
-            },
-          }
-        : {}),
-    }));
+    set((state) => {
+      const nextDrafts = { ...state.composerDraftByGroup };
+      delete nextDrafts[groupId];
+      return {
+        composerDraftByGroup: nextDrafts,
+        ...(hasExplicitReplyToSeq
+          ? {}
+          : {
+              replyTargetByGroup: {
+                ...state.replyTargetByGroup,
+                [groupId]: null,
+              },
+            }),
+        unreadBoundaryByGroup: {
+          ...state.unreadBoundaryByGroup,
+          [groupId]: undefined,
+        },
+        ...(includePendingAttachments
+          ? {
+              pendingAttachmentsByGroup: {
+                ...state.pendingAttachmentsByGroup,
+                [groupId]: (state.pendingAttachmentsByGroup[groupId] ?? []).filter(
+                  (att) => !sentAttachmentIds.has(att.id)
+                ),
+              },
+              attachmentErrorByGroup: {
+                ...state.attachmentErrorByGroup,
+                [groupId]: null,
+              },
+            }
+          : {}),
+      };
+    });
 
     let sent: ChatMessage;
     try {
@@ -939,6 +948,25 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
         [groupId]: message,
       },
     }));
+  },
+
+  setComposerDraft(groupId: string, text: string) {
+    if (!groupId) {
+      return;
+    }
+    set((state) => {
+      const current = state.composerDraftByGroup[groupId] ?? '';
+      if (current === text) {
+        return state;
+      }
+      const next = { ...state.composerDraftByGroup };
+      if (text.length === 0) {
+        delete next[groupId];
+      } else {
+        next[groupId] = text;
+      }
+      return { composerDraftByGroup: next };
+    });
   },
 
   addPendingAttachments(
@@ -1451,6 +1479,7 @@ export function ensureMessageStoreSubscriptions(): void {
           const nextMessages = { ...state.messagesByGroup };
           const nextUnread = { ...state.unreadBoundaryByGroup };
           const nextReply = { ...state.replyTargetByGroup };
+          const nextDrafts = { ...state.composerDraftByGroup };
           const nextPending = { ...state.pendingAttachmentsByGroup };
           const nextErrors = { ...state.attachmentErrorByGroup };
           const nextThinking = { ...state.thinkingAgentIdsByGroup };
@@ -1464,6 +1493,7 @@ export function ensureMessageStoreSubscriptions(): void {
           delete nextMessages[event.groupId];
           delete nextUnread[event.groupId];
           delete nextReply[event.groupId];
+          delete nextDrafts[event.groupId];
           delete nextPending[event.groupId];
           delete nextErrors[event.groupId];
           delete nextThinking[event.groupId];
@@ -1472,6 +1502,7 @@ export function ensureMessageStoreSubscriptions(): void {
             messagesByGroup: nextMessages,
             unreadBoundaryByGroup: nextUnread,
             replyTargetByGroup: nextReply,
+            composerDraftByGroup: nextDrafts,
             pendingAttachmentsByGroup: nextPending,
             attachmentErrorByGroup: nextErrors,
             thinkingAgentIdsByGroup: nextThinking,

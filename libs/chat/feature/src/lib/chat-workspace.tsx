@@ -1,7 +1,9 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
+  useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
   type ReactNode,
@@ -185,6 +187,7 @@ function ChatWorkspaceInner({
     (s) => s.attachmentErrorByGroup[groupId] ?? null
   );
   const setReplyTarget = useMessageStore((s) => s.setReplyTarget);
+  const setComposerDraft = useMessageStore((s) => s.setComposerDraft);
   const sendMessage = useMessageStore((s) => s.sendMessage);
   const resetGroupContext = useMessageStore((s) => s.resetGroupContext);
   const recallMessage = useMessageStore((s) => s.recallMessage);
@@ -203,6 +206,9 @@ function ChatWorkspaceInner({
   const [composerCaretRequest, setComposerCaretRequest] =
     useState<ComposerCaretRequest | null>(null);
   const [isResettingContext, setIsResettingContext] = useState(false);
+  const lastDraftGroupIdRef = useRef<string | null>(null);
+  const auiRef = useRef(aui);
+  auiRef.current = aui;
 
   const groupAgents = useMemo(
     () => activeGroup.members.filter(isAgentSender),
@@ -262,15 +268,46 @@ function ChatWorkspaceInner({
     [groupAgents, messages]
   );
 
+  useLayoutEffect(() => {
+    const prevGroupId = lastDraftGroupIdRef.current;
+    if (prevGroupId && prevGroupId !== groupId) {
+      setComposerDraft(prevGroupId, aui.composer().getState().text);
+    }
+    const nextDraft =
+      useMessageStore.getState().composerDraftByGroup[groupId] ?? '';
+    if (aui.composer().getState().text !== nextDraft) {
+      aui.composer().setText(nextDraft);
+    }
+    lastDraftGroupIdRef.current = groupId;
+    setMentionState({ open: false, query: '', activeIndex: 0, tokenSpan: null });
+    setComposerCaretRequest(null);
+  }, [aui, groupId, setComposerDraft]);
+
+  useLayoutEffect(() => {
+    return () => {
+      const currentGroupId = lastDraftGroupIdRef.current;
+      if (currentGroupId) {
+        useMessageStore
+          .getState()
+          .setComposerDraft(
+            currentGroupId,
+            auiRef.current.composer().getState().text
+          );
+      }
+    };
+  }, []);
+
   useEffect(() => {
     if (!pendingMentionRequest) {
       return;
     }
     const current = aui.composer().getState().text;
     const prefix = current && !current.endsWith(' ') ? `${current} ` : current;
-    aui.composer().setText(`${prefix}@${pendingMentionRequest.name} `);
+    const next = `${prefix}@${pendingMentionRequest.name} `;
+    aui.composer().setText(next);
+    setComposerDraft(groupId, next);
     onConsumeMentionRequest?.();
-  }, [aui, onConsumeMentionRequest, pendingMentionRequest]);
+  }, [aui, groupId, onConsumeMentionRequest, pendingMentionRequest, setComposerDraft]);
 
   useEffect(() => {
     if (!pendingQuoteRequest) {
@@ -280,13 +317,10 @@ function ChatWorkspaceInner({
     const next = formatQuotedComposerText(current, pendingQuoteRequest);
     if (next !== current) {
       aui.composer().setText(next);
+      setComposerDraft(groupId, next);
     }
     onConsumeQuoteRequest?.();
-  }, [aui, onConsumeQuoteRequest, pendingQuoteRequest]);
-
-  useEffect(() => {
-    setMentionState({ open: false, query: '', activeIndex: 0, tokenSpan: null });
-  }, [groupId]);
+  }, [aui, groupId, onConsumeQuoteRequest, pendingQuoteRequest, setComposerDraft]);
 
   const closeMentionMenu = useCallback(() => {
     setMentionState({ open: false, query: '', activeIndex: 0, tokenSpan: null });
@@ -301,6 +335,7 @@ function ChatWorkspaceInner({
         mentionState.tokenSpan
       );
       aui.composer().setText(nextText);
+      setComposerDraft(groupId, nextText);
       setComposerCaretRequest((prev) => ({
         position: caretPos,
         text: nextText,
@@ -308,11 +343,12 @@ function ChatWorkspaceInner({
       }));
       setMentionState({ open: false, query: '', activeIndex: 0, tokenSpan: null });
     },
-    [aui, mentionState.tokenSpan]
+    [aui, groupId, mentionState.tokenSpan, setComposerDraft]
   );
 
   const handleComposerInputChange = useCallback(
     (value: string, caretPos?: number) => {
+      setComposerDraft(groupId, value);
       const tokenSpan = findActiveMentionToken(value, caretPos ?? value.length);
       if (tokenSpan) {
         setMentionState((prev) => ({
@@ -334,7 +370,7 @@ function ChatWorkspaceInner({
         );
       }
     },
-    []
+    [groupId, setComposerDraft]
   );
 
   const handleComposerKeyDown = useCallback(
@@ -494,9 +530,10 @@ function ChatWorkspaceInner({
       const next = formatPreviewTabReferenceText(current, tab);
       if (next !== current) {
         aui.composer().setText(next);
+        setComposerDraft(groupId, next);
       }
     },
-    [aui]
+    [aui, groupId, setComposerDraft]
   );
 
   return (
@@ -602,6 +639,7 @@ export function ChatWorkspace({
   );
   const sendMessage = useMessageStore((s) => s.sendMessage);
   const cancelResponse = useMessageStore((s) => s.cancelResponse);
+  const setComposerDraft = useMessageStore((s) => s.setComposerDraft);
 
   const messagesBySeq = useMemo(() => {
     const map = new Map<number, ChatMessage>();
@@ -643,9 +681,10 @@ export function ChatWorkspace({
         .filter((part): part is { type: 'text'; text: string } => part.type === 'text')
         .map((part) => part.text)
         .join('\n');
+      setComposerDraft(activeGroupId, '');
       await sendMessage(activeGroupId, text);
     },
-    [activeGroupId, sendMessage]
+    [activeGroupId, sendMessage, setComposerDraft]
   );
 
   const onCancel = useCallback(async () => {
