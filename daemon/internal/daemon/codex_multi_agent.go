@@ -5,8 +5,11 @@ import (
 	"log/slog"
 	"os"
 	"regexp"
-	"strconv"
+	"sort"
 	"strings"
+
+	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
 )
 
 // ChatbotCodexMultiAgentEnv allows opting back into Codex native multi-agent
@@ -40,7 +43,6 @@ var (
 	rootAgentsTableHeaderRe       = regexp.MustCompile(`^\s*\[\s*agents\s*\]\s*(?:#.*)?$`)
 	tableEnabledRe                = regexp.MustCompile(`^\s*enabled\s*=`)
 	rootDottedAgentsEnabledRe     = regexp.MustCompile(`^\s*agents\s*\.\s*enabled\s*=`)
-	codexSemverRe                 = regexp.MustCompile(`(\d+)\.(\d+)\.(\d+)`)
 )
 
 func codexMultiAgentEnabled() bool {
@@ -52,16 +54,8 @@ func codexMultiAgentEnabled() bool {
 }
 
 func codexAgentsEnabledSupported(detectedVersion string) bool {
-	m := codexSemverRe.FindStringSubmatch(detectedVersion)
-	if len(m) != 4 {
-		return false
-	}
-	major, err1 := strconv.Atoi(m[1])
-	minor, err2 := strconv.Atoi(m[2])
-	if err1 != nil || err2 != nil {
-		return false
-	}
-	return major > 0 || minor >= 145
+	version, err := parseCodexSemver(detectedVersion)
+	return err == nil && !version.lessThan(codexSemver{Minor: 145})
 }
 
 func renderChatbotMultiAgentBlock(inFeaturesTable, disableV2 bool) string {
@@ -101,6 +95,64 @@ func renderChatbotAgentsBlock(inAgentsTable bool) string {
 	b.WriteString(chatbotAgentsEndMarker)
 	b.WriteString("\n")
 	return b.String()
+}
+
+// expandInlineMultiAgentV2 expands inline `multi_agent_v2 = { ... }` tables
+// under root `features` into dotted assignments (dropping only `enabled`) so
+// unrelated V2 options are preserved when the managed block disables V2.
+func expandInlineMultiAgentV2(content string) (string, error) {
+	var parser unstable.Parser
+	parser.Reset([]byte(content))
+	var currentTable []string
+	var out strings.Builder
+	previous := 0
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		keys := tomlNodeKeys(expr)
+		if expr.Kind == unstable.Table || expr.Kind == unstable.ArrayTable {
+			currentTable = keys
+			continue
+		}
+		if expr.Kind != unstable.KeyValue || expr.Value().Kind != unstable.InlineTable {
+			continue
+		}
+		fullKey := append(append([]string(nil), currentTable...), keys...)
+		if len(fullKey) != 2 || fullKey[0] != "features" || fullKey[1] != "multi_agent_v2" {
+			continue
+		}
+		start := int(expr.Raw.Offset)
+		end := start + int(expr.Raw.Length)
+		var settings map[string]any
+		if err := toml.Unmarshal([]byte(content[start:end]), &settings); err != nil {
+			return "", fmt.Errorf("parse inline multi-agent V2 settings: %w", err)
+		}
+		for _, key := range keys {
+			sub, ok := settings[key].(map[string]any)
+			if !ok {
+				return "", fmt.Errorf("parse inline multi-agent V2 settings: key %q is not a table", key)
+			}
+			settings = sub
+		}
+		delete(settings, "enabled")
+		optionKeys := make([]string, 0, len(settings))
+		for key := range settings {
+			optionKeys = append(optionKeys, key)
+		}
+		sort.Strings(optionKeys)
+		out.WriteString(content[previous:start])
+		for _, key := range optionKeys {
+			out.WriteString(strings.Join(keys, ".") + ".")
+			if err := toml.NewEncoder(&out).SetTablesInline(true).Encode(map[string]any{key: settings[key]}); err != nil {
+				return "", fmt.Errorf("encode multi-agent V2 option %q: %w", key, err)
+			}
+		}
+		previous = end
+	}
+	if err := parser.Error(); err != nil {
+		return "", fmt.Errorf("parse multi-agent V2 expressions: %w", err)
+	}
+	out.WriteString(content[previous:])
+	return out.String(), nil
 }
 
 func stripUserMultiAgentDirectives(content string) string {
@@ -192,6 +244,10 @@ func ensureCodexMultiAgentConfig(configPath, detectedVersion string, logger *slo
 	existing = multiAgentBlockRe.ReplaceAllString(existing, "")
 	existing = agentsBlockRe.ReplaceAllString(existing, "")
 	existing = multiAgentV2BlockRe.ReplaceAllString(existing, "")
+	existing, err = expandInlineMultiAgentV2(existing)
+	if err != nil {
+		return err
+	}
 	existing = stripUserMultiAgentDirectives(existing)
 
 	supportsAgentsEnabled := codexAgentsEnabledSupported(detectedVersion)

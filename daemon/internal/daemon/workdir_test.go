@@ -279,9 +279,6 @@ func TestIsBlockedEnvKey(t *testing.T) {
 		"dyld_framework_path",
 		"CODEX_HOME",
 		"codex_home",
-		"CLAUDE_CONFIG_DIR",
-		"OPENCODE_CONFIG",
-		"OPENCODE_CONFIG_DIR",
 		"CHATBOT_TOKEN",
 		"CHATBOT_DAEMON_WORKDIR",
 		"chatbot_sidebar_browser_token",
@@ -299,6 +296,9 @@ func TestIsBlockedEnvKey(t *testing.T) {
 		"HTTP_PROXY",
 		"MY_CUSTOM_FLAG",
 		"GOFLAGS",
+		"CLAUDE_CONFIG_DIR",
+		"OPENCODE_CONFIG",
+		"OPENCODE_CONFIG_DIR",
 	}
 	for _, k := range allowed {
 		if isBlockedEnvKey(k) {

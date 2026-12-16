@@ -54,3 +54,18 @@ func TestCombinedOutputSucceedsWhileExitedDescendantsDrain(t *testing.T) {
 		}
 	}
 }
+
+func TestStatProcessGroup(t *testing.T) {
+	t.Parallel()
+
+	got, ok := statProcessGroup([]byte("4242 (a) (b c) S 1 4240 4240 0 -1 4194560"))
+	if !ok || got != 4240 {
+		t.Fatalf("statProcessGroup = %d, %v; want 4240, true", got, ok)
+	}
+	if _, ok := statProcessGroup([]byte("4242 (truncated")); ok {
+		t.Fatal("statProcessGroup accepted a stat line without a closing parenthesis")
+	}
+	if _, ok := statProcessGroup([]byte("4242 (short) S 1")); ok {
+		t.Fatal("statProcessGroup accepted a stat line with too few fields")
+	}
+}

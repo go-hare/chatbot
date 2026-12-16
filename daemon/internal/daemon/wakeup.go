@@ -16,13 +16,15 @@ import (
 )
 
 const (
-	wsMaxBackoff        = 30 * time.Second
-	wsReadLimit   int64 = 64 << 20
-	wsWriteWait         = 10 * time.Second
-	wsPongWait          = 60 * time.Second
+	wsMaxBackoff       = 30 * time.Second
+	wsReadLimit  int64 = 64 << 20
+	wsWriteWait        = 10 * time.Second
 )
 
-var wsInitialBackoff = time.Second
+var (
+	wsInitialBackoff = time.Second
+	wsPongWait       = 60 * time.Second
+)
 
 func daemonWSURL(serverURL, daemonID string, runtimeIDs []string) (string, error) {
 	u, err := url.Parse(strings.TrimRight(strings.TrimSpace(serverURL), "/"))
@@ -129,6 +131,7 @@ func (d *Daemon) runWSConnection(ctx context.Context) (time.Duration, error) {
 	dialer := websocket.Dialer{
 		HandshakeTimeout: 10 * time.Second,
 		Proxy:            http.ProxyFromEnvironment,
+		TLSClientConfig:  daemonTLSClientConfig(),
 	}
 	conn, _, err := dialer.DialContext(ctx, wsURL, headers)
 	if err != nil {
@@ -137,11 +140,7 @@ func (d *Daemon) runWSConnection(ctx context.Context) (time.Duration, error) {
 	connectedAt := time.Now()
 	uptime := func() time.Duration { return time.Since(connectedAt) }
 
-	conn.SetReadLimit(wsReadLimit)
-	_ = conn.SetReadDeadline(time.Now().Add(wsPongWait))
-	conn.SetPongHandler(func(string) error {
-		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
-	})
+	d.configureWSReadLiveness(conn)
 
 	d.logger.Info("daemon websocket connected", "daemon_id", daemonID, "runtimes", len(runtimeIDs))
 
@@ -182,9 +181,11 @@ func (d *Daemon) runWSConnection(ctx context.Context) (time.Duration, error) {
 		errCh <- d.readWSMessages(conn)
 	}()
 
-	// Trigger an immediate claim sweep and pending terminal report replay upon (re)connect.
+	// Trigger an immediate claim sweep, pending terminal report replay, and
+	// active-task cancellation reconciliation upon (re)connect.
 	signalPollerWakeup(d.pollWakeup)
 	d.signalTerminalReportReplay()
+	go d.reconcileActiveTaskCancellations(hbCtx)
 
 	defer func() {
 		_ = conn.Close()
@@ -259,6 +260,22 @@ func (d *Daemon) sendWSHeartbeat(ctx context.Context, runtimeIDs []string, write
 	default:
 		d.logger.Debug("daemon heartbeat dropped: writer queue full")
 	}
+}
+
+func (d *Daemon) configureWSReadLiveness(conn *websocket.Conn) {
+	conn.SetReadLimit(wsReadLimit)
+	if err := conn.SetReadDeadline(time.Now().Add(wsPongWait)); err != nil && d != nil && d.logger != nil {
+		d.logger.Debug("daemon websocket read deadline failed", "error", err)
+	}
+	conn.SetPongHandler(func(string) error {
+		return conn.SetReadDeadline(time.Now().Add(wsPongWait))
+	})
+	conn.SetPingHandler(func(appData string) error {
+		if err := conn.SetReadDeadline(time.Now().Add(wsPongWait)); err != nil {
+			return err
+		}
+		return conn.WriteControl(websocket.PongMessage, []byte(appData), time.Now().Add(wsWriteWait))
+	})
 }
 
 func (d *Daemon) readWSMessages(conn *websocket.Conn) error {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strings"
 
@@ -77,7 +78,7 @@ func localSkillRootsForProvider(provider, home string) ([]localSkillRoot, bool) 
 	var claudeConfigDir string
 
 	if desc, ok := agent.BuiltinRuntimeByID(provider); ok {
-		providerRoot = filepath.Join(home, desc.UserSkillsDir)
+		providerRoot = filepath.Join(home, filepath.FromSlash(desc.UserSkillsDir))
 	} else {
 		switch provider {
 		case "claude":
@@ -252,17 +253,33 @@ func normalizeLocalSkillKey(key string) (string, error) {
 }
 
 func relativizeHomePath(path, home string) string {
+	return relativizeHomePathForOS(path, home, runtime.GOOS)
+}
+
+func relativizeHomePathForOS(path, home, goos string) string {
 	if home == "" {
 		return filepath.ToSlash(path)
 	}
-	if path == home {
+	normPath := strings.ReplaceAll(path, `\`, "/")
+	normHome := strings.TrimRight(strings.ReplaceAll(home, `\`, "/"), "/")
+	if goos == "windows" {
+		if strings.EqualFold(normPath, normHome) {
+			return "~"
+		}
+		prefix := normHome + "/"
+		if len(normPath) >= len(prefix) && strings.EqualFold(normPath[:len(prefix)], prefix) {
+			return "~/" + normPath[len(prefix):]
+		}
+		return normPath
+	}
+	if normPath == normHome {
 		return "~"
 	}
-	prefix := home + string(filepath.Separator)
-	if strings.HasPrefix(path, prefix) {
-		return filepath.ToSlash("~" + string(filepath.Separator) + strings.TrimPrefix(path, prefix))
+	prefix := normHome + "/"
+	if strings.HasPrefix(normPath, prefix) {
+		return "~/" + strings.TrimPrefix(normPath, prefix)
 	}
-	return filepath.ToSlash(path)
+	return normPath
 }
 
 func readLocalSkillMainFile(skillDir string) (string, error) {

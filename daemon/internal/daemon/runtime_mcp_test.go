@@ -1421,3 +1421,200 @@ func TestMergeRuntimeAndAgentMcpConfigClaudeUserServerBeatsPlugin(t *testing.T) 
 		t.Fatalf("prevue command = %#v, want user-prevue", got)
 	}
 }
+
+func TestMergeRuntimeAndAgentMcpConfigForWorkdirClaudePrecedenceAndDisabled(t *testing.T) {
+	home := t.TempDir()
+	redirectTestHome(t, home)
+	workdir := filepath.Join(t.TempDir(), "repo")
+	if err := os.MkdirAll(workdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	installPath := writeTestClaudePlugin(t, home, "plug@test", "plug", true)
+	writeTestClaudePluginManifest(t, installPath, "plug", map[string]any{
+		"only-plugin":    stdioServer("plugin-only"),
+		"shared-user":    stdioServer("plugin-user"),
+		"shared-project": stdioServer("plugin-project"),
+		"shared-local":   stdioServer("plugin-local"),
+		"shared-agent":   stdioServer("plugin-agent"),
+	})
+
+	writeTestJSON(t, filepath.Join(home, ".claude.json"), map[string]any{
+		"mcpServers": map[string]any{
+			"only-user":       stdioServer("user-only"),
+			"shared-user":     stdioServer("user-wins"),
+			"shared-project":  stdioServer("user-loses-to-project"),
+			"shared-local":    stdioServer("user-loses-to-local"),
+			"shared-agent":    stdioServer("user-loses-to-agent"),
+			"disabled-in-prj": stdioServer("user-preserved-when-project-disabled"),
+		},
+		"projects": map[string]any{
+			filepath.Clean(workdir): map[string]any{
+				"disabledMcpjsonServers": []any{"disabled-only", "disabled-in-prj"},
+				"mcpServers": map[string]any{
+					"only-local":   stdioServer("local-only"),
+					"shared-local": stdioServer("local-wins"),
+					"shared-agent": stdioServer("local-loses-to-agent"),
+				},
+			},
+		},
+	})
+
+	writeTestJSON(t, filepath.Join(workdir, ".mcp.json"), map[string]any{
+		"mcpServers": map[string]any{
+			"only-project":    stdioServer("project-only"),
+			"shared-project":  stdioServer("project-wins"),
+			"shared-local":    stdioServer("project-loses-to-local"),
+			"shared-agent":    stdioServer("project-loses-to-agent"),
+			"disabled-only":   stdioServer("should-be-omitted"),
+			"disabled-in-prj": stdioServer("should-not-override-user"),
+		},
+	})
+
+	agentCfg := json.RawMessage(`{"mcpServers":{"only-agent":{"command":"agent-only"},"shared-agent":{"command":"agent-wins"}}}`)
+	merged, err := mergeRuntimeAndAgentMcpConfigForWorkdir("claude", "", workdir, agentCfg, nil)
+	if err != nil {
+		t.Fatalf("mergeRuntimeAndAgentMcpConfigForWorkdir: %v", err)
+	}
+
+	var document struct {
+		McpServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(merged, &document); err != nil {
+		t.Fatalf("unmarshal merged: %v", err)
+	}
+
+	wantCommands := map[string]string{
+		"only-plugin":     "plugin-only",
+		"only-user":       "user-only",
+		"only-project":    "project-only",
+		"only-local":      "local-only",
+		"only-agent":      "agent-only",
+		"shared-user":     "user-wins",
+		"shared-project":  "project-wins",
+		"shared-local":    "local-wins",
+		"shared-agent":    "agent-wins",
+		"disabled-in-prj": "user-preserved-when-project-disabled",
+	}
+	for name, want := range wantCommands {
+		got, _ := document.McpServers[name]["command"].(string)
+		if got != want {
+			t.Errorf("server %q command = %q, want %q", name, got, want)
+		}
+	}
+	if _, exists := document.McpServers["disabled-only"]; exists {
+		t.Fatalf("disabled-only must be omitted via disabledMcpjsonServers, got %#v", document.McpServers["disabled-only"])
+	}
+}
+
+func TestMergeRuntimeAndAgentMcpConfigForWorkdirClaudeSymlinkFallbackAndConfigDir(t *testing.T) {
+	home := t.TempDir()
+	redirectTestHome(t, home)
+	customConfigDir := filepath.Join(t.TempDir(), "claude-custom-cfg")
+	if err := os.MkdirAll(customConfigDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realWorkdir := filepath.Join(t.TempDir(), "real-repo")
+	if err := os.MkdirAll(realWorkdir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkWorkdir := filepath.Join(t.TempDir(), "link-repo")
+	if err := os.Symlink(realWorkdir, linkWorkdir); err != nil {
+		t.Fatalf("symlink: %v", err)
+	}
+	resolvedWorkdir, err := filepath.EvalSymlinks(realWorkdir)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	writeTestJSON(t, filepath.Join(customConfigDir, ".claude.json"), map[string]any{
+		"projects": map[string]any{
+			filepath.Clean(resolvedWorkdir): map[string]any{
+				"mcpServers": map[string]any{
+					"local-via-symlink": stdioServer("local-symlink-cmd"),
+				},
+			},
+		},
+	})
+
+	merged, err := mergeRuntimeAndAgentMcpConfigForWorkdir(
+		"claude",
+		"",
+		linkWorkdir,
+		json.RawMessage(`{"mcpServers":{"agent":{"command":"agent-cmd"}}}`),
+		map[string]string{"CLAUDE_CONFIG_DIR": customConfigDir},
+	)
+	if err != nil {
+		t.Fatalf("mergeRuntimeAndAgentMcpConfigForWorkdir: %v", err)
+	}
+
+	var document struct {
+		McpServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(merged, &document); err != nil {
+		t.Fatal(err)
+	}
+	if got := document.McpServers["local-via-symlink"]["command"]; got != "local-symlink-cmd" {
+		t.Fatalf("local-via-symlink command = %#v, want local-symlink-cmd", got)
+	}
+}
+
+func TestProviderSupportsManagedMcp(t *testing.T) {
+	t.Setenv("CHATBOT_OPENCODE_TRANSPORT", "")
+
+	alwaysSupported := []string{"claude", "codex", "cursor", "omp", "kimi", "qwen", "grok"}
+	for _, p := range alwaysSupported {
+		if !providerSupportsManagedMcp(p, "", nil, false) {
+			t.Errorf("providerSupportsManagedMcp(%q, owner) = false, want true", p)
+		}
+		if !providerSupportsManagedMcp(p, "", nil, true) {
+			t.Errorf("providerSupportsManagedMcp(%q, restricted) = false, want true", p)
+		}
+	}
+
+	neverSupported := []string{"copilot", "antigravity", "unknown"}
+	for _, p := range neverSupported {
+		if providerSupportsManagedMcp(p, "9.9.9", nil, false) {
+			t.Errorf("providerSupportsManagedMcp(%q) = true, want false", p)
+		}
+	}
+
+	// Pi: requires >= 0.99.0 on owner turns, always true on restricted turns.
+	if providerSupportsManagedMcp("pi", "", nil, false) {
+		t.Error("pi with empty version should not support managed MCP on owner turn")
+	}
+	if providerSupportsManagedMcp("pi", "0.98.9", nil, false) {
+		t.Error("pi 0.98.9 should not support managed MCP on owner turn")
+	}
+	if !providerSupportsManagedMcp("pi", "0.99.0", nil, false) {
+		t.Error("pi 0.99.0 should support managed MCP")
+	}
+	if !providerSupportsManagedMcp("pi", "1.4.0", nil, false) {
+		t.Error("pi 1.4.0 should support managed MCP")
+	}
+	if !providerSupportsManagedMcp("pi", "0.87.0", nil, true) {
+		t.Error("pi restricted turn should support managed MCP regardless of version")
+	}
+
+	// OpenCode: v1 always supported; v2 supported only on ACP (no customArgs, not run transport, not restricted).
+	if !providerSupportsManagedMcp("opencode", "1.18.31", []string{"--agent", "foo"}, true) {
+		t.Error("opencode v1 should support managed MCP")
+	}
+	if !providerSupportsManagedMcp("opencode", "opencode v2.0.10", nil, false) {
+		t.Error("opencode v2 ACP should support managed MCP")
+	}
+	if providerSupportsManagedMcp("opencode", "opencode v2.0.10", []string{"--agent", "foo"}, false) {
+		t.Error("opencode v2 with customArgs falls back to run and must not support managed MCP")
+	}
+	if providerSupportsManagedMcp("opencode", "opencode v2.0.10", nil, true) {
+		t.Error("opencode v2 restricted must not support managed MCP")
+	}
+
+	t.Setenv("CHATBOT_OPENCODE_TRANSPORT", "run")
+	if providerSupportsManagedMcp("opencode", "opencode v2.0.10", nil, false) {
+		t.Error("opencode v2 with CHATBOT_OPENCODE_TRANSPORT=run must not support managed MCP")
+	}
+	if !providerSupportsManagedMcp("opencode", "1.18.31", nil, false) {
+		t.Error("opencode v1 with CHATBOT_OPENCODE_TRANSPORT=run should still support managed MCP")
+	}
+}

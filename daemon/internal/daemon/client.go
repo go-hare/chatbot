@@ -30,31 +30,86 @@ type APIError struct {
 	Msg    string
 }
 
+// EffectiveStatus returns the effective HTTP status code for this error,
+// preferring a non-2xx HTTP status and falling back to an envelope-level
+// 4xx/5xx error code returned inside an HTTP 200 JSON body.
+func (e *APIError) EffectiveStatus() int {
+	if e == nil {
+		return 0
+	}
+	if e.Status >= 400 {
+		return e.Status
+	}
+	if e.Code >= 400 && e.Code < 600 {
+		return e.Code
+	}
+	return e.Status
+}
+
 func (e *APIError) Error() string {
+	status := e.EffectiveStatus()
 	if e.Reason != "" && e.Msg != "" {
-		return fmt.Sprintf("api error %d (%s): %s", e.Status, e.Reason, e.Msg)
+		return fmt.Sprintf("api error %d (%s): %s", status, e.Reason, e.Msg)
 	}
 	if e.Msg != "" {
-		return fmt.Sprintf("api error %d: %s", e.Status, e.Msg)
+		return fmt.Sprintf("api error %d: %s", status, e.Msg)
 	}
-	return fmt.Sprintf("api error %d", e.Status)
+	return fmt.Sprintf("api error %d", status)
+}
+
+type responseDecodeError struct {
+	err error
+}
+
+func (e *responseDecodeError) Error() string { return e.err.Error() }
+func (e *responseDecodeError) Unwrap() error { return e.err }
+
+// TaskStatusResponse captures the gateway task status returned by
+// GET /api/v1/daemon/tasks/{taskID}/status.
+type TaskStatusResponse struct {
+	TaskID    string `json:"taskId"`
+	Status    string `json:"status"`
+	Cancelled bool   `json:"cancelled,omitempty"`
+	Terminal  bool   `json:"terminal,omitempty"`
 }
 
 // Client speaks the ChatBot gateway REST API (/api/v1/auth/me and /api/v1/daemon/*).
 type Client struct {
-	baseURL string
-	token   string
-	http    *http.Client
+	baseURL      string
+	token        string
+	http         *http.Client
+	downloadHTTP *http.Client
 }
 
-// NewClient constructs a gateway REST client.
+// NewClient constructs a gateway REST client with a dedicated HTTP/2-hardened
+// transport and a separate download client bounded by caller context rather
+// than a fixed 30s timeout.
 func NewClient(baseURL, token string) *Client {
+	transport := newDaemonHTTPTransport()
 	return &Client{
 		baseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		token:   strings.TrimSpace(token),
 		http: &http.Client{
-			Timeout: 30 * time.Second,
+			Timeout:   30 * time.Second,
+			Transport: transport,
 		},
+		downloadHTTP: &http.Client{
+			Transport: transport,
+		},
+	}
+}
+
+// CloseIdleConnections drops pooled idle HTTP connections after transport errors
+// so stale keep-alive sockets cannot delay recovery.
+func (c *Client) CloseIdleConnections() {
+	if c == nil {
+		return
+	}
+	if c.http != nil {
+		c.http.CloseIdleConnections()
+	}
+	if c.downloadHTTP != nil {
+		c.downloadHTTP.CloseIdleConnections()
 	}
 }
 
@@ -79,9 +134,10 @@ func (c *Client) WithToken(token string) *Client {
 		return c
 	}
 	return &Client{
-		baseURL: c.baseURL,
-		token:   trimmed,
-		http:    c.http,
+		baseURL:      c.baseURL,
+		token:        trimmed,
+		http:         c.http,
+		downloadHTTP: c.downloadHTTP,
 	}
 }
 
@@ -158,7 +214,48 @@ func (c *Client) StartTask(ctx context.Context, taskID string, req protocol.Task
 
 func isAPIStatusError(err error, status int) bool {
 	var apiErr *APIError
-	return errors.As(err, &apiErr) && apiErr.Status == status
+	return errors.As(err, &apiErr) && apiErr.EffectiveStatus() == status
+}
+
+func isExplicitTaskNotFoundAPIError(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.EffectiveStatus() != http.StatusNotFound {
+		return false
+	}
+	reason := strings.ToUpper(strings.TrimSpace(apiErr.Reason))
+	msgLower := strings.ToLower(strings.TrimSpace(apiErr.Msg))
+	if strings.Contains(msgLower, "route not found") || strings.Contains(apiErr.Msg, "路由不存在") {
+		return false
+	}
+	return reason == "TASK_NOT_FOUND" || strings.Contains(msgLower, "task not found") || strings.Contains(apiErr.Msg, "任务不存在")
+}
+
+func isRouteNotFoundAPIError(err error) bool {
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.EffectiveStatus() != http.StatusNotFound {
+		return false
+	}
+	return !isExplicitTaskNotFoundAPIError(err)
+}
+
+// GetTaskStatus calls GET /api/v1/daemon/tasks/{taskID}/status to reconcile
+// whether an active task was cancelled while WebSocket was disconnected.
+// Older gateways lacking this endpoint return 404 route-not-found, which is
+// ignored gracefully by returning (nil, nil).
+func (c *Client) GetTaskStatus(ctx context.Context, taskID string) (*TaskStatusResponse, error) {
+	tid := strings.TrimSpace(taskID)
+	if tid == "" {
+		return nil, errors.New("taskID is required")
+	}
+	endpoint := fmt.Sprintf("/api/v1/daemon/tasks/%s/status", url.PathEscape(tid))
+	var out TaskStatusResponse
+	if err := c.doJSON(ctx, http.MethodGet, endpoint, nil, &out); err != nil {
+		if isRouteNotFoundAPIError(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	return &out, nil
 }
 
 // PostTaskEvents calls POST /api/v1/daemon/tasks/:id/events.
@@ -200,35 +297,43 @@ func isTransientTerminalError(ctx context.Context, err error) bool {
 	if ctx != nil && ctx.Err() != nil {
 		return false
 	}
+	var decErr *responseDecodeError
+	if errors.As(err, &decErr) {
+		return false
+	}
 	var apiErr *APIError
 	if errors.As(err, &apiErr) {
-		if apiErr.Status == http.StatusRequestTimeout || apiErr.Status == http.StatusTooManyRequests {
+		status := apiErr.EffectiveStatus()
+		if status == http.StatusRequestTimeout || status == http.StatusTooManyRequests {
 			return true
 		}
-		return apiErr.Status >= 500
+		return status >= 500
 	}
 	return true
 }
 
 func (c *Client) doJSONWithRetry(ctx context.Context, method, path string, reqBody, respOut any, schedule []time.Duration) error {
-	err := c.doJSON(ctx, method, path, reqBody, respOut)
-	if err == nil || !isTransientTerminalError(ctx, err) {
-		return err
+	lastErr := c.doJSON(ctx, method, path, reqBody, respOut)
+	if lastErr == nil || !isTransientTerminalError(ctx, lastErr) {
+		return lastErr
 	}
 	for _, wait := range schedule {
 		timer := time.NewTimer(wait)
 		select {
 		case <-ctx.Done():
 			timer.Stop()
+			if lastErr != nil {
+				return lastErr
+			}
 			return ctx.Err()
 		case <-timer.C:
 		}
-		err = c.doJSON(ctx, method, path, reqBody, respOut)
-		if err == nil || !isTransientTerminalError(ctx, err) {
-			return err
+		lastErr = c.doJSON(ctx, method, path, reqBody, respOut)
+		if lastErr == nil || !isTransientTerminalError(ctx, lastErr) {
+			return lastErr
 		}
 	}
-	return err
+	return lastErr
 }
 
 // SendCompleteTaskOnce performs a single POST /api/v1/daemon/tasks/:id/complete attempt
@@ -363,7 +468,13 @@ func (c *Client) DownloadAttachment(ctx context.Context, rawURL, destPath string
 		req.Header.Set("Authorization", "Bearer "+c.token)
 	}
 
-	downloadClient := *c.http
+	var downloadClient http.Client
+	if c.downloadHTTP != nil {
+		downloadClient = *c.downloadHTTP
+	} else if c.http != nil {
+		downloadClient = *c.http
+		downloadClient.Timeout = 0
+	}
 	downloadClient.CheckRedirect = func(r *http.Request, via []*http.Request) error {
 		if len(via) >= 3 {
 			return errors.New("too many redirects downloading attachment")
@@ -379,6 +490,9 @@ func (c *Client) DownloadAttachment(ctx context.Context, rawURL, destPath string
 
 	resp, err := downloadClient.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			c.CloseIdleConnections()
+		}
 		return fmt.Errorf("download attachment %s: %w", rawURL, err)
 	}
 	defer resp.Body.Close()
@@ -516,6 +630,9 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respO
 
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if ctx.Err() == nil {
+			c.CloseIdleConnections()
+		}
 		return fmt.Errorf("%s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
@@ -554,13 +671,13 @@ func (c *Client) doJSON(ctx context.Context, method, path string, reqBody, respO
 	}
 	if envParsed && len(env.Data) > 0 && string(env.Data) != "null" {
 		if err := json.Unmarshal(env.Data, respOut); err != nil {
-			return fmt.Errorf("decode %s %s data: %w", method, path, err)
+			return &responseDecodeError{err: fmt.Errorf("decode %s %s data: %w", method, path, err)}
 		}
 		return nil
 	}
 	if !envParsed {
 		if err := json.Unmarshal(rawResp, respOut); err != nil {
-			return fmt.Errorf("decode %s %s body: %w", method, path, err)
+			return &responseDecodeError{err: fmt.Errorf("decode %s %s body: %w", method, path, err)}
 		}
 	}
 	return nil

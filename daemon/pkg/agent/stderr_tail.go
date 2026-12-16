@@ -17,6 +17,9 @@ import (
 const agentStderrTailBytes = 2048
 
 var (
+	// The OSC body excludes ESC so a sequence ended by ST (ESC \) stops at its own
+	// terminator instead of running on to the last one in the string.
+	ansiControlSequenceRe      = regexp.MustCompile(`\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\))`)
 	agentAuthorizationHeaderRe = regexp.MustCompile(`(?im)(authorization\s*:\s*)[^\r\n]+`)
 	agentJSONSecretRe          = regexp.MustCompile(`(?i)("(?:token|auth|authorization|api[_-]?key|secret|password)"\s*:\s*)"(?:\\.|[^"\\])*"`)
 	agentDiagnosticSecretRe    = regexp.MustCompile(`(?i)(authorization|auth|api[_-]?key|token|secret|password)(\s*[:=]\s*)([^\s,;]+)`)
@@ -27,7 +30,11 @@ var (
 // is still forwarded to the local daemon log; this helper protects the task row
 // and user-visible failure comment. Local paths are left intact — they are what
 // makes a crash diagnostic actionable, and hiding them was never a boundary.
+//
+// Whole ANSI sequences go first: dropping only their ESC byte below would leave
+// fragments such as "[2m" and "[0m" in the stored error.
 func sanitizeAgentDiagnostic(value string) string {
+	value = ansiControlSequenceRe.ReplaceAllString(value, "")
 	value = strings.Map(func(r rune) rune {
 		if r < 0x20 && r != '\n' && r != '\t' {
 			return -1

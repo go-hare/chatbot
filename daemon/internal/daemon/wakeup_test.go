@@ -126,7 +126,7 @@ func TestDaemonWSLoopReRegistersBeforeReconnecting(t *testing.T) {
 
 	d.probeFn = func(context.Context, []string) []ProbedAgent {
 		return []ProbedAgent{
-			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "1.0.0"},
+			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "2.1.100"},
 		}
 	}
 	d.scanSkillsFn = func(string) ([]protocol.SkillEntry, error) {
@@ -185,5 +185,99 @@ func TestDaemonWSLoopReRegistersBeforeReconnecting(t *testing.T) {
 	}
 	if !reflect.DeepEqual(gotEvents, wantEvents) {
 		t.Fatalf("unexpected reconnect sequence:\n got: %v\nwant: %v", gotEvents, wantEvents)
+	}
+}
+
+func TestDaemonWSPingRefreshesReadDeadlineAndRepliesPong(t *testing.T) {
+	origPongWait := wsPongWait
+	wsPongWait = 120 * time.Millisecond
+	t.Cleanup(func() {
+		wsPongWait = origPongWait
+	})
+
+	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	pongPayloads := make(chan string, 4)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := upgrader.Upgrade(w, r, nil)
+		if err != nil {
+			return
+		}
+		defer conn.Close()
+
+		conn.SetPongHandler(func(appData string) error {
+			select {
+			case pongPayloads <- appData:
+			default:
+			}
+			return nil
+		})
+
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			for {
+				if _, _, err := conn.ReadMessage(); err != nil {
+					return
+				}
+			}
+		}()
+
+		// Send 4 pings every 50ms (200ms total > wsPongWait of 120ms) with no data frames.
+		// If SetPingHandler did not refresh SetReadDeadline, the client would disconnect at 120ms.
+		for _, payload := range []string{"p1", "p2", "p3", "p4"} {
+			time.Sleep(50 * time.Millisecond)
+			if err := conn.WriteControl(websocket.PingMessage, []byte(payload), time.Now().Add(time.Second)); err != nil {
+				return
+			}
+		}
+		<-done
+	}))
+	t.Cleanup(srv.Close)
+
+	d, err := New(Config{
+		ServerURL:          srv.URL,
+		Token:              "pat_ping_test",
+		DaemonID:           "daemon-ping-1",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		HeartbeatInterval:  10 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	connDone := make(chan error, 1)
+	go func() {
+		_, runErr := d.runWSConnection(ctx)
+		connDone <- runErr
+	}()
+
+	var got []string
+	deadline := time.After(3 * time.Second)
+	for len(got) < 4 {
+		select {
+		case p := <-pongPayloads:
+			got = append(got, p)
+		case runErr := <-connDone:
+			t.Fatalf("websocket disconnected prematurely before receiving 4 pongs (got %v): %v", got, runErr)
+		case <-deadline:
+			t.Fatalf("timed out waiting for 4 pong replies, got %v", got)
+		}
+	}
+	want := []string{"p1", "p2", "p3", "p4"}
+	if !reflect.DeepEqual(got, want) {
+		t.Fatalf("pong payloads = %v, want %v", got, want)
+	}
+	cancel()
+	select {
+	case <-connDone:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for runWSConnection to exit")
 	}
 }

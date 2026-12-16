@@ -50,6 +50,18 @@ type StagedKnowledgeFile struct {
 const (
 	maxStagedKnowledgeFiles     = 5
 	maxStagedKnowledgeFileBytes = 2 * 1024 * 1024
+
+	defaultRuntimeRefreshInterval = 5 * time.Minute
+	defaultTempGCInterval         = 30 * time.Minute
+	defaultTempGCInitialDelay     = 5 * time.Second
+	idleWatchdogMaxTick           = 30 * time.Second
+	codexRolloutCheckInterval     = 25 * time.Millisecond
+	codexRolloutCheckTimeout      = 150 * time.Millisecond
+)
+
+var (
+	terminalResultHandoffBudget = 30 * time.Second
+	drainMessagesGraceTimeout   = 10 * time.Second
 )
 
 type runtimeBinding struct {
@@ -75,33 +87,42 @@ type Daemon struct {
 	warmPool       *agent.WarmSessionPool
 	wsRPC          *wsRPCClient
 
-	slots                chan int
-	pollWakeup           chan struct{}
-	sessions             *SessionStore
-	terminalReports      *pendingTerminalReportStore
-	terminalReplayWake   chan struct{}
-	terminalDeliveryMu   sync.Mutex
-	terminalDelivering   map[string]struct{}
-	heldMu               sync.RWMutex
-	heldTasks            map[string]struct{}
-	claimRecoveryPending atomic.Bool
-	prepareLeaseInterval time.Duration
+	slots                    chan int
+	pollWakeup               chan struct{}
+	sessions                 *SessionStore
+	terminalReports          *pendingTerminalReportStore
+	terminalReplayWake       chan struct{}
+	terminalDeliveryMu       sync.Mutex
+	terminalDelivering       map[string]struct{}
+	heldMu                   sync.RWMutex
+	heldTasks                map[string]struct{}
+	claimRecoveryPending     atomic.Bool
+	wsClaimHTTPFallbackAfter atomic.Int64
+	prepareLeaseInterval     time.Duration
+	runtimeRefreshInterval   time.Duration
+	tempGCInterval           time.Duration
+	tempGCInitialDelay       time.Duration
 
-	mu             sync.RWMutex
-	runtimes       map[string]runtimeBinding // runtimeID -> binding
-	activeTasks    map[string]*activeTaskHandle
-	codexHomes     map[string]string // scopeKey -> isolated CODEX_HOME temp dir
-	codexHomeMu    sync.Mutex        // serializes CODEX_HOME provisioning/sync
-	inFlightWG     sync.WaitGroup
-	probeFn        func(ctx context.Context, filter []string) []ProbedAgent
-	scanSkillsFn   func(platform string) ([]protocol.SkillEntry, error)
-	backendFactory func(provider string, cfg agent.Config) (agent.Backend, error)
+	mu                   sync.RWMutex
+	runtimes             map[string]runtimeBinding // runtimeID -> binding
+	activeTasks          map[string]*activeTaskHandle
+	codexHomes           map[string]string   // scopeKey -> reusable owner CODEX_HOME dir
+	inUseCodexScopes     map[string]int      // scopeKey -> active owner turn count using reusable CODEX_HOME
+	activeCodexHomes     map[string]struct{} // active per-task CODEX_HOME dirs protected from pruning
+	activeWorkDirs       map[string]int      // refcounted active work/temp dirs protected from GC
+	codexHomeMu          sync.Mutex          // serializes CODEX_HOME provisioning/sync
+	inFlightWG           sync.WaitGroup
+	probeFn              func(ctx context.Context, filter []string) []ProbedAgent
+	scanSkillsFn         func(platform string) ([]protocol.SkillEntry, error)
+	backendFactory       func(provider string, cfg agent.Config) (agent.Backend, error)
+	checkOpenCodeClockFn func(ctx context.Context, cfg agent.Config, opts agent.ExecOptions) error
 }
 
 type activeTaskHandle struct {
 	cancel               context.CancelFunc
-	cancelled            atomic.Bool
+	userCancelled        atomic.Bool
 	hasPendingSupplement atomic.Bool
+	supplementNotify     chan struct{}
 }
 
 // New creates a Daemon configured with cfg and logger.
@@ -184,29 +205,36 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 	bootID := "boot-" + hex.EncodeToString(bootBytes)
 
 	return &Daemon{
-		cfg:                  cfg,
-		bootID:               bootID,
-		client:               client,
-		sidebarBrowser:       sidebarBrowser,
-		sidebarMcp:           sidebarMcp,
-		cuaDriver:            cuaDriver,
-		logger:               logger,
-		warmPool:             agent.NewWarmSessionPool(agent.WarmSessionPoolConfig{Logger: logger}),
-		wsRPC:                newWSRPCClient(wsRPCResponseGrace),
-		slots:                slots,
-		pollWakeup:           make(chan struct{}, 1),
-		sessions:             sessions,
-		terminalReports:      terminalReports,
-		terminalReplayWake:   make(chan struct{}, 1),
-		terminalDelivering:   make(map[string]struct{}),
-		heldTasks:            make(map[string]struct{}),
-		prepareLeaseInterval: 15 * time.Second,
-		runtimes:             make(map[string]runtimeBinding),
-		activeTasks:          make(map[string]*activeTaskHandle),
-		codexHomes:           make(map[string]string),
-		probeFn:              ProbeAgents,
-		scanSkillsFn:         ScanLocalSkills,
-		backendFactory:       agent.ResolveBackend,
+		cfg:                    cfg,
+		bootID:                 bootID,
+		client:                 client,
+		sidebarBrowser:         sidebarBrowser,
+		sidebarMcp:             sidebarMcp,
+		cuaDriver:              cuaDriver,
+		logger:                 logger,
+		warmPool:               agent.NewWarmSessionPoolFromEnv(logger),
+		wsRPC:                  newWSRPCClient(wsRPCResponseGrace),
+		slots:                  slots,
+		pollWakeup:             make(chan struct{}, 1),
+		sessions:               sessions,
+		terminalReports:        terminalReports,
+		terminalReplayWake:     make(chan struct{}, 1),
+		terminalDelivering:     make(map[string]struct{}),
+		heldTasks:              make(map[string]struct{}),
+		prepareLeaseInterval:   15 * time.Second,
+		runtimeRefreshInterval: defaultRuntimeRefreshInterval,
+		tempGCInterval:         defaultTempGCInterval,
+		tempGCInitialDelay:     defaultTempGCInitialDelay,
+		runtimes:               make(map[string]runtimeBinding),
+		activeTasks:            make(map[string]*activeTaskHandle),
+		codexHomes:             make(map[string]string),
+		inUseCodexScopes:       make(map[string]int),
+		activeCodexHomes:       make(map[string]struct{}),
+		activeWorkDirs:         make(map[string]int),
+		probeFn:                ProbeAgents,
+		scanSkillsFn:           ScanLocalSkills,
+		backendFactory:         agent.ResolveBackend,
+		checkOpenCodeClockFn:   agent.CheckOpenCodeResumeClock,
 	}, nil
 }
 
@@ -216,12 +244,15 @@ func (d *Daemon) SidebarBrowser() *SidebarBrowserClient {
 	return d.sidebarBrowser
 }
 
-// Close releases background resources owned by the daemon (including the
-// loopback sidebar browser MCP server and managed temporary Codex homes).
-// It is safe to call more than once.
+// Close releases background resources owned by the daemon (closing the warm
+// session pool before removing managed temporary Codex homes so persistent
+// Codex sessions survive restarts cleanly). It is safe to call more than once.
 func (d *Daemon) Close() error {
 	if d == nil {
 		return nil
+	}
+	if d.warmPool != nil {
+		d.warmPool.Close()
 	}
 	var closeErr error
 	if d.sidebarMcp != nil {
@@ -241,7 +272,7 @@ func (d *Daemon) Close() error {
 // runs the claim/execution loops until ctx is cancelled.
 func (d *Daemon) Run(ctx context.Context) error {
 	defer func() {
-		d.waitInFlight(15 * time.Second)
+		d.waitInFlight(30 * time.Second)
 		if d.client != nil {
 			if rts := d.runtimeIDs(); len(rts) > 0 {
 				deregCtx, deregCancel := context.WithTimeout(context.Background(), 3*time.Second)
@@ -250,9 +281,6 @@ func (d *Daemon) Run(ctx context.Context) error {
 				}
 				deregCancel()
 			}
-		}
-		if d.warmPool != nil {
-			d.warmPool.Close()
 		}
 		_ = d.Close()
 	}()
@@ -271,6 +299,18 @@ func (d *Daemon) Run(ctx context.Context) error {
 		d.terminalReportReplayLoop(ctx)
 	}()
 
+	gcDone := make(chan struct{})
+	go func() {
+		defer close(gcDone)
+		d.runTempGCLoop(ctx)
+	}()
+
+	refreshDone := make(chan struct{})
+	go func() {
+		defer close(refreshDone)
+		d.runRuntimeRefreshLoop(ctx)
+	}()
+
 	wsDone := make(chan struct{})
 	go func() {
 		defer close(wsDone)
@@ -279,17 +319,144 @@ func (d *Daemon) Run(ctx context.Context) error {
 
 	d.pollLoop(ctx)
 	<-wsDone
+	<-refreshDone
+	<-gcDone
 	<-replayDone
 	return nil
 }
 
-func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
-	probed := d.probeFn(ctx, d.cfg.Agents)
-	if len(probed) == 0 {
-		return errors.New("no supported local agent CLIs detected (check PATH or --agents filter)")
+func (d *Daemon) runTempGCLoop(ctx context.Context) {
+	initialDelay := d.tempGCInitialDelay
+	if initialDelay <= 0 {
+		initialDelay = defaultTempGCInitialDelay
+	}
+	interval := d.tempGCInterval
+	if interval <= 0 {
+		interval = defaultTempGCInterval
 	}
 
+	initTimer := time.NewTimer(initialDelay)
+	select {
+	case <-ctx.Done():
+		initTimer.Stop()
+		return
+	case <-initTimer.C:
+	}
+
+	runDaemonTempGC(d.cfg.Workdir, defaultDaemonTempGCMaxAge, d.snapshotActiveGCProtectedDirs(), d.logger)
+
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			runDaemonTempGC(d.cfg.Workdir, defaultDaemonTempGCMaxAge, d.snapshotActiveGCProtectedDirs(), d.logger)
+		}
+	}
+}
+
+func (d *Daemon) runRuntimeRefreshLoop(ctx context.Context) {
+	interval := d.runtimeRefreshInterval
+	if interval <= 0 {
+		interval = defaultRuntimeRefreshInterval
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			d.refreshRuntimes(ctx)
+		}
+	}
+}
+
+func (d *Daemon) refreshRuntimes(ctx context.Context) {
+	if ctx.Err() != nil {
+		return
+	}
+	rawProbed := d.probeFn(ctx, d.cfg.Agents)
+	probed, rejected := FilterSupportedProbedAgents(rawProbed)
+	for _, rej := range rejected {
+		d.logger.Warn("skipping local agent CLI below minimum supported version",
+			"platform", rej.Agent.Platform,
+			"path", rej.Agent.Path,
+			"version", rej.Agent.Version,
+			"reason", rej.Reason,
+		)
+	}
+	if len(probed) == 0 {
+		d.logger.Debug("periodic runtime probe returned no supported CLIs; preserving existing runtime bindings")
+		return
+	}
+
+	d.mu.RLock()
+	existingByPlatform := make(map[string]runtimeBinding, len(d.runtimes))
+	for _, b := range d.runtimes {
+		existingByPlatform[b.platform] = b
+	}
+	d.mu.RUnlock()
+
+	changed := false
+	for _, p := range probed {
+		prev, ok := existingByPlatform[p.Platform]
+		if !ok || prev.path != p.Path || prev.version != p.Version {
+			changed = true
+			break
+		}
+	}
+	if !changed {
+		return
+	}
+	if err := d.registerProbedAgents(ctx, probed); err != nil && ctx.Err() == nil {
+		d.logger.Warn("periodic runtime refresh registration failed; preserving existing runtime bindings", "error", err)
+	}
+}
+
+func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
+	rawProbed := d.probeFn(ctx, d.cfg.Agents)
+	probed, rejected := FilterSupportedProbedAgents(rawProbed)
+	for _, rej := range rejected {
+		d.logger.Warn("skipping local agent CLI below minimum supported version",
+			"platform", rej.Agent.Platform,
+			"path", rej.Agent.Path,
+			"version", rej.Agent.Version,
+			"reason", rej.Reason,
+		)
+	}
+	if len(probed) == 0 {
+		// Preserve existing working bindings on reconnect/transient empty probe
+		// rather than wiping d.runtimes.
+		d.mu.RLock()
+		existing := make([]ProbedAgent, 0, len(d.runtimes))
+		for _, b := range d.runtimes {
+			existing = append(existing, ProbedAgent{
+				Platform: b.platform,
+				Name:     b.name,
+				Path:     b.path,
+				Version:  b.version,
+			})
+		}
+		d.mu.RUnlock()
+		if len(existing) == 0 {
+			if len(rejected) > 0 {
+				return fmt.Errorf("no supported local agent CLIs detected (%d CLI(s) below minimum version, e.g. %s)", len(rejected), rejected[0].Reason)
+			}
+			return errors.New("no supported local agent CLIs detected (check PATH or --agents filter)")
+		}
+		d.logger.Warn("runtime probe returned no supported CLIs during re-registration; preserving existing runtime bindings", "count", len(existing))
+		probed = existing
+	}
+
+	return d.registerProbedAgents(ctx, probed)
+}
+
+func (d *Daemon) registerProbedAgents(ctx context.Context, probed []ProbedAgent) error {
 	skillsByPlatform := make(map[string][]protocol.SkillEntry, len(probed))
+	scanOKByPlatform := make(map[string]bool, len(probed))
 	entries := make([]protocol.RegisterAgentEntry, 0, len(probed))
 	probedByPlatform := make(map[string]ProbedAgent, len(probed))
 
@@ -298,6 +465,8 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 		skills, err := d.scanSkillsFn(p.Platform)
 		if err != nil {
 			d.logger.Warn("failed scanning local skills", "platform", p.Platform, "error", err)
+		} else {
+			scanOKByPlatform[p.Platform] = true
 		}
 		skillsByPlatform[p.Platform] = skills
 		entries = append(entries, protocol.RegisterAgentEntry{
@@ -337,40 +506,86 @@ func (d *Daemon) registerAndSyncSkills(ctx context.Context) error {
 		return fmt.Errorf("register daemon: %w", err)
 	}
 
+	prevHadSkillsByRuntimeID := make(map[string]bool)
+	prevHadSkillsByPlatform := make(map[string]bool)
+
 	d.mu.Lock()
 	if resp.DaemonID != "" {
 		d.cfg.DaemonID = resp.DaemonID
 	}
 	daemonID = d.cfg.DaemonID
-	d.runtimes = make(map[string]runtimeBinding, len(resp.Runtimes))
-	for _, rt := range resp.Runtimes {
-		p := probedByPlatform[rt.Platform]
-		name := rt.Name
-		if name == "" {
-			name = p.Name
+	for id, b := range d.runtimes {
+		if len(b.skills) > 0 {
+			prevHadSkillsByRuntimeID[id] = true
+			prevHadSkillsByPlatform[b.platform] = true
 		}
-		d.runtimes[rt.RuntimeID] = runtimeBinding{
-			runtimeID: rt.RuntimeID,
-			agentID:   rt.AgentID,
-			platform:  rt.Platform,
-			name:      name,
-			path:      p.Path,
-			version:   p.Version,
-			skills:    skillsByPlatform[rt.Platform],
+	}
+	if len(resp.Runtimes) > 0 {
+		prevByRuntimeID := d.runtimes
+		prevByPlatform := make(map[string]runtimeBinding, len(d.runtimes))
+		for _, b := range d.runtimes {
+			prevByPlatform[b.platform] = b
 		}
+		next := make(map[string]runtimeBinding, len(resp.Runtimes))
+		for _, rt := range resp.Runtimes {
+			p := probedByPlatform[rt.Platform]
+			prev, ok := prevByRuntimeID[rt.RuntimeID]
+			if !ok {
+				prev = prevByPlatform[rt.Platform]
+			}
+			name := rt.Name
+			if name == "" {
+				name = p.Name
+			}
+			if name == "" {
+				name = prev.name
+			}
+			path := p.Path
+			if path == "" {
+				path = prev.path
+			}
+			version := p.Version
+			if version == "" {
+				version = prev.version
+			}
+			skills := skillsByPlatform[rt.Platform]
+			// Only retain prior cached skills when scanning failed; a successful
+			// empty scan reflects deleted local skills and must clear prev.skills.
+			if !scanOKByPlatform[rt.Platform] && len(prev.skills) > 0 {
+				skills = prev.skills
+			}
+			next[rt.RuntimeID] = runtimeBinding{
+				runtimeID: rt.RuntimeID,
+				agentID:   rt.AgentID,
+				platform:  rt.Platform,
+				name:      name,
+				path:      path,
+				version:   version,
+				skills:    skills,
+			}
+		}
+		d.runtimes = next
 	}
 	d.mu.Unlock()
 
 	d.logger.Info("daemon registered", "daemon_id", daemonID, "runtimes", len(resp.Runtimes))
 
-	// Sync local 3-root skills for each registered agent.
+	// Sync local 3-root skills for each registered agent. When scanning succeeds
+	// with 0 skills after skills previously existed, explicitly sync an empty
+	// slice so deleted skills are removed on the gateway.
 	for _, rt := range resp.Runtimes {
 		if rt.AgentID == "" {
 			continue
 		}
+		if !scanOKByPlatform[rt.Platform] {
+			continue
+		}
 		skills := skillsByPlatform[rt.Platform]
 		if len(skills) == 0 {
-			continue
+			if !prevHadSkillsByRuntimeID[rt.RuntimeID] && !prevHadSkillsByPlatform[rt.Platform] {
+				continue
+			}
+			skills = []protocol.SkillEntry{}
 		}
 		syncCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		if err := d.client.SyncAgentSkills(syncCtx, rt.AgentID, skills); err != nil {
@@ -517,12 +732,17 @@ func (d *Daemon) claimAndDispatch(ctx context.Context) error {
 		}
 		lease := leases[used]
 		used++
+		// Register active task synchronously BEFORE dispatching the goroutine so
+		// an immediate daemon:task_cancel or supplement hint arriving over WS is
+		// never dropped while the goroutine is still starting.
+		taskCtx, taskCancel := context.WithCancel(ctx)
+		handle := d.registerActiveTask(t.TaskID, taskCancel)
 		d.inFlightWG.Add(1)
 		go func() {
 			defer d.inFlightWG.Done()
 			defer d.releaseHeldTask(t.TaskID)
 			defer lease.release()
-			d.executeTask(ctx, t)
+			d.executeTaskWithHandle(ctx, taskCtx, taskCancel, handle, t)
 		}()
 	}
 	for i := used; i < len(leases); i++ {
@@ -535,6 +755,22 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, max
 	if maxTasks <= 0 || len(runtimeIDs) == 0 {
 		return nil, nil
 	}
+
+	bypassWSOnce := false
+	if retryAfterNanos := d.wsClaimHTTPFallbackAfter.Load(); retryAfterNanos > 0 {
+		retryAfter := time.Unix(0, retryAfterNanos)
+		now := time.Now()
+		if now.Before(retryAfter) {
+			d.logger.Debug("ws claim outcome uncertain; waiting cooldown before HTTP fallback",
+				"retry_after", retryAfter.Sub(now).Round(time.Millisecond))
+			return nil, nil
+		}
+		if d.wsClaimHTTPFallbackAfter.CompareAndSwap(retryAfterNanos, 0) {
+			bypassWSOnce = true
+			d.logger.Debug("previous ws claim outcome uncertain; using one-shot HTTP fallback")
+		}
+	}
+
 	req := protocol.ClaimTaskRequest{
 		RuntimeID:  runtimeIDs[0],
 		RuntimeIDs: runtimeIDs,
@@ -552,7 +788,7 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, max
 		}
 	}
 
-	if d.wsRPC.connected() {
+	if !bypassWSOnce && d.wsRPC.connected() {
 		var resp protocol.ClaimTaskResponse
 		status, err := d.wsRPC.Call(ctx, "tasks.claim", 8*time.Second, req, &resp)
 		if err == nil {
@@ -569,11 +805,25 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, max
 			}
 			return claimed, nil
 		}
-		// Never HTTP-fallback after a sent frame lost its connection, to avoid double-claiming.
-		// Mark claim recovery pending so the next claim sends held_task_ids for instant server recovery.
+		// Never HTTP-fallback immediately after a sent frame lost its connection,
+		// to avoid double-claiming. Schedule a bounded cooldown followed by a
+		// one-shot HTTP fallback carrying held_task_ids + recoverUndelivered.
 		if errors.Is(err, errWSRPCUncertain) {
 			if ctx.Err() == nil {
 				d.markClaimRecoveryPending()
+				delay := wsClaimUncertainFallbackDelay
+				if delay < 0 {
+					delay = 0
+				}
+				d.wsClaimHTTPFallbackAfter.Store(time.Now().Add(delay).UnixNano())
+				if delay > 0 {
+					time.AfterFunc(delay, func() {
+						signalPollerWakeup(d.pollWakeup)
+					})
+				} else {
+					signalPollerWakeup(d.pollWakeup)
+				}
+				d.logger.Debug("ws tasks.claim outcome uncertain; delaying one-shot HTTP fallback", "retry_after", delay)
 			}
 			return nil, err
 		}
@@ -601,8 +851,14 @@ func (d *Daemon) claimTasksWSFirst(ctx context.Context, runtimeIDs []string, max
 }
 
 func (d *Daemon) registerActiveTask(taskID string, cancel context.CancelFunc) *activeTaskHandle {
-	h := &activeTaskHandle{cancel: cancel}
+	h := &activeTaskHandle{
+		cancel:           cancel,
+		supplementNotify: make(chan struct{}, 1),
+	}
 	d.mu.Lock()
+	if d.activeTasks == nil {
+		d.activeTasks = make(map[string]*activeTaskHandle)
+	}
 	d.activeTasks[taskID] = h
 	d.mu.Unlock()
 	return h
@@ -623,8 +879,66 @@ func (d *Daemon) cancelTask(taskID string) {
 		return
 	}
 	d.logger.Info("cancelling active task", "task_id", taskID)
-	h.cancelled.Store(true)
+	h.userCancelled.Store(true)
 	h.cancel()
+}
+
+func (d *Daemon) activeTaskIDs() []string {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if len(d.activeTasks) == 0 {
+		return nil
+	}
+	ids := make([]string, 0, len(d.activeTasks))
+	for id := range d.activeTasks {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+// reconcileActiveTaskCancellations polls GET /api/v1/daemon/tasks/{id}/status
+// for every currently active task after a WebSocket reconnect so cancellations
+// issued while the socket was down are honored promptly. Older gateways that
+// return 404 route-not-found are ignored cleanly.
+func (d *Daemon) reconcileActiveTaskCancellations(ctx context.Context) {
+	if d == nil || d.client == nil {
+		return
+	}
+	taskIDs := d.activeTaskIDs()
+	if len(taskIDs) == 0 {
+		return
+	}
+	for _, taskID := range taskIDs {
+		if ctx.Err() != nil {
+			return
+		}
+		reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		status, err := d.client.GetTaskStatus(reqCtx, taskID)
+		cancel()
+		if err != nil {
+			if isExplicitTaskNotFoundAPIError(err) {
+				d.logger.Info("reconcile: active task missing on gateway; cancelling locally", "task_id", taskID)
+				d.cancelTask(taskID)
+			} else if ctx.Err() == nil {
+				d.logger.Debug("reconcile: task status check failed", "task_id", taskID, "error", err)
+			}
+			continue
+		}
+		if status == nil {
+			// Endpoint not supported on this gateway version; stop probing remaining tasks.
+			return
+		}
+		switch strings.ToLower(strings.TrimSpace(status.Status)) {
+		case "cancelling", "canceling", "cancelled", "canceled", "aborted":
+			d.logger.Info("reconcile: active task was cancelled during disconnect; cancelling locally", "task_id", taskID, "status", status.Status)
+			d.cancelTask(taskID)
+		default:
+			if status.Cancelled || status.Terminal {
+				d.logger.Info("reconcile: active task is no longer active on gateway; cancelling locally", "task_id", taskID, "status", status.Status, "terminal", status.Terminal)
+				d.cancelTask(taskID)
+			}
+		}
+	}
 }
 
 func (d *Daemon) notifyTaskSupplement(taskID string) {
@@ -637,6 +951,120 @@ func (d *Daemon) notifyTaskSupplement(taskID string) {
 	}
 	d.logger.Debug("marking mid-flight supplement pending for active task", "task_id", taskID)
 	h.hasPendingSupplement.Store(true)
+	if h.supplementNotify != nil {
+		select {
+		case h.supplementNotify <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func (d *Daemon) trackActiveWorkDir(dir string) func() {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return func() {}
+	}
+	clean = filepath.Clean(clean)
+	d.mu.Lock()
+	if d.activeWorkDirs == nil {
+		d.activeWorkDirs = make(map[string]int)
+	}
+	d.activeWorkDirs[clean]++
+	d.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.mu.Lock()
+			if n := d.activeWorkDirs[clean]; n <= 1 {
+				delete(d.activeWorkDirs, clean)
+			} else {
+				d.activeWorkDirs[clean] = n - 1
+			}
+			d.mu.Unlock()
+		})
+	}
+}
+
+func (d *Daemon) snapshotActiveWorkDirs() map[string]struct{} {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	if len(d.activeWorkDirs) == 0 {
+		return nil
+	}
+	out := make(map[string]struct{}, len(d.activeWorkDirs))
+	for dir, count := range d.activeWorkDirs {
+		if count > 0 {
+			out[dir] = struct{}{}
+		}
+	}
+	return out
+}
+
+func (d *Daemon) snapshotActiveGCProtectedDirs() map[string]struct{} {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make(map[string]struct{}, len(d.activeWorkDirs)+len(d.codexHomes)+len(d.inUseCodexScopes))
+	for dir, count := range d.activeWorkDirs {
+		if count > 0 {
+			out[dir] = struct{}{}
+		}
+	}
+	sessionsRoot := managedCodexSessionsRoot()
+	if sessionsRoot != "" {
+		addScopeStore := func(scopeKey string) {
+			restricted := strings.HasPrefix(scopeKey, "restricted:")
+			if store := codexSessionsStoreDirForScope(sessionsRoot, scopeKey, restricted); store != "" {
+				out[store] = struct{}{}
+			}
+		}
+		for scopeKey := range d.codexHomes {
+			addScopeStore(scopeKey)
+		}
+		for scopeKey, count := range d.inUseCodexScopes {
+			if count > 0 {
+				addScopeStore(scopeKey)
+			}
+		}
+	}
+	return out
+}
+
+func (d *Daemon) snapshotActiveCodexHomes() map[string]struct{} {
+	d.mu.RLock()
+	defer d.mu.RUnlock()
+	out := make(map[string]struct{}, len(d.codexHomes)+len(d.activeCodexHomes))
+	for _, dir := range d.codexHomes {
+		if trimmed := strings.TrimSpace(dir); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	for dir := range d.activeCodexHomes {
+		if trimmed := strings.TrimSpace(dir); trimmed != "" {
+			out[trimmed] = struct{}{}
+		}
+	}
+	return out
+}
+
+func (d *Daemon) trackActiveCodexHome(dir string) func() {
+	clean := strings.TrimSpace(dir)
+	if clean == "" {
+		return func() {}
+	}
+	d.mu.Lock()
+	if d.activeCodexHomes == nil {
+		d.activeCodexHomes = make(map[string]struct{})
+	}
+	d.activeCodexHomes[clean] = struct{}{}
+	d.mu.Unlock()
+	var once sync.Once
+	return func() {
+		once.Do(func() {
+			d.mu.Lock()
+			delete(d.activeCodexHomes, clean)
+			d.mu.Unlock()
+		})
+	}
 }
 
 func sessionMapKey(runtimeID, sessionKey string) string {
@@ -714,11 +1142,15 @@ func (d *Daemon) startTaskPrepareLeaseExtender(parentCtx context.Context, taskCl
 }
 
 func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask) {
+	taskCtx, taskCancel := context.WithCancel(parentCtx)
+	handle := d.registerActiveTask(task.TaskID, taskCancel)
+	d.executeTaskWithHandle(parentCtx, taskCtx, taskCancel, handle, task)
+}
+
+func (d *Daemon) executeTaskWithHandle(parentCtx, taskCtx context.Context, taskCancel context.CancelFunc, handle *activeTaskHandle, task protocol.DaemonTask) {
 	startedAt := time.Now()
 	taskLog := d.logger.With("task_id", task.TaskID, "runtime_id", task.RuntimeID, "platform", task.Platform)
 
-	taskCtx, taskCancel := context.WithCancel(parentCtx)
-	handle := d.registerActiveTask(task.TaskID, taskCancel)
 	defer func() {
 		taskCancel()
 		d.unregisterActiveTask(task.TaskID)
@@ -743,6 +1175,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	env := make(map[string]string)
 	var mcpConfig json.RawMessage
 	var customArgs []string
+	var authorizedCustomEnvKeys []string
 	var taskWarmPool *agent.WarmSessionPool
 
 	sidebarBrowserEnabled := false
@@ -768,11 +1201,19 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("harden private temp dir: %v", chmodErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
 			return
 		}
-		defer os.RemoveAll(privateTmpDir)
+		untrackPrivateTmp := d.trackActiveWorkDir(privateTmpDir)
+		defer func() {
+			untrackPrivateTmp()
+			_ = os.RemoveAll(privateTmpDir)
+		}()
 
 		env["TMPDIR"] = privateTmpDir
-		env["TMP"] = privateTmpDir
-		env["TEMP"] = privateTmpDir
+		env["CLAUDE_CODE_TMPDIR"] = privateTmpDir
+		// On Windows, keep system TMP/TEMP untouched so Git Bash /tmp stays intact.
+		if runtime.GOOS != "windows" {
+			env["TMP"] = privateTmpDir
+			env["TEMP"] = privateTmpDir
+		}
 		// Force strict empty MCP config so non-owner turns cannot inherit host
 		// ~/.claude.json or ~/.codex/config.toml MCP servers.
 		mcpConfig = json.RawMessage("{}")
@@ -799,6 +1240,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 					continue
 				}
 				env[k] = v
+				authorizedCustomEnvKeys = append(authorizedCustomEnvKeys, k)
 			}
 		}
 
@@ -806,11 +1248,12 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			mcpConfig = json.RawMessage(rawMCP)
 		}
 
-		// Security boundary: only owner turns receive access to local daemon MCP
-		// tools (interactive option cards, group scheduled jobs, and, when
-		// available, the owner's persistent Electron sidebar browser session and
-		// cookies).
-		if d.sidebarMcp != nil {
+		supportsManagedMcp := providerSupportsManagedMcp(platform, binding.version, customArgs, false)
+
+		// Security boundary: only owner turns on providers supporting managed
+		// MCP receive local daemon MCP tools (interactive option cards, group
+		// scheduled jobs, and the owner's persistent sidebar browser session).
+		if supportsManagedMcp && d.sidebarMcp != nil {
 			scopeID := strings.TrimSpace(task.GroupID)
 			if scopeID == "" {
 				scopeID = "global"
@@ -849,26 +1292,28 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		}
 
 		// Security boundary: only owner turns receive bundled Cua Driver native
-		// desktop control (stdio MCP + CLI PATH/socket). Non-owner group
-		// participants must never be able to control the owner's local desktop.
+		// desktop control (stdio MCP when supported + CLI PATH/socket).
 		if d.cuaDriver != nil {
-			merged, mergeErr := MergeCuaDriverMcpConfig(mcpConfig, d.cuaDriver)
-			if mergeErr != nil {
-				taskLog.Warn("failed merging cua-driver into existing mcp_config", "error", mergeErr)
-			}
-			if len(merged) > 0 {
-				mcpConfig = merged
-				ApplyCuaDriverCLIEnv(env, d.cuaDriver)
-				cuaDriverEnabled = true
+			ApplyCuaDriverCLIEnv(env, d.cuaDriver)
+			if supportsManagedMcp {
+				merged, mergeErr := MergeCuaDriverMcpConfig(mcpConfig, d.cuaDriver)
+				if mergeErr != nil {
+					taskLog.Warn("failed merging cua-driver into existing mcp_config", "error", mergeErr)
+				}
+				if len(merged) > 0 {
+					mcpConfig = merged
+					cuaDriverEnabled = true
+				}
 			}
 		}
 
 		// Security boundary: only owner turns inherit host-configured local MCP
-		// servers (Claude ~/.claude.json + enabled plugins, Codex config.toml,
-		// Cursor, OpenClaw, CodeArts) beneath managed ChatBot/Agent MCP servers.
-		// Runs before ensureManagedCodexHome mutates env["CODEX_HOME"].
+		// servers (Claude ~/.claude.json + <taskCwd>/.mcp.json + local project
+		// mcpServers + enabled plugins, Codex config.toml, Cursor, OpenClaw,
+		// CodeArts) beneath managed ChatBot/Agent MCP servers.
+		// Runs before Codex home provisioning mutates env["CODEX_HOME"].
 		if len(bytes.TrimSpace(mcpConfig)) > 0 {
-			if merged, mergeErr := mergeRuntimeAndAgentMcpConfig(strings.ToLower(strings.TrimSpace(platform)), binding.version, mcpConfig, env); mergeErr != nil {
+			if merged, mergeErr := mergeRuntimeAndAgentMcpConfigForWorkdir(strings.ToLower(strings.TrimSpace(platform)), binding.version, taskCwd, mcpConfig, env); mergeErr != nil {
 				taskLog.Warn("mcp_config: runtime merge failed; using managed configuration only", "provider", platform, "error", mergeErr)
 			} else {
 				mcpConfig = merged
@@ -876,8 +1321,48 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		}
 	}
 
+	untrackTaskCwd := d.trackActiveWorkDir(taskCwd)
+	defer untrackTaskCwd()
+
 	taskLog = taskLog.With("task_cwd", taskCwd)
 	taskLog.Info("resolved task execution directory", "restricted", restricted)
+
+	if strings.EqualFold(platform, "cursor") {
+		cursorAgentID := strings.TrimSpace(task.AgentID)
+		if cursorAgentID == "" {
+			cursorAgentID = strings.TrimSpace(binding.agentID)
+		}
+		if cursorAgentID == "" {
+			cursorAgentID = strings.TrimSpace(task.RuntimeID)
+		}
+		cursorCleanup, cursorErr := prepareCursorTaskMcpForAgent(taskCwd, cursorAgentID, mcpConfig, restricted, env, taskLog)
+		if cursorErr != nil {
+			d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare cursor MCP config: %v", cursorErr), string(taskfailure.ReasonEnvironmentPrepareFailed), false, "", time.Since(startedAt))
+			return
+		}
+		untrackCursorDir := d.trackActiveWorkDir(env["CURSOR_DATA_DIR"])
+		defer func() {
+			untrackCursorDir()
+			cursorCleanup()
+		}()
+	}
+
+	if strings.EqualFold(platform, "omp") {
+		ompCleanup, ompErr := prepareOmpTaskMcp(taskCwd, mcpConfig, restricted, env)
+		if ompErr != nil {
+			if restricted || strings.TrimSpace(task.AgentConfig.MCPConfigJSON) != "" || !strings.Contains(ompErr.Error(), "would overwrite existing") {
+				d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare omp MCP config: %v", ompErr), string(taskfailure.ReasonEnvironmentPrepareFailed), false, "", time.Since(startedAt))
+				return
+			}
+			taskLog.Warn("skipping managed omp MCP injection to preserve existing repository .omp/mcp.json", "error", ompErr)
+			askOptionsEnabled = false
+			sidebarBrowserEnabled = false
+			scheduleToolsEnabled = false
+			cuaDriverEnabled = false
+		} else {
+			defer ompCleanup()
+		}
+	}
 
 	if strings.EqualFold(platform, "codex") && strings.TrimSpace(env["CODEX_HOME"]) == "" {
 		scopeMode := "owner"
@@ -885,20 +1370,48 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			scopeMode = "restricted"
 		}
 		codexScopeKey := scopeMode + ":" + strings.TrimSpace(task.GroupID) + ":" + strings.TrimSpace(task.AgentID) + ":" + strings.TrimSpace(task.RuntimeID)
-		if managedHome, homeErr := d.ensureManagedCodexHome(codexScopeKey, priorSessionID, binding.version); homeErr != nil {
-			if restricted {
-				d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare isolated CODEX_HOME: %v", homeErr), string(taskfailure.ReasonAgentProcessFailure), false, "", time.Since(startedAt))
-				return
+		storeDir := codexSessionsStoreDirForScope(managedCodexSessionsRoot(), codexScopeKey, restricted)
+		sessionLock, lockErr := acquireCodexSessionWriterLock(taskCtx, storeDir, func() {
+			taskLog.Info("waiting for sibling Codex task on same session store", "scope", codexScopeKey)
+		})
+		if lockErr != nil {
+			userCancelled := handle.userCancelled.Load()
+			isDaemonShutdown := parentCtx.Err() != nil && !userCancelled
+			reason := string(taskfailure.ReasonEnvironmentPrepareFailed)
+			errMsg := fmt.Sprintf("acquire Codex session store lock: %v", lockErr)
+			if isDaemonShutdown {
+				reason = string(taskfailure.ReasonRuntimeRecovery)
+				errMsg = "daemon shutting down; task interrupted"
+			} else if userCancelled {
+				reason = ""
+				errMsg = "task cancelled"
 			}
-			taskLog.Warn("failed preparing isolated CODEX_HOME", "error", homeErr)
-		} else {
-			env["CODEX_HOME"] = managedHome
+			d.reportFailWithClient(taskClient, task.TaskID, errMsg, reason, userCancelled, "", time.Since(startedAt))
+			return
+		}
+		defer sessionLock.Release()
+
+		managedHome, ephemeralCodexHome, codexCleanup, homeErr := d.prepareTaskCodexHome(codexScopeKey, priorSessionID, binding.version, restricted, customArgs, env, authorizedCustomEnvKeys, taskLog)
+		if homeErr != nil {
+			d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare isolated CODEX_HOME: %v", homeErr), string(taskfailure.ReasonEnvironmentPrepareFailed), false, "", time.Since(startedAt))
+			return
+		}
+		if ephemeralCodexHome {
+			// Never park a live codex app-server in the warm pool against an
+			// ephemeral CODEX_HOME that codexCleanup() will delete when this
+			// turn exits.
+			taskWarmPool = nil
+		}
+		env["CODEX_HOME"] = managedHome
+		if codexCleanup != nil {
+			defer codexCleanup()
 		}
 	}
 
 	agentCfg := agent.Config{
 		ExecutablePath: binding.path,
 		CLIVersion:     binding.version,
+		CodexVersion:   binding.version,
 		Env:            env,
 		Logger:         taskLog,
 		TaskID:         task.TaskID,
@@ -920,10 +1433,46 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		ThinkingLevel:              strings.TrimSpace(task.AgentConfig.ThinkingLevel),
 		CustomArgs:                 customArgs,
 		RestrictedMode:             restricted,
+		EnableTaskSupplement:       !restricted && providerSupportsLiveTaskSupplement(platform),
 		McpConfig:                  mcpConfig,
 		ResumeSessionID:            priorSessionID,
 		ResumeExpected:             priorSessionID != "",
+		SemanticInactivityTimeout:  d.resolveCodexSemanticInactivityTimeout(),
 		FirstTurnNoProgressTimeout: parseCodexFirstTurnTimeout(),
+	}
+
+	evictSession := func(sid string) {
+		sid = strings.TrimSpace(sid)
+		if sid == "" {
+			return
+		}
+		if d.warmPool != nil {
+			d.warmPool.Evict(platform, sid)
+		}
+		if taskWarmPool != nil && taskWarmPool != d.warmPool {
+			taskWarmPool.Evict(platform, sid)
+		}
+	}
+
+	// Gate OpenCode session resumes on a sane transcript clock so future
+	// timestamps never strand new prompts behind stale anchors.
+	if strings.EqualFold(platform, "opencode") && priorSessionID != "" {
+		checkClock := d.checkOpenCodeClockFn
+		if checkClock == nil {
+			checkClock = agent.CheckOpenCodeResumeClock
+		}
+		clockErr := checkClock(taskCtx, agentCfg, opts)
+		if errors.Is(clockErr, agent.ErrOpenCodeClockSkew) {
+			taskLog.Warn("OpenCode session has future timestamps; retiring session and starting fresh",
+				"retired_session_id", priorSessionID)
+			d.deleteSessionID(task.RuntimeID, task.SessionKey)
+			evictSession(priorSessionID)
+			priorSessionID = ""
+			opts.ResumeSessionID = ""
+			opts.ResumeExpected = false
+		} else if clockErr != nil {
+			taskLog.Warn("OpenCode resume clock check unavailable; continuing existing resume behavior", "error", clockErr)
+		}
 	}
 
 	var (
@@ -935,7 +1484,11 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			taskLog.Warn("failed creating attachment temp dir", "error", mkErr)
 		} else {
 			attDir = dir
-			defer os.RemoveAll(attDir)
+			untrackAttDir := d.trackActiveWorkDir(attDir)
+			defer func() {
+				untrackAttDir()
+				_ = os.RemoveAll(attDir)
+			}()
 			localAttachments = d.stageTaskAttachments(taskCtx, attDir, task.Attachments, taskLog)
 		}
 	}
@@ -963,7 +1516,11 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 			_ = os.RemoveAll(dir)
 		} else {
 			kbDir = dir
-			defer os.RemoveAll(kbDir)
+			untrackKBDir := d.trackActiveWorkDir(kbDir)
+			defer func() {
+				untrackKBDir()
+				_ = os.RemoveAll(kbDir)
+			}()
 		}
 		stagedKnowledgeFiles = d.stageKnowledgeFiles(taskCtx, kbDir, task.KnowledgeFiles, taskLog)
 	}
@@ -1011,6 +1568,14 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		if sid == "" {
 			return
 		}
+		// Never pin an unresumable ghost Codex session whose rollout file does
+		// not exist yet on disk.
+		if strings.EqualFold(platform, "codex") {
+			if codexHome := strings.TrimSpace(env["CODEX_HOME"]); codexHome != "" && !codexRolloutExists(codexHome, sid) {
+				taskLog.Debug("deferring early Codex session pin until rollout file exists", "session_id", sid)
+				return
+			}
+		}
 		pinnedSessionMu.Lock()
 		if pinnedSessionID == sid {
 			pinnedSessionMu.Unlock()
@@ -1035,14 +1600,58 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		}(sid)
 	}
 
-	var reasoningBuf strings.Builder
-	var fallbackTextBuf strings.Builder
-	var textMu sync.Mutex
+	var (
+		reasoningBuf    strings.Builder
+		fallbackTextBuf strings.Builder
+		textMu          sync.Mutex
+		msgSeq          atomic.Int64
+	)
+
+	claimSupplements := func(reqParent context.Context) ([]protocol.TaskSupplement, error) {
+		supCtx, supCancel := context.WithTimeout(reqParent, 5*time.Second)
+		supplements, supErr := taskClient.ClaimTaskSupplements(supCtx, task.TaskID)
+		supCancel()
+		if isAPIStatusError(supErr, 401) && taskClient != d.client && d.client != nil {
+			fbCtx, fbCancel := context.WithTimeout(reqParent, 5*time.Second)
+			supplements, supErr = d.client.ClaimTaskSupplements(fbCtx, task.TaskID)
+			fbCancel()
+		}
+		return supplements, supErr
+	}
+
+	var (
+		deferredSupMu sync.Mutex
+		deferredSups  []protocol.TaskSupplement
+	)
+	enqueueDeferredSupplements := func(sups []protocol.TaskSupplement) {
+		if len(sups) == 0 {
+			return
+		}
+		deferredSupMu.Lock()
+		deferredSups = append(deferredSups, sups...)
+		deferredSupMu.Unlock()
+	}
+	takeDeferredSupplements := func() []protocol.TaskSupplement {
+		deferredSupMu.Lock()
+		defer deferredSupMu.Unlock()
+		if len(deferredSups) == 0 {
+			return nil
+		}
+		out := deferredSups
+		deferredSups = nil
+		return out
+	}
 
 	runTurn := func(turnPrompt string, turnOpts agent.ExecOptions) (agent.Result, *taskOutputObserver, bool, int32, error) {
 		obs := &taskOutputObserver{}
 		obs.begin()
-		sess, execErr := backend.Execute(withTaskOutputObserver(taskCtx, obs), turnPrompt, turnOpts)
+
+		// Separate agentCtx from taskCtx so watchdog cancellation of the agent
+		// subprocess never aborts post-turn HTTP calls running on taskCtx.
+		agentCtx, agentCancel := context.WithCancel(taskCtx)
+		defer agentCancel()
+
+		sess, execErr := backend.Execute(withTaskOutputObserver(agentCtx, obs), turnPrompt, turnOpts)
 		if execErr != nil {
 			return agent.Result{}, obs, false, 0, execErr
 		}
@@ -1052,65 +1661,257 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		var inFlightTools atomic.Int32
 		var totalTools atomic.Int32
 		var wdFired atomic.Bool
+		var wdThreshold atomic.Int64
 
-		wdCtx, wdCancel := context.WithCancel(taskCtx)
-		defer wdCancel()
-		if d.cfg.IdleWatchdog > 0 {
-			go d.runIdleWatchdog(wdCtx, &lastActivityAt, &inFlightTools, &wdFired, taskCancel, sess.InterruptBackgroundTools, taskLog)
+		idleWindow := d.cfg.IdleWatchdog
+		if idleWindow > 0 && turnOpts.IdleWatchdogTimeout > 0 && turnOpts.IdleWatchdogTimeout < idleWindow {
+			idleWindow = turnOpts.IdleWatchdogTimeout
+		}
+		wdThreshold.Store(int64(idleWindow))
+
+		watchdogToolCount := inFlightTools.Load
+		if sess.ToolActivity != nil {
+			watchdogToolCount = func() int32 {
+				count, at := sess.ToolActivity()
+				advanceActivity(&lastActivityAt, at)
+				return count
+			}
 		}
 
+		handsOverTerminal := sess.TerminalObserved != nil
+		terminalObserved := sess.TerminalObserved
+		if terminalObserved == nil {
+			terminalObserved = func() bool { return false }
+		}
+
+		wdCtx, wdCancel := context.WithCancel(agentCtx)
+		defer wdCancel()
+		if idleWindow > 0 {
+			go d.runIdleWatchdog(
+				wdCtx,
+				idleWindow,
+				d.cfg.ToolWatchdog,
+				&lastActivityAt,
+				sess.SleepActivity,
+				watchdogToolCount,
+				&wdFired,
+				&wdThreshold,
+				agentCancel,
+				sess.Messages,
+				sess.InterruptBackgroundTools,
+				terminalObserved,
+				taskLog,
+			)
+		}
+
+		liveSupCtx, liveSupCancel := context.WithCancel(agentCtx)
+		liveSupDone := make(chan struct{})
+		if !restricted && sess.Supplement != nil && sess.SupplementReady != nil {
+			go func() {
+				defer close(liveSupDone)
+				d.runLiveTaskSupplementLoop(
+					liveSupCtx,
+					sess,
+					handle,
+					&lastActivityAt,
+					claimSupplements,
+					enqueueDeferredSupplements,
+					taskLog,
+				)
+			}()
+		} else {
+			close(liveSupDone)
+		}
+		stopLiveSupplements := func() {
+			liveSupCancel()
+			select {
+			case <-liveSupDone:
+			case <-time.After(2 * time.Second):
+			}
+		}
+		defer liveSupCancel()
+
+		drainCtx, drainCancel := context.WithCancel(context.Background())
+		defer drainCancel()
 		drainDone := make(chan struct{})
 		go func() {
 			defer close(drainDone)
-			d.drainTaskMessages(taskClient, task.TaskID, sess.Messages, obs, &lastActivityAt, &inFlightTools, &totalTools, &textMu, &reasoningBuf, &fallbackTextBuf, pinSessionEarly, taskLog)
+			d.drainTaskMessages(
+				drainCtx,
+				taskClient,
+				task.TaskID,
+				sess.Messages,
+				&msgSeq,
+				obs,
+				&lastActivityAt,
+				&inFlightTools,
+				&totalTools,
+				&textMu,
+				&reasoningBuf,
+				&fallbackTextBuf,
+				pinSessionEarly,
+				taskLog,
+			)
 		}()
 
-		var turnRes agent.Result
-		select {
-		case r, ok := <-sess.Result:
-			if ok {
-				turnRes = r
+		waitForDrain := func() {
+			grace := drainMessagesGraceTimeout
+			if grace <= 0 {
+				grace = 10 * time.Second
 			}
-		case <-taskCtx.Done():
+			select {
+			case <-drainDone:
+			case <-time.After(grace):
+				drainCancel()
+				select {
+				case <-drainDone:
+				case <-time.After(12 * time.Second):
+					taskLog.Warn("message drain did not stop after cancel; completing anyway")
+				}
+			}
+		}
+
+		cleanupUnconfirmedResult := func() agent.Result {
+			return agent.Result{
+				Status:     "cleanup_unconfirmed",
+				Error:      "Runtime did not confirm process cleanup; background processes may still be running.",
+				DurationMs: time.Since(startedAt).Milliseconds(),
+			}
+		}
+
+		awaitResultAfterCancel := func() (agent.Result, bool, bool) {
+			budget := 10 * time.Second
+			if handsOverTerminal || sess.CleanupRequired {
+				budget = terminalResultHandoffBudget
+			}
+			timer := time.NewTimer(budget)
+			defer timer.Stop()
 			select {
 			case r, ok := <-sess.Result:
-				if ok {
-					turnRes = r
+				if !ok {
+					return agent.Result{}, false, false
 				}
-			case <-time.After(10 * time.Second):
-				turnRes = agent.Result{
-					Status:     "cancelled",
-					Error:      "task cancelled",
-					DurationMs: time.Since(startedAt).Milliseconds(),
+				return r, true, terminalObserved()
+			case <-timer.C:
+				return agent.Result{}, false, false
+			}
+		}
+
+		var (
+			turnRes         agent.Result
+			effectiveWDFire bool
+		)
+		select {
+		case r, ok := <-sess.Result:
+			wdCancel()
+			stopLiveSupplements()
+			waitForDrain()
+			if !ok {
+				switch {
+				case sess.CleanupRequired:
+					turnRes = cleanupUnconfirmedResult()
+				case wdFired.Load():
+					effectiveWDFire = true
+					turnRes = agent.Result{
+						Status:     "idle_watchdog",
+						Error:      idleWatchdogReason(time.Duration(wdThreshold.Load())),
+						DurationMs: time.Since(startedAt).Milliseconds(),
+					}
+				case taskCtx.Err() != nil:
+					turnRes = agent.Result{
+						Status:     "cancelled",
+						Error:      "task cancelled",
+						DurationMs: time.Since(startedAt).Milliseconds(),
+					}
+				default:
+					turnRes = agent.Result{
+						Status:     "failed",
+						Error:      "agent session closed without returning a result",
+						DurationMs: time.Since(startedAt).Milliseconds(),
+					}
+				}
+			} else if r.Status == "completed" || terminalObserved() {
+				// Completed / authoritative terminal outcome outranks a racing watchdog.
+				turnRes = r
+				effectiveWDFire = false
+			} else if wdFired.Load() && r.Status != "cleanup_unconfirmed" {
+				turnRes = r
+				turnRes.Status = "idle_watchdog"
+				if turnRes.Error == "" {
+					turnRes.Error = idleWatchdogReason(time.Duration(wdThreshold.Load()))
+				}
+				effectiveWDFire = true
+			} else {
+				turnRes = r
+			}
+		case <-agentCtx.Done():
+			wdCancel()
+			stopLiveSupplements()
+			r, delivered, authoritative := awaitResultAfterCancel()
+			waitForDrain()
+			if delivered {
+				switch {
+				case r.Status == "completed" || authoritative:
+					turnRes = r
+					effectiveWDFire = false
+				case r.Status == "cleanup_unconfirmed":
+					turnRes = r
+				case wdFired.Load():
+					turnRes = r
+					turnRes.Status = "idle_watchdog"
+					if turnRes.Error == "" {
+						turnRes.Error = idleWatchdogReason(time.Duration(wdThreshold.Load()))
+					}
+					effectiveWDFire = true
+				default:
+					turnRes = r
+					if turnRes.Status == "" {
+						turnRes.Status = "cancelled"
+					}
+				}
+			} else {
+				switch {
+				case sess.CleanupRequired:
+					turnRes = cleanupUnconfirmedResult()
+				case wdFired.Load():
+					effectiveWDFire = true
+					turnRes = agent.Result{
+						Status:     "idle_watchdog",
+						Error:      idleWatchdogReason(time.Duration(wdThreshold.Load())),
+						DurationMs: time.Since(startedAt).Milliseconds(),
+					}
+				default:
+					turnRes = agent.Result{
+						Status:     "cancelled",
+						Error:      "task cancelled",
+						DurationMs: time.Since(startedAt).Milliseconds(),
+					}
 				}
 			}
 		}
 
-		wdCancel()
-		select {
-		case <-drainDone:
-		case <-time.After(10 * time.Second):
-			taskLog.Warn("message drain timed out before terminal report")
-		}
-		return turnRes, obs, wdFired.Load(), totalTools.Load(), nil
-	}
-
-	evictSession := func(sid string) {
-		sid = strings.TrimSpace(sid)
-		if taskWarmPool != nil && sid != "" {
-			taskWarmPool.Evict(platform, sid)
-		}
+		return turnRes, obs, effectiveWDFire, totalTools.Load(), nil
 	}
 
 	res, observer, wdFired, toolCount, err := runTurn(prompt, opts)
 	if err != nil {
-		cancelled := handle.cancelled.Load() || errors.Is(taskCtx.Err(), context.Canceled)
+		userCancelled := handle.userCancelled.Load()
+		isDaemonShutdown := parentCtx.Err() != nil && !userCancelled
+		cancelled := userCancelled
 		reason := string(taskfailure.Classify(err.Error()))
-		d.reportFailWithClient(taskClient, task.TaskID, err.Error(), reason, cancelled, priorSessionID, time.Since(startedAt))
+		errMsg := err.Error()
+		if isDaemonShutdown {
+			cancelled = false
+			reason = string(taskfailure.ReasonRuntimeRecovery)
+			if errMsg == "" || errors.Is(err, context.Canceled) {
+				errMsg = "daemon shutting down; task interrupted"
+			}
+		}
+		d.reportFailWithClient(taskClient, task.TaskID, errMsg, reason, cancelled, priorSessionID, time.Since(startedAt))
 		return
 	}
 
-	if !handle.cancelled.Load() && !wdFired && shouldRetryWithFreshSession(res, priorSessionID, toolCount, platform) {
+	if !handle.userCancelled.Load() && parentCtx.Err() == nil && !wdFired && shouldRetryWithFreshSession(res, priorSessionID, toolCount, platform) {
 		firstResult := res
 		firstUsage := res.Usage
 		firstTools := toolCount
@@ -1173,43 +1974,39 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	// Drain any mid-flight supplements appended while the primary or follow-up turns were running
 	// (up to 3 bounded follow-up turns on the same CLI session).
 	// Check ClaimTaskSupplements after every completed turn so supplements persisted during a brief
-	// WS disconnect in round 0 or round >= 1 are never missed.
-	for round := 0; round < 3 && !handle.cancelled.Load() && !wdFired && res.Status == "completed"; round++ {
-		_ = handle.hasPendingSupplement.Swap(false)
-		supCtx, supCancel := context.WithTimeout(taskCtx, 5*time.Second)
-		supplements, supErr := taskClient.ClaimTaskSupplements(supCtx, task.TaskID)
-		supCancel()
-		if isAPIStatusError(supErr, 401) && taskClient != d.client && d.client != nil {
-			fbCtx, fbCancel := context.WithTimeout(taskCtx, 5*time.Second)
-			supplements, supErr = d.client.ClaimTaskSupplements(fbCtx, task.TaskID)
-			fbCancel()
+	// WS disconnect or arriving right as a live turn ended are never missed.
+	for round := 0; round < 3 && !handle.userCancelled.Load() && parentCtx.Err() == nil && !wdFired && res.Status == "completed"; round++ {
+		if _, poisoned := classifySessionPoisoning(platform, res); poisoned {
+			break
 		}
-		if supErr != nil || len(supplements) == 0 {
+		_ = handle.hasPendingSupplement.Swap(false)
+		supplements := takeDeferredSupplements()
+		claimed, supErr := claimSupplements(taskCtx)
+		if supErr == nil && len(claimed) > 0 {
+			supplements = append(supplements, claimed...)
+		}
+		if len(supplements) == 0 {
 			break
 		}
 		if res.SessionID != "" {
-			d.saveSessionID(task.RuntimeID, task.SessionKey, res.SessionID)
-		}
-		var sb strings.Builder
-		sb.WriteString("用户刚刚在执行过程中补充了以下要求，请基于刚才的上下文继续处理并给出完整回复：\n")
-		for _, s := range supplements {
-			if s.SenderName != "" {
-				sb.WriteString(fmt.Sprintf("- %s: %s\n", s.SenderName, s.Prompt))
-			} else {
-				sb.WriteString(fmt.Sprintf("- %s\n", s.Prompt))
+			if !strings.EqualFold(platform, "codex") || strings.TrimSpace(env["CODEX_HOME"]) == "" || waitForCodexRollout(env["CODEX_HOME"], res.SessionID) {
+				d.saveSessionID(task.RuntimeID, task.SessionKey, res.SessionID)
 			}
 		}
+		followPrompt := formatSupplementPrompt(supplements)
 		followOpts := opts
 		if res.SessionID != "" {
 			followOpts.ResumeSessionID = res.SessionID
 			followOpts.ResumeExpected = true
+			priorSessionID = res.SessionID
 		}
-		nextRes, nextObs, nextWD, _, nextErr := runTurn(sb.String(), followOpts)
+		nextRes, nextObs, nextWD, _, nextErr := runTurn(followPrompt, followOpts)
 		if nextErr != nil {
 			taskLog.Warn("supplement follow-up turn failed to start", "error", nextErr)
 			warnNote := fmt.Sprintf("> ⚠️ 补充指令启动失败：%v", nextErr)
 			combinedOutputs = append(combinedOutputs, warnNote)
 			_ = taskClient.PostTaskEvents(taskCtx, task.TaskID, []protocol.TaskEvent{{
+				Seq:     int(msgSeq.Add(1)),
 				Type:    protocol.TaskEventText,
 				Content: "\n\n" + warnNote,
 			}})
@@ -1258,7 +2055,7 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 	poisonReason, isPoisoned := classifySessionPoisoning(platform, poisonCheckRes)
 	silentRetire := shouldRetireSilentResume(res.Status, priorSessionID, silentFor, wasSilent)
-	retireSession := res.ResumeRejected || silentRetire || isPoisoned || (wdFired && priorSessionID != "")
+	retireSession := res.ResumeRejected || silentRetire || isPoisoned || ((wdFired || res.Status == "idle_watchdog") && priorSessionID != "")
 	if retireSession {
 		taskLog.Warn("retiring session for future turns",
 			"prior_session_id", priorSessionID,
@@ -1274,7 +2071,70 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		evictSession(res.SessionID)
 	}
 
-	if handle.cancelled.Load() || res.Status == "cancelled" || res.Status == "aborted" {
+	// Poisoned "completed" turns (e.g., "Prompt is too long", iteration limit,
+	// or fallback meta-message) must NOT report complete with poisoned output or
+	// session ID: retire the session, evict from warm pool, and fail the task.
+	if res.Status == "completed" && isPoisoned && !handle.userCancelled.Load() {
+		trimmedOut := strings.TrimSpace(poisonCheckRes.Output)
+		errMsg := trimmedOut
+		switch {
+		case poisonReason != "" && trimmedOut != "":
+			errMsg = fmt.Sprintf("[%s] %s", poisonReason, trimmedOut)
+		case poisonReason != "":
+			errMsg = fmt.Sprintf("agent finished with poisoned output (%s)", poisonReason)
+		case errMsg == "":
+			errMsg = "agent finished with poisoned output"
+		}
+		d.reportFailWithClient(taskClient, task.TaskID, errMsg, poisonReason, false, "", time.Duration(res.DurationMs)*time.Millisecond)
+		return
+	}
+
+	// Preserve completed turns BEFORE checking racing watchdog or daemon shutdown flags.
+	if res.Status == "completed" && !handle.userCancelled.Load() {
+		if !retireSession && res.SessionID != "" {
+			shouldSave := true
+			if strings.EqualFold(platform, "codex") {
+				if codexHome := strings.TrimSpace(env["CODEX_HOME"]); codexHome != "" && !waitForCodexRollout(codexHome, res.SessionID) {
+					taskLog.Warn("codex turn completed without rollout file on disk; skipping session persistence", "session_id", res.SessionID)
+					shouldSave = false
+				}
+			}
+			if shouldSave {
+				d.saveSessionID(task.RuntimeID, task.SessionKey, res.SessionID)
+			}
+		}
+
+		var usage map[string]protocol.TokenUsageEntry
+		if len(totalUsage) > 0 {
+			usage = totalUsage
+		}
+
+		compReq := protocol.TaskCompleteRequest{
+			Output:    finalOutput,
+			Reasoning: reasoning,
+			SessionID: res.SessionID,
+			Usage:     usage,
+		}
+		d.submitTerminalReport(taskClient, pendingTerminalReport{
+			TaskID:   task.TaskID,
+			Kind:     terminalReportKindComplete,
+			Complete: &compReq,
+		})
+		return
+	}
+
+	// Distinguish explicit user cancellation (daemon:task_cancel) from daemon
+	// shutdown (parentCtx cancelled while !userCancelled).
+	if parentCtx.Err() != nil && !handle.userCancelled.Load() {
+		errMsg := res.Error
+		if errMsg == "" || errMsg == "task cancelled" {
+			errMsg = "daemon shutting down; task interrupted"
+		}
+		d.reportFailWithClient(taskClient, task.TaskID, errMsg, string(taskfailure.ReasonRuntimeRecovery), false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		return
+	}
+
+	if handle.userCancelled.Load() || res.Status == "cancelled" || res.Status == "aborted" {
 		errMsg := res.Error
 		if errMsg == "" {
 			errMsg = "task cancelled"
@@ -1283,44 +2143,143 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 		return
 	}
 
-	if wdFired {
-		d.reportFailWithClient(taskClient, task.TaskID, "agent produced no output within idle watchdog window", string(taskfailure.ReasonTimeout), false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
-		return
-	}
-
-	if res.Status != "completed" {
+	if res.Status == "idle_watchdog" || wdFired {
 		errMsg := res.Error
 		if errMsg == "" {
-			errMsg = fmt.Sprintf("agent finished with status %q", res.Status)
+			errMsg = "agent produced no output within idle watchdog window"
 		}
-		reason := poisonReason
-		if reason == "" {
-			reason = string(taskfailure.Classify(errMsg))
-		}
-		d.reportFailWithClient(taskClient, task.TaskID, errMsg, reason, false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		d.reportFailWithClient(taskClient, task.TaskID, errMsg, string(taskfailure.ReasonTimeout), false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
 		return
 	}
 
-	if !retireSession && res.SessionID != "" {
-		d.saveSessionID(task.RuntimeID, task.SessionKey, res.SessionID)
+	if res.Status == "cleanup_unconfirmed" {
+		errMsg := res.Error
+		if errMsg == "" {
+			errMsg = "Runtime did not confirm process cleanup; background processes may still be running."
+		}
+		d.reportFailWithClient(taskClient, task.TaskID, errMsg, string(taskfailure.ReasonProcessCleanupUnconfirmed), false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+		return
 	}
 
-	var usage map[string]protocol.TokenUsageEntry
-	if len(totalUsage) > 0 {
-		usage = totalUsage
+	errMsg := res.Error
+	if errMsg == "" {
+		errMsg = fmt.Sprintf("agent finished with status %q", res.Status)
+	}
+	reason := poisonReason
+	if reason == "" {
+		reason = string(taskfailure.Classify(errMsg))
+	}
+	d.reportFailWithClient(taskClient, task.TaskID, errMsg, reason, false, res.SessionID, time.Duration(res.DurationMs)*time.Millisecond)
+}
+
+func formatSupplementPrompt(supplements []protocol.TaskSupplement) string {
+	var sb strings.Builder
+	sb.WriteString("用户刚刚在执行过程中补充了以下要求，请基于刚才的上下文继续处理并给出完整回复：\n")
+	for _, s := range supplements {
+		if s.SenderName != "" {
+			sb.WriteString(fmt.Sprintf("- %s: %s\n", s.SenderName, s.Prompt))
+		} else {
+			sb.WriteString(fmt.Sprintf("- %s\n", s.Prompt))
+		}
+	}
+	return sb.String()
+}
+
+func (d *Daemon) runLiveTaskSupplementLoop(
+	ctx context.Context,
+	sess *agent.Session,
+	handle *activeTaskHandle,
+	lastActivityAt *atomic.Int64,
+	claimFn func(context.Context) ([]protocol.TaskSupplement, error),
+	deferFn func([]protocol.TaskSupplement),
+	taskLog *slog.Logger,
+) {
+	if sess == nil || sess.Supplement == nil || sess.SupplementReady == nil {
+		return
 	}
 
-	compReq := protocol.TaskCompleteRequest{
-		Output:    finalOutput,
-		Reasoning: reasoning,
-		SessionID: res.SessionID,
-		Usage:     usage,
+	readyTicker := time.NewTicker(50 * time.Millisecond)
+	for !sess.SupplementReady() {
+		select {
+		case <-ctx.Done():
+			readyTicker.Stop()
+			return
+		case <-readyTicker.C:
+		}
 	}
-	d.submitTerminalReport(taskClient, pendingTerminalReport{
-		TaskID:   task.TaskID,
-		Kind:     terminalReportKindComplete,
-		Complete: &compReq,
-	})
+	readyTicker.Stop()
+
+	pollTicker := time.NewTicker(5 * time.Second)
+	defer pollTicker.Stop()
+
+	deliver := func() bool {
+		if !sess.SupplementReady() || ctx.Err() != nil {
+			return false
+		}
+		supplements, err := claimFn(ctx)
+		if err != nil || len(supplements) == 0 {
+			return true
+		}
+		prompt := formatSupplementPrompt(supplements)
+		if err := sess.Supplement(ctx, prompt); err != nil {
+			if errors.Is(err, agent.ErrSupplementTurnEnded) || ctx.Err() != nil {
+				// Turn ended before provider accepted; hand off to post-turn follow-up loop.
+				deferFn(supplements)
+				return false
+			}
+			taskLog.Warn("live mid-turn supplement delivery failed; deferring to follow-up turn", "error", err)
+			deferFn(supplements)
+			return false
+		}
+		advanceActivity(lastActivityAt, awakeclock.Now())
+		taskLog.Info("delivered live mid-turn supplement", "count", len(supplements))
+		return true
+	}
+
+	if handle != nil && handle.hasPendingSupplement.Swap(false) {
+		if !deliver() {
+			return
+		}
+	}
+
+	var notifyCh <-chan struct{}
+	if handle != nil {
+		notifyCh = handle.supplementNotify
+	}
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-notifyCh:
+			if handle != nil {
+				_ = handle.hasPendingSupplement.Swap(false)
+			}
+			if !deliver() {
+				return
+			}
+		case <-pollTicker.C:
+			if handle != nil && handle.hasPendingSupplement.Swap(false) {
+				if !deliver() {
+					return
+				}
+			}
+		}
+	}
+}
+
+func waitForCodexRollout(codexHome, sessionID string) bool {
+	if codexRolloutExists(codexHome, sessionID) {
+		return true
+	}
+	deadline := time.Now().Add(codexRolloutCheckTimeout)
+	for time.Now().Before(deadline) {
+		time.Sleep(codexRolloutCheckInterval)
+		if codexRolloutExists(codexHome, sessionID) {
+			return true
+		}
+	}
+	return codexRolloutExists(codexHome, sessionID)
 }
 
 func (d *Daemon) reportFail(taskID, errMsg, failureReason string, cancelled bool, sessionID string, elapsed time.Duration) {
@@ -1347,9 +2306,11 @@ func (d *Daemon) reportFailWithClient(cli *Client, taskID, errMsg, failureReason
 }
 
 func (d *Daemon) drainTaskMessages(
+	drainCtx context.Context,
 	taskClient *Client,
 	taskID string,
 	messages <-chan agent.Message,
+	msgSeq *atomic.Int64,
 	observer *taskOutputObserver,
 	lastActivityAt *atomic.Int64,
 	inFlightTools *atomic.Int32,
@@ -1360,6 +2321,9 @@ func (d *Daemon) drainTaskMessages(
 	onSessionID func(sessionID string),
 	taskLog *slog.Logger,
 ) {
+	if msgSeq == nil {
+		msgSeq = &atomic.Int64{}
+	}
 	var (
 		mu                  sync.Mutex
 		batch               []protocol.TaskEvent
@@ -1368,7 +2332,6 @@ func (d *Daemon) drainTaskMessages(
 		pendingContent      strings.Builder
 		callIDToTool        = make(map[string]string)
 		callIDToParent      = make(map[string]string)
-		msgSeq              atomic.Int64
 	)
 
 	sealPendingLocked := func() {
@@ -1451,151 +2414,273 @@ func (d *Daemon) drainTaskMessages(
 		})
 	}
 
-	for msg := range messages {
-		lastActivityAt.Store(int64(awakeclock.Now()))
-		if onSessionID != nil && strings.TrimSpace(msg.SessionID) != "" {
-			onSessionID(msg.SessionID)
-		}
-		switch msg.Type {
-		case agent.MessageThinking:
-			if msg.Content != "" {
-				observer.markOutput()
-				if msg.ParentCallID == "" {
-					textMu.Lock()
-					reasoningBuf.WriteString(msg.Content)
-					textMu.Unlock()
+	for {
+		select {
+		case msg, ok := <-messages:
+			if !ok {
+				goto drainDone
+			}
+			advanceActivity(lastActivityAt, awakeclock.Now())
+			if onSessionID != nil && strings.TrimSpace(msg.SessionID) != "" {
+				onSessionID(msg.SessionID)
+			}
+			switch msg.Type {
+			case agent.MessageThinking:
+				if msg.Content != "" {
+					observer.markOutput()
+					if msg.ParentCallID == "" {
+						textMu.Lock()
+						reasoningBuf.WriteString(msg.Content)
+						textMu.Unlock()
+					}
+					appendPending(protocol.TaskEventThinking, msg.ParentCallID, msg.Content)
+					triggerFirstVisible()
 				}
-				appendPending(protocol.TaskEventThinking, msg.ParentCallID, msg.Content)
+			case agent.MessageText:
+				if msg.Content != "" {
+					observer.markOutput()
+					if msg.ParentCallID == "" {
+						textMu.Lock()
+						fallbackTextBuf.WriteString(msg.Content)
+						textMu.Unlock()
+					}
+					appendPending(protocol.TaskEventText, msg.ParentCallID, msg.Content)
+					triggerFirstVisible()
+				}
+			case agent.MessageToolUse:
+				observer.markOutput()
+				inFlightTools.Add(1)
+				if totalTools != nil {
+					totalTools.Add(1)
+				}
+				mu.Lock()
+				sealPendingLocked()
+				if msg.CallID != "" {
+					callIDToTool[msg.CallID] = msg.Tool
+					if msg.ParentCallID != "" {
+						callIDToParent[msg.CallID] = msg.ParentCallID
+					}
+				}
+				seq := int(msgSeq.Add(1))
+				batch = append(batch, protocol.TaskEvent{
+					Seq:          seq,
+					Type:         protocol.TaskEventToolUse,
+					CallID:       msg.CallID,
+					ParentCallID: msg.ParentCallID,
+					Tool:         msg.Tool,
+					Input:        redact.InputMap(msg.Input),
+				})
+				mu.Unlock()
+				triggerFirstVisible()
+			case agent.MessageToolResult:
+				observer.markOutput()
+				for {
+					cur := inFlightTools.Load()
+					if cur <= 0 || inFlightTools.CompareAndSwap(cur, cur-1) {
+						break
+					}
+				}
+				preview, _ := toolOutputPreview(msg.Output)
+				mu.Lock()
+				sealPendingLocked()
+				toolName := msg.Tool
+				if toolName == "" && msg.CallID != "" {
+					toolName = callIDToTool[msg.CallID]
+				}
+				parentCallID := msg.ParentCallID
+				if parentCallID == "" && msg.CallID != "" {
+					parentCallID = callIDToParent[msg.CallID]
+				}
+				seq := int(msgSeq.Add(1))
+				batch = append(batch, protocol.TaskEvent{
+					Seq:          seq,
+					Type:         protocol.TaskEventToolResult,
+					CallID:       msg.CallID,
+					ParentCallID: parentCallID,
+					Tool:         toolName,
+					Output:       preview,
+					IsError:      strings.EqualFold(msg.Status, "error") || strings.EqualFold(msg.Status, "failed"),
+				})
+				mu.Unlock()
+				triggerFirstVisible()
+			case agent.MessageError:
+				observer.markOutput()
+				mu.Lock()
+				sealPendingLocked()
+				seq := int(msgSeq.Add(1))
+				batch = append(batch, protocol.TaskEvent{
+					Seq:     seq,
+					Type:    protocol.TaskEventError,
+					Content: sanitizeText(redact.Text(msg.Content)),
+					IsError: true,
+				})
+				mu.Unlock()
 				triggerFirstVisible()
 			}
-		case agent.MessageText:
-			if msg.Content != "" {
-				observer.markOutput()
-				if msg.ParentCallID == "" {
-					textMu.Lock()
-					fallbackTextBuf.WriteString(msg.Content)
-					textMu.Unlock()
-				}
-				appendPending(protocol.TaskEventText, msg.ParentCallID, msg.Content)
-				triggerFirstVisible()
-			}
-		case agent.MessageToolUse:
-			observer.markOutput()
-			inFlightTools.Add(1)
-			if totalTools != nil {
-				totalTools.Add(1)
-			}
-			mu.Lock()
-			sealPendingLocked()
-			if msg.CallID != "" {
-				callIDToTool[msg.CallID] = msg.Tool
-				if msg.ParentCallID != "" {
-					callIDToParent[msg.CallID] = msg.ParentCallID
-				}
-			}
-			seq := int(msgSeq.Add(1))
-			batch = append(batch, protocol.TaskEvent{
-				Seq:          seq,
-				Type:         protocol.TaskEventToolUse,
-				CallID:       msg.CallID,
-				ParentCallID: msg.ParentCallID,
-				Tool:         msg.Tool,
-				Input:        redact.InputMap(msg.Input),
-			})
-			mu.Unlock()
-			triggerFirstVisible()
-		case agent.MessageToolResult:
-			observer.markOutput()
-			for {
-				cur := inFlightTools.Load()
-				if cur <= 0 || inFlightTools.CompareAndSwap(cur, cur-1) {
-					break
-				}
-			}
-			preview, _ := toolOutputPreview(msg.Output)
-			mu.Lock()
-			sealPendingLocked()
-			toolName := msg.Tool
-			if toolName == "" && msg.CallID != "" {
-				toolName = callIDToTool[msg.CallID]
-			}
-			parentCallID := msg.ParentCallID
-			if parentCallID == "" && msg.CallID != "" {
-				parentCallID = callIDToParent[msg.CallID]
-			}
-			seq := int(msgSeq.Add(1))
-			batch = append(batch, protocol.TaskEvent{
-				Seq:          seq,
-				Type:         protocol.TaskEventToolResult,
-				CallID:       msg.CallID,
-				ParentCallID: parentCallID,
-				Tool:         toolName,
-				Output:       preview,
-				IsError:      strings.EqualFold(msg.Status, "error") || strings.EqualFold(msg.Status, "failed"),
-			})
-			mu.Unlock()
-			triggerFirstVisible()
-		case agent.MessageError:
-			observer.markOutput()
-			mu.Lock()
-			sealPendingLocked()
-			seq := int(msgSeq.Add(1))
-			batch = append(batch, protocol.TaskEvent{
-				Seq:     seq,
-				Type:    protocol.TaskEventError,
-				Content: sanitizeText(redact.Text(msg.Content)),
-				IsError: true,
-			})
-			mu.Unlock()
-			triggerFirstVisible()
+		case <-drainCtx.Done():
+			goto drainDone
 		}
 	}
 
+drainDone:
 	close(done)
 	<-flusherDone
 	flush()
 }
 
-func (d *Daemon) runIdleWatchdog(
-	ctx context.Context,
-	lastActivityAt *atomic.Int64,
-	inFlightTools *atomic.Int32,
-	fired *atomic.Bool,
-	cancelTask context.CancelFunc,
-	interruptTools func() bool,
-	taskLog *slog.Logger,
-) {
-	checkEvery := 5 * time.Second
-	if d.cfg.IdleWatchdog < checkEvery {
-		checkEvery = d.cfg.IdleWatchdog / 2
-		if checkEvery <= 0 {
-			checkEvery = 100 * time.Millisecond
+func idleWatchdogReason(window time.Duration) string {
+	return fmt.Sprintf("agent produced no new messages for %s and message queue was empty; force-stopped by idle watchdog", window)
+}
+
+func idleWatchdogTickInterval(window time.Duration) time.Duration {
+	interval := window / 2
+	if interval > idleWatchdogMaxTick {
+		interval = idleWatchdogMaxTick
+	}
+	if interval <= 0 {
+		interval = window
+	}
+	return interval
+}
+
+func advanceActivity(last *atomic.Int64, at time.Duration) {
+	if last == nil {
+		return
+	}
+	for {
+		previous := last.Load()
+		if int64(at) <= previous || last.CompareAndSwap(previous, int64(at)) {
+			return
 		}
 	}
-	ticker := time.NewTicker(checkEvery)
+}
+
+func (d *Daemon) runIdleWatchdog(
+	agentCtx context.Context,
+	window, toolWindow time.Duration,
+	lastActivityAt *atomic.Int64,
+	sleepActivity func() (time.Duration, time.Duration, bool),
+	inFlightTools func() int32,
+	fired *atomic.Bool,
+	firedThreshold *atomic.Int64,
+	cancelAgent context.CancelFunc,
+	messages <-chan agent.Message,
+	interruptTools func() bool,
+	terminalObserved func() bool,
+	taskLog *slog.Logger,
+) {
+	d.runIdleWatchdogWithClock(
+		agentCtx,
+		window,
+		toolWindow,
+		lastActivityAt,
+		sleepActivity,
+		inFlightTools,
+		fired,
+		firedThreshold,
+		cancelAgent,
+		messages,
+		interruptTools,
+		terminalObserved,
+		taskLog,
+		awakeclock.Now,
+	)
+}
+
+func (d *Daemon) runIdleWatchdogWithClock(
+	agentCtx context.Context,
+	window, toolWindow time.Duration,
+	lastActivityAt *atomic.Int64,
+	sleepActivity func() (time.Duration, time.Duration, bool),
+	inFlightTools func() int32,
+	fired *atomic.Bool,
+	firedThreshold *atomic.Int64,
+	cancelAgent context.CancelFunc,
+	messages <-chan agent.Message,
+	interruptTools func() bool,
+	terminalObserved func() bool,
+	taskLog *slog.Logger,
+	awakeNow func() time.Duration,
+) {
+	effectiveLast := func(now time.Duration) time.Duration {
+		if sleepActivity != nil {
+			changed, deadline, active := sleepActivity()
+			advanceActivity(lastActivityAt, changed)
+			if active {
+				return max(time.Duration(lastActivityAt.Load()), min(now, deadline))
+			}
+		}
+		return time.Duration(lastActivityAt.Load())
+	}
+
+	tickWindow := window
+	if toolWindow > 0 && toolWindow < tickWindow {
+		tickWindow = toolWindow
+	}
+	ticker := time.NewTicker(idleWatchdogTickInterval(tickWindow))
 	defer ticker.Stop()
 
 	for {
 		select {
-		case <-ctx.Done():
+		case <-agentCtx.Done():
 			return
 		case <-ticker.C:
-			silent := awakeclock.Now() - time.Duration(lastActivityAt.Load())
-			limit := d.cfg.IdleWatchdog
-			if inFlightTools.Load() > 0 && d.cfg.ToolWatchdog > limit {
-				limit = d.cfg.ToolWatchdog
+			threshold := window
+			toolInFlight := inFlightTools != nil && inFlightTools() > 0
+			if toolInFlight {
+				// ToolWatchdog == 0 explicitly disables killing active tool calls;
+				// do not fall back to IdleWatchdog while tools are in flight.
+				if toolWindow <= 0 {
+					continue
+				}
+				threshold = toolWindow
 			}
-			if silent < limit {
+			now := awakeNow()
+			last := effectiveLast(now)
+			idleFor := now - last
+			if idleFor < threshold {
 				continue
 			}
-			if inFlightTools.Load() > 0 && interruptTools != nil && interruptTools() {
-				lastActivityAt.Store(int64(awakeclock.Now()))
+			// A buffered-but-undrained message means the drain loop is behind,
+			// not that the backend hung.
+			if len(messages) > 0 {
+				continue
+			}
+			if agentCtx.Err() != nil {
+				return
+			}
+			if terminalObserved != nil && terminalObserved() {
+				return
+			}
+			if toolInFlight && interruptTools != nil && interruptTools() {
+				advanceActivity(lastActivityAt, awakeNow())
 				taskLog.Warn("interrupted long-running background tools; extending watchdog window")
 				continue
 			}
-			taskLog.Warn("idle watchdog triggered; cancelling silent task", "silent_for", silent, "limit", limit)
+			if agentCtx.Err() != nil {
+				return
+			}
+			currentToolInFlight := inFlightTools != nil && inFlightTools() > 0
+			currentActivity := effectiveLast(now)
+			if currentActivity != last || currentToolInFlight != toolInFlight || len(messages) > 0 {
+				continue
+			}
+			if agentCtx.Err() != nil {
+				return
+			}
+			if terminalObserved != nil && terminalObserved() {
+				return
+			}
+			taskLog.Warn("idle watchdog triggered; cancelling silent task",
+				"silent_for", idleFor,
+				"limit", threshold,
+				"tool_in_flight", toolInFlight,
+			)
+			if firedThreshold != nil {
+				firedThreshold.Store(int64(threshold))
+			}
 			fired.Store(true)
-			cancelTask()
+			cancelAgent()
 			return
 		}
 	}
@@ -1783,15 +2868,114 @@ func hasNonNullJSON(raw json.RawMessage) bool {
 	return len(trimmed) > 0 && !bytes.Equal(trimmed, []byte("null"))
 }
 
-func (d *Daemon) ensureManagedCodexHome(scopeKey, resumeSessionID, codexVersion string) (string, error) {
+func (d *Daemon) prepareTaskCodexHome(
+	scopeKey, resumeSessionID, codexVersion string,
+	restricted bool,
+	customArgs []string,
+	env map[string]string,
+	authorizedEnvKeys []string,
+	logger *slog.Logger,
+) (codexHome string, ephemeral bool, cleanup func(), err error) {
+	if logger == nil {
+		logger = d.logger
+	}
+	if restricted {
+		dir, cleanupFn, err := preparePerTaskCodexHome(codexHomePrepareOptions{
+			ScopeKey:        scopeKey,
+			ResumeSessionID: resumeSessionID,
+			CodexVersion:    codexVersion,
+			Restricted:      true,
+			Logger:          logger,
+			ActiveHomes:     d.snapshotActiveCodexHomes(),
+		})
+		if err != nil {
+			return "", true, nil, err
+		}
+		untrack := d.trackActiveCodexHome(dir)
+		return dir, true, func() {
+			untrack()
+			if cleanupFn != nil {
+				cleanupFn()
+			}
+		}, nil
+	}
+
+	d.mu.Lock()
+	if d.inUseCodexScopes == nil {
+		d.inUseCodexScopes = make(map[string]int)
+	}
+	concurrent := d.inUseCodexScopes[scopeKey] > 0
+	if !concurrent {
+		d.inUseCodexScopes[scopeKey] = 1
+	}
+	d.mu.Unlock()
+
+	if concurrent {
+		dir, cleanupFn, err := preparePerTaskCodexHome(codexHomePrepareOptions{
+			ScopeKey:        scopeKey,
+			ResumeSessionID: resumeSessionID,
+			CodexVersion:    codexVersion,
+			Restricted:      false,
+			CustomArgs:      customArgs,
+			CustomEnv:       env,
+			AllowedEnvKeys:  authorizedEnvKeys,
+			Logger:          logger,
+			ActiveHomes:     d.snapshotActiveCodexHomes(),
+		})
+		if err != nil {
+			return "", true, nil, err
+		}
+		untrack := d.trackActiveCodexHome(dir)
+		return dir, true, func() {
+			untrack()
+			if cleanupFn != nil {
+				cleanupFn()
+			}
+		}, nil
+	}
+
+	releaseScope := func() {
+		d.mu.Lock()
+		if n := d.inUseCodexScopes[scopeKey]; n <= 1 {
+			delete(d.inUseCodexScopes, scopeKey)
+		} else {
+			d.inUseCodexScopes[scopeKey] = n - 1
+		}
+		d.mu.Unlock()
+	}
+
+	dir, err := d.ensureReusableOwnerCodexHome(scopeKey, resumeSessionID, codexVersion, customArgs, env, authorizedEnvKeys, logger)
+	if err != nil {
+		releaseScope()
+		return "", false, nil, err
+	}
+	return dir, false, releaseScope, nil
+}
+
+func (d *Daemon) ensureReusableOwnerCodexHome(
+	scopeKey, resumeSessionID, codexVersion string,
+	customArgs []string,
+	env map[string]string,
+	authorizedEnvKeys []string,
+	logger *slog.Logger,
+) (string, error) {
 	d.codexHomeMu.Lock()
 	defer d.codexHomeMu.Unlock()
 
-	srcDir := strings.TrimSpace(os.Getenv("CODEX_HOME"))
-	if srcDir == "" {
-		if home, homeErr := os.UserHomeDir(); homeErr == nil && home != "" {
-			srcDir = filepath.Join(home, ".codex")
-		}
+	if logger == nil {
+		logger = d.logger
+	}
+	srcDir := resolveSharedCodexHome()
+	opts := codexHomePrepareOptions{
+		ScopeKey:         scopeKey,
+		ResumeSessionID:  resumeSessionID,
+		CodexVersion:     codexVersion,
+		Restricted:       false,
+		CustomArgs:       customArgs,
+		CustomEnv:        env,
+		AllowedEnvKeys:   authorizedEnvKeys,
+		AllowTaskEnvFile: d.warmPool != nil,
+		Logger:           logger,
 	}
 
 	d.mu.RLock()
@@ -1799,7 +2983,12 @@ func (d *Daemon) ensureManagedCodexHome(scopeKey, resumeSessionID, codexVersion 
 	d.mu.RUnlock()
 	if existing != "" {
 		if info, err := os.Stat(existing); err == nil && info.IsDir() {
-			syncManagedCodexHome(existing, srcDir, resumeSessionID, codexVersion, d.logger)
+			if err := preparePerTaskCodexSessions(existing, srcDir, managedCodexSessionsRoot(), opts, logger); err != nil {
+				logger.Warn("codex-home: refresh persistent sessions dir failed", "dir", existing, "error", err)
+			}
+			if err := prepareOwnerCodexHomeContents(existing, srcDir, false, opts, logger); err != nil {
+				return "", err
+			}
 			return existing, nil
 		}
 	}
@@ -1809,7 +2998,7 @@ func (d *Daemon) ensureManagedCodexHome(scopeKey, resumeSessionID, codexVersion 
 		if err := os.MkdirAll(root, 0o700); err != nil {
 			root = ""
 		} else {
-			pruneStaleManagedCodexHomes(root, time.Now())
+			pruneStaleManagedCodexHomes(root, time.Now(), d.snapshotActiveCodexHomes())
 		}
 	}
 	dir, err := os.MkdirTemp(root, "home-*")
@@ -1821,7 +3010,13 @@ func (d *Daemon) ensureManagedCodexHome(scopeKey, resumeSessionID, codexVersion 
 		return "", err
 	}
 
-	syncManagedCodexHome(dir, srcDir, resumeSessionID, codexVersion, d.logger)
+	if err := preparePerTaskCodexSessions(dir, srcDir, managedCodexSessionsRoot(), opts, logger); err != nil {
+		logger.Warn("codex-home: prepare persistent sessions dir failed", "dir", dir, "error", err)
+	}
+	if err := prepareOwnerCodexHomeContents(dir, srcDir, true, opts, logger); err != nil {
+		_ = cleanupManagedCodexHome(dir)
+		return "", err
+	}
 
 	d.mu.Lock()
 	if d.codexHomes == nil {
@@ -1830,6 +3025,36 @@ func (d *Daemon) ensureManagedCodexHome(scopeKey, resumeSessionID, codexVersion 
 	d.codexHomes[scopeKey] = dir
 	d.mu.Unlock()
 	return dir, nil
+}
+
+func providerSupportsLiveTaskSupplement(platform string) bool {
+	switch strings.ToLower(strings.TrimSpace(platform)) {
+	case "claude", "codex", "pi", "omp", "grok":
+		return true
+	default:
+		return false
+	}
+}
+
+const defaultCodexSemanticInactivityCeiling = 10 * time.Minute
+
+func (d *Daemon) resolveCodexSemanticInactivityTimeout() time.Duration {
+	if raw := strings.TrimSpace(os.Getenv("CHATBOT_CODEX_SEMANTIC_INACTIVITY_TIMEOUT")); raw != "" {
+		if parsed, err := time.ParseDuration(raw); err == nil && parsed > 0 {
+			return parsed
+		}
+	}
+	timeout := defaultCodexSemanticInactivityCeiling
+	if d == nil {
+		return timeout
+	}
+	if d.cfg.IdleWatchdog > timeout {
+		timeout = d.cfg.IdleWatchdog
+	}
+	if d.cfg.ToolWatchdog > timeout {
+		timeout = d.cfg.ToolWatchdog
+	}
+	return timeout
 }
 
 func (d *Daemon) waitInFlight(timeout time.Duration) {

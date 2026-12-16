@@ -52,6 +52,45 @@ func TestClassifySessionPoisoning(t *testing.T) {
 	}); ok {
 		t.Fatalf("transient network failure must not poison session, got (%q, %v)", reason, ok)
 	}
+	if reason, ok := classifySessionPoisoning("codex", agent.Result{
+		Status: "failed",
+		Error:  agent.CodexSemanticInactivityMarker + ": no agent progress for 10m",
+	}); !ok || reason != FailureReasonCodexSemanticInactivity {
+		t.Fatalf("codex semantic inactivity timeout must poison session, got (%q, %v)", reason, ok)
+	}
+	if reason, ok := classifySessionPoisoning("Codex", agent.Result{
+		Status: "failed",
+		Error:  "CODEX APP-SERVER NO PROGRESS TIMEOUT after 120s",
+	}); !ok || reason != FailureReasonCodexSemanticInactivity {
+		t.Fatalf("codex first-turn no-progress timeout must poison session, got (%q, %v)", reason, ok)
+	}
+	if reason, ok := classifySessionPoisoning("claude", agent.Result{
+		Status: "failed",
+		Error:  agent.CodexSemanticInactivityMarker + ": quoted in message",
+	}); ok {
+		t.Fatalf("non-codex provider must not trigger classifyResumeUnsafeTimeout, got (%q, %v)", reason, ok)
+	}
+	if reason, ok := classifySessionPoisoning("codex", agent.Result{
+		Status: "failed",
+		Error:  "context deadline exceeded",
+	}); ok {
+		t.Fatalf("ordinary codex infrastructure timeout must not poison session, got (%q, %v)", reason, ok)
+	}
+}
+
+func TestClassifyResumeUnsafeTimeout(t *testing.T) {
+	if reason, ok := classifyResumeUnsafeTimeout("codex", agent.CodexSemanticInactivityMarker+": 10m"); !ok || reason != FailureReasonCodexSemanticInactivity {
+		t.Fatalf("got (%q, %v), want (%q, true)", reason, ok, FailureReasonCodexSemanticInactivity)
+	}
+	if reason, ok := classifyResumeUnsafeTimeout("codex", agent.CodexFirstTurnNoProgressMarker+": 120s"); !ok || reason != FailureReasonCodexSemanticInactivity {
+		t.Fatalf("got (%q, %v), want (%q, true)", reason, ok, FailureReasonCodexSemanticInactivity)
+	}
+	if reason, ok := classifyResumeUnsafeTimeout("codex", ""); ok {
+		t.Fatalf("empty error must not match, got (%q, %v)", reason, ok)
+	}
+	if reason, ok := classifyResumeUnsafeTimeout("claude", agent.CodexSemanticInactivityMarker); ok {
+		t.Fatalf("non-codex must not match, got (%q, %v)", reason, ok)
+	}
 }
 
 func TestShouldRetryWithFreshSession(t *testing.T) {

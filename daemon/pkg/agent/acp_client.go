@@ -578,9 +578,22 @@ var acpSessionScopedOptionIDs = []string{"allow_session", "approve_for_session"}
 //  3. an offered single-use reject_once — deny just this action rather than
 //     reply "cancelled", which other ACP backends read as cancelling the
 //     whole prompt turn.
+//
+// Some ACP agents also route interactive user questions through
+// session/request_permission for choices nobody is attached to make: Kimi
+// Code's AskUserQuestion (q0_opt_N answers + a q0_skip) and multi-option
+// plan_review (plan_opt_N), ZeroClaw's choice-N. Every answer is
+// kind=allow_once, so picking "the first allow_once" fabricated the user's
+// choice. Hence a request titled AskUserQuestion, or one offering several
+// allow_once options, is never granted: it falls through to step 3 (the
+// agent's skip / reject), which agents read as "dismissed without an answer".
+// An ordinary tool approval offers a single allow_once and is unaffected.
 func selectACPPermissionOption(params json.RawMessage) (optionID string, grant bool, ok bool) {
 	var p struct {
-		Options []acpPermissionOption `json:"options"`
+		Options  []acpPermissionOption `json:"options"`
+		ToolCall struct {
+			Title string `json:"title"`
+		} `json:"toolCall"`
 	}
 	if len(params) > 0 {
 		if err := json.Unmarshal(params, &p); err != nil {
@@ -588,20 +601,22 @@ func selectACPPermissionOption(params json.RawMessage) (optionID string, grant b
 		}
 	}
 
-	// 1. A known session-scoped grant id, if actually offered with a grant kind.
-	for _, want := range acpSessionScopedOptionIDs {
-		for _, opt := range p.Options {
-			if opt.OptionID == want && isACPGrantKind(opt.Kind) {
-				return opt.OptionID, true, true
+	if !isACPChoiceRequest(p.ToolCall.Title, p.Options) {
+		// 1. A known session-scoped grant id, if actually offered with a grant kind.
+		for _, want := range acpSessionScopedOptionIDs {
+			for _, opt := range p.Options {
+				if opt.OptionID == want && isACPGrantKind(opt.Kind) {
+					return opt.OptionID, true, true
+				}
 			}
 		}
-	}
-	// 2. Any single-use grant. kind=allow_once is inherently scoped to this
-	//    one action, so it is safe regardless of the (opaque) optionId — this
-	//    also covers agents that use non-standard option ids.
-	for _, opt := range p.Options {
-		if opt.OptionID != "" && strings.EqualFold(strings.TrimSpace(opt.Kind), acpKindAllowOnce) {
-			return opt.OptionID, true, true
+		// 2. The single-use grant. kind=allow_once is inherently scoped to
+		//    this one action, so it is safe regardless of the (opaque)
+		//    optionId — this also covers agents that use non-standard ids.
+		for _, opt := range p.Options {
+			if opt.OptionID != "" && strings.EqualFold(strings.TrimSpace(opt.Kind), acpKindAllowOnce) {
+				return opt.OptionID, true, true
+			}
 		}
 	}
 	// 3. No safe grant: deny THIS action by selecting an offered reject_once.
@@ -610,9 +625,27 @@ func selectACPPermissionOption(params json.RawMessage) (optionID string, grant b
 			return opt.OptionID, false, true
 		}
 	}
-	// 4. Nothing safely selectable (empty, malformed, permanent-only, or
-	//    reject_always-only). Signal the caller to return a protocol error.
+	// 4. Nothing safely selectable (empty, malformed, permanent-only,
+	//    reject_always-only, or a choice with no skip). Signal the caller to
+	//    return a protocol error.
 	return "", false, false
+}
+
+// isACPChoiceRequest reports whether a session/request_permission asks for a
+// choice between answers rather than approval of one action: it is titled
+// AskUserQuestion, or it offers more than one kind=allow_once option (an
+// approval has exactly one way to say "yes, once").
+func isACPChoiceRequest(title string, options []acpPermissionOption) bool {
+	if strings.EqualFold(strings.TrimSpace(title), "AskUserQuestion") {
+		return true
+	}
+	allowOnce := 0
+	for _, opt := range options {
+		if opt.OptionID != "" && strings.EqualFold(strings.TrimSpace(opt.Kind), acpKindAllowOnce) {
+			allowOnce++
+		}
+	}
+	return allowOnce > 1
 }
 
 // rejectACPPermissionOption is the fail-closed permission selector used when

@@ -68,6 +68,22 @@ func classifyResumeUnsafeTransport(provider, errMsg string) (string, bool) {
 	return "", false
 }
 
+// classifyResumeUnsafeTimeout reports whether a timeout means the recorded
+// session should not be resumed. Intentionally provider-specific: ordinary
+// daemon/backend timeouts are infrastructure-shaped and keep the resume
+// pointer so retries can continue the in-flight conversation.
+func classifyResumeUnsafeTimeout(provider, errMsg string) (string, bool) {
+	if strings.ToLower(strings.TrimSpace(provider)) != "codex" || errMsg == "" {
+		return "", false
+	}
+	lowered := strings.ToLower(errMsg)
+	if strings.Contains(lowered, strings.ToLower(agent.CodexSemanticInactivityMarker)) ||
+		strings.Contains(lowered, strings.ToLower(agent.CodexFirstTurnNoProgressMarker)) {
+		return FailureReasonCodexSemanticInactivity, true
+	}
+	return "", false
+}
+
 func classifySessionPoisoning(provider string, res agent.Result) (string, bool) {
 	if res.Status == "completed" {
 		return classifyPoisonedOutput(res.Output)
@@ -76,6 +92,9 @@ func classifySessionPoisoning(provider string, res agent.Result) (string, bool) 
 		return reason, true
 	}
 	if reason, ok := classifyResumeUnsafeTransport(provider, res.Error); ok {
+		return reason, true
+	}
+	if reason, ok := classifyResumeUnsafeTimeout(provider, res.Error); ok {
 		return reason, true
 	}
 	if reason, ok := classifyOpenCodeClockSkew(provider, res.Error); ok {

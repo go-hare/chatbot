@@ -12,7 +12,7 @@ import (
 
 const (
 	DefaultDaemonVersion      = "0.1.0"
-	DefaultMaxConcurrency     = 4
+	DefaultMaxConcurrency     = 20
 	DefaultPollInterval       = 15 * time.Second
 	DefaultHeartbeatInterval  = 20 * time.Second
 	DefaultEventFlushInterval = 150 * time.Millisecond
@@ -163,6 +163,9 @@ func SaveConfig(cfg SavedConfig) error {
 }
 
 func writeConfigAtomic(path string, data []byte) error {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to overwrite symlink %s", path)
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create config dir %s: %w", dir, err)
@@ -185,6 +188,11 @@ func writeConfigAtomic(path string, data []byte) error {
 		cleanup()
 		return fmt.Errorf("write temp config: %w", err)
 	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return fmt.Errorf("sync temp config: %w", err)
+	}
 	if err := tmpFile.Close(); err != nil {
 		cleanup()
 		return fmt.Errorf("close temp config: %w", err)
@@ -193,6 +201,7 @@ func writeConfigAtomic(path string, data []byte) error {
 		cleanup()
 		return fmt.Errorf("commit config: %w", err)
 	}
+	_ = syncTerminalReportDir(dir)
 	return nil
 }
 

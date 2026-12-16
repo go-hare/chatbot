@@ -206,6 +206,9 @@ func (s *SessionStore) persistLocked() error {
 }
 
 func writeSessionsAtomic(path string, data []byte) error {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return fmt.Errorf("refusing to overwrite symlink %s", path)
+	}
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return fmt.Errorf("create sessions dir %s: %w", dir, err)
@@ -228,6 +231,11 @@ func writeSessionsAtomic(path string, data []byte) error {
 		cleanup()
 		return fmt.Errorf("write temp sessions file: %w", err)
 	}
+	if err := tmpFile.Sync(); err != nil {
+		_ = tmpFile.Close()
+		cleanup()
+		return fmt.Errorf("sync temp sessions file: %w", err)
+	}
 	if err := tmpFile.Close(); err != nil {
 		cleanup()
 		return fmt.Errorf("close temp sessions file: %w", err)
@@ -236,5 +244,6 @@ func writeSessionsAtomic(path string, data []byte) error {
 		cleanup()
 		return fmt.Errorf("commit sessions file: %w", err)
 	}
+	_ = syncTerminalReportDir(dir)
 	return nil
 }

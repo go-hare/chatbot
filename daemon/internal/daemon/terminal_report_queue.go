@@ -124,9 +124,13 @@ func (s *pendingTerminalReportStore) now() time.Time {
 	return time.Now().UTC()
 }
 
-func (s *pendingTerminalReportStore) fileNameForTask(taskID string) string {
+func terminalReportFileNameForTask(taskID string) string {
 	sum := sha256.Sum256([]byte(strings.TrimSpace(taskID)))
 	return hex.EncodeToString(sum[:]) + ".json"
+}
+
+func (s *pendingTerminalReportStore) fileNameForTask(taskID string) string {
+	return terminalReportFileNameForTask(taskID)
 }
 
 func (s *pendingTerminalReportStore) filePathForTask(taskID string) string {
@@ -198,9 +202,8 @@ func writeFileAtomic(target string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	success = true
-	if df, dErr := os.Open(dir); dErr == nil {
-		_ = df.Sync()
-		_ = df.Close()
+	if err := syncTerminalReportDir(dir); err != nil {
+		return fmt.Errorf("sync terminal report dir: %w", err)
 	}
 	return nil
 }
@@ -215,7 +218,13 @@ func (s *pendingTerminalReportStore) delete(taskID string) error {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil
 	}
-	return err
+	if err != nil {
+		return err
+	}
+	if err := syncTerminalReportDir(s.dir); err != nil {
+		return fmt.Errorf("sync terminal report dir after delete: %w", err)
+	}
+	return nil
 }
 
 func (s *pendingTerminalReportStore) get(taskID string) (pendingTerminalReport, bool, error) {
@@ -246,8 +255,18 @@ func readTerminalReportFile(path string) (pendingTerminalReport, bool, error) {
 	if err := json.Unmarshal(raw, &rep); err != nil {
 		return pendingTerminalReport{}, false, err
 	}
+	if rep.Version != terminalReportVersion {
+		return pendingTerminalReport{}, false, fmt.Errorf("unsupported terminal report version %d in %s", rep.Version, filepath.Base(path))
+	}
 	if strings.TrimSpace(rep.TaskID) == "" {
 		return pendingTerminalReport{}, false, fmt.Errorf("terminal report %s missing taskId", path)
+	}
+	baseName := filepath.Base(path)
+	if idx := strings.Index(baseName, ".tmp."); idx >= 0 {
+		baseName = baseName[:idx]
+	}
+	if want := terminalReportFileNameForTask(rep.TaskID); baseName != want {
+		return pendingTerminalReport{}, false, fmt.Errorf("terminal report %s does not match taskId hash", filepath.Base(path))
 	}
 	return rep, true, nil
 }
@@ -267,30 +286,60 @@ func (s *pendingTerminalReportStore) list() ([]pendingTerminalReport, error) {
 		return nil, err
 	}
 
+	var errs []error
+	recovered := false
 	// Recover complete orphaned .tmp files if their primary .json does not exist.
+	// Corrupt or mismatched .tmp files are preserved and reported as errors so
+	// claimRecoveryHeldTaskIDs stays fail-closed and operators can inspect them.
 	for _, entry := range entries {
 		name := entry.Name()
-		if !strings.Contains(name, ".json.tmp.") {
+		if entry.IsDir() || !strings.Contains(name, ".json.tmp.") {
 			continue
 		}
 		tmpPath := filepath.Join(s.dir, name)
-		baseName := name[:strings.Index(name, ".tmp.")]
-		primaryPath := filepath.Join(s.dir, baseName)
-		if _, statErr := os.Lstat(primaryPath); statErr == nil {
-			_ = os.Remove(tmpPath)
+		rep, ok, rErr := readTerminalReportFile(tmpPath)
+		if rErr != nil || !ok {
+			if rErr != nil {
+				errs = append(errs, fmt.Errorf("recover interrupted terminal report %s: %w", name, rErr))
+			} else {
+				errs = append(errs, fmt.Errorf("recover interrupted terminal report %s: unreadable", name))
+			}
 			continue
 		}
-		if rep, ok, rErr := readTerminalReportFile(tmpPath); rErr == nil && ok {
-			_ = os.Rename(tmpPath, primaryPath)
-			_ = rep
-		} else if info, infoErr := entry.Info(); infoErr == nil && s.now().Sub(info.ModTime()) > 5*time.Minute {
-			_ = os.Remove(tmpPath)
+		baseName := name[:strings.Index(name, ".tmp.")]
+		primaryPath := filepath.Join(s.dir, baseName)
+		if existing, exists, pErr := readTerminalReportFile(primaryPath); pErr == nil && exists {
+			if strings.TrimSpace(existing.TaskID) != strings.TrimSpace(rep.TaskID) {
+				errs = append(errs, fmt.Errorf("interrupted terminal report %s conflicts with %s", name, baseName))
+				continue
+			}
+			if rmErr := os.Remove(tmpPath); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				errs = append(errs, fmt.Errorf("remove duplicate interrupted terminal report %s: %w", name, rmErr))
+				continue
+			}
+			recovered = true
+			continue
+		} else if pErr != nil {
+			errs = append(errs, fmt.Errorf("inspect existing terminal report %s while recovering %s: %w", baseName, name, pErr))
+			continue
+		}
+		_ = os.Chmod(tmpPath, 0o600)
+		if renErr := os.Rename(tmpPath, primaryPath); renErr != nil {
+			errs = append(errs, fmt.Errorf("recover interrupted terminal report %s: %w", name, renErr))
+			continue
+		}
+		recovered = true
+	}
+	if recovered {
+		if syncErr := syncTerminalReportDir(s.dir); syncErr != nil {
+			errs = append(errs, fmt.Errorf("sync terminal report dir after recovery: %w", syncErr))
 		}
 	}
 
 	entries, err = os.ReadDir(s.dir)
 	if err != nil {
-		return nil, err
+		errs = append(errs, err)
+		return nil, errors.Join(errs...)
 	}
 	var out []pendingTerminalReport
 	for _, entry := range entries {
@@ -298,7 +347,11 @@ func (s *pendingTerminalReportStore) list() ([]pendingTerminalReport, error) {
 			continue
 		}
 		rep, ok, rErr := readTerminalReportFile(filepath.Join(s.dir, entry.Name()))
-		if rErr != nil || !ok {
+		if rErr != nil {
+			errs = append(errs, fmt.Errorf("read terminal report %s: %w", entry.Name(), rErr))
+			continue
+		}
+		if !ok {
 			continue
 		}
 		out = append(out, rep)
@@ -306,50 +359,65 @@ func (s *pendingTerminalReportStore) list() ([]pendingTerminalReport, error) {
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].CreatedAt.Before(out[j].CreatedAt)
 	})
-	return out, nil
+	return out, errors.Join(errs...)
 }
 
-func (s *pendingTerminalReportStore) quarantine(rep pendingTerminalReport, reason string) error {
+// quarantine durably copies rep into failed/ and removes the pending file.
+// It returns quarantined=true once the report has been persisted to failed/ and
+// removed from the pending directory, even if the post-removal directory sync
+// reports an error, so callers still perform one-time fail compensation.
+func (s *pendingTerminalReportStore) quarantine(rep pendingTerminalReport, reason string) (bool, error) {
 	if s == nil || strings.TrimSpace(rep.TaskID) == "" {
-		return nil
+		return true, nil
 	}
 	rep.LastError = strings.TrimSpace(reason)
 	rep.UpdatedAt = s.now()
+	if rep.Version == 0 {
+		rep.Version = terminalReportVersion
+	}
 	raw, err := json.Marshal(rep)
 	if err != nil {
-		return err
+		return false, err
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := ensureSafeDir(s.failedDir, 0o700); err != nil {
-		return err
+		return false, err
 	}
 	failedPath := filepath.Join(s.failedDir, s.fileNameForTask(rep.TaskID))
 	if err := writeFileAtomic(failedPath, raw, 0o600); err != nil {
-		return err
+		return false, err
 	}
-	_ = os.Remove(s.filePathForTask(rep.TaskID))
-	return nil
+	if err := os.Remove(s.filePathForTask(rep.TaskID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return false, fmt.Errorf("remove quarantined pending report: %w", err)
+	}
+	if err := syncTerminalReportDir(s.dir); err != nil {
+		return true, fmt.Errorf("sync pending terminal report dir after quarantine: %w", err)
+	}
+	return true, nil
 }
 
 // isPermanentTerminalRejection classifies whether err is a permanent client-side rejection
 // that cannot succeed on retry. Transient errors (5xx, 408, 429, 401, network, generic
-// proxy HTML 404) return permanent=false so the outbox keeps retrying indefinitely.
+// proxy/gateway route 404) return permanent=false so the outbox keeps retrying indefinitely.
 func isPermanentTerminalRejection(err error) (permanent bool, isNotFound bool) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) {
 		return false, false
 	}
-	switch apiErr.Status {
+	switch apiErr.EffectiveStatus() {
 	case http.StatusBadRequest, http.StatusForbidden:
 		return true, false
 	case http.StatusNotFound:
 		reason := strings.ToUpper(strings.TrimSpace(apiErr.Reason))
 		msgLower := strings.ToLower(strings.TrimSpace(apiErr.Msg))
-		if reason == "NOT_FOUND" || strings.Contains(msgLower, "not found") || strings.Contains(apiErr.Msg, "任务不存在") {
+		if strings.Contains(msgLower, "route not found") || strings.Contains(apiErr.Msg, "路由不存在") {
+			return false, false
+		}
+		if reason == "TASK_NOT_FOUND" || strings.Contains(msgLower, "task not found") || strings.Contains(apiErr.Msg, "任务不存在") {
 			return true, true
 		}
-		// Generic reverse-proxy / ingress 404 during rolling gateway restart is transient.
+		// Generic reverse-proxy / ingress / unknown-route 404 is transient.
 		return false, false
 	default:
 		return false, false
@@ -401,29 +469,29 @@ func (d *Daemon) deliverTerminalReportOnce(ctx context.Context, primaryClient *C
 	}
 
 	// Quarantine corrupt/malformed local outbox entries immediately so they never retry forever.
+	quarantineCorrupt := func(corruptErr error) (bool, error) {
+		if d.terminalReports != nil {
+			quarantined, qErr := d.terminalReports.quarantine(rep, corruptErr.Error())
+			if qErr != nil {
+				d.logger.Error("failed quarantining corrupt terminal report", "task_id", rep.TaskID, "kind", rep.Kind, "error", qErr)
+			}
+			if !quarantined {
+				return false, errors.Join(corruptErr, qErr)
+			}
+		}
+		return true, corruptErr
+	}
 	switch rep.Kind {
 	case terminalReportKindComplete:
 		if rep.Complete == nil {
-			corruptErr := errors.New("corrupt terminal report: missing complete payload")
-			if d.terminalReports != nil {
-				_ = d.terminalReports.quarantine(rep, corruptErr.Error())
-			}
-			return true, corruptErr
+			return quarantineCorrupt(errors.New("corrupt terminal report: missing complete payload"))
 		}
 	case terminalReportKindFail:
 		if rep.Fail == nil {
-			corruptErr := errors.New("corrupt terminal report: missing fail payload")
-			if d.terminalReports != nil {
-				_ = d.terminalReports.quarantine(rep, corruptErr.Error())
-			}
-			return true, corruptErr
+			return quarantineCorrupt(errors.New("corrupt terminal report: missing fail payload"))
 		}
 	default:
-		corruptErr := fmt.Errorf("corrupt terminal report: unknown kind %q", rep.Kind)
-		if d.terminalReports != nil {
-			_ = d.terminalReports.quarantine(rep, corruptErr.Error())
-		}
-		return true, corruptErr
+		return quarantineCorrupt(fmt.Errorf("corrupt terminal report: unknown kind %q", rep.Kind))
 	}
 
 	send := func(c *Client) error {
@@ -477,23 +545,42 @@ func (d *Daemon) deliverTerminalReportOnce(ctx context.Context, primaryClient *C
 			}
 		}
 		if rep.PermanentRejectionCount >= minAttempts && now.Sub(*rep.FirstPermanentRejectionAt) >= minAge {
-			d.logger.Error("quarantining permanently rejected terminal report",
-				"task_id", rep.TaskID,
-				"kind", rep.Kind,
-				"rejections", rep.PermanentRejectionCount,
-				"error", err,
-			)
-			if rep.Kind == terminalReportKindComplete && !isNotFound && d.client != nil {
-				compCtx, compCancel := context.WithTimeout(context.Background(), 15*time.Second)
-				_ = d.client.SendFailTaskOnce(compCtx, rep.TaskID, protocol.TaskFailRequest{
-					Error: fmt.Sprintf("任务完成结果被服务端持续拒绝，已转失败隔离: %s", err.Error()),
-				})
-				compCancel()
-			}
+			quarantined := true
 			if d.terminalReports != nil {
-				_ = d.terminalReports.quarantine(rep, err.Error())
+				var qErr error
+				quarantined, qErr = d.terminalReports.quarantine(rep, err.Error())
+				if qErr != nil {
+					d.logger.Error("quarantine permanently rejected terminal report error",
+						"task_id", rep.TaskID,
+						"kind", rep.Kind,
+						"quarantined", quarantined,
+						"error", qErr,
+					)
+				}
 			}
-			return true, err
+			if quarantined {
+				d.logger.Error("quarantining permanently rejected terminal report",
+					"task_id", rep.TaskID,
+					"kind", rep.Kind,
+					"rejections", rep.PermanentRejectionCount,
+					"error", err,
+				)
+				// Preserve the original completion in failed/ first, then send one-time
+				// fail compensation so the server row does not stay stuck in running.
+				if rep.Kind == terminalReportKindComplete && !isNotFound && d.client != nil {
+					compCtx, compCancel := context.WithTimeout(context.Background(), 15*time.Second)
+					if compErr := d.client.SendFailTaskOnce(compCtx, rep.TaskID, protocol.TaskFailRequest{
+						Error: fmt.Sprintf("任务完成结果被服务端持续拒绝，已转失败隔离: %s", err.Error()),
+					}); compErr != nil {
+						d.logger.Error("terminal report quarantine failure compensation was not accepted",
+							"task_id", rep.TaskID,
+							"error", compErr,
+						)
+					}
+					compCancel()
+				}
+				return true, err
+			}
 		}
 	} else {
 		// Transient error resets permanent rejection tracking so transient outages
@@ -575,11 +662,14 @@ func (d *Daemon) replayPendingTerminalReportsOnce(ctx context.Context) int {
 		return 0
 	}
 	reports, err := d.terminalReports.list()
+	listFailed := err != nil
 	if err != nil {
 		d.logger.Warn("failed listing pending terminal reports", "error", err)
-		return 1
 	}
 	if len(reports) == 0 {
+		if listFailed {
+			return 1
+		}
 		return 0
 	}
 
@@ -625,6 +715,9 @@ func (d *Daemon) replayPendingTerminalReportsOnce(ctx context.Context) int {
 		}()
 	}
 	wg.Wait()
+	if listFailed && remaining == 0 {
+		remaining = 1
+	}
 	return remaining
 }
 

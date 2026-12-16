@@ -23,6 +23,11 @@ const (
 	wsRPCResponseGrace  = 2 * time.Second
 )
 
+// wsClaimUncertainFallbackDelay bounds the cooldown after an uncertain WS
+// tasks.claim frame (sent but lost connection/response) before issuing a
+// single HTTP fallback claim, avoiding double-claiming or hammering a wedged WS.
+var wsClaimUncertainFallbackDelay = 2 * time.Second
+
 // wsOutbound is a frame queued for the WS writer. It is cancelable so an RPC
 // caller that gives up before the frame hits the socket prevents late delivery
 // and avoids double-claiming on HTTP fallback.

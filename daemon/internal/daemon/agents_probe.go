@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -47,9 +48,54 @@ var tier1AgentSpecs = []tier1AgentSpec{
 	{platform: "grok", displayName: "Grok", defaultCmd: "grok", pathEnv: "CHATBOT_GROK_PATH"},
 }
 
+// ProbedAgentRejection records a probed CLI whose detected version is confirmed
+// below the minimum required version by agent.CheckMinVersion.
+type ProbedAgentRejection struct {
+	Agent  ProbedAgent
+	Reason string
+	Err    *agent.BelowMinimumError
+}
+
+// CheckProbedAgentMinVersion validates a probed agent's detected version against
+// agent.CheckMinVersion. Only a confirmed *agent.BelowMinimumError returns
+// ok=false; unparseable or missing versions are left alone so working runtimes
+// are not dropped on transient probe failures.
+func CheckProbedAgentMinVersion(pa ProbedAgent) (*agent.BelowMinimumError, bool) {
+	if strings.TrimSpace(pa.Version) == "" {
+		return nil, true
+	}
+	err := agent.CheckMinVersion(pa.Platform, pa.Version)
+	var below *agent.BelowMinimumError
+	if errors.As(err, &below) {
+		return below, false
+	}
+	return nil, true
+}
+
+// FilterSupportedProbedAgents partitions probed agents into supported runtimes
+// and those confirmed below minimum version via agent.CheckMinVersion.
+func FilterSupportedProbedAgents(agents []ProbedAgent) (supported []ProbedAgent, rejected []ProbedAgentRejection) {
+	supported = make([]ProbedAgent, 0, len(agents))
+	for _, pa := range agents {
+		if below, ok := CheckProbedAgentMinVersion(pa); !ok {
+			rejected = append(rejected, ProbedAgentRejection{
+				Agent:  pa,
+				Reason: below.Error(),
+				Err:    below,
+			})
+			continue
+		}
+		supported = append(supported, pa)
+	}
+	return supported, rejected
+}
+
 // ProbeAgents detects installed Tier-1 agent CLIs (optionally filtered by platforms)
 // and concurrently resolves their versions via pkg/agent.DetectVersion.
 func ProbeAgents(ctx context.Context, filter []string) []ProbedAgent {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	allowed := make(map[string]bool, len(filter))
 	for _, p := range normalizeAgentFilter(filter) {
 		allowed[p] = true
@@ -75,7 +121,7 @@ func ProbeAgents(ctx context.Context, filter []string) []ProbedAgent {
 		if override := strings.TrimSpace(os.Getenv(spec.pathEnv)); override != "" {
 			cmdName = override
 		}
-		resolved, ok := resolveAgentBinary(cmdName, spec.defaultCmd)
+		resolved, ok := resolveAgentBinary(ctx, cmdName, spec.defaultCmd)
 		if !ok {
 			continue
 		}
@@ -114,7 +160,7 @@ func ProbeAgents(ctx context.Context, filter []string) []ProbedAgent {
 	return found
 }
 
-func resolveAgentBinary(cmdName, defaultCmd string) (string, bool) {
+func resolveAgentBinary(ctx context.Context, cmdName, defaultCmd string) (string, bool) {
 	if cmdName == "" {
 		return "", false
 	}
@@ -134,7 +180,7 @@ func resolveAgentBinary(cmdName, defaultCmd string) (string, bool) {
 			return candidate, true
 		}
 	}
-	if p, ok := cachedShellResolvedAgents()[cmdName]; ok && isExecutableFile(p) {
+	if p, ok := cachedShellResolvedAgents(ctx)[cmdName]; ok && isExecutableFile(p) {
 		return p, true
 	}
 	if defaultCmd == "codex" && cmdName == defaultCmd {
@@ -163,9 +209,17 @@ func codexDesktopAppBundlePaths() []string {
 	if runtime.GOOS != "darwin" {
 		return nil
 	}
-	paths := []string{"/Applications/Codex.app/Contents/Resources/codex"}
+	paths := []string{
+		"/Applications/ChatGPT.app/Contents/Resources/codex-cli/bin/codex",
+		"/Applications/ChatGPT.app/Contents/Resources/codex",
+		"/Applications/Codex.app/Contents/Resources/codex",
+	}
 	if home, err := os.UserHomeDir(); err == nil && home != "" {
-		paths = append(paths, filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"))
+		paths = append(paths,
+			filepath.Join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex-cli", "bin", "codex"),
+			filepath.Join(home, "Applications", "ChatGPT.app", "Contents", "Resources", "codex"),
+			filepath.Join(home, "Applications", "Codex.app", "Contents", "Resources", "codex"),
+		)
 	}
 	return paths
 }
@@ -176,9 +230,10 @@ func isExecutableFile(path string) bool {
 		return false
 	}
 	if runtime.GOOS == "windows" {
-		return true
+		_, err := exec.LookPath(path)
+		return err == nil
 	}
-	return info.Mode()&0o111 != 0
+	return info.Mode().Perm()&0o111 != 0
 }
 
 var (
@@ -206,8 +261,14 @@ func defaultAgentCommandNames() []string {
 	return names
 }
 
-func cachedShellResolvedAgents() map[string]string {
+func cachedShellResolvedAgents(ctx context.Context) map[string]string {
 	if runtime.GOOS == "windows" {
+		return map[string]string{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
 		return map[string]string{}
 	}
 	shellResolveMu.Lock()
@@ -216,7 +277,11 @@ func cachedShellResolvedAgents() map[string]string {
 	if shellResolveCache != nil && shellResolveKey == key && time.Since(shellResolvedAt) < shellResolveTTL {
 		return shellResolveCache
 	}
-	resolved := resolveAgentsViaLoginShell(defaultAgentCommandNames())
+	resolved := resolveAgentsViaLoginShell(ctx, defaultAgentCommandNames())
+	if ctx.Err() != nil {
+		// Do not poison the process-wide cache with a cancelled lookup.
+		return map[string]string{}
+	}
 	if resolved == nil {
 		resolved = map[string]string{}
 	}
@@ -226,10 +291,56 @@ func cachedShellResolvedAgents() map[string]string {
 	return shellResolveCache
 }
 
-func resolveAgentsViaLoginShell(names []string) map[string]string {
+func isSafeAgentCmdName(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z',
+			r >= 'A' && r <= 'Z',
+			r >= '0' && r <= '9',
+			r == '.', r == '-', r == '_':
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func loginShellResolveFlag(shellPath string) string {
+	switch filepath.Base(strings.TrimSpace(shellPath)) {
+	case "zsh", "bash", "ksh":
+		return "-ilc"
+	default:
+		return "-lc"
+	}
+}
+
+func buildLoginShellResolveScript(marker string) string {
+	return `printf '%s\n' '` + marker + `'; for n in "$@"; do unalias "$n" 2>/dev/null || true; unset -f "$n" 2>/dev/null || true; p=$(command -v "$n" 2>/dev/null) || continue; case "$p" in /*) ;; *) continue ;; esac; [ -x "$p" ] || continue; d=$(dirname -- "$p") && f=$(basename -- "$p") && c=$(cd -- "$d" 2>/dev/null && pwd -P) || continue; printf '%s=%s\n' "$n" "$c/$f"; done`
+}
+
+func resolveAgentsViaLoginShell(ctx context.Context, names []string) map[string]string {
 	if len(names) == 0 || runtime.GOOS == "windows" {
 		return nil
 	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if ctx.Err() != nil {
+		return nil
+	}
+	safeNames := make([]string, 0, len(names))
+	for _, n := range names {
+		if isSafeAgentCmdName(n) {
+			safeNames = append(safeNames, n)
+		}
+	}
+	if len(safeNames) == 0 {
+		return nil
+	}
+
 	shell := strings.TrimSpace(os.Getenv("SHELL"))
 	if shell == "" {
 		shell = "/bin/zsh"
@@ -239,18 +350,21 @@ func resolveAgentsViaLoginShell(names []string) map[string]string {
 	}
 
 	const marker = "__CHATBOT_PATH_JSON__"
-	script := `printf '` + marker + `'; for n in "$@"; do p=$(command -v -- "$n" 2>/dev/null || true); if [ -n "$p" ] && [ -x "$p" ]; then printf '%s=%s\n' "$n" "$p"; fi; done`
-	args := append([]string{"-lc", script, "--"}, names...)
+	script := buildLoginShellResolveScript(marker)
+	args := append([]string{loginShellResolveFlag(shell), script, "--"}, safeNames...)
 
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	runCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
 
-	cmd := exec.CommandContext(ctx, shell, args...)
+	cmd := exec.CommandContext(runCtx, shell, args...)
 	cmd.Env = agent.SanitizedEnviron()
+	// Explicitly bind stdin to /dev/null (nil in os/exec) so interactive rc
+	// files never block waiting for TTY input.
+	cmd.Stdin = nil
 	var out bytes.Buffer
 	cmd.Stdout = &out
 	cmd.Stderr = nil
-	if err := processtree.Run(ctx, cmd, 500*time.Millisecond); err != nil && out.Len() == 0 {
+	if err := processtree.Run(runCtx, cmd, 500*time.Millisecond); err != nil && out.Len() == 0 {
 		return nil
 	}
 
@@ -268,6 +382,9 @@ func resolveAgentsViaLoginShell(names []string) map[string]string {
 		}
 		k, v, ok := strings.Cut(line, "=")
 		if !ok || k == "" || !filepath.IsAbs(v) {
+			continue
+		}
+		if !isExecutableFile(v) {
 			continue
 		}
 		result[k] = v

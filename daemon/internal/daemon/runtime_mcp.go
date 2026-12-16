@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 
 	"github.com/pelletier/go-toml/v2"
@@ -38,6 +41,16 @@ type runtimeLocalMcpServerSummary struct {
 // task-local config so adding one managed server no longer disables unrelated
 // runtime servers.
 func mergeRuntimeAndAgentMcpConfig(provider, cliVersion string, agentConfig json.RawMessage, customEnv map[string]string) (json.RawMessage, error) {
+	return mergeRuntimeAndAgentMcpConfigForWorkdir(provider, cliVersion, "", agentConfig, customEnv)
+}
+
+// mergeRuntimeAndAgentMcpConfigForWorkdir builds the task-local MCP
+// configuration used when an agent has MCP servers managed by ChatBot. When
+// workdir is non-empty for Claude, it also inherits Claude's project-scope
+// (<workdir>/.mcp.json, honoring disabledMcpjsonServers) and local-scope
+// (projects[<workdir>].mcpServers in ~/.claude.json) servers beneath the
+// managed agent configuration.
+func mergeRuntimeAndAgentMcpConfigForWorkdir(provider, cliVersion, workdir string, agentConfig json.RawMessage, customEnv map[string]string) (json.RawMessage, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 
 	trimmed := bytes.TrimSpace(agentConfig)
@@ -45,7 +58,7 @@ func mergeRuntimeAndAgentMcpConfig(provider, cliVersion string, agentConfig json
 		return agentConfig, nil
 	}
 
-	runtimeServers, supported, err := loadRuntimeMcpServerConfigs(provider, cliVersion, customEnv)
+	runtimeServers, supported, err := loadRuntimeMcpServerConfigsForWorkdir(provider, cliVersion, workdir, customEnv)
 	if err != nil {
 		return nil, err
 	}
@@ -85,6 +98,55 @@ func mergeRuntimeAndAgentMcpConfig(provider, cliVersion string, agentConfig json
 	return raw, nil
 }
 
+const piManagedMcpMinVersion = "0.99.0"
+
+var runtimeMcpSemverRe = regexp.MustCompile(`v?(\d+)\.(\d+)\.(\d+)`)
+
+func cliVersionAtLeast(cliVersion, minVersion string) bool {
+	detected := runtimeMcpSemverRe.FindStringSubmatch(strings.TrimSpace(cliVersion))
+	minimum := runtimeMcpSemverRe.FindStringSubmatch(strings.TrimSpace(minVersion))
+	if detected == nil || minimum == nil {
+		return false
+	}
+	for i := 1; i <= 3; i++ {
+		d, errD := strconv.Atoi(detected[i])
+		m, errM := strconv.Atoi(minimum[i])
+		if errD != nil || errM != nil {
+			return false
+		}
+		if d != m {
+			return d > m
+		}
+	}
+	return true
+}
+
+// providerSupportsManagedMcp reports whether the given provider/version/mode
+// supports receiving ChatBot-managed opts.McpConfig.
+func providerSupportsManagedMcp(provider, cliVersion string, customArgs []string, restricted bool) bool {
+	switch strings.ToLower(strings.TrimSpace(provider)) {
+	case "claude", "codex", "cursor", "omp", "kimi", "qwen", "grok":
+		return true
+	case "pi":
+		if restricted {
+			return true
+		}
+		return cliVersionAtLeast(cliVersion, piManagedMcpMinVersion)
+	case "opencode":
+		if !agent.OpenCodeVersionIsV2OrLater(cliVersion) {
+			return true
+		}
+		if restricted || len(customArgs) > 0 {
+			return false
+		}
+		return !strings.EqualFold(strings.TrimSpace(os.Getenv("CHATBOT_OPENCODE_TRANSPORT")), "run")
+	case "copilot", "antigravity":
+		return false
+	default:
+		return false
+	}
+}
+
 // claudeUserMcpConfigPaths returns the user config file holding Claude's
 // user-scope mcpServers and the config directory holding its plugins, as the
 // Claude child process would resolve them with customEnv layered over the
@@ -97,12 +159,24 @@ func mergeRuntimeAndAgentMcpConfig(provider, cliVersion string, agentConfig json
 // directory would copy servers the CLI itself never loads into the
 // task-local config, so callers read nothing instead.
 func claudeUserMcpConfigPaths(home string, customEnv map[string]string) (configFile, configDir string, ok bool) {
+	return claudeUserMcpConfigPathsForWorkdir(home, "", customEnv)
+}
+
+func claudeUserMcpConfigPathsForWorkdir(home, workdir string, customEnv map[string]string) (configFile, configDir string, ok bool) {
 	configured, set := agent.ClaudeConfigDirOverride(customEnv)
 	if !set {
 		return filepath.Join(home, ".claude.json"), filepath.Join(home, ".claude"), true
 	}
 	if !filepath.IsAbs(configured) {
-		return "", "", false
+		trimmedWd := strings.TrimSpace(workdir)
+		if trimmedWd == "" {
+			return "", "", false
+		}
+		absWd, err := filepath.Abs(trimmedWd)
+		if err != nil {
+			return "", "", false
+		}
+		configured = filepath.Join(absWd, configured)
 	}
 	configDir = filepath.Clean(configured)
 	return filepath.Join(configDir, ".claude.json"), configDir, true
@@ -290,6 +364,10 @@ func stripJSONC(raw []byte) ([]byte, error) {
 // logs; the public capabilities endpoint continues to use the redacted summary
 // type above.
 func loadRuntimeMcpServerConfigs(provider, cliVersion string, customEnv map[string]string) (map[string]any, bool, error) {
+	return loadRuntimeMcpServerConfigsForWorkdir(provider, cliVersion, "", customEnv)
+}
+
+func loadRuntimeMcpServerConfigsForWorkdir(provider, cliVersion, workdir string, customEnv map[string]string) (map[string]any, bool, error) {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 
 	home, err := os.UserHomeDir()
@@ -297,15 +375,12 @@ func loadRuntimeMcpServerConfigs(provider, cliVersion string, customEnv map[stri
 		return nil, false, fmt.Errorf("resolve user home: %w", err)
 	}
 
-	var path, key, format, claudeConfigDir string
+	if provider == "claude" {
+		return loadClaudeRuntimeMcpServerConfigs(home, workdir, customEnv)
+	}
+
+	var path, key, format string
 	switch provider {
-	case "claude":
-		var ok bool
-		path, claudeConfigDir, ok = claudeUserMcpConfigPaths(home, customEnv)
-		if !ok {
-			return map[string]any{}, true, nil
-		}
-		key, format = "mcpServers", "json"
 	case "codearts":
 		path, key, format = codeArtsUserConfigPath(home), "mcp", "jsonc"
 	// codebuddy is deliberately absent. CodeBuddy loads its own user, project
@@ -356,17 +431,150 @@ func loadRuntimeMcpServerConfigs(provider, cliVersion string, customEnv map[stri
 	for name, entry := range configured {
 		servers[name] = normalizeRuntimeMcpEntry(provider, entry)
 	}
+	return servers, true, nil
+}
 
-	if provider == "claude" {
-		// User configuration has the same precedence Claude uses: plugin
-		// servers only fill names not already defined by the user.
-		for name, entry := range loadClaudePluginMcpServerConfigs(claudeConfigDir) {
-			if _, exists := servers[name]; !exists {
-				servers[name] = entry
+// loadClaudeRuntimeMcpServerConfigs loads Claude Code's runtime MCP servers in
+// Claude's native precedence order (lowest -> highest):
+//
+//	enabled plugins < user ~/.claude.json mcpServers < project <workdir>/.mcp.json < local projects[<workdir>].mcpServers
+//
+// When projects[<workdir>].disabledMcpjsonServers is set in ~/.claude.json,
+// matching servers from <workdir>/.mcp.json are omitted.
+func loadClaudeRuntimeMcpServerConfigs(home, workdir string, customEnv map[string]string) (map[string]any, bool, error) {
+	configFile, claudeConfigDir, ok := claudeUserMcpConfigPathsForWorkdir(home, workdir, customEnv)
+	if !ok {
+		return map[string]any{}, true, nil
+	}
+
+	claudeDoc, err := readRuntimeMcpDocument(configFile, "json")
+	if err != nil {
+		return nil, true, err
+	}
+
+	servers := make(map[string]any)
+	// 1. Lowest precedence: enabled Claude plugins.
+	for name, entry := range loadClaudePluginMcpServerConfigs(claudeConfigDir) {
+		servers[name] = entry
+	}
+	// 2. User scope: top-level mcpServers in ~/.claude.json.
+	if userServers, ok := nestedRuntimeMcpMap(claudeDoc, "mcpServers"); ok {
+		for name, entry := range userServers {
+			servers[name] = entry
+		}
+	}
+
+	trimmedWorkdir := strings.TrimSpace(workdir)
+	if trimmedWorkdir == "" {
+		return servers, true, nil
+	}
+
+	absWorkdir, err := filepath.Abs(trimmedWorkdir)
+	if err != nil {
+		absWorkdir = trimmedWorkdir
+	}
+	cleanWorkdir := filepath.Clean(absWorkdir)
+	resolvedWorkdir := cleanWorkdir
+	if resolved, evalErr := filepath.EvalSymlinks(cleanWorkdir); evalErr == nil {
+		resolvedWorkdir = filepath.Clean(resolved)
+	}
+
+	projectEntry := lookupClaudeProjectEntry(claudeDoc, cleanWorkdir, resolvedWorkdir)
+	disabledProjectServers := claudeDisabledMcpjsonServers(projectEntry)
+
+	// 3. Project scope: <workdir>/.mcp.json, honoring disabledMcpjsonServers.
+	// Fail-soft: malformed project .mcp.json must not drop ~/.claude.json user,
+	// local, or enabled plugin MCP servers.
+	projectMcpPath := filepath.Join(cleanWorkdir, ".mcp.json")
+	if projectDoc, projErr := readRuntimeMcpDocument(projectMcpPath, "json"); projErr != nil {
+		slog.Warn("mcp_config: ignoring unreadable or malformed project .mcp.json", "path", projectMcpPath, "error", projErr)
+	} else if projectServers, ok := nestedRuntimeMcpMap(projectDoc, "mcpServers"); ok {
+		for name, entry := range projectServers {
+			if disabledProjectServers[name] {
+				continue
+			}
+			servers[name] = entry
+		}
+	}
+
+	// 4. Local scope: projects[<workdir>].mcpServers in ~/.claude.json.
+	if localServers, ok := nestedRuntimeMcpMap(projectEntry, "mcpServers"); ok {
+		for name, entry := range localServers {
+			servers[name] = entry
+		}
+	}
+
+	return servers, true, nil
+}
+
+func lookupClaudeProjectEntry(claudeDoc map[string]any, cleanWorkdir, resolvedWorkdir string) map[string]any {
+	projects, ok := nestedRuntimeMcpMap(claudeDoc, "projects")
+	if !ok {
+		return nil
+	}
+	if entry, ok := projects[cleanWorkdir].(map[string]any); ok {
+		return entry
+	}
+	if resolvedWorkdir != "" && resolvedWorkdir != cleanWorkdir {
+		if entry, ok := projects[resolvedWorkdir].(map[string]any); ok {
+			return entry
+		}
+	}
+
+	// Canonicalize both workdir and project keys so symlinked paths (e.g. /var
+	// vs /private/var on macOS) and case differences on macOS/Windows match.
+	targetCandidates := []string{filepath.Clean(cleanWorkdir)}
+	if resolvedWorkdir != "" {
+		targetCandidates = append(targetCandidates, filepath.Clean(resolvedWorkdir))
+	}
+	if resolvedTail, err := evalPathWithMissingTail(cleanWorkdir); err == nil && resolvedTail != "" {
+		targetCandidates = append(targetCandidates, filepath.Clean(resolvedTail))
+	}
+
+	keys := make([]string, 0, len(projects))
+	for k := range projects {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+
+	for _, key := range keys {
+		entry, ok := projects[key].(map[string]any)
+		if !ok {
+			continue
+		}
+		keyClean := filepath.Clean(key)
+		keyCandidates := []string{keyClean}
+		if resolved, err := filepath.EvalSymlinks(keyClean); err == nil && resolved != "" {
+			keyCandidates = append(keyCandidates, filepath.Clean(resolved))
+		} else if resolvedTail, err := evalPathWithMissingTail(keyClean); err == nil && resolvedTail != "" {
+			keyCandidates = append(keyCandidates, filepath.Clean(resolvedTail))
+		}
+		for _, tc := range targetCandidates {
+			for _, kc := range keyCandidates {
+				if samePath(tc, kc) {
+					return entry
+				}
 			}
 		}
 	}
-	return servers, true, nil
+	return nil
+}
+
+func claudeDisabledMcpjsonServers(projectEntry map[string]any) map[string]bool {
+	if len(projectEntry) == 0 {
+		return nil
+	}
+	rawList, ok := projectEntry["disabledMcpjsonServers"].([]any)
+	if !ok || len(rawList) == 0 {
+		return nil
+	}
+	disabled := make(map[string]bool, len(rawList))
+	for _, item := range rawList {
+		if name, ok := item.(string); ok && name != "" {
+			disabled[name] = true
+		}
+	}
+	return disabled
 }
 
 func normalizeRuntimeMcpEntry(provider string, value any) any {

@@ -1,0 +1,314 @@
+package daemon
+
+import (
+	"bytes"
+	"fmt"
+	"log/slog"
+	"os"
+	"regexp"
+	"sort"
+	"strings"
+
+	"chatbot/daemon/pkg/agent"
+
+	"github.com/pelletier/go-toml/v2"
+	"github.com/pelletier/go-toml/v2/unstable"
+)
+
+// Codex filters environment variables before running shell tool subprocesses,
+// dropping names containing KEY, SECRET, or TOKEN by default. Writing a
+// daemon-managed shell_environment_policy into each owner task's isolated
+// CODEX_HOME/config.toml allows authorized owner CustomEnv credentials
+// (e.g. GITHUB_TOKEN, AWS_SECRET_ACCESS_KEY, *_API_KEY) through while keeping
+// host secrets and internal ChatBot daemon/browser/CUA secrets excluded.
+const (
+	shellEnvironmentPolicyKey  = "shell_environment_policy"
+	chatbotShellEnvBeginMarker = "# BEGIN CHATBOT MANAGED SHELL ENVIRONMENT"
+	chatbotShellEnvEndMarker   = "# END CHATBOT MANAGED SHELL ENVIRONMENT"
+)
+
+var shellEnvBlockRe = regexp.MustCompile(
+	`(?ms)^` + regexp.QuoteMeta(chatbotShellEnvBeginMarker) +
+		`.*?^` + regexp.QuoteMeta(chatbotShellEnvEndMarker) + `\n*`)
+
+type codexShellEnvironmentPolicy struct {
+	Inherit               string   `toml:"inherit"`
+	IgnoreDefaultExcludes bool     `toml:"ignore_default_excludes"`
+	IncludeOnly           []string `toml:"include_only"`
+}
+
+type tomlByteRange struct {
+	start int
+	end   int
+}
+
+// codexShellEnvAllowlist returns exact (not glob) environment variable names
+// for the managed shell_environment_policy.
+//
+// Rules:
+//   - Internal ChatBot secrets (CHATBOT_SIDEBAR_BROWSER_*, CHATBOT_CUA_DRIVER_*,
+//     CHATBOT_DAEMON_TOKEN, CHATBOT_TOKEN) are always excluded regardless of
+//     source or authorization list.
+//   - Inherited CHATBOT_* variables are always dropped because they belong to
+//     the daemon process, not the task.
+//   - Inherited variables matching Codex's default secret filter (names
+//     containing KEY, SECRET, or TOKEN) are excluded.
+//   - Explicit secret-looking variables (e.g. GITHUB_TOKEN, *_API_KEY,
+//     AWS_SECRET_ACCESS_KEY) are included only when listed in
+//     authorizedExplicit (derived from blocklist-checked owner CustomEnv).
+func codexShellEnvAllowlist(inherited []string, explicit map[string]string, authorizedExplicit []string) []string {
+	authorized := make(map[string]struct{}, len(authorizedExplicit))
+	for _, key := range authorizedExplicit {
+		if trimmed := strings.TrimSpace(key); trimmed != "" {
+			authorized[strings.ToUpper(trimmed)] = struct{}{}
+		}
+	}
+
+	// Codex's glob matching is case-insensitive. Deduplicate case-insensitively
+	// so Windows Path/PATH aliases cannot create ambiguous policy entries.
+	allowed := make(map[string]string, len(inherited)+len(explicit))
+	add := func(key string, isExplicit bool) {
+		key = strings.TrimSpace(key)
+		if key == "" {
+			return
+		}
+		upper := strings.ToUpper(key)
+		if isDeniedCodexShellEnvKey(upper) {
+			return
+		}
+		if strings.HasPrefix(upper, "CHATBOT_") {
+			if isExplicit && upper == agent.TaskEnvFileEnv {
+				allowed[upper] = key
+				return
+			}
+			// Never leak inherited daemon CHATBOT_* environment variables,
+			// and never allow CustomEnv/blocked CHATBOT_* keys through.
+			return
+		}
+		if codexDefaultExcludesEnvKey(upper) {
+			if !isExplicit {
+				return
+			}
+			if _, ok := authorized[upper]; !ok {
+				return
+			}
+		}
+		allowed[upper] = key
+	}
+
+	for _, entry := range inherited {
+		key, _, ok := strings.Cut(entry, "=")
+		if !ok {
+			continue
+		}
+		add(key, false)
+	}
+	for key := range explicit {
+		add(key, true)
+	}
+
+	keys := make([]string, 0, len(allowed))
+	for _, key := range allowed {
+		keys = append(keys, key)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return strings.ToUpper(keys[i]) < strings.ToUpper(keys[j])
+	})
+	return keys
+}
+
+func isDeniedCodexShellEnvKey(upperKey string) bool {
+	return agent.IsDeniedChildEnvKey(upperKey)
+}
+
+func codexDefaultExcludesEnvKey(upperKey string) bool {
+	return strings.Contains(upperKey, "KEY") ||
+		strings.Contains(upperKey, "SECRET") ||
+		strings.Contains(upperKey, "TOKEN")
+}
+
+func renderChatbotShellEnvBlock(includeOnly []string) (string, error) {
+	policy, err := toml.Marshal(codexShellEnvironmentPolicy{
+		Inherit:               "all",
+		IgnoreDefaultExcludes: true,
+		IncludeOnly:           includeOnly,
+	})
+	if err != nil {
+		return "", fmt.Errorf("render shell_environment_policy: %w", err)
+	}
+
+	var b strings.Builder
+	b.WriteString(chatbotShellEnvBeginMarker)
+	b.WriteByte('\n')
+	b.WriteString("[")
+	b.WriteString(shellEnvironmentPolicyKey)
+	b.WriteString("]\n")
+	b.Write(bytes.TrimRight(policy, "\n"))
+	b.WriteByte('\n')
+	b.WriteString(chatbotShellEnvEndMarker)
+	b.WriteByte('\n')
+	return b.String(), nil
+}
+
+// stripUserShellEnvPolicy removes complete TOML expressions that define a
+// shell_environment_policy (root dotted/inline values, quoted table forms,
+// nested set tables, and profile overlays), preserving comments and all
+// unrelated expressions byte-for-byte.
+func stripUserShellEnvPolicy(content []byte) ([]byte, error) {
+	if len(bytes.TrimSpace(content)) == 0 {
+		return content, nil
+	}
+
+	var decoded map[string]any
+	if err := toml.Unmarshal(content, &decoded); err != nil {
+		return nil, fmt.Errorf("parse config.toml before shell environment update: %w", err)
+	}
+
+	var parser unstable.Parser
+	parser.Reset(content)
+	var currentTable []string
+	ranges := make([]tomlByteRange, 0, 8)
+	for parser.NextExpression() {
+		expr := parser.Expression()
+		keys := tomlNodeKeys(expr)
+		switch expr.Kind {
+		case unstable.Table, unstable.ArrayTable:
+			currentTable = keys
+			if isCodexShellEnvPolicyPath(keys) {
+				r, err := tomlTableHeaderLineRange(content, expr)
+				if err != nil {
+					return nil, err
+				}
+				ranges = append(ranges, r)
+			}
+		case unstable.KeyValue:
+			fullKey := make([]string, 0, len(currentTable)+len(keys))
+			fullKey = append(fullKey, currentTable...)
+			fullKey = append(fullKey, keys...)
+			if isCodexShellEnvPolicyPath(fullKey) {
+				start := int(expr.Raw.Offset)
+				ranges = append(ranges, tomlByteRange{start: start, end: start + int(expr.Raw.Length)})
+			}
+		}
+	}
+	if err := parser.Error(); err != nil {
+		return nil, fmt.Errorf("parse config.toml shell environment expressions: %w", err)
+	}
+	return removeTOMLByteRanges(content, ranges)
+}
+
+func tomlNodeKeys(node *unstable.Node) []string {
+	it := node.Key()
+	keys := make([]string, 0, 4)
+	for it.Next() {
+		keys = append(keys, string(it.Node().Data))
+	}
+	return keys
+}
+
+func isCodexShellEnvPolicyPath(keys []string) bool {
+	if len(keys) > 0 && keys[0] == shellEnvironmentPolicyKey {
+		return true
+	}
+	return len(keys) >= 3 && keys[0] == "profiles" && keys[2] == shellEnvironmentPolicyKey
+}
+
+func tomlTableHeaderLineRange(content []byte, table *unstable.Node) (tomlByteRange, error) {
+	it := table.Key()
+	if !it.Next() {
+		return tomlByteRange{}, errorsForInvalidShellEnvTOML("table header has no key")
+	}
+	offset := int(it.Node().Raw.Offset)
+	if offset < 0 || offset > len(content) {
+		return tomlByteRange{}, errorsForInvalidShellEnvTOML("table key range is outside config")
+	}
+	start := bytes.LastIndexByte(content[:offset], '\n') + 1
+	end := len(content)
+	if newline := bytes.IndexByte(content[offset:], '\n'); newline >= 0 {
+		end = offset + newline + 1
+	}
+	return tomlByteRange{start: start, end: end}, nil
+}
+
+func errorsForInvalidShellEnvTOML(detail string) error {
+	return fmt.Errorf("parse config.toml shell environment expressions: %s", detail)
+}
+
+func removeTOMLByteRanges(content []byte, ranges []tomlByteRange) ([]byte, error) {
+	if len(ranges) == 0 {
+		return append([]byte(nil), content...), nil
+	}
+	sort.Slice(ranges, func(i, j int) bool {
+		if ranges[i].start == ranges[j].start {
+			return ranges[i].end < ranges[j].end
+		}
+		return ranges[i].start < ranges[j].start
+	})
+
+	merged := make([]tomlByteRange, 0, len(ranges))
+	for _, r := range ranges {
+		if r.start < 0 || r.end < r.start || r.end > len(content) {
+			return nil, errorsForInvalidShellEnvTOML("expression range is outside config")
+		}
+		if len(merged) > 0 && r.start <= merged[len(merged)-1].end {
+			if r.end > merged[len(merged)-1].end {
+				merged[len(merged)-1].end = r.end
+			}
+			continue
+		}
+		merged = append(merged, r)
+	}
+
+	var out bytes.Buffer
+	previous := 0
+	for _, r := range merged {
+		out.Write(content[previous:r.start])
+		previous = r.end
+	}
+	out.Write(content[previous:])
+	return out.Bytes(), nil
+}
+
+// ensureCodexShellEnvironmentPolicy replaces every user/profile shell policy
+// in the task-local config.toml with one validated daemon-managed policy. The
+// user's shared ~/.codex/config.toml is never modified.
+func ensureCodexShellEnvironmentPolicy(configPath string, includeOnly []string, logger *slog.Logger) error {
+	data, err := os.ReadFile(configPath)
+	if err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("read config.toml: %w", err)
+	}
+
+	withoutManaged := []byte(shellEnvBlockRe.ReplaceAllString(string(data), ""))
+	stripped, err := stripUserShellEnvPolicy(withoutManaged)
+	if err != nil {
+		return err
+	}
+	block, err := renderChatbotShellEnvBlock(includeOnly)
+	if err != nil {
+		return err
+	}
+
+	base := strings.TrimRight(string(stripped), " \t\r\n")
+	updated := block
+	if base != "" {
+		updated = base + "\n\n" + block
+	}
+	var validated map[string]any
+	if err := toml.Unmarshal([]byte(updated), &validated); err != nil {
+		return fmt.Errorf("validate generated config.toml shell environment policy: %w", err)
+	}
+
+	if updated == string(data) {
+		return nil
+	}
+	if err := os.WriteFile(configPath, []byte(updated), 0o600); err != nil {
+		return fmt.Errorf("write config.toml: %w", err)
+	}
+	if logger != nil {
+		logger.Debug("codex shell environment: wrote managed shell_environment_policy",
+			"config_path", configPath,
+			"include_count", len(includeOnly),
+		)
+	}
+	return nil
+}

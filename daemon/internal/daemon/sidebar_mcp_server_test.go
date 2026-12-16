@@ -585,8 +585,8 @@ func TestSidebarBrowserMcpToolsScopingProxyingAndErrors(t *testing.T) {
 	bridge.mu.Unlock()
 
 	lockedRes := callMcpTool(t, ep, tok, "chatbot_browser_action", map[string]any{
-		"tabKey": "grp-1:tab-1",
-		"kind":   "click",
+		"tabKey":   "grp-1:tab-1",
+		"kind":     "click",
 		"selector": "#submit",
 	})
 	if !lockedRes.IsError {
@@ -983,8 +983,8 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 
 	const patToken = "pat_schedule_secret_token_987"
 	var (
-		mu             sync.Mutex
-		jobsByGroup    = map[string][]protocol.ScheduledJob{
+		mu          sync.Mutex
+		jobsByGroup = map[string][]protocol.ScheduledJob{
 			"grp-1": {
 				{
 					ID:           "job-existing",
@@ -1002,16 +1002,16 @@ func TestSidebarMcpServerScheduleToolsAndIsolation(t *testing.T) {
 			},
 			"grp-other": {
 				{
-					ID:           "job-secret",
-					WorkspaceID:  "ws-1",
-					GroupID:      "grp-other",
-					Name:         "Secret Other Group Job",
-					Prompt:       "Top secret",
-					AgentID:      "agent-other",
-					ScheduleType: "interval",
+					ID:              "job-secret",
+					WorkspaceID:     "ws-1",
+					GroupID:         "grp-other",
+					Name:            "Secret Other Group Job",
+					Prompt:          "Top secret",
+					AgentID:         "agent-other",
+					ScheduleType:    "interval",
 					IntervalMinutes: 60,
-					Timezone:     "Asia/Shanghai",
-					Enabled:      true,
+					Timezone:        "Asia/Shanghai",
+					Enabled:         true,
 				},
 			},
 		}

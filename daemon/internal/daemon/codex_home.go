@@ -1,6 +1,8 @@
 package daemon
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -10,16 +12,51 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"chatbot/daemon/pkg/agent"
+	"github.com/pelletier/go-toml/v2"
 )
 
 const (
 	codexBundledMarketplacesRelPath = ".tmp" + string(filepath.Separator) + "bundled-marketplaces"
 	staleCodexHomeMaxAge            = 24 * time.Hour
+	codexModelsCacheFile            = "models_cache.json"
+	codexModelsCacheBindingFile     = ".chatbot-models-cache-config.sha256"
 )
 
+var codexModelsCacheConfigFiles = []string{
+	"config.toml",
+	"config.json",
+}
+
+// codexHomePrepareOptions configures preparePerTaskCodexHome for a single task
+// execution. Each task receives its own fresh CODEX_HOME directory so
+// concurrent tasks never clobber each other's config.toml, while sharing a
+// persistent per-scope sessions store across turns.
+type codexHomePrepareOptions struct {
+	ScopeKey         string
+	ResumeSessionID  string
+	CodexVersion     string
+	Restricted       bool
+	CustomArgs       []string
+	CustomEnv        map[string]string
+	AllowedEnvKeys   []string
+	AllowTaskEnvFile bool
+	Logger           *slog.Logger
+	ActiveHomes      map[string]struct{}
+
+	// Optional internal overrides for deterministic tests (empty uses host defaults).
+	sharedHomeDir   string
+	homesRootDir    string
+	sessionsRootDir string
+	goos            string
+	inheritedEnv    []string
+}
+
 // managedCodexHomesRoot returns a persistent directory outside os.TempDir()
-// for isolated per-scope CODEX_HOME directories (default: ~/.chatbot-daemon/codex-homes).
+// for isolated per-task CODEX_HOME directories (default: ~/.chatbot-daemon/codex-homes).
 // Codex CLI 0.177+ refuses to create helper binaries / PATH aliases when
 // CODEX_HOME resolves under the system temporary directory (%TEMP% / /tmp).
 func managedCodexHomesRoot() string {
@@ -32,9 +69,61 @@ func managedCodexHomesRoot() string {
 	return ""
 }
 
+// managedCodexSessionsRoot returns the persistent directory holding per-scope
+// Codex rollout histories across per-task CODEX_HOME lifecycles
+// (default: ~/.chatbot-daemon/codex-sessions).
+func managedCodexSessionsRoot() string {
+	if cfgPath, err := ConfigPath(); err == nil && strings.TrimSpace(cfgPath) != "" {
+		return filepath.Join(filepath.Dir(cfgPath), "codex-sessions")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".chatbot-daemon", "codex-sessions")
+	}
+	return ""
+}
+
+// persistentCodexSessionsDir returns a collision-free SHA-256 hex subdirectory
+// under managedCodexSessionsRoot() for scopeKey, or "" when either is empty.
+func persistentCodexSessionsDir(scopeKey string) string {
+	return persistentCodexSessionsDirAt(managedCodexSessionsRoot(), scopeKey)
+}
+
+func persistentCodexSessionsDirAt(root, scopeKey string) string {
+	root = strings.TrimSpace(root)
+	scopeKey = strings.TrimSpace(scopeKey)
+	if root == "" || scopeKey == "" {
+		return ""
+	}
+	sum := sha256.Sum256([]byte(scopeKey))
+	return filepath.Join(root, hex.EncodeToString(sum[:]))
+}
+
+func codexSessionsStoreDirForScope(sessionsRoot, scopeKey string, restricted bool) string {
+	scopeKey = strings.TrimSpace(scopeKey)
+	if restricted && scopeKey != "" {
+		scopeKey = "restricted-" + scopeKey
+	}
+	return persistentCodexSessionsDirAt(sessionsRoot, scopeKey)
+}
+
+func resolveSharedCodexHome() string {
+	if v := strings.TrimSpace(os.Getenv("CODEX_HOME")); v != "" {
+		if abs, err := filepath.Abs(v); err == nil {
+			return abs
+		}
+		return v
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".codex")
+	}
+	return ""
+}
+
 // pruneStaleManagedCodexHomes removes orphaned managed home directories older
 // than staleCodexHomeMaxAge left behind by prior crashed daemon runs.
-func pruneStaleManagedCodexHomes(root string, now time.Time) {
+// Any directory present in activeDirs or containing a recently-modified file
+// (checked recursively without following symlinks) is never deleted.
+func pruneStaleManagedCodexHomes(root string, now time.Time, activeDirs ...map[string]struct{}) {
 	if strings.TrimSpace(root) == "" {
 		return
 	}
@@ -42,18 +131,76 @@ func pruneStaleManagedCodexHomes(root string, now time.Time) {
 	if err != nil {
 		return
 	}
+
+	activeSet := make(map[string]struct{})
+	for _, m := range activeDirs {
+		for dir := range m {
+			trimmed := strings.TrimSpace(dir)
+			if trimmed == "" {
+				continue
+			}
+			activeSet[filepath.Clean(trimmed)] = struct{}{}
+			if resolved, rErr := filepath.EvalSymlinks(trimmed); rErr == nil && resolved != "" {
+				activeSet[filepath.Clean(resolved)] = struct{}{}
+			}
+		}
+	}
+
 	for _, entry := range entries {
 		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "home-") {
 			continue
 		}
-		info, statErr := entry.Info()
-		if statErr != nil {
+		dirPath := filepath.Join(root, entry.Name())
+		if isActiveCodexHome(dirPath, activeSet) {
 			continue
 		}
-		if now.Sub(info.ModTime()) >= staleCodexHomeMaxAge {
-			_ = cleanupManagedCodexHome(filepath.Join(root, entry.Name()))
+		lastActivity := codexHomeLastActivity(dirPath)
+		if lastActivity.IsZero() {
+			info, statErr := entry.Info()
+			if statErr != nil {
+				continue
+			}
+			lastActivity = info.ModTime()
+		}
+		if now.Sub(lastActivity) >= staleCodexHomeMaxAge {
+			_ = cleanupManagedCodexHome(dirPath)
 		}
 	}
+}
+
+func isActiveCodexHome(dirPath string, activeSet map[string]struct{}) bool {
+	if len(activeSet) == 0 {
+		return false
+	}
+	if _, ok := activeSet[filepath.Clean(dirPath)]; ok {
+		return true
+	}
+	if resolved, err := filepath.EvalSymlinks(dirPath); err == nil && resolved != "" {
+		if _, ok := activeSet[filepath.Clean(resolved)]; ok {
+			return true
+		}
+	}
+	return false
+}
+
+// codexHomeLastActivity walks dir without following symlinks and returns the
+// newest modification time among dir and all local files/directories inside it.
+func codexHomeLastActivity(dir string) time.Time {
+	var newest time.Time
+	_ = filepath.WalkDir(dir, func(_ string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		info, ierr := d.Info()
+		if ierr != nil {
+			return nil
+		}
+		if info.ModTime().After(newest) {
+			newest = info.ModTime()
+		}
+		return nil
+	})
+	return newest
 }
 
 var (
@@ -80,7 +227,283 @@ var (
 		"sqlite":    {},
 		"worktrees": {},
 	}
+	// restrictedAllowedCodexConfigKeys is the strict allowlist of host
+	// ~/.codex/config.toml keys permitted on non-owner restricted turns.
+	// Everything else (mcp_servers, skills, instructions, model_instructions_file,
+	// experimental_instructions_file, sandbox_mode, profiles, plugins, etc.) is
+	// excluded by default.
+	restrictedAllowedCodexConfigKeys = map[string]struct{}{
+		"model":                   {},
+		"model_provider":          {},
+		"model_providers":         {},
+		"model_reasoning_effort":  {},
+		"model_reasoning_summary": {},
+		"model_verbosity":         {},
+		"openai_base_url":         {},
+		"chatgpt_base_url":        {},
+		"preferred_auth_method":   {},
+	}
 )
+
+// preparePerTaskCodexHome creates a fresh per-task CODEX_HOME directory under
+// managedCodexHomesRoot() so concurrent tasks never contend on config.toml,
+// links sessions/ to the persistent per-scope sessions store, and configures
+// sandbox_mode, multi-agent, and shell_environment_policy according to owner
+// vs restricted privilege level.
+func preparePerTaskCodexHome(opts codexHomePrepareOptions) (codexHomeDir string, cleanup func(), err error) {
+	logger := opts.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	srcDir := strings.TrimSpace(opts.sharedHomeDir)
+	if srcDir == "" {
+		srcDir = resolveSharedCodexHome()
+	}
+
+	homesRoot := strings.TrimSpace(opts.homesRootDir)
+	if homesRoot == "" {
+		homesRoot = managedCodexHomesRoot()
+	}
+	if homesRoot != "" {
+		if mkErr := os.MkdirAll(homesRoot, 0o700); mkErr != nil {
+			homesRoot = ""
+		} else {
+			pruneStaleManagedCodexHomes(homesRoot, time.Now(), opts.ActiveHomes)
+		}
+	}
+
+	dir, err := os.MkdirTemp(homesRoot, "home-*")
+	if err != nil {
+		return "", nil, fmt.Errorf("create per-task codex home: %w", err)
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		_ = cleanupManagedCodexHome(dir)
+		return "", nil, fmt.Errorf("harden per-task codex home: %w", err)
+	}
+
+	var cleanupOnce sync.Once
+	cleanup = func() {
+		cleanupOnce.Do(func() {
+			_ = cleanupManagedCodexHome(dir)
+		})
+	}
+
+	sessionsRoot := strings.TrimSpace(opts.sessionsRootDir)
+	if sessionsRoot == "" {
+		sessionsRoot = managedCodexSessionsRoot()
+	}
+	if err := preparePerTaskCodexSessions(dir, srcDir, sessionsRoot, opts, logger); err != nil {
+		logger.Warn("codex-home: prepare per-task sessions dir failed", "dir", dir, "error", err)
+	}
+
+	if opts.Restricted {
+		if err := prepareRestrictedCodexHomeContents(dir, srcDir, opts, logger); err != nil {
+			cleanup()
+			return "", nil, err
+		}
+		return dir, cleanup, nil
+	}
+
+	if err := prepareOwnerCodexHomeContents(dir, srcDir, true, opts, logger); err != nil {
+		cleanup()
+		return "", nil, err
+	}
+	return dir, cleanup, nil
+}
+
+func preparePerTaskCodexSessions(dstDir, srcDir, sessionsRoot string, opts codexHomePrepareOptions, logger *slog.Logger) error {
+	dstSessions := filepath.Join(dstDir, "sessions")
+	sid := strings.TrimSpace(opts.ResumeSessionID)
+
+	storeDir := codexSessionsStoreDirForScope(sessionsRoot, opts.ScopeKey, opts.Restricted)
+
+	if storeDir != "" {
+		if err := os.MkdirAll(storeDir, 0o700); err != nil {
+			logger.Warn("codex-home: create persistent sessions store failed; falling back to task-local sessions",
+				"store", storeDir, "error", err)
+		} else {
+			// On owner turns only, bootstrap a legacy rollout from ~/.codex/sessions
+			// into the persistent store if not already present.
+			if !opts.Restricted && sid != "" && !hasCodexSessionRollout(storeDir, sid) && srcDir != "" {
+				srcSessions := filepath.Join(srcDir, "sessions")
+				if info, statErr := os.Stat(srcSessions); statErr == nil && info.IsDir() {
+					if expErr := exposeCodexSessionRollout(srcSessions, storeDir, sid); expErr != nil {
+						logger.Warn("codex-home: bootstrap resume rollout into persistent store failed",
+							"session_id", sid, "error", expErr)
+					}
+				}
+			}
+			if err := ensureCodexDirLink(storeDir, dstSessions); err == nil {
+				now := time.Now()
+				_ = os.Chtimes(storeDir, now, now)
+				return nil
+			} else {
+				logger.Warn("codex-home: link persistent sessions dir failed; falling back to task-local sessions",
+					"store", storeDir, "error", err)
+			}
+			// Fallback (e.g., Windows when both symlink and junction fail): create a
+			// real local sessions directory and expose the resumed rollout into it.
+			if err := os.MkdirAll(dstSessions, 0o700); err != nil {
+				return err
+			}
+			if sid != "" {
+				_ = exposeCodexSessionRollout(storeDir, dstSessions, sid)
+				if !opts.Restricted && !hasCodexSessionRollout(dstSessions, sid) && srcDir != "" {
+					srcSessions := filepath.Join(srcDir, "sessions")
+					if info, statErr := os.Stat(srcSessions); statErr == nil && info.IsDir() {
+						_ = exposeCodexSessionRollout(srcSessions, dstSessions, sid)
+					}
+				}
+			}
+			return nil
+		}
+	}
+
+	// No persistent scope key (or store creation failed): keep sessions local.
+	if opts.Restricted {
+		return os.MkdirAll(dstSessions, 0o700)
+	}
+	return prepareManagedCodexSessionsDir(dstDir, srcDir, sid)
+}
+
+// prepareRestrictedCodexHomeContents populates a non-owner restricted
+// CODEX_HOME with strictly auth.json and a minimal allowlisted config.toml.
+// Host instructions.md, skills/, rules/, agents/, plugins/, bundled
+// marketplaces, MCP servers, and danger-full-access are never exposed.
+func prepareRestrictedCodexHomeContents(dstDir, srcDir string, opts codexHomePrepareOptions, logger *slog.Logger) error {
+	if srcDir != "" {
+		if info, err := os.Stat(srcDir); err == nil && info.IsDir() {
+			for _, name := range codexSharedLinkFiles {
+				src := filepath.Join(srcDir, name)
+				dst := filepath.Join(dstDir, name)
+				if err := ensureCodexFileLink(src, dst); err != nil {
+					logger.Warn("codex-home: sync restricted auth file failed", "file", name, "error", err)
+				}
+			}
+		}
+	}
+
+	configPath := filepath.Join(dstDir, "config.toml")
+	if err := writeRestrictedCodexConfig(configPath, srcDir, logger); err != nil {
+		return fmt.Errorf("write restricted config.toml: %w", err)
+	}
+	if err := ensureCodexMultiAgentConfig(configPath, opts.CodexVersion, logger); err != nil {
+		logger.Warn("codex-home: ensure restricted multi-agent config failed", "error", err)
+	}
+	if err := ensureCodexMemoryDisabled(configPath, false, logger); err != nil {
+		logger.Warn("codex-home: ensure restricted memory config failed", "error", err)
+	}
+	return nil
+}
+
+func writeRestrictedCodexConfig(dstConfigPath, srcDir string, logger *slog.Logger) error {
+	filtered := make(map[string]any)
+	if srcDir != "" {
+		srcConfigPath := filepath.Join(srcDir, "config.toml")
+		if data, err := os.ReadFile(srcConfigPath); err == nil && len(strings.TrimSpace(string(data))) > 0 {
+			var parsed map[string]any
+			if unmarshalErr := toml.Unmarshal(data, &parsed); unmarshalErr != nil {
+				if logger != nil {
+					logger.Warn("codex-home: ignoring unparseable host config.toml in restricted mode", "error", unmarshalErr)
+				}
+			} else {
+				for key, val := range parsed {
+					if _, allowed := restrictedAllowedCodexConfigKeys[key]; allowed {
+						filtered[key] = val
+					}
+				}
+			}
+		}
+	}
+
+	var out []byte
+	if len(filtered) > 0 {
+		encoded, err := toml.Marshal(filtered)
+		if err != nil {
+			return fmt.Errorf("marshal restricted config.toml: %w", err)
+		}
+		out = encoded
+	}
+	return os.WriteFile(dstConfigPath, out, 0o600)
+}
+
+func prepareOwnerCodexHomeContents(dstDir, srcDir string, freshHome bool, opts codexHomePrepareOptions, logger *slog.Logger) error {
+	var configSyncErr error
+	sharedPresence := statSharedCodexConfig(srcDir)
+
+	if srcDir != "" {
+		if info, err := os.Stat(srcDir); err == nil && info.IsDir() {
+			for _, name := range codexSharedLinkFiles {
+				src := filepath.Join(srcDir, name)
+				dst := filepath.Join(dstDir, name)
+				if err := ensureCodexFileLink(src, dst); err != nil {
+					logger.Warn("codex-home: sync shared file failed", "file", name, "error", err)
+				}
+			}
+
+			for _, name := range codexCopiedConfigFiles {
+				src := filepath.Join(srcDir, name)
+				dst := filepath.Join(dstDir, name)
+				if err := syncCodexCopiedFile(src, dst); err != nil {
+					logger.Warn("codex-home: sync config file failed", "file", name, "error", err)
+					if name == "config.toml" {
+						configSyncErr = err
+					}
+				}
+			}
+
+			configPath := filepath.Join(dstDir, "config.toml")
+			if err := sanitizeManagedCodexConfig(configPath, srcDir, dstDir); err != nil {
+				logger.Warn("codex-home: sanitize config.toml failed", "error", err)
+			}
+			if err := exposeSharedCodexBundledMarketplaces(dstDir, srcDir); err != nil {
+				logger.Warn("codex-home: expose bundled marketplaces failed", "error", err)
+			}
+			if err := syncCodexReferencedFiles(dstDir, srcDir); err != nil {
+				logger.Warn("codex-home: sync config-referenced files failed", "error", err)
+			}
+			if err := syncCodexModelsCache(dstDir, srcDir, freshHome); err != nil {
+				logger.Warn("codex-home: sync models_cache.json failed", "error", err)
+			}
+			syncCodexSafeRootEntries(dstDir, srcDir, logger)
+		}
+	}
+
+	configPath := filepath.Join(dstDir, "config.toml")
+	winState := windowsSandboxAbsent
+	if resolveGOOS(opts.goos) == "windows" {
+		winState = resolveWindowsSandboxState(configPath, configSyncErr, sharedPresence, opts.CustomArgs, logger)
+	}
+	if err := ensureCodexSandboxMode(configPath, opts.goos, opts.CodexVersion, winState, logger); err != nil {
+		return fmt.Errorf("ensure codex sandbox config: %w", err)
+	}
+	if err := ensureCodexMultiAgentConfig(configPath, opts.CodexVersion, logger); err != nil {
+		logger.Warn("codex-home: ensure multi-agent config failed", "error", err)
+	}
+	if err := ensureCodexMemoryDisabled(configPath, true, logger); err != nil {
+		logger.Warn("codex-home: ensure memory config failed", "error", err)
+	}
+
+	inherited := opts.inheritedEnv
+	if inherited == nil {
+		inherited = os.Environ()
+	}
+	explicitEnv := opts.CustomEnv
+	if opts.AllowTaskEnvFile {
+		copied := make(map[string]string, len(opts.CustomEnv)+1)
+		for k, v := range opts.CustomEnv {
+			copied[k] = v
+		}
+		copied[agent.TaskEnvFileEnv] = "1"
+		explicitEnv = copied
+	}
+	includeOnly := codexShellEnvAllowlist(inherited, explicitEnv, opts.AllowedEnvKeys)
+	if err := ensureCodexShellEnvironmentPolicy(configPath, includeOnly, logger); err != nil {
+		logger.Warn("codex-home: ensure shell_environment_policy failed", "error", err)
+	}
+	return nil
+}
 
 // syncManagedCodexHome populates or refreshes an isolated per-scope CODEX_HOME
 // from the user's shared ~/.codex directory without contending with Codex
@@ -145,19 +568,35 @@ func syncManagedCodexHome(dstDir, srcDir, resumeSessionID, codexVersion string, 
 	if err := ensureCodexMultiAgentConfig(configPath, codexVersion, logger); err != nil {
 		logger.Warn("codex-home: ensure multi-agent config failed", "error", err)
 	}
+	if err := ensureCodexMemoryDisabled(configPath, true, logger); err != nil {
+		logger.Warn("codex-home: ensure memory config failed", "error", err)
+	}
 
-	// 5. Link or copy remaining safe root entries (e.g. models_cache.json,
-	//    custom catalogs, skills/, rules/, agents/, plugins/) while skipping
-	//    transient desktop DB/lock/log files and isolated directories.
+	// 5. Copy models_cache.json with a config fingerprint so switching providers
+	//    invalidates stale caches without mutating the shared ~/.codex copy.
+	_, bindingErr := os.Lstat(filepath.Join(dstDir, codexModelsCacheBindingFile))
+	freshCacheHome := os.IsNotExist(bindingErr)
+	if err := syncCodexModelsCache(dstDir, srcDir, freshCacheHome); err != nil {
+		logger.Warn("codex-home: sync models_cache.json failed", "error", err)
+	}
+
+	// 6. Link or copy remaining safe root entries (e.g. custom catalogs,
+	//    skills/, rules/, agents/, plugins/) while skipping transient desktop
+	//    DB/lock/log files and isolated directories.
+	syncCodexSafeRootEntries(dstDir, srcDir, logger)
+}
+
+func syncCodexSafeRootEntries(dstDir, srcDir string, logger *slog.Logger) {
 	entries, err := os.ReadDir(srcDir)
 	if err != nil {
 		return
 	}
 	handledFiles := map[string]struct{}{
-		"auth.json":       {},
-		"config.toml":     {},
-		"config.json":     {},
-		"instructions.md": {},
+		"auth.json":         {},
+		"config.toml":       {},
+		"config.json":       {},
+		"instructions.md":   {},
+		"models_cache.json": {},
 	}
 	for _, entry := range entries {
 		name := entry.Name()
@@ -230,13 +669,62 @@ func prepareManagedCodexSessionsDir(dstDir, srcDir, resumeSessionID string) erro
 	return exposeCodexSessionRollout(srcSessions, sessionsDir, sid)
 }
 
+// isCodexRolloutFilename reports whether name is a Codex session rollout for
+// sessionID, supporting both plain `.jsonl` and compressed `.jsonl.zst` (or
+// other `.jsonl.*` compressed variants) while ignoring index/temp files.
+func isCodexRolloutFilename(name, sessionID string) bool {
+	if name == "" || sessionID == "" {
+		return false
+	}
+	lower := strings.ToLower(name)
+	if lower == "history.jsonl" || lower == "session_index.jsonl" {
+		return false
+	}
+	idx := strings.LastIndex(lower, ".jsonl")
+	if idx < 0 {
+		return false
+	}
+	rest := lower[idx+len(".jsonl"):]
+	if rest != "" {
+		if !strings.HasPrefix(rest, ".") {
+			return false
+		}
+		switch rest {
+		case ".tmp", ".lock", ".bak", ".partial":
+			return false
+		}
+	}
+	return strings.Contains(name, sessionID)
+}
+
+// codexRolloutExists reports whether a rollout file (.jsonl or .jsonl.zst) for
+// sessionID exists inside codexHome/sessions, following a symlinked/junctioned
+// sessions directory cleanly.
+func codexRolloutExists(codexHome, sessionID string) bool {
+	codexHome = strings.TrimSpace(codexHome)
+	sessionID = strings.TrimSpace(sessionID)
+	if codexHome == "" || sessionID == "" {
+		return false
+	}
+	return hasCodexSessionRollout(filepath.Join(codexHome, "sessions"), sessionID)
+}
+
 func hasCodexSessionRollout(sessionsDir, sessionID string) bool {
+	sessionsDir = strings.TrimSpace(sessionsDir)
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionsDir == "" || sessionID == "" {
+		return false
+	}
+	walkRoot := sessionsDir
+	if resolved, err := filepath.EvalSymlinks(sessionsDir); err == nil && resolved != "" {
+		walkRoot = resolved
+	}
 	found := false
-	_ = filepath.WalkDir(sessionsDir, func(path string, d fs.DirEntry, err error) error {
+	_ = filepath.WalkDir(walkRoot, func(_ string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if strings.HasSuffix(strings.ToLower(d.Name()), ".jsonl") && strings.Contains(d.Name(), sessionID) {
+		if isCodexRolloutFilename(d.Name(), sessionID) {
 			found = true
 			return filepath.SkipAll
 		}
@@ -246,14 +734,24 @@ func hasCodexSessionRollout(sessionsDir, sessionID string) bool {
 }
 
 func exposeCodexSessionRollout(srcSessions, dstSessions, sessionID string) error {
-	return filepath.WalkDir(srcSessions, func(path string, d fs.DirEntry, err error) error {
+	srcSessions = strings.TrimSpace(srcSessions)
+	dstSessions = strings.TrimSpace(dstSessions)
+	sessionID = strings.TrimSpace(sessionID)
+	if srcSessions == "" || dstSessions == "" || sessionID == "" {
+		return nil
+	}
+	walkRoot := srcSessions
+	if resolved, err := filepath.EvalSymlinks(srcSessions); err == nil && resolved != "" {
+		walkRoot = resolved
+	}
+	return filepath.WalkDir(walkRoot, func(path string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return nil
 		}
-		if !strings.HasSuffix(strings.ToLower(d.Name()), ".jsonl") || !strings.Contains(d.Name(), sessionID) {
+		if !isCodexRolloutFilename(d.Name(), sessionID) {
 			return nil
 		}
-		rel, relErr := filepath.Rel(srcSessions, path)
+		rel, relErr := filepath.Rel(walkRoot, path)
 		if relErr != nil || !filepath.IsLocal(rel) {
 			return nil
 		}
@@ -262,15 +760,15 @@ func exposeCodexSessionRollout(srcSessions, dstSessions, sessionID string) error
 			return mkErr
 		}
 		if _, statErr := os.Lstat(dst); statErr == nil {
-			return filepath.SkipAll
+			return nil
 		}
 		if err := os.Link(path, dst); err == nil {
-			return filepath.SkipAll
+			return nil
 		}
 		if err := createCodexFileLink(path, dst); err != nil {
 			return err
 		}
-		return filepath.SkipAll
+		return nil
 	})
 }
 
@@ -313,7 +811,7 @@ func ensureCodexFileLink(src, dst string) error {
 func ensureCodexDirLink(src, dst string) error {
 	if fi, err := os.Lstat(dst); err == nil {
 		if fi.Mode()&os.ModeSymlink != 0 {
-			if target, readErr := os.Readlink(dst); readErr == nil && target == src {
+			if target, readErr := os.Readlink(dst); readErr == nil && filepath.Clean(target) == filepath.Clean(src) {
 				return nil
 			}
 		}
@@ -324,10 +822,15 @@ func ensureCodexDirLink(src, dst string) error {
 	return createCodexDirLink(src, dst)
 }
 
+// syncCodexCopiedFile mirrors dst to src. When src does not exist, any stale
+// dst copy is removed so deleted host config files never linger.
 func syncCodexCopiedFile(src, dst string) error {
 	info, err := os.Stat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
+			if rmErr := os.Remove(dst); rmErr != nil && !os.IsNotExist(rmErr) {
+				return rmErr
+			}
 			return nil
 		}
 		return err
@@ -542,7 +1045,7 @@ func parseTOMLStringValue(raw string) (string, bool) {
 
 // cleanupManagedCodexHome unlinks any top-level symlinks or Windows directory
 // junctions before removing the isolated CODEX_HOME temp tree so cleanup never
-// traverses into shared ~/.codex subdirectories.
+// traverses into shared ~/.codex subdirectories or persistent session stores.
 func cleanupManagedCodexHome(dir string) error {
 	if strings.TrimSpace(dir) == "" {
 		return nil
@@ -550,13 +1053,13 @@ func cleanupManagedCodexHome(dir string) error {
 	if entries, err := os.ReadDir(dir); err == nil {
 		for _, entry := range entries {
 			p := filepath.Join(dir, entry.Name())
-			if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&os.ModeSymlink != 0 {
+			if fi, lerr := os.Lstat(p); lerr == nil && fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 				_ = os.Remove(p)
 			}
 		}
 	}
 	bundled := filepath.Join(dir, codexBundledMarketplacesRelPath)
-	if fi, err := os.Lstat(bundled); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+	if fi, err := os.Lstat(bundled); err == nil && fi.Mode()&(os.ModeSymlink|os.ModeIrregular) != 0 {
 		_ = os.Remove(bundled)
 	}
 	err := os.RemoveAll(dir)
@@ -564,4 +1067,161 @@ func cleanupManagedCodexHome(dir string) error {
 		return nil
 	}
 	return err
+}
+
+// syncCodexModelsCache seeds models_cache.json as a regular copy for a fresh
+// isolated CODEX_HOME and binds it to a SHA-256 fingerprint of shared
+// config.toml + config.json + model_catalog_json. When the effective provider
+// configuration changes, any stale task-local models_cache.json is dropped so
+// Codex fetches a fresh catalog for the new provider instead of pairing a stale
+// cache with a different provider.
+func syncCodexModelsCache(codexHome, sharedHome string, freshHome bool) error {
+	cachePath := filepath.Join(codexHome, codexModelsCacheFile)
+	bindingPath := filepath.Join(codexHome, codexModelsCacheBindingFile)
+
+	fingerprint, err := codexModelsCacheConfigFingerprint(sharedHome)
+	if err != nil {
+		// Fail safe: drop any unbound or potentially stale cache if config cannot be fingerprinted.
+		_ = os.RemoveAll(cachePath)
+		_ = os.RemoveAll(bindingPath)
+		return err
+	}
+
+	previous, bound, err := readCodexModelsCacheBinding(bindingPath)
+	if err != nil {
+		return err
+	}
+
+	cacheInfo, cacheErr := os.Lstat(cachePath)
+	cacheExists := cacheErr == nil
+	if cacheErr != nil && !os.IsNotExist(cacheErr) {
+		return fmt.Errorf("stat codex models cache %s: %w", cachePath, cacheErr)
+	}
+
+	if bound && previous == fingerprint {
+		if cacheExists && !cacheInfo.Mode().IsRegular() {
+			if err := os.RemoveAll(cachePath); err != nil {
+				return fmt.Errorf("remove non-regular codex models cache %s: %w", cachePath, err)
+			}
+		}
+		return nil
+	}
+
+	if cacheExists {
+		if err := os.RemoveAll(cachePath); err != nil {
+			return fmt.Errorf("remove stale codex models cache %s: %w", cachePath, err)
+		}
+	}
+
+	if freshHome && !bound && !cacheExists {
+		srcCache := filepath.Join(sharedHome, codexModelsCacheFile)
+		if info, statErr := os.Stat(srcCache); statErr == nil && info.Mode().IsRegular() {
+			if err := copyCodexFile(srcCache, cachePath); err != nil {
+				return fmt.Errorf("seed codex models cache: %w", err)
+			}
+		}
+	}
+
+	return writeCodexModelsCacheBinding(bindingPath, fingerprint)
+}
+
+func codexModelsCacheConfigFingerprint(sharedHome string) (string, error) {
+	h := sha256.New()
+	var configTOML []byte
+
+	for _, name := range codexModelsCacheConfigFiles {
+		path := filepath.Join(sharedHome, name)
+		data, err := os.ReadFile(path)
+		if os.IsNotExist(err) {
+			fmt.Fprintf(h, "%s\x00missing\x00", name)
+			continue
+		}
+		if err != nil {
+			return "", fmt.Errorf("read codex model cache config %s: %w", path, err)
+		}
+		fmt.Fprintf(h, "%s\x00%d\x00", name, len(data))
+		_, _ = h.Write(data)
+		if name == "config.toml" {
+			configTOML = data
+		}
+	}
+
+	if len(configTOML) > 0 {
+		var cfg struct {
+			ModelCatalogJSON string `toml:"model_catalog_json"`
+		}
+		if err := toml.Unmarshal(configTOML, &cfg); err != nil {
+			return "", fmt.Errorf("parse codex model cache config %s: %w", filepath.Join(sharedHome, "config.toml"), err)
+		}
+		if catalogPath := strings.TrimSpace(cfg.ModelCatalogJSON); catalogPath != "" {
+			resolved, err := resolveCodexConfigPath(catalogPath, sharedHome)
+			if err != nil {
+				return "", fmt.Errorf("resolve model_catalog_json %q: %w", catalogPath, err)
+			}
+			data, err := os.ReadFile(resolved)
+			if err != nil {
+				return "", fmt.Errorf("read model_catalog_json %s: %w", resolved, err)
+			}
+			fmt.Fprintf(h, "model_catalog_json\x00%d\x00", len(data))
+			_, _ = h.Write(data)
+		}
+	}
+
+	return hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func resolveCodexConfigPath(configPath, sharedHome string) (string, error) {
+	if filepath.IsAbs(configPath) {
+		return filepath.Clean(configPath), nil
+	}
+	if strings.HasPrefix(configPath, "~/") || strings.HasPrefix(configPath, `~\`) {
+		home, err := os.UserHomeDir()
+		if err != nil {
+			return "", err
+		}
+		return filepath.Join(home, configPath[2:]), nil
+	}
+	if strings.HasPrefix(configPath, "~") {
+		return "", fmt.Errorf("unsupported home shorthand %q", configPath)
+	}
+	return filepath.Join(sharedHome, filepath.FromSlash(configPath)), nil
+}
+
+func readCodexModelsCacheBinding(path string) (string, bool, error) {
+	fi, err := os.Lstat(path)
+	if os.IsNotExist(err) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("stat codex models cache binding %s: %w", path, err)
+	}
+	if !fi.Mode().IsRegular() {
+		if err := os.RemoveAll(path); err != nil {
+			return "", false, fmt.Errorf("remove non-regular codex models cache binding %s: %w", path, err)
+		}
+		return "", false, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", false, fmt.Errorf("read codex models cache binding %s: %w", path, err)
+	}
+	return strings.TrimSpace(string(data)), true, nil
+}
+
+func writeCodexModelsCacheBinding(path, fingerprint string) error {
+	if err := os.RemoveAll(path); err != nil {
+		return fmt.Errorf("remove prior codex models cache binding %s: %w", path, err)
+	}
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create codex models cache binding %s: %w", path, err)
+	}
+	if _, err := io.WriteString(f, fingerprint+"\n"); err != nil {
+		_ = f.Close()
+		return fmt.Errorf("write codex models cache binding %s: %w", path, err)
+	}
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("close codex models cache binding %s: %w", path, err)
+	}
+	return nil
 }

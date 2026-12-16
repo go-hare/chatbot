@@ -342,3 +342,224 @@ func TestDaemonPrepareLeaseExtenderAndEarlySessionPin(t *testing.T) {
 		t.Fatalf("expected exactly 1 early session pin, got %+v", pinnedSids)
 	}
 }
+
+func TestIsPermanentTerminalRejectionRoute404VsTaskNotFound(t *testing.T) {
+	cases := []struct {
+		name           string
+		err            error
+		wantPermanent  bool
+		wantIsNotFound bool
+	}{
+		{
+			name:           "gateway route 404 chinese with NOT_FOUND reason is transient",
+			err:            &APIError{Status: http.StatusNotFound, Reason: "NOT_FOUND", Msg: "路由不存在"},
+			wantPermanent:  false,
+			wantIsNotFound: false,
+		},
+		{
+			name:           "gateway route 404 english with NOT_FOUND reason is transient",
+			err:            &APIError{Status: http.StatusNotFound, Reason: "NOT_FOUND", Msg: "Route Not Found"},
+			wantPermanent:  false,
+			wantIsNotFound: false,
+		},
+		{
+			name:           "generic proxy 404 with NOT_FOUND reason is transient",
+			err:            &APIError{Status: http.StatusNotFound, Reason: "NOT_FOUND", Msg: "404 page not found"},
+			wantPermanent:  false,
+			wantIsNotFound: false,
+		},
+		{
+			name:           "semantic TASK_NOT_FOUND reason is permanent not-found",
+			err:            &APIError{Status: http.StatusNotFound, Reason: "TASK_NOT_FOUND", Msg: "missing"},
+			wantPermanent:  true,
+			wantIsNotFound: true,
+		},
+		{
+			name:           "semantic task not found english msg is permanent not-found",
+			err:            &APIError{Status: http.StatusNotFound, Reason: "NOT_FOUND", Msg: "task not found"},
+			wantPermanent:  true,
+			wantIsNotFound: true,
+		},
+		{
+			name:           "semantic task not found chinese msg is permanent not-found",
+			err:            &APIError{Status: http.StatusNotFound, Reason: "NOT_FOUND", Msg: "任务不存在"},
+			wantPermanent:  true,
+			wantIsNotFound: true,
+		},
+		{
+			name:           "400 bad request is permanent non-notfound",
+			err:            &APIError{Status: http.StatusBadRequest, Reason: "INVALID_ARGUMENT", Msg: "bad"},
+			wantPermanent:  true,
+			wantIsNotFound: false,
+		},
+		{
+			name:           "403 forbidden is permanent non-notfound",
+			err:            &APIError{Status: http.StatusForbidden, Reason: "FORBIDDEN", Msg: "denied"},
+			wantPermanent:  true,
+			wantIsNotFound: false,
+		},
+		{
+			name:           "503 unavailable is transient",
+			err:            &APIError{Status: http.StatusServiceUnavailable, Reason: "UNAVAILABLE", Msg: "restarting"},
+			wantPermanent:  false,
+			wantIsNotFound: false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			perm, notFound := isPermanentTerminalRejection(tc.err)
+			if perm != tc.wantPermanent || notFound != tc.wantIsNotFound {
+				t.Fatalf("isPermanentTerminalRejection(%v) = (%v, %v), want (%v, %v)", tc.err, perm, notFound, tc.wantPermanent, tc.wantIsNotFound)
+			}
+		})
+	}
+}
+
+func TestTerminalReportQueuePreservesCorruptFutureVersionAndFailsClosed(t *testing.T) {
+	reportDir := t.TempDir()
+	d, err := New(Config{
+		ServerURL:         "http://127.0.0.1:7900",
+		Token:             "mdt_corrupt_test",
+		DaemonID:          "daemon-corrupt-1",
+		Workdir:           t.TempDir(),
+		TerminalReportDir: reportDir,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer d.Close()
+
+	// Save one valid report.
+	validRep := pendingTerminalReport{
+		TaskID:   "task-valid-1",
+		Kind:     terminalReportKindComplete,
+		Complete: &protocol.TaskCompleteRequest{Output: "ok"},
+	}
+	if err := d.terminalReports.save(validRep); err != nil {
+		t.Fatalf("save valid: %v", err)
+	}
+
+	// Write a future schema version file (must be rejected & preserved).
+	futurePath := d.terminalReports.filePathForTask("task-future-v2")
+	futureRaw, _ := json.Marshal(pendingTerminalReport{
+		Version:  99,
+		TaskID:   "task-future-v2",
+		Kind:     terminalReportKindComplete,
+		Complete: &protocol.TaskCompleteRequest{Output: "future"},
+	})
+	if err := os.WriteFile(futurePath, futureRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a hash-mismatched file (must be rejected & preserved).
+	mismatchPath := filepath.Join(d.terminalReports.dir, "not-matching-hash.json")
+	mismatchRaw, _ := json.Marshal(pendingTerminalReport{
+		Version: 1,
+		TaskID:  "task-mismatch-1",
+		Kind:    terminalReportKindFail,
+		Fail:    &protocol.TaskFailRequest{Error: "err"},
+	})
+	if err := os.WriteFile(mismatchPath, mismatchRaw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write a corrupt .tmp file (must be preserved, never deleted).
+	corruptTmpPath := filepath.Join(d.terminalReports.dir, d.terminalReports.fileNameForTask("task-corrupt-tmp")+".tmp.abcdef")
+	if err := os.WriteFile(corruptTmpPath, []byte("{truncated"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	reports, listErr := d.terminalReports.list()
+	if listErr == nil {
+		t.Fatal("expected list() to return joined error for future-version/mismatch/corrupt files")
+	}
+	if len(reports) != 1 || reports[0].TaskID != "task-valid-1" {
+		t.Fatalf("expected valid report to still be returned alongside errors, got %+v", reports)
+	}
+
+	// All bad files must remain preserved on disk.
+	for _, p := range []string{futurePath, mismatchPath, corruptTmpPath} {
+		if _, err := os.Stat(p); err != nil {
+			t.Fatalf("expected %s to be preserved on disk, stat err=%v", p, err)
+		}
+	}
+
+	// claimRecoveryHeldTaskIDs must fail closed (ok=false) when list() has errors.
+	if held, ok := d.claimRecoveryHeldTaskIDs(); ok {
+		t.Fatalf("expected claimRecoveryHeldTaskIDs to fail closed on corrupt queue, got (%+v, true)", held)
+	}
+}
+
+func TestTerminalReportQuarantineHappensBeforeFailCompensation(t *testing.T) {
+	var (
+		mu                       sync.Mutex
+		failedFileExistedOnComp  bool
+		pendingFileRemovedOnComp bool
+		failCompCalls            int
+	)
+	var failedPath, pendingPath string
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/complete") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = w.Write([]byte(`{"code":400,"reason":"INVALID_ARGUMENT","msg":"rejected"}`))
+			return
+		}
+		if strings.HasSuffix(r.URL.Path, "/fail") {
+			mu.Lock()
+			failCompCalls++
+			_, fErr := os.Stat(failedPath)
+			_, pErr := os.Stat(pendingPath)
+			failedFileExistedOnComp = fErr == nil
+			pendingFileRemovedOnComp = os.IsNotExist(pErr)
+			mu.Unlock()
+			writeEnvelope(w, map[string]any{"failed": true})
+			return
+		}
+		writeEnvelope(w, map[string]any{"ok": true})
+	}))
+	defer srv.Close()
+
+	d, err := New(Config{
+		ServerURL:         srv.URL,
+		Token:             "mdt_order_test",
+		DaemonID:          "daemon-order-1",
+		Workdir:           t.TempDir(),
+		TerminalReportDir: t.TempDir(),
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer d.Close()
+
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	d.terminalReports.nowFunc = func() time.Time { return now }
+	first := now.Add(-15 * time.Minute)
+	rep := pendingTerminalReport{
+		Version:                   1,
+		TaskID:                    "task-order-1",
+		Kind:                      terminalReportKindComplete,
+		Complete:                  &protocol.TaskCompleteRequest{Output: "precious output"},
+		PermanentRejectionCount:   2,
+		FirstPermanentRejectionAt: &first,
+	}
+	if err := d.terminalReports.save(rep); err != nil {
+		t.Fatal(err)
+	}
+	failedPath = filepath.Join(d.terminalReports.failedDir, d.terminalReports.fileNameForTask(rep.TaskID))
+	pendingPath = d.terminalReports.filePathForTask(rep.TaskID)
+
+	settled, _ := d.deliverTerminalReportOnce(context.Background(), d.client, rep)
+	if !settled {
+		t.Fatal("expected report to be quarantined and settled")
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if failCompCalls != 1 {
+		t.Fatalf("failCompCalls = %d, want 1", failCompCalls)
+	}
+	if !failedFileExistedOnComp || !pendingFileRemovedOnComp {
+		t.Fatalf("expected quarantine to complete BEFORE /fail compensation (failedExisted=%v pendingRemoved=%v)", failedFileExistedOnComp, pendingFileRemovedOnComp)
+	}
+}

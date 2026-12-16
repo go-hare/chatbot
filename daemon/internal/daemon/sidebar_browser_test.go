@@ -462,10 +462,10 @@ func TestSidebarBrowserClientParallelTabsLockAndConflicts(t *testing.T) {
 	const token = "parallel-lock-test-token"
 
 	var (
-		gotOpenTabBody  map[string]any
-		gotReleaseBody  map[string]any
-		gotActionBody   map[string]any
-		gotWebMcpBody   map[string]any
+		gotOpenTabBody map[string]any
+		gotReleaseBody map[string]any
+		gotActionBody  map[string]any
+		gotWebMcpBody  map[string]any
 	)
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

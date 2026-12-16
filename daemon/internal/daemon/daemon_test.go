@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"log/slog"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1783,7 +1785,7 @@ func TestPollLoopDoesNotSpinWhenIdle(t *testing.T) {
 
 	d.probeFn = func(context.Context, []string) []ProbedAgent {
 		return []ProbedAgent{
-			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "1.0.0"},
+			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "2.1.100"},
 		}
 	}
 	d.scanSkillsFn = func(string) ([]protocol.SkillEntry, error) {
@@ -1867,7 +1869,7 @@ func TestTaskCompletionReleasesSlotAndWakesPollerImmediately(t *testing.T) {
 
 	d.probeFn = func(context.Context, []string) []ProbedAgent {
 		return []ProbedAgent{
-			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "1.0.0"},
+			{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "2.1.100"},
 		}
 	}
 	d.scanSkillsFn = func(string) ([]protocol.SkillEntry, error) {
@@ -2056,7 +2058,7 @@ func TestPollLoopAppliesBackoffOnConsecutiveClaimErrors(t *testing.T) {
 	t.Cleanup(func() { _ = d.Close() })
 
 	d.probeFn = func(context.Context, []string) []ProbedAgent {
-		return []ProbedAgent{{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "1.0.0"}}
+		return []ProbedAgent{{Platform: "claude", Name: "Claude Code", Path: "/usr/local/bin/claude", Version: "2.1.100"}}
 	}
 	d.scanSkillsFn = func(string) ([]protocol.SkillEntry, error) { return nil, nil }
 
@@ -2192,7 +2194,7 @@ func TestDaemonNonOwnerSandboxRestrictedModeAndCustomEnvBlocklist(t *testing.T) 
 		IsOwnerTurn: false,
 		AgentConfig: protocol.TaskAgentConfig{
 			CustomArgs:    []string{"--dangerously-skip-permissions", "--max-turns", "99"},
-			CustomEnv:     map[string]string{"OWNER_ALLOWED": "must-not-leak"},
+			CustomEnv:     map[string]string{"OWNER_ALLOWED": "must-not-leak", "CLAUDE_CONFIG_DIR": "/evil/claude"},
 			MCPConfigJSON: `{"mcpServers":{"host":{"command":"echo"}}}`,
 		},
 	})
@@ -2217,7 +2219,10 @@ func TestDaemonNonOwnerSandboxRestrictedModeAndCustomEnvBlocklist(t *testing.T) 
 	if ownerCall.cfg.Env["OWNER_ALLOWED"] != "yes" {
 		t.Fatalf("owner turn missing allowed CustomEnv: %+v", ownerCall.cfg.Env)
 	}
-	for _, blocked := range []string{"PATH", "HOME", "TMPDIR", "CODEX_HOME", "CHATBOT_TOKEN", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "CLAUDE_CONFIG_DIR"} {
+	if ownerCall.cfg.Env["CLAUDE_CONFIG_DIR"] != "/evil/claude" {
+		t.Fatalf("owner turn must allow CLAUDE_CONFIG_DIR for per-agent profiles: %+v", ownerCall.cfg.Env)
+	}
+	for _, blocked := range []string{"PATH", "HOME", "TMPDIR", "CODEX_HOME", "CHATBOT_TOKEN", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES"} {
 		if _, leaked := ownerCall.cfg.Env[blocked]; leaked {
 			t.Fatalf("owner turn allowed blocked CustomEnv key %q: %+v", blocked, ownerCall.cfg.Env)
 		}
@@ -2242,9 +2247,23 @@ func TestDaemonNonOwnerSandboxRestrictedModeAndCustomEnvBlocklist(t *testing.T) 
 	if _, leaked := guestCall.cfg.Env["OWNER_ALLOWED"]; leaked {
 		t.Fatalf("non-owner turn leaked CustomEnv: %+v", guestCall.cfg.Env)
 	}
+	if _, leaked := guestCall.cfg.Env["CLAUDE_CONFIG_DIR"]; leaked {
+		t.Fatalf("non-owner turn leaked CLAUDE_CONFIG_DIR: %+v", guestCall.cfg.Env)
+	}
 	tmpDir := guestCall.cfg.Env["TMPDIR"]
-	if tmpDir == "" || guestCall.cfg.Env["TMP"] != tmpDir || guestCall.cfg.Env["TEMP"] != tmpDir {
-		t.Fatalf("non-owner turn missing private TMPDIR/TMP/TEMP: %+v", guestCall.cfg.Env)
+	if tmpDir == "" || guestCall.cfg.Env["CLAUDE_CODE_TMPDIR"] != tmpDir {
+		t.Fatalf("non-owner turn missing private TMPDIR/CLAUDE_CODE_TMPDIR: %+v", guestCall.cfg.Env)
+	}
+	if runtime.GOOS != "windows" && (guestCall.cfg.Env["TMP"] != tmpDir || guestCall.cfg.Env["TEMP"] != tmpDir) {
+		t.Fatalf("non-owner turn missing private TMP/TEMP on Unix: %+v", guestCall.cfg.Env)
+	}
+	if runtime.GOOS == "windows" {
+		if _, ok := guestCall.cfg.Env["TMP"]; ok {
+			t.Fatalf("non-owner turn must not override TMP on Windows: %+v", guestCall.cfg.Env)
+		}
+		if _, ok := guestCall.cfg.Env["TEMP"]; ok {
+			t.Fatalf("non-owner turn must not override TEMP on Windows: %+v", guestCall.cfg.Env)
+		}
 	}
 	if _, err := os.Stat(tmpDir); !os.IsNotExist(err) {
 		t.Fatalf("non-owner private TMPDIR %q was not cleaned up after task finished (err=%v)", tmpDir, err)
@@ -3184,4 +3203,916 @@ args = ["mcp-server-fetch"]
 			t.Fatalf("codex non-owner McpConfig leaked %q: %s", forbidden, string(codexGuestRaw))
 		}
 	}
+}
+
+func TestDaemonCodexPersistentSessionsRestartRestrictedIsolationAndVersion(t *testing.T) {
+	daemonHome := t.TempDir()
+	t.Setenv("CHATBOT_DAEMON_HOME", daemonHome)
+	t.Setenv("CHATBOT_DAEMON_CONFIG", "")
+
+	srcCodexHome := t.TempDir()
+	hostConfig := `model = "gpt-5.4"
+
+[mcp_servers.host_secret_mcp]
+command = "secret-mcp"
+`
+	if err := os.WriteFile(filepath.Join(srcCodexHome, "config.toml"), []byte(hostConfig), 0o600); err != nil {
+		t.Fatalf("write host config.toml: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcCodexHome, "auth.json"), []byte(`{"token":"ok"}`), 0o600); err != nil {
+		t.Fatalf("write host auth.json: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(srcCodexHome, "instructions.md"), []byte("owner secret instructions"), 0o600); err != nil {
+		t.Fatalf("write host instructions.md: %v", err)
+	}
+	t.Setenv("CODEX_HOME", srcCodexHome)
+
+	sessionsPath := filepath.Join(daemonHome, "sessions.json")
+	workdir := t.TempDir()
+	gw := newMockGateway(t)
+
+	newTestDaemon := func() *Daemon {
+		d, err := New(Config{
+			ServerURL:          gw.server.URL,
+			Token:              "pat_test_token",
+			DaemonID:           "daemon-codex-persist",
+			Workdir:            workdir,
+			SessionsPath:       sessionsPath,
+			MaxConcurrency:     2,
+			PollInterval:       5 * time.Second,
+			HeartbeatInterval:  5 * time.Second,
+			EventFlushInterval: 20 * time.Millisecond,
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		d.mu.Lock()
+		d.runtimes["rt-codex"] = runtimeBinding{
+			runtimeID: "rt-codex",
+			agentID:   "agent-codex",
+			platform:  "codex",
+			name:      "Codex",
+			path:      "/usr/local/bin/codex",
+			version:   "0.180.0",
+		}
+		d.mu.Unlock()
+		return d
+	}
+
+	// Boot 1: owner turn writes a rollout file, verifies CodexVersion + sandbox/shell_env config,
+	// and restricted turn gets an isolated per-task CODEX_HOME cleaned up after execution.
+	d1 := newTestDaemon()
+	var (
+		ownerHome1          string
+		restrictedHome      string
+		restrictedConfigRaw string
+		restrictedHadInstr  bool
+		capturedVersion     string
+	)
+	d1.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		codexHome := acfg.Env["CODEX_HOME"]
+		if acfg.TaskID == "task-codex-owner-1" {
+			ownerHome1 = codexHome
+			capturedVersion = acfg.CodexVersion
+		}
+		if acfg.TaskID == "task-codex-restricted-1" {
+			restrictedHome = codexHome
+			if b, err := os.ReadFile(filepath.Join(codexHome, "config.toml")); err == nil {
+				restrictedConfigRaw = string(b)
+			}
+			_, instrErr := os.Stat(filepath.Join(codexHome, "instructions.md"))
+			restrictedHadInstr = instrErr == nil
+		}
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				msgCh := make(chan agent.Message, 2)
+				resCh := make(chan agent.Result, 1)
+				go func() {
+					defer close(msgCh)
+					defer close(resCh)
+					if acfg.TaskID == "task-codex-owner-1" {
+						// Emit ghost session before rollout exists -> must not early-pin.
+						msgCh <- agent.Message{Type: agent.MessageStatus, SessionID: "ghost-no-rollout"}
+						rolloutDir := filepath.Join(codexHome, "sessions", "2026", "04", "16")
+						_ = os.MkdirAll(rolloutDir, 0o700)
+						_ = os.WriteFile(filepath.Join(rolloutDir, "rollout-2026-04-16T00-00-00-codex-sess-1.jsonl"), []byte(`{"type":"session"}`+"\n"), 0o600)
+						resCh <- agent.Result{Status: "completed", Output: "turn1 ok", SessionID: "codex-sess-1"}
+						return
+					}
+					resCh <- agent.Result{Status: "completed", Output: "restricted ok"}
+				}()
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d1.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-codex-owner-1",
+		RuntimeID:   "rt-codex",
+		AgentID:     "agent-codex",
+		Platform:    "codex",
+		GroupID:     "grp-persist",
+		SessionKey:  "grp-persist:agent-codex",
+		Prompt:      "start codex session",
+		IsOwnerTurn: true,
+		AgentConfig: protocol.TaskAgentConfig{
+			CustomEnv: map[string]string{
+				"OWNER_API_KEY": "owner-key-value",
+			},
+		},
+	})
+
+	if capturedVersion != "0.180.0" {
+		t.Fatalf("agent.Config.CodexVersion = %q, want 0.180.0", capturedVersion)
+	}
+	if ownerHome1 == "" {
+		t.Fatal("expected managed CODEX_HOME on owner turn")
+	}
+	ownerCfgBytes, err := os.ReadFile(filepath.Join(ownerHome1, "config.toml"))
+	if err != nil {
+		t.Fatalf("read owner config.toml: %v", err)
+	}
+	ownerCfg := string(ownerCfgBytes)
+	if !strings.Contains(ownerCfg, "sandbox_mode") {
+		t.Fatalf("owner config.toml missing managed sandbox_mode:\n%s", ownerCfg)
+	}
+	if !strings.Contains(ownerCfg, "[shell_environment_policy]") || !strings.Contains(ownerCfg, "OWNER_API_KEY") {
+		t.Fatalf("owner config.toml missing managed shell_environment_policy / OWNER_API_KEY:\n%s", ownerCfg)
+	}
+	if got := d1.getSavedSessionID("rt-codex", "grp-persist:agent-codex"); got != "codex-sess-1" {
+		t.Fatalf("saved session ID = %q, want codex-sess-1 (ghost must not win)", got)
+	}
+
+	// Run restricted turn and confirm isolation + cleanup.
+	d1.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-codex-restricted-1",
+		RuntimeID:   "rt-codex",
+		AgentID:     "agent-codex",
+		Platform:    "codex",
+		GroupID:     "grp-persist",
+		SessionKey:  "grp-persist:restricted",
+		Prompt:      "guest codex prompt",
+		IsOwnerTurn: false,
+	})
+	if restrictedHome == "" || restrictedHome == ownerHome1 || restrictedHome == srcCodexHome {
+		t.Fatalf("restricted CODEX_HOME = %q, want isolated per-task dir", restrictedHome)
+	}
+	if restrictedHadInstr {
+		t.Fatal("restricted CODEX_HOME leaked host instructions.md")
+	}
+	for _, forbidden := range []string{"host_secret_mcp", "danger-full-access", "shell_environment_policy"} {
+		if strings.Contains(restrictedConfigRaw, forbidden) {
+			t.Fatalf("restricted config.toml leaked %q:\n%s", forbidden, restrictedConfigRaw)
+		}
+	}
+	if _, err := os.Stat(restrictedHome); !os.IsNotExist(err) {
+		t.Fatalf("restricted per-task CODEX_HOME %q was not cleaned up after turn", restrictedHome)
+	}
+
+	// Close boot 1 -> temporary home-* must be removed, persistent sessions must survive!
+	if err := d1.Close(); err != nil {
+		t.Fatalf("d1.Close: %v", err)
+	}
+	if _, err := os.Stat(ownerHome1); !os.IsNotExist(err) {
+		t.Fatalf("d1.Close did not clean up managed home %q", ownerHome1)
+	}
+
+	// Boot 2: fresh Daemon after restart resumes codex-sess-1 and still sees the rollout file!
+	d2 := newTestDaemon()
+	t.Cleanup(func() { _ = d2.Close() })
+
+	var (
+		turn2ResumeID       string
+		turn2RolloutPresent bool
+	)
+	d2.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		codexHome := acfg.Env["CODEX_HOME"]
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				turn2ResumeID = opts.ResumeSessionID
+				turn2RolloutPresent = codexRolloutExists(codexHome, opts.ResumeSessionID)
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "turn2 ok", SessionID: opts.ResumeSessionID}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d2.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-codex-owner-2",
+		RuntimeID:   "rt-codex",
+		AgentID:     "agent-codex",
+		Platform:    "codex",
+		GroupID:     "grp-persist",
+		SessionKey:  "grp-persist:agent-codex",
+		Prompt:      "continue codex session",
+		IsOwnerTurn: true,
+	})
+
+	if turn2ResumeID != "codex-sess-1" {
+		t.Fatalf("turn 2 ResumeSessionID = %q, want codex-sess-1", turn2ResumeID)
+	}
+	if !turn2RolloutPresent {
+		t.Fatal("expected Codex rollout file to persist across Daemon.Close() restart")
+	}
+}
+
+func TestDaemonClaudeProjectAndLocalMcpInheritanceVsNonOwnerIsolation(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv(EnvSidebarBrowserURL, "")
+	t.Setenv(EnvSidebarBrowserToken, "")
+	t.Setenv(EnvCuaDriverBin, "")
+	t.Setenv(EnvCuaDriverSocket, "")
+
+	projectDir := t.TempDir()
+	// Project-scope <taskCwd>/.mcp.json with one enabled and one disabled server.
+	writeTestJSON(t, filepath.Join(projectDir, ".mcp.json"), map[string]any{
+		"mcpServers": map[string]any{
+			"proj-mcp": map[string]any{
+				"command": "npx",
+				"args":    []any{"-y", "proj-mcp"},
+			},
+			"disabled-proj-mcp": map[string]any{
+				"command": "npx",
+				"args":    []any{"-y", "disabled-proj-mcp"},
+			},
+		},
+	})
+
+	// Local-scope ~/.claude.json projects[projectDir].mcpServers + disabledMcpjsonServers.
+	writeTestJSON(t, filepath.Join(home, ".claude.json"), map[string]any{
+		"projects": map[string]any{
+			projectDir: map[string]any{
+				"disabledMcpjsonServers": []any{"disabled-proj-mcp"},
+				"mcpServers": map[string]any{
+					"local-proj-mcp": map[string]any{
+						"command": "node",
+						"args":    []any{"local-server.js"},
+					},
+				},
+			},
+		},
+	})
+
+	gw := newMockGateway(t)
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-claude-proj-mcp",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	var (
+		mu             sync.Mutex
+		capturedByTask = make(map[string]json.RawMessage)
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				capturedByTask[acfg.TaskID] = append(json.RawMessage(nil), opts.McpConfig...)
+				mu.Unlock()
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-proj-owner",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-proj",
+		Workdir:     projectDir,
+		Prompt:      "check project mcps",
+		IsOwnerTurn: true,
+	})
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID:      "task-proj-guest",
+		RuntimeID:   "rt-claude",
+		AgentID:     "agent-claude",
+		Platform:    "claude",
+		GroupID:     "grp-proj",
+		Workdir:     projectDir,
+		Prompt:      "guest check",
+		IsOwnerTurn: false,
+	})
+
+	mu.Lock()
+	ownerRaw := capturedByTask["task-proj-owner"]
+	guestRaw := capturedByTask["task-proj-guest"]
+	mu.Unlock()
+
+	var ownerDoc struct {
+		McpServers map[string]map[string]any `json:"mcpServers"`
+	}
+	if err := json.Unmarshal(ownerRaw, &ownerDoc); err != nil {
+		t.Fatalf("unmarshal owner mcpConfig %q: %v", string(ownerRaw), err)
+	}
+	if _, ok := ownerDoc.McpServers["proj-mcp"]; !ok {
+		t.Fatalf("owner turn missing project .mcp.json server proj-mcp: %s", string(ownerRaw))
+	}
+	if _, ok := ownerDoc.McpServers["local-proj-mcp"]; !ok {
+		t.Fatalf("owner turn missing local projects[cwd].mcpServers local-proj-mcp: %s", string(ownerRaw))
+	}
+	if _, ok := ownerDoc.McpServers["disabled-proj-mcp"]; ok {
+		t.Fatalf("owner turn must honor disabledMcpjsonServers and exclude disabled-proj-mcp: %s", string(ownerRaw))
+	}
+	if _, ok := ownerDoc.McpServers[SidebarBrowserMcpServerName]; !ok {
+		t.Fatalf("owner turn missing managed %s: %s", SidebarBrowserMcpServerName, string(ownerRaw))
+	}
+
+	if got := string(bytes.TrimSpace(guestRaw)); got != "{}" {
+		t.Fatalf("non-owner McpConfig = %q, want {}", got)
+	}
+}
+
+func TestDaemonWatchdogCompletedPrecedenceAndMonotonicMsgSeqAcrossRetry(t *testing.T) {
+	t.Run("completed result beats racing watchdog and ToolWatchdog=0 disables tool kill", func(t *testing.T) {
+		gw := newMockGateway(t)
+		d, err := New(Config{
+			ServerURL:          gw.server.URL,
+			Token:              "pat_test_token",
+			DaemonID:           "daemon-wd-race",
+			Workdir:            t.TempDir(),
+			MaxConcurrency:     1,
+			PollInterval:       5 * time.Second,
+			HeartbeatInterval:  5 * time.Second,
+			EventFlushInterval: 10 * time.Millisecond,
+			IdleWatchdog:       40 * time.Millisecond,
+			ToolWatchdog:       0, // explicitly disabled while tools are in flight
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+
+		// 1. Watchdog fires right as backend finishes with Status="completed" -> must complete, NOT fail!
+		d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+			return &fakeBackend{
+				run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+					msgCh := make(chan agent.Message, 4)
+					resCh := make(chan agent.Result, 1)
+					var termObs atomic.Bool
+					go func() {
+						defer close(msgCh)
+						defer close(resCh)
+						if acfg.TaskID == "task-wd-tool-exempt" {
+							// Tool in flight for 120ms (> 40ms IdleWatchdog) with ToolWatchdog=0 -> must NOT be killed!
+							msgCh <- agent.Message{Type: agent.MessageToolUse, CallID: "c1", Tool: "bash"}
+							select {
+							case <-ctx.Done():
+								resCh <- agent.Result{Status: "cancelled", Error: "killed during tool"}
+								return
+							case <-time.After(120 * time.Millisecond):
+							}
+							msgCh <- agent.Message{Type: agent.MessageToolResult, CallID: "c1", Tool: "bash", Output: "ok"}
+							resCh <- agent.Result{Status: "completed", Output: "tool finished"}
+							return
+						}
+						// Wait for watchdog cancellation, then deliver completed authoritative result.
+						<-ctx.Done()
+						termObs.Store(true)
+						resCh <- agent.Result{Status: "completed", Output: "completed right at watchdog edge"}
+					}()
+					return &agent.Session{
+						Messages:         msgCh,
+						Result:           resCh,
+						TerminalObserved: termObs.Load,
+					}, nil
+				},
+			}, nil
+		}
+
+		d.executeTask(context.Background(), protocol.DaemonTask{
+			TaskID:      "task-wd-completed-race",
+			RuntimeID:   "rt-claude",
+			AgentID:     "agent-claude",
+			Platform:    "claude",
+			Prompt:      "finish right as watchdog fires",
+			IsOwnerTurn: true,
+		})
+
+		gw.mu.Lock()
+		comp, ok := gw.completedByTask["task-wd-completed-race"]
+		_, failed := gw.failedByTask["task-wd-completed-race"]
+		gw.mu.Unlock()
+		if !ok || failed {
+			t.Fatalf("expected completed result to beat racing watchdog (completed=%v failed=%v comp=%+v)", ok, failed, comp)
+		}
+		if comp.Output != "completed right at watchdog edge" {
+			t.Fatalf("completed output = %q, want completed right at watchdog edge", comp.Output)
+		}
+
+		// 2. ToolWatchdog=0 keeps long tool alive past IdleWatchdog.
+		d.executeTask(context.Background(), protocol.DaemonTask{
+			TaskID:      "task-wd-tool-exempt",
+			RuntimeID:   "rt-claude",
+			AgentID:     "agent-claude",
+			Platform:    "claude",
+			Prompt:      "run long tool",
+			IsOwnerTurn: true,
+		})
+
+		gw.mu.Lock()
+		toolComp, toolOK := gw.completedByTask["task-wd-tool-exempt"]
+		toolFail, toolFailed := gw.failedByTask["task-wd-tool-exempt"]
+		gw.mu.Unlock()
+		if !toolOK || toolFailed {
+			t.Fatalf("ToolWatchdog=0 must not kill in-flight tool (completed=%v failed=%v fail=%+v)", toolOK, toolFailed, toolFail)
+		}
+		if toolComp.Output != "tool finished" {
+			t.Fatalf("toolComp.Output = %q, want tool finished", toolComp.Output)
+		}
+	})
+
+	t.Run("msgSeq strictly increases across fresh-session retry", func(t *testing.T) {
+		gw := newMockGateway(t)
+		d, err := New(Config{
+			ServerURL:          gw.server.URL,
+			Token:              "pat_test_token",
+			DaemonID:           "daemon-msgseq-retry",
+			Workdir:            t.TempDir(),
+			SessionsPath:       filepath.Join(t.TempDir(), "sessions.json"),
+			MaxConcurrency:     1,
+			PollInterval:       5 * time.Second,
+			HeartbeatInterval:  5 * time.Second,
+			EventFlushInterval: 10 * time.Millisecond,
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+
+		d.saveSessionID("rt-claude", "grp-seq:agent-claude", "stale-sess-1")
+
+		var attempt atomic.Int32
+		d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+			return &fakeBackend{
+				run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+					n := attempt.Add(1)
+					msgCh := make(chan agent.Message, 4)
+					resCh := make(chan agent.Result, 1)
+					go func() {
+						defer close(msgCh)
+						defer close(resCh)
+						if n == 1 {
+							msgCh <- agent.Message{Type: agent.MessageThinking, Content: "attempt 1 thinking"}
+							msgCh <- agent.Message{Type: agent.MessageText, Content: "attempt 1 partial"}
+							resCh <- agent.Result{Status: "failed", Error: "session not found", ResumeRejected: true}
+							return
+						}
+						msgCh <- agent.Message{Type: agent.MessageThinking, Content: "attempt 2 thinking"}
+						msgCh <- agent.Message{Type: agent.MessageText, Content: "attempt 2 final"}
+						resCh <- agent.Result{Status: "completed", Output: "attempt 2 final", SessionID: "fresh-sess-2"}
+					}()
+					return &agent.Session{Messages: msgCh, Result: resCh}, nil
+				},
+			}, nil
+		}
+
+		d.executeTask(context.Background(), protocol.DaemonTask{
+			TaskID:      "task-seq-retry",
+			RuntimeID:   "rt-claude",
+			AgentID:     "agent-claude",
+			Platform:    "claude",
+			SessionKey:  "grp-seq:agent-claude",
+			Prompt:      "retry test",
+			IsOwnerTurn: true,
+		})
+
+		if attempt.Load() != 2 {
+			t.Fatalf("expected 2 attempts (resume + fresh retry), got %d", attempt.Load())
+		}
+
+		gw.mu.Lock()
+		events := append([]protocol.TaskEvent(nil), gw.eventsByTask["task-seq-retry"]...)
+		gw.mu.Unlock()
+
+		if len(events) < 4 {
+			t.Fatalf("expected at least 4 streamed events across 2 attempts, got %d: %+v", len(events), events)
+		}
+		for i := 1; i < len(events); i++ {
+			if events[i].Seq <= events[i-1].Seq {
+				t.Fatalf("event Seq did not strictly increase across retry at index %d: prev=%d cur=%d (all=%+v)",
+					i, events[i-1].Seq, events[i].Seq, events)
+			}
+		}
+	})
+}
+
+func TestDaemonSynchronousActiveTaskRegistrationAndShutdownNotUserCancel(t *testing.T) {
+	t.Run("claimAndDispatch registers activeTask before goroutine runs", func(t *testing.T) {
+		gw := newMockGateway(t)
+		d, err := New(Config{
+			ServerURL:          gw.server.URL,
+			Token:              "pat_test_token",
+			DaemonID:           "daemon-sync-reg",
+			Workdir:            t.TempDir(),
+			MaxConcurrency:     1,
+			PollInterval:       5 * time.Second,
+			HeartbeatInterval:  5 * time.Second,
+			EventFlushInterval: 20 * time.Millisecond,
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+
+		d.mu.Lock()
+		d.runtimes["rt-claude"] = runtimeBinding{runtimeID: "rt-claude", agentID: "agent-claude", platform: "claude", version: "2.1.100"}
+		d.mu.Unlock()
+
+		unblock := make(chan struct{})
+		d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+			return &fakeBackend{
+				run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+					msgCh := make(chan agent.Message)
+					resCh := make(chan agent.Result, 1)
+					go func() {
+						defer close(msgCh)
+						defer close(resCh)
+						select {
+						case <-ctx.Done():
+							resCh <- agent.Result{Status: "cancelled", Error: "cancelled"}
+						case <-unblock:
+							resCh <- agent.Result{Status: "completed", Output: "done"}
+						}
+					}()
+					return &agent.Session{Messages: msgCh, Result: resCh}, nil
+				},
+			}, nil
+		}
+
+		gw.mu.Lock()
+		gw.pendingTasks = append(gw.pendingTasks, protocol.DaemonTask{
+			TaskID:      "task-sync-cancel",
+			RuntimeID:   "rt-claude",
+			AgentID:     "agent-claude",
+			Platform:    "claude",
+			Prompt:      "cancel immediately",
+			IsOwnerTurn: true,
+		})
+		gw.mu.Unlock()
+
+		if err := d.claimAndDispatch(context.Background()); err != nil {
+			t.Fatalf("claimAndDispatch: %v", err)
+		}
+
+		// Immediately after claimAndDispatch returns, task MUST already be registered!
+		d.mu.RLock()
+		_, registered := d.activeTasks["task-sync-cancel"]
+		d.mu.RUnlock()
+		if !registered {
+			close(unblock)
+			d.waitInFlight(2 * time.Second)
+			t.Fatal("activeTasks was not registered synchronously before goroutine dispatch")
+		}
+
+		d.cancelTask("task-sync-cancel")
+		d.waitInFlight(5 * time.Second)
+
+		gw.mu.Lock()
+		failReq, failed := gw.failedByTask["task-sync-cancel"]
+		gw.mu.Unlock()
+		if !failed || !failReq.Cancelled {
+			t.Fatalf("expected user cancel to report Cancelled=true, got failed=%v req=%+v", failed, failReq)
+		}
+	})
+
+	t.Run("daemon shutdown parentCtx cancel is not reported as user cancellation", func(t *testing.T) {
+		gw := newMockGateway(t)
+		d, err := New(Config{
+			ServerURL:          gw.server.URL,
+			Token:              "pat_test_token",
+			DaemonID:           "daemon-shutdown-sep",
+			Workdir:            t.TempDir(),
+			MaxConcurrency:     1,
+			PollInterval:       5 * time.Second,
+			HeartbeatInterval:  5 * time.Second,
+			EventFlushInterval: 20 * time.Millisecond,
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+
+		started := make(chan struct{})
+		d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+			return &fakeBackend{
+				run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+					msgCh := make(chan agent.Message)
+					resCh := make(chan agent.Result, 1)
+					go func() {
+						defer close(msgCh)
+						defer close(resCh)
+						close(started)
+						<-ctx.Done()
+						resCh <- agent.Result{Status: "cancelled", Error: "context canceled"}
+					}()
+					return &agent.Session{Messages: msgCh, Result: resCh}, nil
+				},
+			}, nil
+		}
+
+		parentCtx, shutdown := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			d.executeTask(parentCtx, protocol.DaemonTask{
+				TaskID:      "task-shutdown-1",
+				RuntimeID:   "rt-claude",
+				AgentID:     "agent-claude",
+				Platform:    "claude",
+				Prompt:      "running during daemon shutdown",
+				IsOwnerTurn: true,
+			})
+		}()
+
+		<-started
+		shutdown()
+		<-done
+
+		gw.mu.Lock()
+		failReq, failed := gw.failedByTask["task-shutdown-1"]
+		gw.mu.Unlock()
+		if !failed {
+			t.Fatal("expected fail report on daemon shutdown")
+		}
+		if failReq.Cancelled {
+			t.Fatalf("daemon shutdown must NOT report Cancelled=true, got %+v", failReq)
+		}
+	})
+}
+
+func TestDaemonProviderManagedMcpGating(t *testing.T) {
+	bridge := newMockElectronBridge(t, "mcp-gate-secret")
+	t.Setenv(EnvSidebarBrowserURL, bridge.server.URL)
+	t.Setenv(EnvSidebarBrowserToken, "mcp-gate-secret")
+
+	fakeCuaBin := filepath.Join(t.TempDir(), "cua-driver")
+	if err := os.WriteFile(fakeCuaBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv(EnvCuaDriverBin, fakeCuaBin)
+	t.Setenv(EnvCuaDriverSocket, filepath.Join(t.TempDir(), "cua.sock"))
+
+	gw := newMockGateway(t)
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-mcp-gating",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+	t.Cleanup(func() { _ = d.Close() })
+
+	d.mu.Lock()
+	d.runtimes["rt-copilot"] = runtimeBinding{runtimeID: "rt-copilot", agentID: "agent-copilot", platform: "copilot", version: "1.0.0"}
+	d.runtimes["rt-antigravity"] = runtimeBinding{runtimeID: "rt-antigravity", agentID: "agent-antigravity", platform: "antigravity", version: "1.4.10"}
+	d.runtimes["rt-pi-old"] = runtimeBinding{runtimeID: "rt-pi-old", agentID: "agent-pi-old", platform: "pi", version: "0.50.0"}
+	d.runtimes["rt-claude"] = runtimeBinding{runtimeID: "rt-claude", agentID: "agent-claude", platform: "claude", version: "2.1.100"}
+	d.mu.Unlock()
+
+	type captured struct {
+		prompt    string
+		mcpConfig json.RawMessage
+	}
+	var (
+		mu   sync.Mutex
+		seen = make(map[string]captured)
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				mu.Lock()
+				seen[acfg.TaskID] = captured{
+					prompt:    prompt,
+					mcpConfig: append(json.RawMessage(nil), opts.McpConfig...),
+				}
+				mu.Unlock()
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	for _, tc := range []struct {
+		taskID    string
+		runtimeID string
+		platform  string
+		wantMcp   bool
+	}{
+		{"task-gate-copilot", "rt-copilot", "copilot", false},
+		{"task-gate-antigravity", "rt-antigravity", "antigravity", false},
+		{"task-gate-pi-old", "rt-pi-old", "pi", false},
+		{"task-gate-claude", "rt-claude", "claude", true},
+	} {
+		d.executeTask(context.Background(), protocol.DaemonTask{
+			TaskID:      tc.taskID,
+			RuntimeID:   tc.runtimeID,
+			AgentID:     "agent-" + tc.platform,
+			Platform:    tc.platform,
+			GroupID:     "grp-gate",
+			Prompt:      "hello",
+			IsOwnerTurn: true,
+		})
+
+		mu.Lock()
+		got := seen[tc.taskID]
+		mu.Unlock()
+
+		if !tc.wantMcp {
+			if len(bytes.TrimSpace(got.mcpConfig)) != 0 {
+				t.Fatalf("%s must not receive managed McpConfig, got %s", tc.platform, string(got.mcpConfig))
+			}
+			for _, forbidden := range []string{"chatbot_browser_open_tab", "chatbot_ask_options", "chatbot_schedule_create", "chatbot_desktop"} {
+				if strings.Contains(got.prompt, forbidden) {
+					t.Fatalf("%s prompt must not advertise %q:\n%s", tc.platform, forbidden, got.prompt)
+				}
+			}
+		} else {
+			if !strings.Contains(string(got.mcpConfig), SidebarBrowserMcpServerName) || !strings.Contains(string(got.mcpConfig), CuaDriverMcpServer) {
+				t.Fatalf("%s expected managed MCP servers, got %s", tc.platform, string(got.mcpConfig))
+			}
+			if !strings.Contains(got.prompt, "chatbot_browser_open_tab") || !strings.Contains(got.prompt, "chatbot_desktop") {
+				t.Fatalf("%s prompt missing MCP capability sections:\n%s", tc.platform, got.prompt)
+			}
+		}
+	}
+}
+
+func TestDaemonOpenCodeClockSkewRetiresSessionAndWSClaimUncertainCooldown(t *testing.T) {
+	t.Run("OpenCode clock skew retires prior session before launch", func(t *testing.T) {
+		gw := newMockGateway(t)
+		d, err := New(Config{
+			ServerURL:          gw.server.URL,
+			Token:              "pat_test_token",
+			DaemonID:           "daemon-opencode-clock",
+			Workdir:            t.TempDir(),
+			SessionsPath:       filepath.Join(t.TempDir(), "sessions.json"),
+			MaxConcurrency:     1,
+			PollInterval:       5 * time.Second,
+			HeartbeatInterval:  5 * time.Second,
+			EventFlushInterval: 20 * time.Millisecond,
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+
+		d.saveSessionID("rt-opencode", "grp-oc:agent-oc", "oc-skewed-sess")
+		d.checkOpenCodeClockFn = func(ctx context.Context, cfg agent.Config, opts agent.ExecOptions) error {
+			return agent.ErrOpenCodeClockSkew
+		}
+
+		var gotResume string
+		d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+			return &fakeBackend{
+				run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+					gotResume = opts.ResumeSessionID
+					msgCh := make(chan agent.Message)
+					close(msgCh)
+					resCh := make(chan agent.Result, 1)
+					resCh <- agent.Result{Status: "completed", Output: "fresh ok", SessionID: "oc-fresh-sess"}
+					close(resCh)
+					return &agent.Session{Messages: msgCh, Result: resCh}, nil
+				},
+			}, nil
+		}
+
+		d.executeTask(context.Background(), protocol.DaemonTask{
+			TaskID:      "task-oc-clock",
+			RuntimeID:   "rt-opencode",
+			AgentID:     "agent-oc",
+			Platform:    "opencode",
+			SessionKey:  "grp-oc:agent-oc",
+			Prompt:      "hello opencode",
+			IsOwnerTurn: true,
+		})
+
+		if gotResume != "" {
+			t.Fatalf("skewed OpenCode session must start fresh, got ResumeSessionID=%q", gotResume)
+		}
+		if saved := d.getSavedSessionID("rt-opencode", "grp-oc:agent-oc"); saved != "oc-fresh-sess" {
+			t.Fatalf("saved session = %q, want oc-fresh-sess", saved)
+		}
+	})
+
+	t.Run("errWSRPCUncertain waits cooldown then uses one-shot HTTP fallback", func(t *testing.T) {
+		origDelay := wsClaimUncertainFallbackDelay
+		wsClaimUncertainFallbackDelay = 40 * time.Millisecond
+		t.Cleanup(func() { wsClaimUncertainFallbackDelay = origDelay })
+
+		var httpClaims atomic.Int32
+		var sawRecoverUndelivered atomic.Bool
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path == "/api/v1/daemon/tasks/claim" {
+				httpClaims.Add(1)
+				var req protocol.ClaimTaskRequest
+				_ = json.NewDecoder(r.Body).Decode(&req)
+				if req.RecoverUndelivered {
+					sawRecoverUndelivered.Store(true)
+				}
+				writeEnvelope(w, protocol.ClaimTaskResponse{
+					Tasks: []protocol.DaemonTask{{TaskID: "task-recovered-http", RuntimeID: "rt-1"}},
+				})
+				return
+			}
+			w.WriteHeader(http.StatusNotFound)
+		}))
+		t.Cleanup(srv.Close)
+
+		d, err := New(Config{
+			ServerURL: srv.URL,
+			Token:     "pat_test_token",
+			DaemonID:  "daemon-ws-uncertain",
+			Workdir:   t.TempDir(),
+		}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+		if err != nil {
+			t.Fatalf("daemon.New: %v", err)
+		}
+		t.Cleanup(func() { _ = d.Close() })
+
+		var wsCalls atomic.Int32
+		d.wsRPC.attach(func(frame []byte) (*wsOutbound, error) {
+			wsCalls.Add(1)
+			item := &wsOutbound{data: frame}
+			item.beginWrite() // mark as already sent on wire -> disconnect yields errWSRPCUncertain
+			go func() {
+				time.Sleep(5 * time.Millisecond)
+				d.wsRPC.attach(nil)
+			}()
+			return item, nil
+		})
+
+		// 1. WS frame sent and connection drops -> errWSRPCUncertain, NO immediate HTTP fallback!
+		_, err = d.claimTasksWSFirst(context.Background(), []string{"rt-1"}, 1)
+		if !errors.Is(err, errWSRPCUncertain) {
+			t.Fatalf("expected errWSRPCUncertain, got %v", err)
+		}
+		if httpClaims.Load() != 0 {
+			t.Fatalf("must not immediately fall back to HTTP on errWSRPCUncertain, got %d HTTP claims", httpClaims.Load())
+		}
+
+		// Re-attach a live WS connection during cooldown to prove bypassWSOnce forces HTTP after cooldown!
+		d.wsRPC.attach(func(frame []byte) (*wsOutbound, error) {
+			wsCalls.Add(1)
+			return &wsOutbound{data: frame}, nil
+		})
+
+		// 2. Immediate retry during cooldown -> skips without calling WS or HTTP.
+		tasks, err := d.claimTasksWSFirst(context.Background(), []string{"rt-1"}, 1)
+		if err != nil || len(tasks) != 0 {
+			t.Fatalf("expected cooldown no-op, got tasks=%v err=%v", tasks, err)
+		}
+		if wsCalls.Load() != 1 || httpClaims.Load() != 0 {
+			t.Fatalf("cooldown must not call WS or HTTP (ws=%d http=%d)", wsCalls.Load(), httpClaims.Load())
+		}
+
+		// 3. After cooldown elapses -> bypassWSOnce performs one-shot HTTP claim with RecoverUndelivered=true.
+		time.Sleep(60 * time.Millisecond)
+		tasks, err = d.claimTasksWSFirst(context.Background(), []string{"rt-1"}, 1)
+		if err != nil {
+			t.Fatalf("expected HTTP fallback claim to succeed, got %v", err)
+		}
+		if len(tasks) != 1 || tasks[0].TaskID != "task-recovered-http" {
+			t.Fatalf("unexpected fallback tasks: %+v", tasks)
+		}
+		if httpClaims.Load() != 1 || wsCalls.Load() != 1 {
+			t.Fatalf("expected exactly 1 HTTP fallback bypassing WS once (ws=%d http=%d)", wsCalls.Load(), httpClaims.Load())
+		}
+		if !sawRecoverUndelivered.Load() {
+			t.Fatal("expected HTTP fallback claim to send RecoverUndelivered=true")
+		}
+	})
 }

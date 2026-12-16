@@ -122,8 +122,8 @@ type ExecOptions struct {
 	// rest ignore it. Deliberately not enumerated here — the previous list
 	// went stale as backends were added, which is how CHATBOT_QWENPAW_ARGS
 	// shipped plumbed but dropped. Grep for ExtraArgs to see today's set.
-	ExtraArgs        []string        // daemon-wide default CLI arguments appended before CustomArgs
-	CustomArgs       []string        // per-agent CLI arguments appended after ExtraArgs
+	ExtraArgs  []string // daemon-wide default CLI arguments appended before CustomArgs
+	CustomArgs []string // per-agent CLI arguments appended after ExtraArgs
 	// RestrictedMode hardens execution for untrusted / non-owner turns across
 	// every CLI and ACP backend: permission-bypass flags (--dangerously-skip-permissions,
 	// --yolo, --allow-all, --always-approve, etc.) are omitted and stripped,
@@ -248,6 +248,9 @@ type Session struct {
 	// The timestamp is an awakeclock reading (see package awakeclock), the same
 	// clock the idle watchdog measures, so host sleep never counts as silence.
 	ToolActivity func() (int32, time.Duration)
+	// SleepActivity reports explicit backend sleep in awakeclock units.
+	// The last transition remains visible even after an early wake.
+	SleepActivity func() (changed, deadline time.Duration, active bool)
 	// InterruptBackgroundTools stops owned background tools at the daemon's
 	// tool watchdog boundary without cancelling the agent. True means at least
 	// one tool completed/was stopped and released from accounting; the watchdog
