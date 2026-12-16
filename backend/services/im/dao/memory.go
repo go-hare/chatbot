@@ -1396,14 +1396,22 @@ func (s *MemoryStore) SendMessage(_ context.Context, in SendMessageInput) (model
 	if opKey == "" {
 		opKey = "op-" + shortID()
 	}
+	kind := "message"
+	msgText := in.Text
+	previewText := previewOf(sender.Name, in.Text)
+	if strings.HasPrefix(opKey, ContextResetOpKeyPrefix) {
+		kind = "system"
+		msgText = fmt.Sprintf("%s 开启了新会话，以上上下文已清空", sender.Name)
+		previewText = fmt.Sprintf("%s 开启了新会话", sender.Name)
+	}
 	msg := model.ChatMessage{
 		ID:          "msg-" + shortID(),
 		GroupID:     in.GroupID,
 		Seq:         nextSeq,
 		OpKey:       opKey,
-		Kind:        "message",
+		Kind:        kind,
 		Sender:      sender,
-		Text:        in.Text,
+		Text:        msgText,
 		Attachments: slices.Clone(in.Attachments),
 		ReplyToSeq:  in.ReplyToSeq,
 		ReadByIDs:   []string{actor.ID},
@@ -1422,7 +1430,7 @@ func (s *MemoryStore) SendMessage(_ context.Context, in SendMessageInput) (model
 	s.messages[g.ID] = append(s.messages[g.ID], msg)
 	s.setGroupMemberReadLocked(g.ID, actor.ID, nextSeq)
 	g.LastSeq = nextSeq
-	g.LastMessagePreview = previewOf(sender.Name, in.Text)
+	g.LastMessagePreview = previewText
 	g.UpdatedAt = now
 	s.groups[g.ID] = g
 	return cloneMessage(msg, in.ActorID), nil

@@ -1135,6 +1135,16 @@ export class HttpChatTransport implements ChatTransport {
     );
   }
 
+  async resetGroupContext(groupId: string): Promise<ChatMessage> {
+    this.ensureRealtimeConnected();
+    const msg = await this.request<ChatMessage>(
+      'POST',
+      `/api/v1/groups/${encodeURIComponent(groupId)}/context/reset`,
+      {}
+    );
+    return normalizeIncomingChatMessage(msg);
+  }
+
   // ============================================================================
   // Team Issues & Customizable Status Catalog
   // ============================================================================

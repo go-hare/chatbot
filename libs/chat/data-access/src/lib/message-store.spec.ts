@@ -1440,4 +1440,21 @@ describe('useMessageStore', () => {
     expect(loadedMessages.map((m) => m.seq)).toEqual([1, 2]);
     expect(loadedMessages[1]?.text).toBe('已经流式输出了一段较长内容');
   });
+
+  it('delegates /new to resetGroupContext and appends a system context-reset divider without sending a human /new bubble', async () => {
+    const transport = await hydrateArchGroup();
+    const sendSpy = vi.spyOn(transport, 'sendMessage');
+    const resetSpy = vi.spyOn(transport, 'resetGroupContext');
+
+    await useMessageStore.getState().sendMessage('grp-arch', ' /new ');
+
+    expect(resetSpy).toHaveBeenCalledWith('grp-arch');
+    expect(sendSpy).not.toHaveBeenCalled();
+
+    const list = useMessageStore.getState().messagesByGroup['grp-arch'] ?? [];
+    const last = list[list.length - 1];
+    expect(last?.kind).toBe('system');
+    expect(last?.opKey?.startsWith('sys:context_reset:')).toBe(true);
+    expect(last?.text).toContain('开启了新会话');
+  });
 });

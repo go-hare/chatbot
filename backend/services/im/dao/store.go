@@ -62,6 +62,10 @@ type UpdateGroupPatch struct {
 	Collab     *model.GroupCollabConfig
 }
 
+// ContextResetOpKeyPrefix marks server-issued system messages that start a new
+// conversation context in a group without deleting chat history.
+const ContextResetOpKeyPrefix = "sys:context_reset:"
+
 type SendMessageInput struct {
 	WorkspaceID string
 	GroupID     string

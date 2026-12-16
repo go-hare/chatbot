@@ -406,6 +406,7 @@ export interface MessageStoreState {
     actorId: string
   ) => Promise<void>;
   readonly cancelResponse: (groupId: string) => Promise<void>;
+  readonly resetGroupContext: (groupId: string) => Promise<ChatMessage | null>;
   readonly setReplyTarget: (
     groupId: string,
     message: ChatMessage | null
@@ -599,6 +600,15 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
       ? (get().pendingAttachmentsByGroup[groupId] ?? [])
       : [];
     if (!trimmed && pendingAttachments.length === 0) {
+      return;
+    }
+
+    if (
+      pendingAttachments.length === 0 &&
+      /^\/(?:new|reset)$/i.test(trimmed) &&
+      getChatTransport().resetGroupContext
+    ) {
+      await get().resetGroupContext(groupId);
       return;
     }
 
@@ -894,6 +904,32 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
         });
       }
     }
+  },
+
+  async resetGroupContext(groupId: string): Promise<ChatMessage | null> {
+    const transport = getChatTransport();
+    if (!transport.resetGroupContext) {
+      return null;
+    }
+    const createdRaw = await transport.resetGroupContext(groupId);
+    const created = normalizeMessages([createdRaw])[0] ?? createdRaw;
+    set((state) => {
+      const current = state.messagesByGroup[groupId] ?? [];
+      const nextThinking = { ...state.thinkingAgentIdsByGroup };
+      delete nextThinking[groupId];
+      return {
+        messagesByGroup: {
+          ...state.messagesByGroup,
+          [groupId]: mergeNormalizedMessages(current, [created]),
+        },
+        thinkingAgentIdsByGroup: nextThinking,
+        replyTargetByGroup: {
+          ...state.replyTargetByGroup,
+          [groupId]: null,
+        },
+      };
+    });
+    return created;
   },
 
   setReplyTarget(groupId: string, message: ChatMessage | null) {

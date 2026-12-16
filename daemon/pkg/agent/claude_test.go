@@ -1017,6 +1017,14 @@ func TestResumeWasRejected(t *testing.T) {
 			texts:     []string{"exit status 1"},
 			want:      false,
 		},
+		{
+			name:      "usage policy blocked session 400 is a rejection",
+			requested: "sess-old",
+			emitted:   "sess-old",
+			failed:    true,
+			texts:     []string{"API Error: 400 This session was blocked due to a previous usage policy refusal. Please start a new session."},
+			want:      true,
+		},
 	}
 
 	for _, tc := range cases {

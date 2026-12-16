@@ -186,6 +186,7 @@ function ChatWorkspaceInner({
   );
   const setReplyTarget = useMessageStore((s) => s.setReplyTarget);
   const sendMessage = useMessageStore((s) => s.sendMessage);
+  const resetGroupContext = useMessageStore((s) => s.resetGroupContext);
   const recallMessage = useMessageStore((s) => s.recallMessage);
   const toggleReaction = useMessageStore((s) => s.toggleReaction);
   const addPendingAttachments = useMessageStore((s) => s.addPendingAttachments);
@@ -201,6 +202,7 @@ function ChatWorkspaceInner({
   }>({ open: false, query: '', activeIndex: 0, tokenSpan: null });
   const [composerCaretRequest, setComposerCaretRequest] =
     useState<ComposerCaretRequest | null>(null);
+  const [isResettingContext, setIsResettingContext] = useState(false);
 
   const groupAgents = useMemo(
     () => activeGroup.members.filter(isAgentSender),
@@ -472,6 +474,20 @@ function ChatWorkspaceInner({
     [firstReplyByTargetSeq]
   );
 
+  const handleResetContext = useCallback(async () => {
+    if (isResettingContext) {
+      return;
+    }
+    setIsResettingContext(true);
+    try {
+      await resetGroupContext(groupId);
+    } catch (error) {
+      console.error('[chat-workspace] resetGroupContext failed:', error);
+    } finally {
+      setIsResettingContext(false);
+    }
+  }, [groupId, isResettingContext, resetGroupContext]);
+
   const handleDropPreviewTab = useCallback(
     (tab: PreviewTabDragPayload) => {
       const current = aui.composer().getState().text;
@@ -523,6 +539,10 @@ function ChatWorkspaceInner({
       conversationStarters={conversationStarters}
       onSelectConversationStarter={handleSelectConversationStarter}
       voiceEnabled={false}
+      onResetContext={
+        groupAgents.length > 0 && !viewingAgent ? handleResetContext : undefined
+      }
+      isResettingContext={isResettingContext}
       density={settings.density}
       onDropPreviewTab={handleDropPreviewTab}
       mentionPopoverSlot={

@@ -1702,6 +1702,11 @@ var resumeRejectedPhrases = []string{
 	// which is diagnosable — it does not silently mis-route the run.
 	"bound to another account",
 	"bound to a different account",
+	// Verified: Anthropic/Claude returns 400 "This session was blocked due to
+	// a previous usage policy refusal. Please start a new session." whenever a
+	// resumed session_id was permanently blocked after an earlier refusal.
+	"session was blocked due to a previous usage policy refusal",
+	"this session was blocked",
 }
 
 // resumeWasRejected reports whether a failed run's --resume was itself

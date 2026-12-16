@@ -66,7 +66,7 @@ func UnresumableHistory(errText string) bool {
 	if errText == "" {
 		return false
 	}
-	if invalidHistoryRe.MatchString(errText) {
+	if invalidHistoryRe.MatchString(errText) || sessionBlockedRe.MatchString(errText) {
 		return true
 	}
 	return emptyContentRe.MatchString(errText) && historyMessageLocatorRe.MatchString(errText)
@@ -85,6 +85,12 @@ func UnresumableHistory(errText string) bool {
 // Keep in sync with the GetLastTaskSession / GetLastChatTaskSession resume
 // queries (pkg/db/queries), which apply the same text guard server-side.
 var invalidHistoryRe = regexp.MustCompile(`(?i)invalid conversation history`)
+
+// sessionBlockedRe matches provider errors where a previously refused session
+// is permanently blocked from further resumes ("API Error: 400 This session
+// was blocked due to a previous usage policy refusal. Please start a new
+// session."). Only starting a fresh session can recover.
+var sessionBlockedRe = regexp.MustCompile(`(?i)(?:this\s+)?session\s+was\s+blocked\s+due\s+to\s+a\s+previous\s+usage\s+policy\s+refusal|this\s+session\s+was\s+blocked[^\n]*start\s+a\s+new\s+session`)
 
 // AuthMethodUnresolved reports whether an agent error is the provider
 // SDK refusing to resolve its own credentials — no api_key, no auth_token, and

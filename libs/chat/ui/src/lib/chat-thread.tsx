@@ -81,6 +81,8 @@ export interface ChatThreadProps {
   readonly voiceEnabled?: boolean;
   readonly isRecordingVoice?: boolean;
   readonly onToggleVoice?: () => void;
+  readonly onResetContext?: () => void | Promise<void>;
+  readonly isResettingContext?: boolean;
   readonly density?: 'comfortable' | 'compact';
   readonly onDropPreviewTab?: (tab: PreviewTabDragPayload) => void;
 }
@@ -125,6 +127,8 @@ export function ChatThread({
   voiceEnabled,
   isRecordingVoice,
   onToggleVoice,
+  onResetContext,
+  isResettingContext = false,
   density = 'comfortable',
   onDropPreviewTab,
 }: ChatThreadProps) {
@@ -493,6 +497,8 @@ export function ChatThread({
                 voiceEnabled={voiceEnabled}
                 isRecordingVoice={isRecordingVoice}
                 onToggleVoice={onToggleVoice}
+                onResetContext={onResetContext}
+                isResettingContext={isResettingContext}
               />
             </>
           )}

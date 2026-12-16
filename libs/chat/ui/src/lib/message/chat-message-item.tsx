@@ -106,10 +106,14 @@ const ChatMessageItemBody = memo(function ChatMessageItemBody({
   const unreadDividerCount = parsed?.unreadDividerCount ?? 0;
 
   if (chatMessage?.kind === 'system') {
+    const isContextReset = Boolean(
+      chatMessage.opKey?.startsWith('sys:context_reset:')
+    );
     return (
       <SystemMessageRow
         text={chatMessage.text}
         createdAt={chatMessage.createdAt}
+        variant={isContextReset ? 'context-reset' : 'default'}
       />
     );
   }

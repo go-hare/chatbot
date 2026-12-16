@@ -143,6 +143,7 @@ export interface ChatTransport {
     emoji: string
   ): Promise<ChatMessage>;
   cancelActiveResponse(groupId: string): Promise<void>;
+  resetGroupContext?(groupId: string): Promise<ChatMessage>;
 
   // Team Issues & Customizable Status Catalog
   listIssueStatuses(includeArchived?: boolean): Promise<IssueStatusEntry[]>;

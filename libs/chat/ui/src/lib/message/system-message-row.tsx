@@ -15,9 +15,36 @@ export function formatMessageTime(iso: string): string {
 export interface SystemMessageRowProps {
   readonly text: string;
   readonly createdAt: string;
+  readonly variant?: 'default' | 'context-reset';
 }
 
-export function SystemMessageRow({ text, createdAt }: SystemMessageRowProps) {
+export function SystemMessageRow({
+  text,
+  createdAt,
+  variant = 'default',
+}: SystemMessageRowProps) {
+  if (variant === 'context-reset') {
+    const timeLabel = formatMessageTime(createdAt);
+    return (
+      <MessagePrimitive.Root
+        role="separator"
+        aria-label={text}
+        data-testid="context-reset-divider"
+        className="mx-auto my-4 flex w-full max-w-[820px] items-center gap-3 px-6 text-ui-xs text-ink-muted"
+      >
+        <div className="h-px flex-1 bg-line" />
+        <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-surface-subtle px-3 py-0.5 font-medium text-ink-secondary">
+          <span>{text}</span>
+          {timeLabel ? (
+            <time className="text-2xs text-ink-subtle tabular-nums">
+              {timeLabel}
+            </time>
+          ) : null}
+        </span>
+        <div className="h-px flex-1 bg-line" />
+      </MessagePrimitive.Root>
+    );
+  }
   return (
     <MessagePrimitive.Root className="mx-auto my-2 flex w-full max-w-[820px] flex-wrap items-baseline justify-center gap-x-2 gap-y-0.5 px-6 text-center text-ui text-ink-secondary">
       <span>{text}</span>

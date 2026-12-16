@@ -67,6 +67,18 @@ func TestShouldRetryWithFreshSession(t *testing.T) {
 	}, "sess-old", 0, "claude") {
 		t.Fatal("expected retry on unresumable history error with 0 tools")
 	}
+	if !shouldRetryWithFreshSession(agent.Result{
+		Status: "failed",
+		Error:  "API Error: 400 This session was blocked due to a previous usage policy refusal. Please start a new session.",
+	}, "sess-old", 0, "claude") {
+		t.Fatal("expected retry on usage-policy blocked session with 0 tools")
+	}
+	if reason, ok := classifySessionPoisoning("claude", agent.Result{
+		Status: "failed",
+		Error:  "API Error: 400 This session was blocked due to a previous usage policy refusal. Please start a new session.",
+	}); !ok || reason != FailureReasonAPIInvalidRequest {
+		t.Fatalf("expected usage-policy blocked session to be classified poisoned, got (%q, %v)", reason, ok)
+	}
 	if shouldRetryWithFreshSession(agent.Result{Status: "failed", Error: "429 rate limit exceeded"}, "sess-old", 0, "claude") {
 		t.Fatal("must not retry fresh session on rate limit")
 	}

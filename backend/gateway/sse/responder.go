@@ -1064,6 +1064,10 @@ func (r *AgentResponder) sendNotice(
 	}()
 }
 
+// ContextResetOpKeyPrefix marks server-issued system messages that start a new
+// conversation context boundary inside a group.
+const ContextResetOpKeyPrefix = "sys:context_reset:"
+
 type daemonTaskContext struct {
 	authorized            bool
 	history               []daemonws.HistoryMessage
@@ -1072,6 +1076,7 @@ type daemonTaskContext struct {
 	ownerID               string
 	isOwnerTurn           bool
 	toolDetailsVisibility string
+	contextResetSeq       int64
 }
 
 const maxTaskKnowledgeFiles = 50
@@ -1165,8 +1170,9 @@ func (r *AgentResponder) fetchDaemonTaskContext(
 		}
 	}
 
-	// Fetch recent group messages (last 10 non-empty messages) for history.
+	// Fetch recent group messages (last 10 non-empty messages after the latest context reset) for history.
 	var history []daemonws.HistoryMessage
+	var contextResetSeq int64
 	listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
 	msgResp, msgErr := r.client.ListMessages(listCtx, &im.ListMessagesRequest{
 		WorkspaceId: workspaceID,
@@ -1175,7 +1181,15 @@ func (r *AgentResponder) fetchDaemonTaskContext(
 	listCancel()
 	if msgErr == nil && msgResp != nil {
 		for _, m := range msgResp.GetMessages() {
-			if m == nil || (skipMessageID != "" && m.Id == skipMessageID) || m.Status == "recalled" {
+			if m == nil {
+				continue
+			}
+			if m.Kind == "system" && strings.HasPrefix(m.OpKey, ContextResetOpKeyPrefix) {
+				contextResetSeq = m.Seq
+				history = history[:0]
+				continue
+			}
+			if (skipMessageID != "" && m.Id == skipMessageID) || m.Status == "recalled" {
 				continue
 			}
 			text := strings.TrimSpace(m.Text)
@@ -1254,6 +1268,7 @@ func (r *AgentResponder) fetchDaemonTaskContext(
 		ownerID:               ownerID,
 		isOwnerTurn:           isOwnerTurn,
 		toolDetailsVisibility: toolDetailsVisibility,
+		contextResetSeq:       contextResetSeq,
 	}
 }
 
@@ -1670,6 +1685,14 @@ func (r *AgentResponder) startDaemonStreamWithOptions(
 			}
 		}
 
+		sessionKey := "sandbox:" + group.ID + ":" + agent.ID
+		if taskCtx.isOwnerTurn {
+			sessionKey = group.ID + ":" + agent.ID
+		}
+		if taskCtx.contextResetSeq > 0 {
+			sessionKey = fmt.Sprintf("%s:r%d", sessionKey, taskCtx.contextResetSeq)
+		}
+
 		if opts.allowSupplement && len(attachments) == 0 {
 			r.mu.Lock()
 			appender := r.supplementAppender
@@ -1677,6 +1700,7 @@ func (r *AgentResponder) startDaemonStreamWithOptions(
 			if appender != nil {
 				if running, hasRunning := dh.FindRunningTaskByGroupAgent(group.ID, agent.ID); hasRunning &&
 					running.IsOwnerTurn == taskCtx.isOwnerTurn &&
+					running.Task.SessionKey == sessionKey &&
 					dh.RuntimeSupports(running.Task.RuntimeID, "task_supplement") {
 					supSender := strings.TrimSpace(senderName)
 					if supSender == "" {
@@ -1713,11 +1737,6 @@ func (r *AgentResponder) startDaemonStreamWithOptions(
 				opts.onTerminal("failed", "", "创建流式消息失败: "+err.Error())
 			}
 			return
-		}
-
-		sessionKey := "sandbox:" + group.ID + ":" + agent.ID
-		if taskCtx.isOwnerTurn {
-			sessionKey = group.ID + ":" + agent.ID
 		}
 		if strings.TrimSpace(senderName) == "" {
 			senderName = actorID

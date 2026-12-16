@@ -127,6 +127,16 @@ func TestUnresumableHistory(t *testing.T) {
 			want:   false,
 		},
 		{
+			name:   "session blocked due to previous usage policy refusal",
+			errMsg: "API Error: 400 This session was blocked due to a previous usage policy refusal. Please start a new session.",
+			want:   true,
+		},
+		{
+			name:   "session blocked generic start new session",
+			errMsg: "400 invalid_request_error: This session was blocked. Please start a new session.",
+			want:   true,
+		},
+		{
 			name:   "empty input",
 			errMsg: "",
 			want:   false,

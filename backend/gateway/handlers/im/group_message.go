@@ -15,6 +15,7 @@ import (
 	applog "chatbot/backend/pkg/log"
 	"chatbot/backend/pkg/response"
 	"github.com/cloudwego/hertz/pkg/app"
+	"github.com/google/uuid"
 )
 
 func groupEventTopics(g *dto.ChatGroup, fallbackWS string) []string {
@@ -436,6 +437,19 @@ type sendMessageBody struct {
 	OpKey       string                  `json:"opKey"`
 }
 
+func isContextResetCommand(text string) bool {
+	trimmed := strings.ToLower(strings.TrimSpace(text))
+	return trimmed == "/new" || trimmed == "/reset"
+}
+
+func sanitizeClientOpKey(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(strings.ToLower(trimmed), "sys:") {
+		return ""
+	}
+	return trimmed
+}
+
 func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 	var body sendMessageBody
 	if err := bindJSON(c, &body); err != nil {
@@ -444,6 +458,11 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 	}
 	wsID := "all"
 	groupID := c.Param("id")
+	clientOpKey := sanitizeClientOpKey(body.OpKey)
+	if len(body.Attachments) == 0 && isContextResetCommand(body.Text) {
+		h.resetGroupContext(ctx, c, wsID, groupID, clientOpKey)
+		return
+	}
 	atts := make([]*im.MessageAttachment, len(body.Attachments))
 	for i, a := range body.Attachments {
 		atts[i] = &im.MessageAttachment{
@@ -462,7 +481,7 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		Text:        body.Text,
 		Attachments: atts,
 		ReplyToSeq:  body.ReplyToSeq,
-		OpKey:       body.OpKey,
+		OpKey:       clientOpKey,
 	})
 	if err != nil {
 		response.Reply(c, nil, err)
@@ -513,6 +532,57 @@ func (h *Handler) CancelStreaming(ctx context.Context, c *app.RequestContext) {
 	}
 	cancelled := h.responder.CancelByActor(groupID, actorID(c))
 	response.Success(c, map[string]any{"cancelled": cancelled})
+}
+
+type resetContextBody struct {
+	OpKey string `json:"opKey"`
+}
+
+func (h *Handler) ResetGroupContext(ctx context.Context, c *app.RequestContext) {
+	var body resetContextBody
+	if len(c.Request.Body()) > 0 {
+		_ = bindJSON(c, &body)
+	}
+	h.resetGroupContext(ctx, c, "all", c.Param("id"), sanitizeClientOpKey(body.OpKey))
+}
+
+func (h *Handler) resetGroupContext(ctx context.Context, c *app.RequestContext, wsID, groupID, clientOpKey string) {
+	opSuffix := clientOpKey
+	if opSuffix == "" {
+		opSuffix = strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
+	}
+	resp, err := h.client.SendMessage(ctx, &im.SendMessageRequest{
+		WorkspaceId: wsID,
+		GroupId:     groupID,
+		Text:        "开启了新会话，以上上下文已清空",
+		OpKey:       sse.ContextResetOpKeyPrefix + opSuffix,
+	})
+	if err != nil {
+		response.Reply(c, nil, err)
+		return
+	}
+	if h.responder != nil {
+		h.responder.CancelByActor(groupID, actorID(c))
+	}
+	msgDTO := dto.FromMessage(resp)
+	pubWS := wsID
+	var groupDTO *dto.ChatGroup
+	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+		g := dto.FromGroup(groupResp)
+		h.applyLivePresenceToGroup(&g)
+		groupDTO = &g
+		pubWS = g.WorkspaceID
+	}
+	if groupDTO != nil {
+		broadcastMsg := sanitizeMessageForBroadcast(msgDTO)
+		h.publishGroupEvent(groupDTO, pubWS, "message.created", map[string]any{
+			"type":        "message.created",
+			"workspaceId": pubWS,
+			"groupId":     groupID,
+			"message":     broadcastMsg,
+		})
+	}
+	response.Success(c, msgDTO)
 }
 
 func parseSeqParam(c *app.RequestContext) (int64, error) {

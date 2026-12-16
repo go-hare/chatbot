@@ -1786,14 +1786,22 @@ func (s *PostgresStore) SendMessage(ctx context.Context, in SendMessageInput) (m
 		if opKey == "" {
 			opKey = "op-" + shortID()
 		}
+		kind := "message"
+		msgText := in.Text
+		previewText := previewOf(sender.Name, in.Text)
+		if strings.HasPrefix(opKey, ContextResetOpKeyPrefix) {
+			kind = "system"
+			msgText = fmt.Sprintf("%s 开启了新会话，以上上下文已清空", sender.Name)
+			previewText = fmt.Sprintf("%s 开启了新会话", sender.Name)
+		}
 		msg := model.ChatMessage{
 			ID:          "msg-" + shortID(),
 			GroupID:     grp.ID,
 			Seq:         nextSeq,
 			OpKey:       opKey,
-			Kind:        "message",
+			Kind:        kind,
 			Sender:      sender,
-			Text:        in.Text,
+			Text:        msgText,
 			Attachments: slices.Clone(in.Attachments),
 			ReplyToSeq:  in.ReplyToSeq,
 			ReadByIDs:   []string{actor.ID},
@@ -1813,7 +1821,7 @@ func (s *PostgresStore) SendMessage(ctx context.Context, in SendMessageInput) (m
 			return err
 		}
 		grp.LastSeq = nextSeq
-		grp.LastMessagePreview = previewOf(sender.Name, in.Text)
+		grp.LastMessagePreview = previewText
 		grp.UpdatedAt = now
 		if err := tx.Save(&grp).Error; err != nil {
 			return err

@@ -23,6 +23,7 @@ import {
   AtSign,
   CornerUpLeft,
   Image as ImageIcon,
+  MessageSquarePlus,
   Mic,
   MicOff,
   Paperclip,
@@ -96,6 +97,8 @@ export interface ChatComposerProps {
   readonly voiceEnabled?: boolean;
   readonly isRecordingVoice?: boolean;
   readonly onToggleVoice?: () => void;
+  readonly onResetContext?: () => void | Promise<void>;
+  readonly isResettingContext?: boolean;
 }
 
 export function ChatComposer({
@@ -118,6 +121,8 @@ export function ChatComposer({
   voiceEnabled = true,
   isRecordingVoice = false,
   onToggleVoice,
+  onResetContext,
+  isResettingContext = false,
 }: ChatComposerProps) {
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   const backdropRef = useRef<HTMLDivElement | null>(null);
@@ -547,6 +552,23 @@ export function ChatComposer({
                   <Smile className="h-[17px] w-[17px]" />
                 </button>
               </AppTooltip>
+
+              {onResetContext ? (
+                <AppTooltip label="开启新会话（清空上下文 /new）">
+                  <button
+                    type="button"
+                    aria-label="开启新会话"
+                    data-testid="reset-context-button"
+                    disabled={isResettingContext}
+                    onClick={() => {
+                      void onResetContext();
+                    }}
+                    className="flex h-8 w-8 cursor-pointer items-center justify-center rounded-full text-ink-muted transition-colors hover:bg-line-subtle hover:text-ink disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <MessageSquarePlus className="h-[17px] w-[17px]" />
+                  </button>
+                </AppTooltip>
+              ) : null}
 
               {emojiPickerOpen ? (
                 <div

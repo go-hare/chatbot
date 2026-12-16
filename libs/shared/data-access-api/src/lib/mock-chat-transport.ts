@@ -1253,6 +1253,27 @@ export class MockChatTransport implements ChatTransport {
     return message;
   }
 
+  async resetGroupContext(groupId: string): Promise<ChatMessage> {
+    const group = this.groups.find((g) => g.id === groupId);
+    if (!group) {
+      throw new Error(`Unknown group: ${groupId}`);
+    }
+    const nextSeq = group.lastSeq + 1;
+    const message: ChatMessage = {
+      id: `msg-${groupId}-${nextSeq}-${++this.idCounter}`,
+      groupId,
+      seq: nextSeq,
+      opKey: `sys:context_reset:${++this.idCounter}`,
+      kind: 'system',
+      sender: this.currentUser,
+      text: `${this.currentUser.name} 开启了新会话，以上上下文已清空`,
+      createdAt: new Date().toISOString(),
+      status: 'sent',
+    };
+    this.emit({ type: 'message.created', message });
+    return message;
+  }
+
   async recallMessage(groupId: string, seq: number): Promise<void> {
     const list = this.messagesByGroup[groupId];
     if (!list) {
