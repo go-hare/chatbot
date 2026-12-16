@@ -94,7 +94,7 @@ CREATE TABLE IF NOT EXISTS agents (
     runtime_id TEXT NOT NULL DEFAULT '',
     model TEXT NOT NULL DEFAULT '',
     thinking_level TEXT NOT NULL DEFAULT 'medium',
-    max_concurrent_tasks INTEGER NOT NULL DEFAULT 2,
+    max_concurrent_tasks INTEGER NOT NULL DEFAULT 20,
     custom_args_json JSONB NOT NULL DEFAULT '[]'::jsonb,
     custom_env_json JSONB NOT NULL DEFAULT '{}'::jsonb,
     mcp_config_json TEXT NOT NULL DEFAULT '',

@@ -164,6 +164,9 @@ func TestMemoryStoreAgentRegistrationLeavesModelEmpty(t *testing.T) {
 	if regOpenCode.Model != "" {
 		t.Fatalf("RegisterDaemonAgent(opencode) Model = %q, want empty string", regOpenCode.Model)
 	}
+	if regOpenCode.MaxConcurrentTasks != dao.DefaultAgentMaxConcurrentTasks {
+		t.Fatalf("RegisterDaemonAgent(opencode) MaxConcurrentTasks = %d, want %d", regOpenCode.MaxConcurrentTasks, dao.DefaultAgentMaxConcurrentTasks)
+	}
 
 	regAntigravity, err := store.RegisterDaemonAgent(ctx, dao.RegisterDaemonAgentInput{
 		OwnerID:   "user-new-owner",
@@ -177,6 +180,9 @@ func TestMemoryStoreAgentRegistrationLeavesModelEmpty(t *testing.T) {
 	if regAntigravity.Model != "" {
 		t.Fatalf("RegisterDaemonAgent(antigravity) Model = %q, want empty string", regAntigravity.Model)
 	}
+	if regAntigravity.MaxConcurrentTasks != dao.DefaultAgentMaxConcurrentTasks {
+		t.Fatalf("RegisterDaemonAgent(antigravity) MaxConcurrentTasks = %d, want %d", regAntigravity.MaxConcurrentTasks, dao.DefaultAgentMaxConcurrentTasks)
+	}
 
 	pc, err := store.CreatePairingCode(ctx, "ws-default", "")
 	if err != nil {
@@ -189,6 +195,9 @@ func TestMemoryStoreAgentRegistrationLeavesModelEmpty(t *testing.T) {
 	if paired.Model != "" {
 		t.Fatalf("PairAgent Model = %q, want empty string", paired.Model)
 	}
+	if paired.MaxConcurrentTasks != dao.DefaultAgentMaxConcurrentTasks {
+		t.Fatalf("PairAgent MaxConcurrentTasks = %d, want %d", paired.MaxConcurrentTasks, dao.DefaultAgentMaxConcurrentTasks)
+	}
 
 	created, err := store.CreateAgent(ctx, dao.CreateAgentInput{
 		OwnerID:  "user-self",
@@ -200,6 +209,9 @@ func TestMemoryStoreAgentRegistrationLeavesModelEmpty(t *testing.T) {
 	}
 	if created.Model != "" {
 		t.Fatalf("CreateAgent with omitted model = %q, want empty string", created.Model)
+	}
+	if created.MaxConcurrentTasks != dao.DefaultAgentMaxConcurrentTasks {
+		t.Fatalf("CreateAgent MaxConcurrentTasks = %d, want %d", created.MaxConcurrentTasks, dao.DefaultAgentMaxConcurrentTasks)
 	}
 }
 

@@ -393,6 +393,9 @@ func TestPostgresStoreFullLifecycleAndRestartPersistence(t *testing.T) {
 	if paired.Model != "" {
 		t.Fatalf("PairAgent Model = %q, want empty string", paired.Model)
 	}
+	if paired.MaxConcurrentTasks != dao.DefaultAgentMaxConcurrentTasks {
+		t.Fatalf("PairAgent MaxConcurrentTasks = %d, want %d", paired.MaxConcurrentTasks, dao.DefaultAgentMaxConcurrentTasks)
+	}
 	// Reusing consumed code must fail
 	if _, err := store.PairAgent(ctx, "ws-default", "user-self", pc.Code, "重复", "claude", ""); errno.Code(err) != http.StatusBadRequest {
 		t.Fatalf("consumed pairing code should fail 400, got %v", err)
@@ -743,6 +746,9 @@ func TestPostgresStoreDaemonAgentsAndRuntimeSkills(t *testing.T) {
 	if created.Model != "" {
 		t.Fatalf("RegisterDaemonAgent Model = %q, want empty string", created.Model)
 	}
+	if created.MaxConcurrentTasks != dao.DefaultAgentMaxConcurrentTasks {
+		t.Fatalf("RegisterDaemonAgent MaxConcurrentTasks = %d, want %d", created.MaxConcurrentTasks, dao.DefaultAgentMaxConcurrentTasks)
+	}
 
 	// 3. Replace runtime skills and verify persistence across restart
 	replaced, err := store.UpdateAgentRuntimeSkills(ctx, created.ID, []model.SkillEntry{
@@ -801,7 +807,7 @@ func TestPostgresStoreCreateAgent(t *testing.T) {
 		solo.RuntimeID != "pg-mbp:opencode" ||
 		solo.Model != "" ||
 		solo.ThinkingLevel != "medium" ||
-		solo.MaxConcurrentTasks != 2 ||
+		solo.MaxConcurrentTasks != dao.DefaultAgentMaxConcurrentTasks ||
 		solo.PermissionMode != "public_to" ||
 		solo.ToolDetailsVisibility != "everyone" ||
 		!slices.Equal(solo.MountedWorkspaceIDs, []string{"ws-personal"}) {

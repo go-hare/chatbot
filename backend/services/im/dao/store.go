@@ -66,6 +66,8 @@ type UpdateGroupPatch struct {
 // conversation context in a group without deleting chat history.
 const ContextResetOpKeyPrefix = "sys:context_reset:"
 
+const DefaultAgentMaxConcurrentTasks = 20
+
 type SendMessageInput struct {
 	WorkspaceID string
 	GroupID     string
