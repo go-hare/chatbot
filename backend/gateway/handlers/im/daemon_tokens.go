@@ -33,6 +33,7 @@ const (
 type TaskTokenClaims struct {
 	TaskID    string `json:"tid"`
 	RuntimeID string `json:"rid"`
+	ClaimGen  int64  `json:"cg,omitempty"`
 	Kind      string `json:"kind"`
 	jwt.RegisteredClaims
 }
@@ -47,6 +48,11 @@ func deriveTaskTokenSecret(baseSecret []byte) []byte {
 
 // MintTaskToken signs a short-lived `mtt_` token scoped to a single claimed task.
 func MintTaskToken(secret []byte, ownerUserID, taskID, runtimeID string, ttl time.Duration) (string, error) {
+	return MintTaskTokenWithClaimGen(secret, ownerUserID, taskID, runtimeID, 0, ttl)
+}
+
+// MintTaskTokenWithClaimGen signs a short-lived `mtt_` token pinned to taskID, runtimeID, and claimGen.
+func MintTaskTokenWithClaimGen(secret []byte, ownerUserID, taskID, runtimeID string, claimGen int64, ttl time.Duration) (string, error) {
 	if len(secret) == 0 || strings.TrimSpace(taskID) == "" {
 		return "", errors.New("secret and taskID are required")
 	}
@@ -57,6 +63,7 @@ func MintTaskToken(secret []byte, ownerUserID, taskID, runtimeID string, ttl tim
 	claims := TaskTokenClaims{
 		TaskID:    strings.TrimSpace(taskID),
 		RuntimeID: strings.TrimSpace(runtimeID),
+		ClaimGen:  claimGen,
 		Kind:      AuthKindTask,
 		RegisteredClaims: jwt.RegisteredClaims{
 			Subject:   strings.TrimSpace(ownerUserID),
@@ -151,7 +158,7 @@ func (h *Handler) mintDaemonTaskToken(active *daemonws.ActiveTask) string {
 	if owner == "" {
 		owner = strings.TrimSpace(active.ActorID)
 	}
-	tok, err := MintTaskToken(h.jwtSecret, owner, active.Task.TaskID, active.Task.RuntimeID, defaultTaskTokenTTL)
+	tok, err := MintTaskTokenWithClaimGen(h.jwtSecret, owner, active.Task.TaskID, active.Task.RuntimeID, active.ClaimGen, defaultTaskTokenTTL)
 	if err != nil {
 		return ""
 	}
@@ -165,6 +172,24 @@ func requestAuthKind(c *app.RequestContext) string {
 		}
 	}
 	return AuthKindUser
+}
+
+func requestAuthTokenHash(c *app.RequestContext) string {
+	if v, ok := c.Get("auth_token_hash"); ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func requestDaemonTokenID(c *app.RequestContext) string {
+	if v, ok := c.Get("daemon_token_id"); ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
 }
 
 func requestDaemonTokenDaemonID(c *app.RequestContext) string {
@@ -194,6 +219,24 @@ func requestTaskTokenTaskID(c *app.RequestContext) string {
 	return ""
 }
 
+func requestTaskTokenRuntimeID(c *app.RequestContext) string {
+	if v, ok := c.Get("task_token_runtime_id"); ok {
+		if s, ok := v.(string); ok {
+			return strings.TrimSpace(s)
+		}
+	}
+	return ""
+}
+
+func requestTaskTokenClaimGen(c *app.RequestContext) int64 {
+	if v, ok := c.Get("task_token_claim_gen"); ok {
+		if n, ok := v.(int64); ok {
+			return n
+		}
+	}
+	return 0
+}
+
 // checkDaemonBinding enforces that an `mdt_` daemon token can only act for its bound
 // daemonId / runtime prefix and (when configured) its bound workspaceId.
 func (h *Handler) checkDaemonBinding(c *app.RequestContext, daemonID, runtimeID, wsID string) error {
@@ -218,14 +261,22 @@ func (h *Handler) checkDaemonBinding(c *app.RequestContext, daemonID, runtimeID,
 	return nil
 }
 
-// checkTaskTokenScope enforces that an `mtt_` task token can only access its own taskId.
-func (h *Handler) checkTaskTokenScope(c *app.RequestContext, taskID string) error {
+// checkTaskTokenScope enforces that an `mtt_` task token can only access its own taskId
+// and (when bound) its own runtimeId.
+func (h *Handler) checkTaskTokenScope(c *app.RequestContext, taskID string, runtimeID ...string) error {
 	if requestAuthKind(c) != AuthKindTask {
 		return nil
 	}
 	boundTaskID := requestTaskTokenTaskID(c)
 	if boundTaskID == "" || boundTaskID != strings.TrimSpace(taskID) {
 		return errno.New(http.StatusForbidden, "FORBIDDEN", "Task Token 仅限访问所属任务")
+	}
+	if len(runtimeID) > 0 {
+		targetRT := strings.TrimSpace(runtimeID[0])
+		boundRT := requestTaskTokenRuntimeID(c)
+		if boundRT != "" && targetRT != "" && boundRT != targetRT {
+			return errno.New(http.StatusForbidden, "FORBIDDEN", "Task Token 与目标 runtimeId 不匹配")
+		}
 	}
 	return nil
 }
@@ -343,6 +394,9 @@ func (h *Handler) RevokeDaemonToken(ctx context.Context, c *app.RequestContext) 
 	}
 	if h.tokenCache != nil && revokedHash != "" {
 		h.tokenCache.InvalidateDaemonToken(ctx, revokedHash)
+	}
+	if h.daemonHub != nil {
+		h.daemonHub.DisconnectByDaemonToken(uid, tokenID, "")
 	}
 	response.Success(c, map[string]any{"revoked": true, "id": tokenID})
 }

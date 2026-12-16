@@ -14,6 +14,7 @@ import (
 	"chatbot/backend/pkg/errno"
 	applog "chatbot/backend/pkg/log"
 	"chatbot/backend/pkg/response"
+	"github.com/bytedance/gopkg/cloud/metainfo"
 	"github.com/cloudwego/hertz/pkg/app"
 	"github.com/google/uuid"
 )
@@ -475,7 +476,8 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 			Height:   a.Height,
 		}
 	}
-	resp, err := h.client.SendMessage(ctx, &im.SendMessageRequest{
+	sendCtx := metainfo.WithBackwardValues(ctx)
+	resp, err := h.client.SendMessage(sendCtx, &im.SendMessageRequest{
 		WorkspaceId: wsID,
 		GroupId:     groupID,
 		Text:        body.Text,
@@ -487,34 +489,38 @@ func (h *Handler) SendMessage(ctx context.Context, c *app.RequestContext) {
 		response.Reply(c, nil, err)
 		return
 	}
+	dedupVal, hasDedup := metainfo.RecvBackwardValue(sendCtx, "im_opkey_dedup")
+	isDuplicate := hasDedup && dedupVal == "1"
 	msgDTO := dto.FromMessage(resp)
-	pubWS := wsID
-	var groupDTO *dto.ChatGroup
-	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
-		g := dto.FromGroup(groupResp)
-		h.applyLivePresenceToGroup(&g)
-		groupDTO = &g
-		pubWS = g.WorkspaceID
-	}
-	if groupDTO != nil {
-		broadcastMsg := sanitizeMessageForBroadcast(msgDTO)
-		h.publishGroupEvent(groupDTO, pubWS, "message.created", map[string]any{
-			"type":        "message.created",
-			"workspaceId": pubWS,
-			"groupId":     groupID,
-			"message":     broadcastMsg,
-		})
-		if msgDTO.Seq > 1 {
-			h.publishGroupEvent(groupDTO, pubWS, "group.read", map[string]any{
-				"type":        "group.read",
+	if !isDuplicate {
+		pubWS := wsID
+		var groupDTO *dto.ChatGroup
+		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+			g := dto.FromGroup(groupResp)
+			h.applyLivePresenceToGroup(&g)
+			groupDTO = &g
+			pubWS = g.WorkspaceID
+		}
+		if groupDTO != nil {
+			broadcastMsg := sanitizeMessageForBroadcast(msgDTO)
+			h.publishGroupEvent(groupDTO, pubWS, "message.created", map[string]any{
+				"type":        "message.created",
 				"workspaceId": pubWS,
 				"groupId":     groupID,
-				"readSeq":     msgDTO.Seq - 1,
-				"readerId":    actorID(c),
+				"message":     broadcastMsg,
 			})
+			if msgDTO.Seq > 1 {
+				h.publishGroupEvent(groupDTO, pubWS, "group.read", map[string]any{
+					"type":        "group.read",
+					"workspaceId": pubWS,
+					"groupId":     groupID,
+					"readSeq":     msgDTO.Seq - 1,
+					"readerId":    actorID(c),
+				})
+			}
+			// Trigger async daemon agent responder if eligible.
+			h.responder.TriggerForMessage(pubWS, actorID(c), applog.RequestID(ctx), *groupDTO, msgDTO)
 		}
-		// Trigger async daemon agent responder if eligible.
-		h.responder.TriggerForMessage(pubWS, actorID(c), applog.RequestID(ctx), *groupDTO, msgDTO)
 	}
 	response.Success(c, msgDTO)
 }
@@ -551,7 +557,8 @@ func (h *Handler) resetGroupContext(ctx context.Context, c *app.RequestContext, 
 	if opSuffix == "" {
 		opSuffix = strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	}
-	resp, err := h.client.SendMessage(ctx, &im.SendMessageRequest{
+	sendCtx := metainfo.WithBackwardValues(ctx)
+	resp, err := h.client.SendMessage(sendCtx, &im.SendMessageRequest{
 		WorkspaceId: wsID,
 		GroupId:     groupID,
 		Text:        "开启了新会话，以上上下文已清空",
@@ -561,26 +568,30 @@ func (h *Handler) resetGroupContext(ctx context.Context, c *app.RequestContext, 
 		response.Reply(c, nil, err)
 		return
 	}
-	if h.responder != nil {
-		h.responder.CancelByActor(groupID, actorID(c))
-	}
+	dedupVal, hasDedup := metainfo.RecvBackwardValue(sendCtx, "im_opkey_dedup")
+	isDuplicate := hasDedup && dedupVal == "1"
 	msgDTO := dto.FromMessage(resp)
-	pubWS := wsID
-	var groupDTO *dto.ChatGroup
-	if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
-		g := dto.FromGroup(groupResp)
-		h.applyLivePresenceToGroup(&g)
-		groupDTO = &g
-		pubWS = g.WorkspaceID
-	}
-	if groupDTO != nil {
-		broadcastMsg := sanitizeMessageForBroadcast(msgDTO)
-		h.publishGroupEvent(groupDTO, pubWS, "message.created", map[string]any{
-			"type":        "message.created",
-			"workspaceId": pubWS,
-			"groupId":     groupID,
-			"message":     broadcastMsg,
-		})
+	if !isDuplicate {
+		if h.responder != nil {
+			h.responder.CancelByActor(groupID, actorID(c))
+		}
+		pubWS := wsID
+		var groupDTO *dto.ChatGroup
+		if groupResp, gErr := h.client.GetGroup(ctx, &im.GetGroupRequest{WorkspaceId: wsID, GroupId: groupID}); gErr == nil {
+			g := dto.FromGroup(groupResp)
+			h.applyLivePresenceToGroup(&g)
+			groupDTO = &g
+			pubWS = g.WorkspaceID
+		}
+		if groupDTO != nil {
+			broadcastMsg := sanitizeMessageForBroadcast(msgDTO)
+			h.publishGroupEvent(groupDTO, pubWS, "message.created", map[string]any{
+				"type":        "message.created",
+				"workspaceId": pubWS,
+				"groupId":     groupID,
+				"message":     broadcastMsg,
+			})
+		}
 	}
 	response.Success(c, msgDTO)
 }

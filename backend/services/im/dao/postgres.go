@@ -1769,6 +1769,7 @@ func (s *PostgresStore) SendMessage(ctx context.Context, in SendMessageInput) (m
 			err := tx.Where("group_id = ? AND op_key = ?", grp.ID, in.OpKey).First(&existing).Error
 			if err == nil {
 				out = existing.toModel(in.ActorID)
+				out.Deduplicated = true
 				return nil
 			}
 			if !errors.Is(err, gorm.ErrRecordNotFound) {

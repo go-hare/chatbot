@@ -27,11 +27,21 @@ const (
 
 	DaemonSupplementStatusPending = "pending"
 	DaemonSupplementStatusClaimed = "claimed"
+	DaemonSupplementStatusExpired = "expired"
 
 	DefaultTaskPrepareLease = 45 * time.Second
 	DispatchDeliveryWindow  = 10 * time.Minute
 	MaxBatchClaimTasks      = 32
 	MaxHeldTaskIDs          = 4096
+	supplementDedupWindow   = 10 * time.Second
+)
+
+var (
+	ErrTaskNotFound          = errors.New("daemon task not found")
+	ErrTaskCancelled         = errors.New("daemon task is cancelling or cancelled")
+	ErrTaskTerminal          = errors.New("daemon task is already terminal")
+	ErrTaskStaleClaim        = errors.New("daemon task claim generation is stale")
+	ErrTaskNotSupplementable = errors.New("daemon task is not active and cannot accept supplements")
 )
 
 const daemonTasksDDL = `
@@ -60,6 +70,8 @@ CREATE TABLE IF NOT EXISTS daemon_running_tasks (
     parts_json TEXT NOT NULL DEFAULT '[]',
     session_id TEXT NOT NULL DEFAULT '',
     handoff_depth INTEGER NOT NULL DEFAULT 0,
+    claim_gen BIGINT NOT NULL DEFAULT 0,
+    last_event_seq INTEGER NOT NULL DEFAULT 0,
     cancelled_by_id TEXT NOT NULL DEFAULT '',
     first_dispatched_at TIMESTAMPTZ,
     dispatched_at TIMESTAMPTZ,
@@ -71,6 +83,8 @@ CREATE TABLE IF NOT EXISTS daemon_running_tasks (
 );
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS task_payload_json TEXT NOT NULL DEFAULT '';
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS max_concurrent_tasks INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS claim_gen BIGINT NOT NULL DEFAULT 0;
+ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS last_event_seq INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS cancelled_by_id TEXT NOT NULL DEFAULT '';
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS first_dispatched_at TIMESTAMPTZ;
 ALTER TABLE daemon_running_tasks ADD COLUMN IF NOT EXISTS dispatched_at TIMESTAMPTZ;
@@ -97,10 +111,12 @@ CREATE TABLE IF NOT EXISTS daemon_task_supplements (
     sender_id TEXT NOT NULL DEFAULT '',
     sender_name TEXT NOT NULL DEFAULT '',
     prompt TEXT NOT NULL DEFAULT '',
+    client_request_id TEXT NOT NULL DEFAULT '',
     status TEXT NOT NULL DEFAULT 'pending',
     claimed_at TIMESTAMPTZ,
     created_at TIMESTAMPTZ NOT NULL
 );
+ALTER TABLE daemon_task_supplements ADD COLUMN IF NOT EXISTS client_request_id TEXT NOT NULL DEFAULT '';
 CREATE INDEX IF NOT EXISTS idx_daemon_task_supplements_task_status
     ON daemon_task_supplements (task_id, status, created_at);
 `
@@ -135,6 +151,8 @@ type DaemonTaskRecord struct {
 	PartsJSON             string     `gorm:"column:parts_json"`
 	SessionID             string     `gorm:"column:session_id"`
 	HandoffDepth          int        `gorm:"column:handoff_depth"`
+	ClaimGen              int64      `gorm:"column:claim_gen"`
+	LastEventSeq          int        `gorm:"column:last_event_seq"`
 	CancelledByID         string     `gorm:"column:cancelled_by_id"`
 	FirstDispatchedAt     *time.Time `gorm:"column:first_dispatched_at"`
 	DispatchedAt          *time.Time `gorm:"column:dispatched_at"`
@@ -154,10 +172,11 @@ type DaemonTaskSupplementRecord struct {
 	TaskID     string     `gorm:"column:task_id"`
 	RuntimeID  string     `gorm:"column:runtime_id"`
 	GroupID    string     `gorm:"column:group_id"`
-	SenderID   string     `gorm:"column:sender_id"`
-	SenderName string     `gorm:"column:sender_name"`
-	Prompt     string     `gorm:"column:prompt"`
-	Status     string     `gorm:"column:status"`
+	SenderID        string     `gorm:"column:sender_id"`
+	SenderName      string     `gorm:"column:sender_name"`
+	Prompt          string     `gorm:"column:prompt"`
+	ClientRequestID string     `gorm:"column:client_request_id"`
+	Status          string     `gorm:"column:status"`
 	ClaimedAt  *time.Time `gorm:"column:claimed_at"`
 	CreatedAt  time.Time  `gorm:"column:created_at"`
 }
@@ -191,10 +210,11 @@ type DaemonTaskStore interface {
 	UpsertRunningTask(ctx context.Context, rec DaemonTaskRecord) error
 	ClaimNextQueuedTask(ctx context.Context, ownerUserID, runtimeID, bootID, workspaceScope string) (DaemonTaskRecord, bool, error)
 	ClaimTasksForRuntimes(ctx context.Context, ownerUserID string, runtimeIDs []string, bootID, workspaceScope string, maxTasks int, heldTaskIDs []string, includeRecovery bool) ([]DaemonTaskRecord, error)
-	ExtendTaskPrepareLease(ctx context.Context, taskID, runtimeID string, lease time.Duration) (bool, error)
+	ExtendTaskPrepareLease(ctx context.Context, taskID, runtimeID string, expectedClaimGen int64, lease time.Duration) (bool, error)
 	PinTaskSession(ctx context.Context, taskID, sessionID string) error
 	TransitionTaskRunning(ctx context.Context, taskID, bootID string) (claimed bool, err error)
-	TransitionTaskStarted(ctx context.Context, taskID, sessionID string) error
+	TransitionTaskStarted(ctx context.Context, taskID, runtimeID, bootID, sessionID string, expectedClaimGen int64) error
+	RequeueDispatchedTask(ctx context.Context, taskID string, expectedClaimGen int64) error
 	GetTask(ctx context.Context, taskID string) (DaemonTaskRecord, bool, error)
 	UpdateTaskProgress(ctx context.Context, taskID, textBuf, reasoningBuf, partsJSON, sessionID string) error
 	UpdateTaskProgressAtomic(ctx context.Context, taskID string, mutate func(rec *DaemonTaskRecord)) (DaemonTaskRecord, bool, error)
@@ -445,10 +465,12 @@ func (s *PostgresDaemonTaskStore) ClaimTasksForRuntimes(
 				if firstAt.Before(deliveryCutoff) {
 					return nil
 				}
+				nextClaimGen := rec.ClaimGen + 1
 				updates := map[string]any{
 					"first_dispatched_at":      firstAt,
 					"dispatched_at":            now,
 					"prepare_lease_expires_at": leaseUntil,
+					"claim_gen":                nextClaimGen,
 					"last_activity_at":         now,
 					"updated_at":               now,
 				}
@@ -467,6 +489,7 @@ func (s *PostgresDaemonTaskStore) ClaimTasksForRuntimes(
 				rec.FirstDispatchedAt = &firstAt
 				rec.DispatchedAt = &now
 				rec.PrepareLeaseExpiresAt = &leaseUntil
+				rec.ClaimGen = nextClaimGen
 				rec.LastActivityAt = now
 				rec.UpdatedAt = now
 				if bootID != "" {
@@ -577,11 +600,13 @@ func (s *PostgresDaemonTaskStore) ClaimTasksForRuntimes(
 					return nil
 				}
 			}
+			nextClaimGen := cand.ClaimGen + 1
 			updates := map[string]any{
 				"status":                   DaemonTaskStatusDispatched,
 				"first_dispatched_at":      now,
 				"dispatched_at":            now,
 				"prepare_lease_expires_at": leaseUntil,
+				"claim_gen":                nextClaimGen,
 				"last_activity_at":         now,
 				"updated_at":               now,
 			}
@@ -601,6 +626,7 @@ func (s *PostgresDaemonTaskStore) ClaimTasksForRuntimes(
 			cand.FirstDispatchedAt = &now
 			cand.DispatchedAt = &now
 			cand.PrepareLeaseExpiresAt = &leaseUntil
+			cand.ClaimGen = nextClaimGen
 			cand.LastActivityAt = now
 			cand.UpdatedAt = now
 			if bootID != "" {
@@ -620,11 +646,11 @@ func (s *PostgresDaemonTaskStore) ClaimTasksForRuntimes(
 	return out, nil
 }
 
-func (s *PostgresDaemonTaskStore) ExtendTaskPrepareLease(ctx context.Context, taskID, runtimeID string, lease time.Duration) (bool, error) {
+func (s *PostgresDaemonTaskStore) ExtendTaskPrepareLease(ctx context.Context, taskID, runtimeID string, expectedClaimGen int64, lease time.Duration) (bool, error) {
 	taskID = strings.TrimSpace(taskID)
 	runtimeID = strings.TrimSpace(runtimeID)
 	if taskID == "" {
-		return false, nil
+		return false, ErrTaskNotFound
 	}
 	if lease <= 0 {
 		lease = DefaultTaskPrepareLease
@@ -636,6 +662,9 @@ func (s *PostgresDaemonTaskStore) ExtendTaskPrepareLease(ctx context.Context, ta
 	if runtimeID != "" {
 		q = q.Where("runtime_id = ?", runtimeID)
 	}
+	if expectedClaimGen > 0 {
+		q = q.Where("claim_gen = ?", expectedClaimGen)
+	}
 	res := q.Updates(map[string]any{
 		"prepare_lease_expires_at": now.Add(lease),
 		"last_activity_at":         now,
@@ -644,7 +673,29 @@ func (s *PostgresDaemonTaskStore) ExtendTaskPrepareLease(ctx context.Context, ta
 	if res.Error != nil {
 		return false, res.Error
 	}
-	return res.RowsAffected > 0, nil
+	if res.RowsAffected > 0 {
+		return true, nil
+	}
+	existing, ok, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return false, err
+	}
+	if !ok {
+		return false, ErrTaskNotFound
+	}
+	switch existing.Status {
+	case DaemonTaskStatusCancelling, DaemonTaskStatusCancelled:
+		return false, ErrTaskCancelled
+	case DaemonTaskStatusSucceeded, DaemonTaskStatusFailed:
+		return false, ErrTaskTerminal
+	case DaemonTaskStatusRunning:
+		if expectedClaimGen > 0 && existing.ClaimGen != expectedClaimGen {
+			return false, ErrTaskStaleClaim
+		}
+		return false, nil
+	default:
+		return false, ErrTaskStaleClaim
+	}
 }
 
 func (s *PostgresDaemonTaskStore) PinTaskSession(ctx context.Context, taskID, sessionID string) error {
@@ -679,6 +730,7 @@ func (s *PostgresDaemonTaskStore) TransitionTaskRunning(ctx context.Context, tas
 		"first_dispatched_at":      now,
 		"dispatched_at":            now,
 		"prepare_lease_expires_at": leaseUntil,
+		"claim_gen":                gorm.Expr("claim_gen + 1"),
 		"last_activity_at":         now,
 		"updated_at":               now,
 	}
@@ -695,11 +747,13 @@ func (s *PostgresDaemonTaskStore) TransitionTaskRunning(ctx context.Context, tas
 	return res.RowsAffected > 0, nil
 }
 
-func (s *PostgresDaemonTaskStore) TransitionTaskStarted(ctx context.Context, taskID, sessionID string) error {
+func (s *PostgresDaemonTaskStore) TransitionTaskStarted(ctx context.Context, taskID, runtimeID, bootID, sessionID string, expectedClaimGen int64) error {
 	taskID = strings.TrimSpace(taskID)
 	if taskID == "" {
-		return nil
+		return ErrTaskNotFound
 	}
+	runtimeID = strings.TrimSpace(runtimeID)
+	bootID = strings.TrimSpace(bootID)
 	now := s.now()
 	updates := map[string]any{
 		"status":                   DaemonTaskStatusRunning,
@@ -710,10 +764,60 @@ func (s *PostgresDaemonTaskStore) TransitionTaskStarted(ctx context.Context, tas
 	if sid := strings.TrimSpace(sessionID); sid != "" {
 		updates["session_id"] = sid
 	}
-	return s.db.WithContext(ctx).
+	q := s.db.WithContext(ctx).
 		Model(&DaemonTaskRecord{}).
-		Where("task_id = ? AND status IN ?", taskID, []string{DaemonTaskStatusDispatched, DaemonTaskStatusRunning}).
-		Updates(updates).Error
+		Where("task_id = ? AND status IN ?", taskID, []string{DaemonTaskStatusDispatched, DaemonTaskStatusRunning})
+	if runtimeID != "" {
+		q = q.Where("runtime_id = ?", runtimeID)
+	}
+	if expectedClaimGen > 0 {
+		q = q.Where("claim_gen = ?", expectedClaimGen)
+	}
+	if bootID != "" {
+		q = q.Where("(boot_id = '' OR boot_id = ?)", bootID)
+	}
+	res := q.Updates(updates)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected > 0 {
+		return nil
+	}
+	existing, ok, err := s.GetTask(ctx, taskID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrTaskNotFound
+	}
+	switch existing.Status {
+	case DaemonTaskStatusCancelling, DaemonTaskStatusCancelled:
+		return ErrTaskCancelled
+	case DaemonTaskStatusSucceeded, DaemonTaskStatusFailed:
+		return ErrTaskTerminal
+	default:
+		return ErrTaskStaleClaim
+	}
+}
+
+func (s *PostgresDaemonTaskStore) RequeueDispatchedTask(ctx context.Context, taskID string, expectedClaimGen int64) error {
+	taskID = strings.TrimSpace(taskID)
+	if taskID == "" {
+		return nil
+	}
+	now := s.now()
+	q := s.db.WithContext(ctx).
+		Model(&DaemonTaskRecord{}).
+		Where("task_id = ? AND status = ?", taskID, DaemonTaskStatusDispatched)
+	if expectedClaimGen > 0 {
+		q = q.Where("claim_gen = ?", expectedClaimGen)
+	}
+	return q.Updates(map[string]any{
+		"status":                   DaemonTaskStatusQueued,
+		"dispatched_at":            nil,
+		"prepare_lease_expires_at": nil,
+		"updated_at":               now,
+	}).Error
 }
 
 func (s *PostgresDaemonTaskStore) GetTask(ctx context.Context, taskID string) (DaemonTaskRecord, bool, error) {
@@ -792,6 +896,7 @@ func (s *PostgresDaemonTaskStore) UpdateTaskProgressAtomic(ctx context.Context, 
 				"reasoning_buf":    rec.ReasoningBuf,
 				"parts_json":       rec.PartsJSON,
 				"session_id":       rec.SessionID,
+				"last_event_seq":   rec.LastEventSeq,
 				"last_activity_at": rec.LastActivityAt,
 				"updated_at":       rec.UpdatedAt,
 			}).Error; err != nil {
@@ -847,21 +952,35 @@ func (s *PostgresDaemonTaskStore) TransitionTaskTerminal(ctx context.Context, ta
 		return false, "", errors.New("invalid task terminal transition")
 	}
 	now := s.now()
-	res := s.db.WithContext(ctx).
-		Model(&DaemonTaskRecord{}).
-		Where("task_id = ? AND status IN ?", taskID, []string{
-			DaemonTaskStatusQueued, DaemonTaskStatusDispatched, DaemonTaskStatusRunning, DaemonTaskStatusCancelling,
-		}).
-		Updates(map[string]any{
-			"status":                   finalStatus,
-			"task_payload_json":        "",
-			"prepare_lease_expires_at": nil,
-			"updated_at":               now,
-		})
-	if res.Error != nil {
-		return false, "", res.Error
+	var changed bool
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		res := tx.Model(&DaemonTaskRecord{}).
+			Where("task_id = ? AND status IN ?", taskID, []string{
+				DaemonTaskStatusQueued, DaemonTaskStatusDispatched, DaemonTaskStatusRunning, DaemonTaskStatusCancelling,
+			}).
+			Updates(map[string]any{
+				"status":                   finalStatus,
+				"task_payload_json":        "",
+				"prepare_lease_expires_at": nil,
+				"updated_at":               now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected > 0 {
+			changed = true
+			if err := tx.Model(&DaemonTaskSupplementRecord{}).
+				Where("task_id = ? AND status = ?", taskID, DaemonSupplementStatusPending).
+				Update("status", DaemonSupplementStatusExpired).Error; err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		return false, "", err
 	}
-	if res.RowsAffected > 0 {
+	if changed {
 		return true, finalStatus, nil
 	}
 	existing, ok, err := s.GetTask(ctx, taskID)
@@ -1070,7 +1189,10 @@ func (s *PostgresDaemonTaskStore) PruneOldTerminalTasks(ctx context.Context, old
 
 func (s *PostgresDaemonTaskStore) CreateTaskSupplement(ctx context.Context, rec DaemonTaskSupplementRecord) (DaemonTaskSupplementRecord, error) {
 	rec.TaskID = strings.TrimSpace(rec.TaskID)
+	rec.SenderID = strings.TrimSpace(rec.SenderID)
+	rec.SenderName = strings.TrimSpace(rec.SenderName)
 	rec.Prompt = strings.TrimSpace(rec.Prompt)
+	rec.ClientRequestID = strings.TrimSpace(rec.ClientRequestID)
 	if rec.TaskID == "" || rec.Prompt == "" {
 		return DaemonTaskSupplementRecord{}, errors.New("task_id and prompt are required")
 	}
@@ -1078,13 +1200,62 @@ func (s *PostgresDaemonTaskStore) CreateTaskSupplement(ctx context.Context, rec 
 		rec.ID = "sup-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
 	}
 	rec.Status = DaemonSupplementStatusPending
+	now := s.now()
 	if rec.CreatedAt.IsZero() {
-		rec.CreatedAt = s.now()
+		rec.CreatedAt = now
 	}
-	if err := s.db.WithContext(ctx).Create(&rec).Error; err != nil {
+	var result DaemonTaskSupplementRecord
+	err := s.db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var task DaemonTaskRecord
+		lockErr := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("task_id", "status").
+			Where("task_id = ?", rec.TaskID).
+			First(&task).Error
+		if errors.Is(lockErr, gorm.ErrRecordNotFound) {
+			return ErrTaskNotSupplementable
+		}
+		if lockErr != nil {
+			return lockErr
+		}
+		if task.Status != DaemonTaskStatusDispatched && task.Status != DaemonTaskStatusRunning {
+			return ErrTaskNotSupplementable
+		}
+		if rec.ClientRequestID != "" {
+			var existing DaemonTaskSupplementRecord
+			dupErr := tx.Where("task_id = ? AND client_request_id = ?", rec.TaskID, rec.ClientRequestID).
+				Order("created_at DESC").
+				First(&existing).Error
+			if dupErr == nil {
+				result = existing
+				return nil
+			}
+			if !errors.Is(dupErr, gorm.ErrRecordNotFound) {
+				return dupErr
+			}
+		} else {
+			var existing DaemonTaskSupplementRecord
+			dupErr := tx.Where("task_id = ? AND sender_id = ? AND prompt = ? AND created_at >= ?",
+				rec.TaskID, rec.SenderID, rec.Prompt, rec.CreatedAt.Add(-supplementDedupWindow)).
+				Order("created_at DESC").
+				First(&existing).Error
+			if dupErr == nil {
+				result = existing
+				return nil
+			}
+			if !errors.Is(dupErr, gorm.ErrRecordNotFound) {
+				return dupErr
+			}
+		}
+		if err := tx.Create(&rec).Error; err != nil {
+			return err
+		}
+		result = rec
+		return nil
+	})
+	if err != nil {
 		return DaemonTaskSupplementRecord{}, err
 	}
-	return rec, nil
+	return result, nil
 }
 
 func (s *PostgresDaemonTaskStore) ClaimPendingTaskSupplements(ctx context.Context, taskID string) ([]DaemonTaskSupplementRecord, error) {
@@ -1292,6 +1463,7 @@ func (s *MemoryDaemonTaskStore) ClaimTasksForRuntimes(
 			rec.FirstDispatchedAt = &firstAt
 			rec.DispatchedAt = &now
 			rec.PrepareLeaseExpiresAt = &leaseUntil
+			rec.ClaimGen++
 			rec.LastActivityAt = now
 			rec.UpdatedAt = now
 			if bootID != "" {
@@ -1359,6 +1531,7 @@ func (s *MemoryDaemonTaskStore) ClaimTasksForRuntimes(
 		cand.FirstDispatchedAt = &now
 		cand.DispatchedAt = &now
 		cand.PrepareLeaseExpiresAt = &leaseUntil
+		cand.ClaimGen++
 		cand.LastActivityAt = now
 		cand.UpdatedAt = now
 		if bootID != "" {
@@ -1370,11 +1543,11 @@ func (s *MemoryDaemonTaskStore) ClaimTasksForRuntimes(
 	return out, nil
 }
 
-func (s *MemoryDaemonTaskStore) ExtendTaskPrepareLease(_ context.Context, taskID, runtimeID string, lease time.Duration) (bool, error) {
+func (s *MemoryDaemonTaskStore) ExtendTaskPrepareLease(_ context.Context, taskID, runtimeID string, expectedClaimGen int64, lease time.Duration) (bool, error) {
 	taskID = strings.TrimSpace(taskID)
 	runtimeID = strings.TrimSpace(runtimeID)
 	if taskID == "" {
-		return false, nil
+		return false, ErrTaskNotFound
 	}
 	if lease <= 0 {
 		lease = DefaultTaskPrepareLease
@@ -1382,11 +1555,28 @@ func (s *MemoryDaemonTaskStore) ExtendTaskPrepareLease(_ context.Context, taskID
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	rec, ok := s.rows[taskID]
-	if !ok || rec.Status != DaemonTaskStatusDispatched {
+	if !ok {
+		return false, ErrTaskNotFound
+	}
+	switch rec.Status {
+	case DaemonTaskStatusCancelling, DaemonTaskStatusCancelled:
+		return false, ErrTaskCancelled
+	case DaemonTaskStatusSucceeded, DaemonTaskStatusFailed:
+		return false, ErrTaskTerminal
+	case DaemonTaskStatusRunning:
+		if expectedClaimGen > 0 && rec.ClaimGen != expectedClaimGen {
+			return false, ErrTaskStaleClaim
+		}
 		return false, nil
+	case DaemonTaskStatusDispatched:
+	default:
+		return false, ErrTaskStaleClaim
 	}
 	if runtimeID != "" && rec.RuntimeID != runtimeID {
-		return false, nil
+		return false, ErrTaskStaleClaim
+	}
+	if expectedClaimGen > 0 && rec.ClaimGen != expectedClaimGen {
+		return false, ErrTaskStaleClaim
 	}
 	now := s.now()
 	exp := now.Add(lease)
@@ -1431,6 +1621,7 @@ func (s *MemoryDaemonTaskStore) TransitionTaskRunning(_ context.Context, taskID,
 	rec.FirstDispatchedAt = &now
 	rec.DispatchedAt = &now
 	rec.PrepareLeaseExpiresAt = &leaseUntil
+	rec.ClaimGen++
 	if b := strings.TrimSpace(bootID); b != "" {
 		rec.BootID = b
 	}
@@ -1440,13 +1631,33 @@ func (s *MemoryDaemonTaskStore) TransitionTaskRunning(_ context.Context, taskID,
 	return true, nil
 }
 
-func (s *MemoryDaemonTaskStore) TransitionTaskStarted(_ context.Context, taskID, sessionID string) error {
+func (s *MemoryDaemonTaskStore) TransitionTaskStarted(_ context.Context, taskID, runtimeID, bootID, sessionID string, expectedClaimGen int64) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	id := strings.TrimSpace(taskID)
+	runtimeID = strings.TrimSpace(runtimeID)
+	bootID = strings.TrimSpace(bootID)
 	rec, ok := s.rows[id]
-	if !ok || (rec.Status != DaemonTaskStatusDispatched && rec.Status != DaemonTaskStatusRunning) {
-		return nil
+	if !ok {
+		return ErrTaskNotFound
+	}
+	switch rec.Status {
+	case DaemonTaskStatusCancelling, DaemonTaskStatusCancelled:
+		return ErrTaskCancelled
+	case DaemonTaskStatusSucceeded, DaemonTaskStatusFailed:
+		return ErrTaskTerminal
+	case DaemonTaskStatusDispatched, DaemonTaskStatusRunning:
+	default:
+		return ErrTaskStaleClaim
+	}
+	if runtimeID != "" && rec.RuntimeID != runtimeID {
+		return ErrTaskStaleClaim
+	}
+	if expectedClaimGen > 0 && rec.ClaimGen != expectedClaimGen {
+		return ErrTaskStaleClaim
+	}
+	if bootID != "" && strings.TrimSpace(rec.BootID) != "" && rec.BootID != bootID {
+		return ErrTaskStaleClaim
 	}
 	now := s.now()
 	rec.Status = DaemonTaskStatusRunning
@@ -1456,6 +1667,28 @@ func (s *MemoryDaemonTaskStore) TransitionTaskStarted(_ context.Context, taskID,
 	}
 	rec.LastActivityAt = now
 	rec.UpdatedAt = now
+	s.rows[id] = rec
+	return nil
+}
+
+func (s *MemoryDaemonTaskStore) RequeueDispatchedTask(_ context.Context, taskID string, expectedClaimGen int64) error {
+	id := strings.TrimSpace(taskID)
+	if id == "" {
+		return nil
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	rec, ok := s.rows[id]
+	if !ok || rec.Status != DaemonTaskStatusDispatched {
+		return nil
+	}
+	if expectedClaimGen > 0 && rec.ClaimGen != expectedClaimGen {
+		return nil
+	}
+	rec.Status = DaemonTaskStatusQueued
+	rec.DispatchedAt = nil
+	rec.PrepareLeaseExpiresAt = nil
+	rec.UpdatedAt = s.now()
 	s.rows[id] = rec
 	return nil
 }
@@ -1557,6 +1790,14 @@ func (s *MemoryDaemonTaskStore) TransitionTaskTerminal(_ context.Context, taskID
 	rec.PrepareLeaseExpiresAt = nil
 	rec.UpdatedAt = s.now()
 	s.rows[id] = rec
+	if list := s.supplements[id]; len(list) > 0 {
+		for i := range list {
+			if list[i].Status == DaemonSupplementStatusPending {
+				list[i].Status = DaemonSupplementStatusExpired
+			}
+		}
+		s.supplements[id] = list
+	}
 	return true, finalStatus, nil
 }
 
@@ -1762,7 +2003,10 @@ func (s *MemoryDaemonTaskStore) PruneOldTerminalTasks(_ context.Context, olderTh
 
 func (s *MemoryDaemonTaskStore) CreateTaskSupplement(_ context.Context, rec DaemonTaskSupplementRecord) (DaemonTaskSupplementRecord, error) {
 	rec.TaskID = strings.TrimSpace(rec.TaskID)
+	rec.SenderID = strings.TrimSpace(rec.SenderID)
+	rec.SenderName = strings.TrimSpace(rec.SenderName)
 	rec.Prompt = strings.TrimSpace(rec.Prompt)
+	rec.ClientRequestID = strings.TrimSpace(rec.ClientRequestID)
 	if rec.TaskID == "" || rec.Prompt == "" {
 		return DaemonTaskSupplementRecord{}, errors.New("task_id and prompt are required")
 	}
@@ -1775,6 +2019,26 @@ func (s *MemoryDaemonTaskStore) CreateTaskSupplement(_ context.Context, rec Daem
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	task, ok := s.rows[rec.TaskID]
+	if !ok || (task.Status != DaemonTaskStatusDispatched && task.Status != DaemonTaskStatusRunning) {
+		return DaemonTaskSupplementRecord{}, ErrTaskNotSupplementable
+	}
+	existingList := s.supplements[rec.TaskID]
+	if rec.ClientRequestID != "" {
+		for i := len(existingList) - 1; i >= 0; i-- {
+			if existingList[i].ClientRequestID == rec.ClientRequestID {
+				return existingList[i], nil
+			}
+		}
+	} else {
+		cutoff := rec.CreatedAt.Add(-supplementDedupWindow)
+		for i := len(existingList) - 1; i >= 0; i-- {
+			ex := existingList[i]
+			if ex.SenderID == rec.SenderID && ex.Prompt == rec.Prompt && !ex.CreatedAt.Before(cutoff) {
+				return ex, nil
+			}
+		}
+	}
 	s.supplements[rec.TaskID] = append(s.supplements[rec.TaskID], rec)
 	return rec, nil
 }

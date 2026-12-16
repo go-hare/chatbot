@@ -264,8 +264,9 @@ type ChatMessage struct {
 	ReplyToSeq  *int64
 	ReadByIDs   []string
 	Reactions   []MessageReaction
-	CreatedAt   string
-	Status      string // sending | streaming | sent | error | cancelled | recalled
+	CreatedAt    string
+	Status       string // sending | streaming | sent | error | cancelled | recalled
+	Deduplicated bool   // true when SendMessage returned an existing message via op_key idempotency
 }
 
 type IssueStatusEntry struct {

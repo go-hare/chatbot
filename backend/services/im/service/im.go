@@ -6,6 +6,7 @@ import (
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/services/im/dao"
 	"chatbot/backend/services/im/model"
+	"github.com/bytedance/gopkg/cloud/metainfo"
 )
 
 // ============================================================================
@@ -242,6 +243,10 @@ func (h *Handler) SendMessage(ctx context.Context, req *im.SendMessageRequest) (
 	})
 	if err != nil {
 		return nil, err
+	}
+	if msg.Deduplicated {
+		_ = metainfo.SendBackwardValue(ctx, "im_opkey_dedup", "1")
+		_ = metainfo.SetBackwardValue(ctx, "im_opkey_dedup", "1")
 	}
 	return toThriftMessage(msg), nil
 }

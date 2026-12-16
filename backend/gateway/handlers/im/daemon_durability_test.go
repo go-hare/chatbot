@@ -3,6 +3,7 @@ package im
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -22,11 +23,16 @@ import (
 type durabilityMockIMClient struct {
 	imservice.Client
 	mu            sync.Mutex
+	failFinalize  bool
 	finalizedReqs []*im.FinalizeStreamingMessageRequest
 }
 
 func (c *durabilityMockIMClient) FinalizeStreamingMessage(_ context.Context, req *im.FinalizeStreamingMessageRequest, _ ...callopt.Option) (*im.ChatMessage, error) {
 	c.mu.Lock()
+	if c.failFinalize {
+		c.mu.Unlock()
+		return nil, errors.New("imservice temporary unavailable")
+	}
 	c.finalizedReqs = append(c.finalizedReqs, req)
 	c.mu.Unlock()
 	return &im.ChatMessage{
@@ -295,5 +301,56 @@ func TestJoinWorkspacePublishesMemberJoinedSSE(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("timed out waiting for workspace.member.joined SSE event")
+	}
+}
+
+func TestSweeperAndDisconnectFinalizeBeforeTerminal(t *testing.T) {
+	ctx := context.Background()
+	sharedStore := imdao.NewMemoryDaemonTaskStore()
+	imCli := &durabilityMockIMClient{failFinalize: true}
+	eventHub := sse.NewEventHub()
+	defer eventHub.Close()
+
+	h := New(imCli, eventHub, nil, []byte("secret"))
+	h.SetDaemonTaskStore(sharedStore)
+
+	// 1. Seed a cancelling task past 60s drain grace.
+	oldCancelAt := time.Now().UTC().Add(-2 * time.Minute)
+	if err := sharedStore.EnqueueTask(ctx, imdao.DaemonTaskRecord{
+		TaskID:      "task-sweep-retry",
+		RuntimeID:   "pc:claude",
+		AgentID:     "agent-claude",
+		OwnerUserID: "user-self",
+		WorkspaceID: "ws-1",
+		GroupID:     "grp-1",
+		MessageID:   "msg-sweep-retry",
+	}); err != nil {
+		t.Fatalf("EnqueueTask: %v", err)
+	}
+	if _, _, err := sharedStore.ClaimNextQueuedTask(ctx, "user-self", "pc:claude", "boot-1", ""); err != nil {
+		t.Fatalf("ClaimNextQueuedTask: %v", err)
+	}
+	if _, _, err := sharedStore.TransitionTaskCancelling(ctx, "task-sweep-retry", "user-self", oldCancelAt); err != nil {
+		t.Fatalf("TransitionTaskCancelling: %v", err)
+	}
+
+	// First sweep while IMService fails -> task MUST remain non-terminal (cancelling) for retry!
+	h.sweepStaleDaemonTasks(ctx)
+	rec, ok, _ := sharedStore.GetTask(ctx, "task-sweep-retry")
+	if !ok || rec.Status != imdao.DaemonTaskStatusCancelling {
+		t.Fatalf("expected task to stay cancelling on transient finalize failure, got %q", rec.Status)
+	}
+
+	// IMService recovers -> second sweep finalizes bubble AND transitions task to cancelled!
+	imCli.mu.Lock()
+	imCli.failFinalize = false
+	imCli.mu.Unlock()
+	h.sweepStaleDaemonTasks(ctx)
+	rec, ok, _ = sharedStore.GetTask(ctx, "task-sweep-retry")
+	if !ok || rec.Status != imdao.DaemonTaskStatusCancelled {
+		t.Fatalf("expected task cancelled after retry sweep, got %q", rec.Status)
+	}
+	if imCli.finalizedCount() != 1 {
+		t.Fatalf("expected 1 finalized message after retry, got %d", imCli.finalizedCount())
 	}
 }

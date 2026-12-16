@@ -1384,7 +1384,9 @@ func (s *MemoryStore) SendMessage(_ context.Context, in SendMessageInput) (model
 	if in.OpKey != "" {
 		for _, existing := range s.messages[in.GroupID] {
 			if existing.OpKey == in.OpKey {
-				return cloneMessage(existing, in.ActorID), nil
+				dup := cloneMessage(existing, in.ActorID)
+				dup.Deduplicated = true
+				return dup, nil
 			}
 		}
 	}
@@ -2102,6 +2104,10 @@ func (s *MemoryStore) UpdateIssue(_ context.Context, workspaceID, issueID, actor
 				wantDirect := len(issue.AssigneeIDs) <= 1
 				if g.IsDirect != wantDirect {
 					g.IsDirect = wantDirect
+					groupDirty = true
+				}
+				if nextCollab, changed := reconcileGroupCollabAfterMemberChange(g.Collab, g.Members); changed {
+					g.Collab = nextCollab
 					groupDirty = true
 				}
 			}

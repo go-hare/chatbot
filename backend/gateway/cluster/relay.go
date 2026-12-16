@@ -22,6 +22,9 @@ const (
 	SignalTaskCancel              = "task_cancel"
 	SignalTaskSupplementAvailable = "task_supplement_available"
 	SignalTaskFinished            = "task_finished"
+	SignalRuntimeRegistered       = "runtime_registered"
+	SignalRuntimeDeregistered     = "runtime_deregistered"
+	SignalTokenRevoked            = "token_revoked"
 
 	defaultStreamShards        = 4
 	defaultStreamMaxLen        = 4096
@@ -172,17 +175,23 @@ type SSERelayMessage struct {
 	Data          json.RawMessage `json:"data"`
 }
 
-// DaemonSignal carries a daemon wakeup/cancel/supplement/finish hint across gateway nodes.
+// DaemonSignal carries a daemon wakeup/cancel/supplement/finish/control hint across gateway nodes.
 type DaemonSignal struct {
-	EventID      string `json:"eventId,omitempty"`
-	NodeID       string `json:"nodeId"`
-	Kind         string `json:"kind"`
-	RuntimeID    string `json:"runtimeId"`
-	TaskID       string `json:"taskId,omitempty"`
-	SupplementID string `json:"supplementId,omitempty"`
-	Status       string `json:"status,omitempty"`
-	MessageID    string `json:"messageId,omitempty"`
-	Error        string `json:"error,omitempty"`
+	EventID      string   `json:"eventId,omitempty"`
+	NodeID       string   `json:"nodeId"`
+	Kind         string   `json:"kind"`
+	RuntimeID    string   `json:"runtimeId"`
+	TaskID       string   `json:"taskId,omitempty"`
+	SupplementID string   `json:"supplementId,omitempty"`
+	Status       string   `json:"status,omitempty"`
+	MessageID    string   `json:"messageId,omitempty"`
+	Error        string   `json:"error,omitempty"`
+	BootID       string   `json:"bootId,omitempty"`
+	Capabilities []string `json:"capabilities,omitempty"`
+	UserID       string   `json:"userId,omitempty"`
+	TokenID      string   `json:"tokenId,omitempty"`
+	DaemonID     string   `json:"daemonId,omitempty"`
+	AuthKind     string   `json:"authKind,omitempty"`
 }
 
 // Relay abstracts cross-node streaming pub/sub for SSE events and daemon control signals.
@@ -379,7 +388,7 @@ func (r *RedisRelay) PublishSSE(topics []string, includeGlobal bool, eventType s
 }
 
 func (r *RedisRelay) PublishDaemonSignal(sig DaemonSignal) {
-	if r == nil || r.writeClient == nil || (strings.TrimSpace(sig.RuntimeID) == "" && strings.TrimSpace(sig.TaskID) == "") {
+	if r == nil || r.writeClient == nil || (strings.TrimSpace(sig.RuntimeID) == "" && strings.TrimSpace(sig.TaskID) == "" && strings.TrimSpace(sig.TokenID) == "" && strings.TrimSpace(sig.UserID) == "") {
 		return
 	}
 	sig.NodeID = r.nodeID
@@ -393,6 +402,12 @@ func (r *RedisRelay) PublishDaemonSignal(sig DaemonSignal) {
 	shardKey := sig.RuntimeID
 	if shardKey == "" {
 		shardKey = sig.TaskID
+	}
+	if shardKey == "" {
+		shardKey = sig.TokenID
+	}
+	if shardKey == "" {
+		shardKey = sig.UserID
 	}
 	stream := r.daemonStreams[shardIndex(shardKey, len(r.daemonStreams))]
 	r.enqueuePublish(stream, raw)

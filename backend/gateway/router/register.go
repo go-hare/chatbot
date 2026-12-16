@@ -112,7 +112,7 @@ func isDaemonTaskRoute(method, path string) bool {
 		return false
 	}
 	// Explicitly restrict mtt_ to task execution callbacks only; never allow uploads or appending supplements.
-	for _, suffix := range []string{"/start", "/prepare-lease", "/session", "/events", "/complete", "/fail", "/supplements/claim"} {
+	for _, suffix := range []string{"/status", "/start", "/prepare-lease", "/session", "/events", "/complete", "/fail", "/supplements/claim"} {
 		if strings.HasSuffix(path, suffix) {
 			return true
 		}
@@ -165,7 +165,8 @@ func gatewayAuthMiddleware(
 				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
 				return
 			}
-			resolved, err := resolvePAT(ctx, sha256Hex(rawToken))
+			tokenHash := sha256Hex(rawToken)
+			resolved, err := resolvePAT(ctx, tokenHash)
 			if err != nil {
 				if errno.Code(err) == http.StatusUnauthorized {
 					c.Header("WWW-Authenticate", "Bearer")
@@ -180,6 +181,7 @@ func gatewayAuthMiddleware(
 				return
 			}
 			c.Set("auth_kind", imhandler.AuthKindPAT)
+			c.Set("auth_token_hash", tokenHash)
 
 		case strings.HasPrefix(rawToken, "mdt_"):
 			if !isDaemonControlRoute(reqMethod, reqPath) {
@@ -191,7 +193,8 @@ func gatewayAuthMiddleware(
 				response.Abort(c, errno.New(http.StatusUnauthorized, "UNAUTHORIZED", "需要有效的 Bearer token"))
 				return
 			}
-			resolved, err := resolveDaemon(ctx, sha256Hex(rawToken))
+			tokenHash := sha256Hex(rawToken)
+			resolved, err := resolveDaemon(ctx, tokenHash)
 			if err != nil {
 				if errno.Code(err) == http.StatusUnauthorized {
 					c.Header("WWW-Authenticate", "Bearer")
@@ -206,6 +209,7 @@ func gatewayAuthMiddleware(
 				return
 			}
 			c.Set("auth_kind", imhandler.AuthKindDaemon)
+			c.Set("auth_token_hash", tokenHash)
 			c.Set("daemon_token_id", resolved.TokenID)
 			c.Set("daemon_token_daemon_id", resolved.DaemonID)
 			c.Set("daemon_token_workspace_id", resolved.WorkspaceID)
@@ -230,6 +234,7 @@ func gatewayAuthMiddleware(
 			c.Set("auth_kind", imhandler.AuthKindTask)
 			c.Set("task_token_task_id", claims.TaskID)
 			c.Set("task_token_runtime_id", claims.RuntimeID)
+			c.Set("task_token_claim_gen", claims.ClaimGen)
 
 		default:
 			type userSessionClaims struct {
@@ -382,6 +387,7 @@ func Register(h *server.Hertz, handler *imhandler.Handler, secret []byte) {
 	api.POST("/daemon/register", daemonRegisterRateLimit, handler.RegisterDaemon)
 	api.POST("/daemon/deregister", handler.DeregisterDaemon)
 	api.POST("/daemon/tasks/claim", handler.ClaimDaemonTask)
+	api.GET("/daemon/tasks/:id/status", handler.GetDaemonTaskStatus)
 	api.POST("/daemon/tasks/:id/prepare-lease", handler.ExtendDaemonTaskPrepareLease)
 	api.POST("/daemon/tasks/:id/start", handler.StartDaemonTask)
 	api.POST("/daemon/tasks/:id/session", handler.PinDaemonTaskSession)

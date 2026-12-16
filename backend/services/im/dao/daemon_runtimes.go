@@ -17,6 +17,10 @@ const pgDaemonRuntimesMigrationLockID int64 = 70421008
 
 const runtimeHeartbeatDBFlushInterval = 60 * time.Second
 
+// ErrRuntimeOwnershipConflict is returned when a user attempts to register or overwrite
+// a runtime_id or agent_id already owned by a different user.
+var ErrRuntimeOwnershipConflict = errors.New("runtime ownership conflict")
+
 const daemonRuntimesDDL = `
 CREATE TABLE IF NOT EXISTS daemon_runtime_bindings (
     runtime_id TEXT PRIMARY KEY,
@@ -165,6 +169,7 @@ func (s *PostgresDaemonRuntimeStore) migrate() error {
 
 func (s *PostgresDaemonRuntimeStore) UpsertRuntimeBinding(ctx context.Context, rec DaemonRuntimeRecord) error {
 	rec.RuntimeID = strings.TrimSpace(rec.RuntimeID)
+	rec.OwnerUserID = strings.TrimSpace(rec.OwnerUserID)
 	if rec.RuntimeID == "" {
 		return errors.New("runtime_id is required")
 	}
@@ -177,29 +182,41 @@ func (s *PostgresDaemonRuntimeStore) UpsertRuntimeBinding(ctx context.Context, r
 	now := s.now()
 	rec.LastSeenAt = now
 	rec.UpdatedAt = now
-	if err := s.db.WithContext(ctx).Clauses(clause.OnConflict{
+	res := s.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "runtime_id"}},
+		Where: clause.Where{
+			Exprs: []clause.Expression{
+				gorm.Expr("daemon_runtime_bindings.owner_user_id = EXCLUDED.owner_user_id OR daemon_runtime_bindings.owner_user_id = ''"),
+			},
+		},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"owner_user_id", "daemon_id", "agent_id", "platform", "boot_id",
 			"capabilities_json", "status", "last_seen_at", "updated_at",
 		}),
-	}).Create(&rec).Error; err != nil {
-		return err
+	}).Create(&rec)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrRuntimeOwnershipConflict
 	}
 	if aid := strings.TrimSpace(rec.AgentID); aid != "" {
-		_ = s.UpsertAgentBinding(ctx, AgentRuntimeBinding{
+		if err := s.UpsertAgentBinding(ctx, AgentRuntimeBinding{
 			AgentID:     aid,
 			OwnerUserID: rec.OwnerUserID,
 			RuntimeID:   rec.RuntimeID,
 			DaemonID:    rec.DaemonID,
 			Platform:    rec.Platform,
-		})
+		}); err != nil && !errors.Is(err, ErrRuntimeOwnershipConflict) {
+			return err
+		}
 	}
 	return nil
 }
 
 func (s *PostgresDaemonRuntimeStore) UpsertAgentBinding(ctx context.Context, rec AgentRuntimeBinding) error {
 	rec.AgentID = strings.TrimSpace(rec.AgentID)
+	rec.OwnerUserID = strings.TrimSpace(rec.OwnerUserID)
 	rec.RuntimeID = strings.TrimSpace(rec.RuntimeID)
 	if rec.AgentID == "" || rec.RuntimeID == "" {
 		return errors.New("agent_id and runtime_id are required")
@@ -211,12 +228,24 @@ func (s *PostgresDaemonRuntimeStore) UpsertAgentBinding(ctx context.Context, rec
 	}
 	rec.Platform = strings.ToLower(strings.TrimSpace(rec.Platform))
 	rec.UpdatedAt = s.now()
-	return s.db.WithContext(ctx).Clauses(clause.OnConflict{
+	res := s.db.WithContext(ctx).Clauses(clause.OnConflict{
 		Columns: []clause.Column{{Name: "agent_id"}},
+		Where: clause.Where{
+			Exprs: []clause.Expression{
+				gorm.Expr("daemon_agent_runtime_bindings.owner_user_id = EXCLUDED.owner_user_id OR daemon_agent_runtime_bindings.owner_user_id = ''"),
+			},
+		},
 		DoUpdates: clause.AssignmentColumns([]string{
 			"owner_user_id", "runtime_id", "daemon_id", "platform", "workspace_id", "updated_at",
 		}),
-	}).Create(&rec).Error
+	}).Create(&rec)
+	if res.Error != nil {
+		return res.Error
+	}
+	if res.RowsAffected == 0 {
+		return ErrRuntimeOwnershipConflict
+	}
+	return nil
 }
 
 func (s *PostgresDaemonRuntimeStore) GetAgentBinding(ctx context.Context, agentID string) (AgentRuntimeBinding, bool, error) {
@@ -356,8 +385,9 @@ func (s *PostgresDaemonRuntimeStore) TouchRuntimeHeartbeat(ctx context.Context, 
 		"last_seen_at": now,
 		"updated_at":   now,
 	}
+	// Never overwrite an authoritative boot_id persisted by /daemon/register with a potentially stale heartbeat.
 	if b := strings.TrimSpace(bootID); b != "" {
-		updates["boot_id"] = b
+		updates["boot_id"] = gorm.Expr("CASE WHEN boot_id = '' THEN ? ELSE boot_id END", b)
 	}
 	return s.db.WithContext(ctx).
 		Model(&DaemonRuntimeRecord{}).
@@ -427,6 +457,7 @@ func (s *MemoryDaemonRuntimeStore) now() time.Time {
 
 func (s *MemoryDaemonRuntimeStore) UpsertRuntimeBinding(_ context.Context, rec DaemonRuntimeRecord) error {
 	rec.RuntimeID = strings.TrimSpace(rec.RuntimeID)
+	rec.OwnerUserID = strings.TrimSpace(rec.OwnerUserID)
 	if rec.RuntimeID == "" {
 		return errors.New("runtime_id is required")
 	}
@@ -440,23 +471,32 @@ func (s *MemoryDaemonRuntimeStore) UpsertRuntimeBinding(_ context.Context, rec D
 	rec.LastSeenAt = now
 	rec.UpdatedAt = now
 	s.mu.Lock()
-	s.byRT[rec.RuntimeID] = rec
-	if aid := strings.TrimSpace(rec.AgentID); aid != "" {
-		s.byAgent[aid] = AgentRuntimeBinding{
-			AgentID:     aid,
-			OwnerUserID: rec.OwnerUserID,
-			RuntimeID:   rec.RuntimeID,
-			DaemonID:    rec.DaemonID,
-			Platform:    strings.ToLower(strings.TrimSpace(rec.Platform)),
-			UpdatedAt:   now,
+	defer s.mu.Unlock()
+	if existing, ok := s.byRT[rec.RuntimeID]; ok {
+		existingOwner := strings.TrimSpace(existing.OwnerUserID)
+		if existingOwner != "" && existingOwner != rec.OwnerUserID {
+			return ErrRuntimeOwnershipConflict
 		}
 	}
-	s.mu.Unlock()
+	s.byRT[rec.RuntimeID] = rec
+	if aid := strings.TrimSpace(rec.AgentID); aid != "" {
+		if existingAgent, ok := s.byAgent[aid]; !ok || strings.TrimSpace(existingAgent.OwnerUserID) == "" || existingAgent.OwnerUserID == rec.OwnerUserID {
+			s.byAgent[aid] = AgentRuntimeBinding{
+				AgentID:     aid,
+				OwnerUserID: rec.OwnerUserID,
+				RuntimeID:   rec.RuntimeID,
+				DaemonID:    rec.DaemonID,
+				Platform:    strings.ToLower(strings.TrimSpace(rec.Platform)),
+				UpdatedAt:   now,
+			}
+		}
+	}
 	return nil
 }
 
 func (s *MemoryDaemonRuntimeStore) UpsertAgentBinding(_ context.Context, rec AgentRuntimeBinding) error {
 	rec.AgentID = strings.TrimSpace(rec.AgentID)
+	rec.OwnerUserID = strings.TrimSpace(rec.OwnerUserID)
 	rec.RuntimeID = strings.TrimSpace(rec.RuntimeID)
 	if rec.AgentID == "" || rec.RuntimeID == "" {
 		return errors.New("agent_id and runtime_id are required")
@@ -469,8 +509,14 @@ func (s *MemoryDaemonRuntimeStore) UpsertAgentBinding(_ context.Context, rec Age
 	rec.Platform = strings.ToLower(strings.TrimSpace(rec.Platform))
 	rec.UpdatedAt = s.now()
 	s.mu.Lock()
+	defer s.mu.Unlock()
+	if existing, ok := s.byAgent[rec.AgentID]; ok {
+		existingOwner := strings.TrimSpace(existing.OwnerUserID)
+		if existingOwner != "" && existingOwner != rec.OwnerUserID {
+			return ErrRuntimeOwnershipConflict
+		}
+	}
 	s.byAgent[rec.AgentID] = rec
-	s.mu.Unlock()
 	return nil
 }
 
@@ -576,7 +622,7 @@ func (s *MemoryDaemonRuntimeStore) TouchRuntimeHeartbeat(_ context.Context, runt
 			rec.Status = "online"
 			rec.LastSeenAt = now
 			rec.UpdatedAt = now
-			if b := strings.TrimSpace(bootID); b != "" {
+			if b := strings.TrimSpace(bootID); b != "" && strings.TrimSpace(rec.BootID) == "" {
 				rec.BootID = b
 			}
 			s.byRT[rt] = rec

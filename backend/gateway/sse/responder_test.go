@@ -1534,3 +1534,109 @@ func TestFetchDaemonTaskContextPreservesAttachmentOnlyHistory(t *testing.T) {
 		}
 	}
 }
+
+func TestCollabPairAndLeadDoNotFallbackWhenPrimaryOffline(t *testing.T) {
+	dh := startResponderTestHub(t, "user-self", "d1:checker", "d1:worker")
+	dh.BindAgentRuntime("agent-checker", "user-self", "d1:checker", "claude")
+	dh.BindAgentRuntime("agent-worker", "user-self", "d1:worker", "codex")
+	// Intentionally leave agent-doer and agent-lead offline (unbound).
+
+	eventHub := sse.NewEventHub()
+	defer eventHub.Close()
+	spy := &spyIMClient{}
+	responder := sse.NewAgentResponder(spy, eventHub)
+	responder.SetDaemonHub(dh)
+	defer responder.Shutdown()
+
+	pairGroup := dto.ChatGroup{
+		ID:          "grp-pair-offline-doer",
+		WorkspaceID: "ws-1",
+		Name:        "Pair Offline Doer",
+		Members: []dto.Sender{
+			{Kind: "agent", ID: "agent-checker", Name: "Checker", OwnerID: "user-self"},
+			{Kind: "agent", ID: "agent-doer", Name: "Doer", OwnerID: "user-self"},
+		},
+		Collab: &dto.GroupCollabConfig{
+			Mode:           "pair",
+			DoerAgentID:    "agent-doer",
+			CheckerAgentID: "agent-checker",
+		},
+	}
+
+	// 1. Pair mode with offline Doer: TriggerForIssue and plain TriggerForMessage must NOT wake Checker.
+	responder.TriggerForIssue("ws-1", "user-self", "req-pair-off-issue", pairGroup, dto.TeamIssue{
+		ID:          "iss-pair-off",
+		Identifier:  "BOT-201",
+		Title:       "修复路由逻辑",
+		Description: "Doer 离线时不能误唤醒 Checker",
+	}, dto.ChatMessage{Seq: 1, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}})
+	responder.TriggerForMessage("ws-1", "user-self", "req-pair-off-msg", pairGroup, dto.ChatMessage{
+		Seq:    2,
+		Text:   "请开始处理这个任务",
+		Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
+	})
+	if hijacked := waitForClaim(t, dh, "user-self", "d1:checker", 120*time.Millisecond); hijacked != nil {
+		t.Fatalf("pair mode with offline Doer must NOT wake Checker, got %+v", hijacked)
+	}
+	if spy.shellCount() != 0 {
+		t.Fatalf("expected 0 shells when pair Doer is offline, got %d", spy.shellCount())
+	}
+
+	// 2. Pair mode with offline Doer: explicit @Checker must STILL dispatch Checker.
+	responder.TriggerForMessage("ws-1", "user-self", "req-pair-explicit-checker", pairGroup, dto.ChatMessage{
+		Seq:    3,
+		Text:   "@Checker 先帮我看下设计文档",
+		Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
+	})
+	checkerTask := waitForClaim(t, dh, "user-self", "d1:checker", time.Second)
+	if checkerTask == nil || checkerTask.AgentID != "agent-checker" {
+		t.Fatalf("explicit @Checker in pair mode must still dispatch Checker, got %+v", checkerTask)
+	}
+	dh.FinishTask(checkerTask.TaskID)
+
+	leadGroup := dto.ChatGroup{
+		ID:          "grp-lead-offline-lead",
+		WorkspaceID: "ws-1",
+		Name:        "Lead Offline Lead",
+		Members: []dto.Sender{
+			{Kind: "agent", ID: "agent-worker", Name: "Worker", OwnerID: "user-self"},
+			{Kind: "agent", ID: "agent-lead", Name: "Lead", OwnerID: "user-self"},
+		},
+		Collab: &dto.GroupCollabConfig{
+			Mode:        "lead",
+			LeadAgentID: "agent-lead",
+		},
+	}
+
+	// 3. Lead mode with offline Lead: TriggerForIssue and plain TriggerForMessage must NOT wake Worker.
+	shellsBeforeLead := spy.shellCount()
+	responder.TriggerForIssue("ws-1", "user-self", "req-lead-off-issue", leadGroup, dto.TeamIssue{
+		ID:          "iss-lead-off",
+		Identifier:  "BOT-202",
+		Title:       "排查慢查询",
+		Description: "Lead 离线时不能误唤醒 Worker",
+	}, dto.ChatMessage{Seq: 4, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}})
+	responder.TriggerForMessage("ws-1", "user-self", "req-lead-off-msg", leadGroup, dto.ChatMessage{
+		Seq:    5,
+		Text:   "请帮忙拆解一下这个需求",
+		Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
+	})
+	if hijacked := waitForClaim(t, dh, "user-self", "d1:worker", 120*time.Millisecond); hijacked != nil {
+		t.Fatalf("lead mode with offline Lead must NOT wake Worker, got %+v", hijacked)
+	}
+	if spy.shellCount() != shellsBeforeLead {
+		t.Fatalf("expected no new shells when Lead is offline, before=%d after=%d", shellsBeforeLead, spy.shellCount())
+	}
+
+	// 4. Lead mode with offline Lead: explicit @Worker must STILL dispatch Worker.
+	responder.TriggerForMessage("ws-1", "user-self", "req-lead-explicit-worker", leadGroup, dto.ChatMessage{
+		Seq:    6,
+		Text:   "@Worker 请直接看一下慢日志",
+		Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
+	})
+	workerTask := waitForClaim(t, dh, "user-self", "d1:worker", time.Second)
+	if workerTask == nil || workerTask.AgentID != "agent-worker" {
+		t.Fatalf("explicit @Worker in lead mode must still dispatch Worker, got %+v", workerTask)
+	}
+	dh.FinishTask(workerTask.TaskID)
+}

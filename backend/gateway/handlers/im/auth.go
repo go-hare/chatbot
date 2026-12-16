@@ -254,8 +254,12 @@ func (h *Handler) RevokePersonalAccessToken(ctx context.Context, c *app.RequestC
 		response.Reply(c, nil, err)
 		return
 	}
+	uid := actorID(c)
 	if h.tokenCache != nil {
-		h.tokenCache.InvalidateUserPATs(ctx, actorID(c))
+		h.tokenCache.InvalidateUserPATs(ctx, uid)
+	}
+	if h.daemonHub != nil {
+		h.daemonHub.RevokePATConnections(uid)
 	}
 	response.Success(c, map[string]any{"ok": true})
 }

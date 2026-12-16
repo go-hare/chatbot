@@ -608,6 +608,9 @@ func (s *PostgresStore) UpdateIssue(ctx context.Context, workspaceID, issueID, a
 						grp.IsDirect = wantDirect
 						groupDirty = true
 					}
+					if reconcileGroupRowCollab(&grp) {
+						groupDirty = true
+					}
 				}
 				if statusChangedTo != nil {
 					actor, err := s.ensureUser(tx, actorID)

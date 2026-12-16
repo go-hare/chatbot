@@ -115,6 +115,8 @@ func (h *Handler) SetDaemonHub(dh *daemonws.Hub) {
 		dh.SetDBActiveGroupChecker(h.hasDBActiveGroupTask)
 		dh.SetDBRuntimeAgentsResolver(h.listDBRuntimeAgents)
 		dh.SetDBAllAgentBindingsLister(h.listAllDBAgentBindings)
+		dh.SetDBCancellingTasksLoader(h.loadCancellingDaemonTasks)
+		dh.SetConnAuthChecker(h.checkDaemonWSConnAuth)
 		dh.SetTaskTokenMinter(h.mintDaemonTaskToken)
 		dh.SetOnDisconnect(h.handleDaemonDisconnect)
 		dh.SetOnPendingCancel(h.handleDaemonPendingCancel)
@@ -314,6 +316,23 @@ func (h *Handler) SetMessagePageStore(s MessagePageStore) {
 	h.messagePageMu.Lock()
 	h.messagePageStore = s
 	h.messagePageMu.Unlock()
+	if h.responder != nil {
+		if s == nil {
+			h.responder.SetRecentMessagesFetcher(nil)
+		} else {
+			h.responder.SetRecentMessagesFetcher(func(ctx context.Context, groupID, viewerID string, limit int) ([]dto.ChatMessage, error) {
+				models, _, err := s.ListMessagesPage(ctx, groupID, viewerID, 0, limit)
+				if err != nil {
+					return nil, err
+				}
+				out := make([]dto.ChatMessage, len(models))
+				for i, m := range models {
+					out[i] = dto.FromModelMessage(m)
+				}
+				return out, nil
+			})
+		}
+	}
 }
 
 func (h *Handler) getMessagePageStore() MessagePageStore {

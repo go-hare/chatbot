@@ -224,3 +224,59 @@ func TestEventHubPublishPrivateAndGroupEventTopics(t *testing.T) {
 		t.Fatalf("public GroupEventTopics = (%v, %v), want ([ws-default user:user-a], false)", pubTopics, pubPriv)
 	}
 }
+
+func TestEventHubSlowSubscriberEvictedOnBufferOverflow(t *testing.T) {
+	hub := sse.NewEventHub()
+	defer hub.Close()
+
+	slowCh, unsubSlow := hub.Subscribe("ws-overflow")
+	defer unsubSlow()
+	fastCh, unsubFast := hub.Subscribe("ws-overflow")
+	defer unsubFast()
+
+	// Drain fastCh concurrently while letting slowCh fill past its 64-slot buffer.
+	fastDone := make(chan int, 1)
+	go func() {
+		count := 0
+		for range fastCh {
+			count++
+			if count == 70 {
+				break
+			}
+		}
+		fastDone <- count
+	}()
+
+	for i := 0; i < 70; i++ {
+		hub.Publish("ws-overflow", "message.part.delta", map[string]any{"seq": i})
+	}
+
+	// slowCh must have been evicted and closed once its 64-slot buffer overflowed.
+	drained := 0
+	closed := false
+	timeout := time.After(time.Second)
+	for {
+		select {
+		case _, ok := <-slowCh:
+			if !ok {
+				closed = true
+				goto doneDrain
+			}
+			drained++
+		case <-timeout:
+			t.Fatalf("timed out waiting for overflowed slow subscriber channel to close (drained=%d)", drained)
+		}
+	}
+doneDrain:
+	if !closed {
+		t.Fatal("expected overflowed slow subscriber channel to be closed")
+	}
+	select {
+	case n := <-fastDone:
+		if n != 70 {
+			t.Fatalf("fast subscriber received %d events, want 70", n)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("fast subscriber timed out")
+	}
+}

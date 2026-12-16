@@ -143,9 +143,10 @@ func (h *EventHub) DeliverRemote(topics []string, includeGlobal bool, eventType 
 
 func (h *EventHub) deliverLocal(topics []string, includeGlobal bool, eventType string, data []byte) cluster.Relay {
 	ev := Event{Type: eventType, Data: data}
+	var overflowed []chan Event
 	h.mu.RLock()
-	defer h.mu.RUnlock()
 	if h.closed {
+		h.mu.RUnlock()
 		return nil
 	}
 	delivered := make(map[chan Event]struct{})
@@ -158,7 +159,9 @@ func (h *EventHub) deliverLocal(topics []string, includeGlobal bool, eventType s
 			select {
 			case ch <- ev:
 			default:
-				// Drop if a slow client buffer is full so publishers never block.
+				// Evict slow subscribers whose 64-slot buffer overflowed so they reconnect and resync
+				// instead of silently losing streaming deltas.
+				overflowed = append(overflowed, ch)
 			}
 		}
 	}
@@ -172,7 +175,30 @@ func (h *EventHub) deliverLocal(topics []string, includeGlobal bool, eventType s
 	if includeGlobal {
 		deliver(h.subs[GlobalScope])
 	}
-	return h.relay
+	relay := h.relay
+	h.mu.RUnlock()
+
+	if len(overflowed) > 0 {
+		h.mu.Lock()
+		for _, ch := range overflowed {
+			registeredTopics, exists := h.channels[ch]
+			if !exists {
+				continue
+			}
+			for _, topic := range registeredTopics {
+				if set, ok := h.subs[topic]; ok {
+					delete(set, ch)
+					if len(set) == 0 {
+						delete(h.subs, topic)
+					}
+				}
+			}
+			delete(h.channels, ch)
+			close(ch)
+		}
+		h.mu.Unlock()
+	}
+	return relay
 }
 
 // IsPrivateGroup reports whether group events must be restricted strictly to human members.

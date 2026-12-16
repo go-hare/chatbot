@@ -384,15 +384,24 @@ func (h *Handler) GetUpload(ctx context.Context, c *app.RequestContext) {
 	mimeType := ""
 	displayName := filename
 	var meta uploadMeta
-	if rawMeta, metaErr := os.ReadFile(filepath.Join(itemDir, uploadMetaFileName)); metaErr == nil {
-		if json.Unmarshal(rawMeta, &meta) == nil {
-			if strings.TrimSpace(meta.MimeType) != "" {
-				mimeType = strings.TrimSpace(meta.MimeType)
-			}
-			if strings.TrimSpace(meta.Name) != "" {
-				displayName = strings.TrimSpace(meta.Name)
-			}
+	rawMeta, metaErr := os.ReadFile(filepath.Join(itemDir, uploadMetaFileName))
+	if metaErr != nil {
+		if errors.Is(metaErr, os.ErrNotExist) {
+			response.Reply(c, nil, errno.New(http.StatusNotFound, "NOT_FOUND", "文件不存在"))
+			return
 		}
+		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "读取上传元数据失败"))
+		return
+	}
+	if err := json.Unmarshal(rawMeta, &meta); err != nil {
+		response.Reply(c, nil, errno.New(http.StatusInternalServerError, "INTERNAL_SERVER_ERROR", "解析上传元数据失败"))
+		return
+	}
+	if strings.TrimSpace(meta.MimeType) != "" {
+		mimeType = strings.TrimSpace(meta.MimeType)
+	}
+	if strings.TrimSpace(meta.Name) != "" {
+		displayName = strings.TrimSpace(meta.Name)
 	}
 
 	if err := h.authorizeUploadRead(ctx, c, meta); err != nil {

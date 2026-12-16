@@ -68,6 +68,8 @@ type ActiveTask struct {
 	Parts                 []*dto.ContentPart
 	ToolCalls             map[string]*dto.ContentPart
 	SessionID             string
+	ClaimGen              int64
+	LastEventSeq          int
 	Started               bool
 	CancelRequested       bool
 	Done                  bool
@@ -88,6 +90,14 @@ func (a *ActiveTask) NotifyTerminal(status, messageID, errMsg string) {
 	})
 }
 
+// ConnAuth carries credential metadata bound to an authenticated daemon WebSocket connection
+// so token revocation or expiry can terminate live sessions immediately.
+type ConnAuth struct {
+	Kind      string // "user", "pat", "daemon"
+	TokenID   string // mdt_ token ID
+	TokenHash string // sha256 hex of mdt_ or pat_
+}
+
 // Conn wraps one connected daemon WebSocket with serialized writes via writePump.
 type Conn struct {
 	hub            *Hub
@@ -96,6 +106,7 @@ type Conn struct {
 	userID         string
 	daemonID       string
 	workspaceScope string
+	auth           ConnAuth
 	runtimeIDs     []string
 	runtimes       map[string]struct{}
 
@@ -202,6 +213,8 @@ type Hub struct {
 	dbActiveGroupChecker  func(groupID, agentID string) bool
 	dbRuntimeAgentsLookup func(runtimeID string) []OnlineAgentRef
 	dbAllAgentBindings    func() []OnlineAgentRef
+	dbCancellingTasks     func(runtimeIDs []string) []CancelRelayTarget
+	connAuthChecker       func(ctx context.Context, userID string, auth ConnAuth) bool
 	mintTaskToken         func(active *ActiveTask) string
 	onDisconnect          func(orphaned []*ActiveTask)
 	onPendingCancel       func(cancelled *ActiveTask)
@@ -241,8 +254,9 @@ func (h *Hub) SetRuntimeBootID(runtimeID, bootID string) {
 	h.mu.Unlock()
 }
 
-// RuntimeBootID returns the latest process bootID recorded for runtimeID
-// (checking local memory first, then falling back to cluster DB runtime resolver).
+// RuntimeBootID returns the latest process bootID recorded for runtimeID,
+// consulting the cluster DB runtime resolver first so cross-node re-registrations
+// are reflected immediately without stale local cache poisoning.
 func (h *Hub) RuntimeBootID(runtimeID string) string {
 	if h == nil {
 		return ""
@@ -251,21 +265,24 @@ func (h *Hub) RuntimeBootID(runtimeID string) string {
 	if rt == "" {
 		return ""
 	}
-	h.mu.RLock()
-	local := strings.TrimSpace(h.runtimeBoot[rt])
-	h.mu.RUnlock()
-	if local != "" {
-		return local
-	}
 	h.cbMu.RLock()
 	resolver := h.dbRuntimeResolver
 	h.cbMu.RUnlock()
 	if resolver != nil {
 		if info, ok := resolver("", rt); ok && strings.TrimSpace(info.BootID) != "" {
-			return strings.TrimSpace(info.BootID)
+			bootID := strings.TrimSpace(info.BootID)
+			h.mu.Lock()
+			if h.runtimeBoot[rt] != bootID {
+				h.runtimeBoot[rt] = bootID
+			}
+			h.mu.Unlock()
+			return bootID
 		}
 	}
-	return ""
+	h.mu.RLock()
+	local := strings.TrimSpace(h.runtimeBoot[rt])
+	h.mu.RUnlock()
+	return local
 }
 
 // SetRuntimeCapabilities records advertised daemon feature capabilities for runtimeID.
@@ -288,8 +305,37 @@ func (h *Hub) SetRuntimeCapabilities(runtimeID string, caps []string) {
 	h.mu.Unlock()
 }
 
-// RuntimeSupports reports whether runtimeID advertised the given capability
-// (checking local memory first, then cluster DB runtime resolver).
+// NotifyRuntimeRegistered updates local boot_id & capabilities caches and broadcasts
+// a cluster signal so peer gateway nodes immediately refresh their runtime metadata.
+func (h *Hub) NotifyRuntimeRegistered(runtimeID, bootID string, caps []string) {
+	if h == nil {
+		return
+	}
+	rt := strings.TrimSpace(runtimeID)
+	if rt == "" {
+		return
+	}
+	bootID = strings.TrimSpace(bootID)
+	if bootID != "" {
+		h.SetRuntimeBootID(rt, bootID)
+	}
+	h.SetRuntimeCapabilities(rt, caps)
+
+	h.cbMu.RLock()
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if relay != nil {
+		relay.PublishDaemonSignal(cluster.DaemonSignal{
+			Kind:         cluster.SignalRuntimeRegistered,
+			RuntimeID:    rt,
+			BootID:       bootID,
+			Capabilities: slices.Clone(caps),
+		})
+	}
+}
+
+// RuntimeSupports reports whether runtimeID advertised the given capability,
+// consulting cluster DB metadata first so cross-node re-registrations take effect immediately.
 func (h *Hub) RuntimeSupports(runtimeID, capability string) bool {
 	if h == nil {
 		return false
@@ -299,26 +345,34 @@ func (h *Hub) RuntimeSupports(runtimeID, capability string) bool {
 	if rt == "" || capName == "" {
 		return false
 	}
-	h.mu.RLock()
-	localHit := h.runtimeCaps[rt][capName]
-	hasLocal := len(h.runtimeCaps[rt]) > 0
-	h.mu.RUnlock()
-	if hasLocal {
-		return localHit
-	}
 	h.cbMu.RLock()
 	resolver := h.dbRuntimeResolver
 	h.cbMu.RUnlock()
 	if resolver != nil {
 		if info, ok := resolver("", rt); ok {
+			set := make(map[string]bool, len(info.Capabilities))
+			matched := false
 			for _, c := range info.Capabilities {
-				if strings.TrimSpace(c) == capName {
-					return true
+				if trimmed := strings.TrimSpace(c); trimmed != "" {
+					set[trimmed] = true
+					if trimmed == capName {
+						matched = true
+					}
 				}
 			}
+			h.mu.Lock()
+			h.runtimeCaps[rt] = set
+			if b := strings.TrimSpace(info.BootID); b != "" {
+				h.runtimeBoot[rt] = b
+			}
+			h.mu.Unlock()
+			return matched
 		}
 	}
-	return false
+	h.mu.RLock()
+	localHit := h.runtimeCaps[rt][capName]
+	h.mu.RUnlock()
+	return localHit
 }
 
 // RehydrateRunningTask restores a persisted running task into in-memory tracking
@@ -340,8 +394,9 @@ func (h *Hub) RehydrateRunningTask(active *ActiveTask) *ActiveTask {
 }
 
 // EvictRunningTasksForOldBoot removes and returns any in-memory running tasks
-// belonging to runtimeIDs that were started by a different (dead) daemon bootID.
-func (h *Hub) EvictRunningTasksForOldBoot(runtimeIDs []string, newBootID string) []*ActiveTask {
+// belonging to runtimeIDs that were started by a different (dead) daemon bootID,
+// preserving any taskIDs listed in skipTaskIDs (e.g. pending terminal replays).
+func (h *Hub) EvictRunningTasksForOldBoot(runtimeIDs []string, newBootID string, skipTaskIDs ...string) []*ActiveTask {
 	newBootID = strings.TrimSpace(newBootID)
 	if h == nil || len(runtimeIDs) == 0 || newBootID == "" {
 		return nil
@@ -352,10 +407,19 @@ func (h *Hub) EvictRunningTasksForOldBoot(runtimeIDs []string, newBootID string)
 			rtSet[trimmed] = struct{}{}
 		}
 	}
+	skipSet := make(map[string]struct{}, len(skipTaskIDs))
+	for _, tid := range skipTaskIDs {
+		if trimmed := strings.TrimSpace(tid); trimmed != "" {
+			skipSet[trimmed] = struct{}{}
+		}
+	}
 	var evicted []*ActiveTask
 	h.mu.Lock()
 	for taskID, t := range h.running {
 		if _, match := rtSet[t.Task.RuntimeID]; !match {
+			continue
+		}
+		if _, skip := skipSet[taskID]; skip {
 			continue
 		}
 		if prevBoot := strings.TrimSpace(t.BootID); prevBoot != "" && prevBoot != newBootID {
@@ -616,6 +680,24 @@ func (h *Hub) SetDBAllAgentBindingsLister(fn func() []OnlineAgentRef) {
 	h.cbMu.Unlock()
 }
 
+func (h *Hub) SetDBCancellingTasksLoader(fn func(runtimeIDs []string) []CancelRelayTarget) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.dbCancellingTasks = fn
+	h.cbMu.Unlock()
+}
+
+func (h *Hub) SetConnAuthChecker(fn func(ctx context.Context, userID string, auth ConnAuth) bool) {
+	if h == nil {
+		return
+	}
+	h.cbMu.Lock()
+	h.connAuthChecker = fn
+	h.cbMu.Unlock()
+}
+
 func (h *Hub) SetTaskTokenMinter(fn func(active *ActiveTask) string) {
 	if h == nil {
 		return
@@ -704,6 +786,24 @@ func (h *Hub) HandleRemoteSignal(sig cluster.DaemonSignal) {
 			}); err == nil {
 				h.sendToRuntime(rt, frame)
 			}
+		}
+	case cluster.SignalRuntimeRegistered:
+		if rt := strings.TrimSpace(sig.RuntimeID); rt != "" {
+			if b := strings.TrimSpace(sig.BootID); b != "" {
+				h.SetRuntimeBootID(rt, b)
+			}
+			h.SetRuntimeCapabilities(rt, sig.Capabilities)
+		}
+	case cluster.SignalRuntimeDeregistered:
+		if rt := strings.TrimSpace(sig.RuntimeID); rt != "" {
+			h.disconnectLocalRuntimesForOwner(sig.UserID, []string{rt})
+		}
+	case cluster.SignalTokenRevoked:
+		switch strings.TrimSpace(sig.AuthKind) {
+		case "pat":
+			h.revokeLocalPATConnections(sig.UserID)
+		default:
+			h.disconnectLocalByDaemonToken(sig.UserID, sig.TokenID, sig.DaemonID)
 		}
 	}
 }
@@ -919,9 +1019,183 @@ func (h *Hub) markRuntimesOffline(userID, connID string, runtimeIDs []string, fo
 	}
 }
 
-// MarkRuntimesOfflineForce removes liveness entries unconditionally for ownerID (used by explicit /deregister).
+// MarkRuntimesOfflineForce removes liveness entries unconditionally for ownerID
+// AND closes matching local (and peer-node) WebSocket connections so deregistered
+// runtimes immediately report offline.
 func (h *Hub) MarkRuntimesOfflineForce(userID string, runtimeIDs []string) {
+	if h == nil || len(runtimeIDs) == 0 {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	h.disconnectLocalRuntimesForOwner(userID, runtimeIDs)
 	h.markRuntimesOffline(userID, "", runtimeIDs, true)
+	h.cbMu.RLock()
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if relay != nil {
+		for _, raw := range runtimeIDs {
+			if rt := strings.TrimSpace(raw); rt != "" {
+				relay.PublishDaemonSignal(cluster.DaemonSignal{
+					Kind:      cluster.SignalRuntimeDeregistered,
+					RuntimeID: rt,
+					UserID:    userID,
+				})
+			}
+		}
+	}
+}
+
+func (h *Hub) disconnectLocalRuntimesForOwner(userID string, runtimeIDs []string) {
+	if h == nil || len(runtimeIDs) == 0 {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	toCloseSet := make(map[*Conn]struct{})
+	h.mu.Lock()
+	for _, raw := range runtimeIDs {
+		rt := strings.TrimSpace(raw)
+		if rt == "" {
+			continue
+		}
+		if owner := strings.TrimSpace(h.runtimeOwner[rt]); owner != "" && userID != "" && owner != userID {
+			continue
+		}
+		if set := h.byRuntime[rt]; len(set) > 0 {
+			for c := range set {
+				if userID == "" || c.userID == userID {
+					toCloseSet[c] = struct{}{}
+					delete(set, c)
+				}
+			}
+			if len(set) == 0 {
+				delete(h.byRuntime, rt)
+			}
+		}
+	}
+	h.mu.Unlock()
+	for c := range toCloseSet {
+		c.cancel()
+		h.unregister(c)
+		_ = c.conn.Close()
+	}
+}
+
+// DisconnectByDaemonToken immediately closes active WS connections authenticated by
+// the revoked mdt_ token (or daemonId) locally and across peer cluster nodes.
+func (h *Hub) DisconnectByDaemonToken(userID, tokenID, daemonID string) {
+	if h == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	tokenID = strings.TrimSpace(tokenID)
+	daemonID = strings.TrimSpace(daemonID)
+	if tokenID == "" && daemonID == "" {
+		return
+	}
+	h.disconnectLocalByDaemonToken(userID, tokenID, daemonID)
+	h.cbMu.RLock()
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if relay != nil {
+		relay.PublishDaemonSignal(cluster.DaemonSignal{
+			Kind:     cluster.SignalTokenRevoked,
+			UserID:   userID,
+			TokenID:  tokenID,
+			DaemonID: daemonID,
+			AuthKind: "daemon",
+		})
+	}
+}
+
+func (h *Hub) disconnectLocalByDaemonToken(userID, tokenID, daemonID string) {
+	if h == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	tokenID = strings.TrimSpace(tokenID)
+	daemonID = strings.TrimSpace(daemonID)
+	if tokenID == "" && daemonID == "" {
+		return
+	}
+	var toClose []*Conn
+	h.mu.RLock()
+	for c := range h.conns {
+		if userID != "" && c.userID != userID {
+			continue
+		}
+		if tokenID != "" && c.auth.TokenID == tokenID {
+			toClose = append(toClose, c)
+			continue
+		}
+		if tokenID == "" && daemonID != "" && c.auth.Kind == "daemon" && c.daemonID == daemonID {
+			toClose = append(toClose, c)
+		}
+	}
+	h.mu.RUnlock()
+	for _, c := range toClose {
+		c.cancel()
+		h.unregister(c)
+		_ = c.conn.Close()
+	}
+}
+
+// RevokePATConnections closes active PAT-authenticated WS connections for userID
+// whose credentials are no longer valid, locally and across peer cluster nodes.
+func (h *Hub) RevokePATConnections(userID string) {
+	if h == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return
+	}
+	h.revokeLocalPATConnections(userID)
+	h.cbMu.RLock()
+	relay := h.relay
+	h.cbMu.RUnlock()
+	if relay != nil {
+		relay.PublishDaemonSignal(cluster.DaemonSignal{
+			Kind:     cluster.SignalTokenRevoked,
+			UserID:   userID,
+			AuthKind: "pat",
+		})
+	}
+}
+
+func (h *Hub) revokeLocalPATConnections(userID string) {
+	if h == nil {
+		return
+	}
+	userID = strings.TrimSpace(userID)
+	if userID == "" {
+		return
+	}
+	h.cbMu.RLock()
+	checker := h.connAuthChecker
+	h.cbMu.RUnlock()
+
+	var candidates []*Conn
+	h.mu.RLock()
+	for c := range h.conns {
+		if c.userID == userID && c.auth.Kind == "pat" {
+			candidates = append(candidates, c)
+		}
+	}
+	h.mu.RUnlock()
+
+	for _, c := range candidates {
+		stillValid := false
+		if checker != nil && c.auth.TokenHash != "" {
+			chkCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			stillValid = checker(chkCtx, c.userID, c.auth)
+			cancel()
+		}
+		if !stillValid {
+			c.cancel()
+			h.unregister(c)
+			_ = c.conn.Close()
+		}
+	}
 }
 
 func (h *Hub) SetOnDisconnect(fn func(orphaned []*ActiveTask)) {
@@ -975,6 +1249,21 @@ func (h *Hub) BindAgentRuntime(agentID, ownerID, runtimeID, platform string) {
 		return
 	}
 	h.mu.Lock()
+	defer h.mu.Unlock()
+	if existingOwner := strings.TrimSpace(h.runtimeOwner[runtimeID]); existingOwner != "" {
+		if ownerID != "" && existingOwner != ownerID {
+			slog.Warn("refusing to bind foreign owner to existing runtime",
+				"runtime_id", runtimeID,
+				"agent_id", agentID,
+				"existing_owner", existingOwner,
+				"attempted_owner", ownerID,
+			)
+			return
+		}
+		if ownerID == "" {
+			ownerID = existingOwner
+		}
+	}
 	h.agentRuntime[agentID] = runtimeBinding{
 		RuntimeID: runtimeID,
 		OwnerID:   ownerID,
@@ -983,7 +1272,6 @@ func (h *Hub) BindAgentRuntime(agentID, ownerID, runtimeID, platform string) {
 	if ownerID != "" {
 		h.runtimeOwner[runtimeID] = ownerID
 	}
-	h.mu.Unlock()
 }
 
 func (h *Hub) RuntimeOwner(runtimeID string) (string, bool) {
@@ -1312,12 +1600,20 @@ func (h *Hub) RegisterConn(userID, daemonID string, runtimeIDs []string, conn *w
 // RegisterConnWithScope attaches a WebSocket connection while pinning an optional workspaceScope
 // (enforced when `mdt_` daemon tokens are restricted to a single workspace).
 func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, runtimeIDs []string, conn *websocket.Conn) {
+	h.RegisterConnWithAuth(userID, daemonID, workspaceScope, ConnAuth{}, runtimeIDs, conn)
+}
+
+// RegisterConnWithAuth attaches a WebSocket connection with workspace scope and auth credential metadata.
+func (h *Hub) RegisterConnWithAuth(userID, daemonID, workspaceScope string, auth ConnAuth, runtimeIDs []string, conn *websocket.Conn) {
 	if h == nil || conn == nil {
 		return
 	}
 	userID = strings.TrimSpace(userID)
 	daemonID = strings.TrimSpace(daemonID)
 	workspaceScope = strings.TrimSpace(workspaceScope)
+	auth.Kind = strings.TrimSpace(auth.Kind)
+	auth.TokenID = strings.TrimSpace(auth.TokenID)
+	auth.TokenHash = strings.TrimSpace(auth.TokenHash)
 
 	h.cbMu.RLock()
 	resolver := h.dbRuntimeResolver
@@ -1325,6 +1621,7 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 
 	allowed := make([]string, 0, len(runtimeIDs))
 	allowedSet := make(map[string]struct{}, len(runtimeIDs))
+	refreshedInfo := make(map[string]DBRuntimeInfo, len(runtimeIDs))
 
 	for _, raw := range runtimeIDs {
 		rt := strings.TrimSpace(raw)
@@ -1337,9 +1634,12 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 		h.mu.RLock()
 		existingOwner := h.runtimeOwner[rt]
 		h.mu.RUnlock()
-		if existingOwner == "" && resolver != nil {
-			if info, found := resolver("", rt); found && strings.TrimSpace(info.OwnerUserID) != "" {
-				existingOwner = strings.TrimSpace(info.OwnerUserID)
+		if resolver != nil {
+			if info, found := resolver("", rt); found {
+				refreshedInfo[rt] = info
+				if existingOwner == "" && strings.TrimSpace(info.OwnerUserID) != "" {
+					existingOwner = strings.TrimSpace(info.OwnerUserID)
+				}
 			}
 		}
 		if existingOwner != "" && existingOwner != userID {
@@ -1355,6 +1655,18 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 		if userID != "" {
 			h.runtimeOwner[rt] = userID
 		}
+		if info, ok := refreshedInfo[rt]; ok {
+			if b := strings.TrimSpace(info.BootID); b != "" {
+				h.runtimeBoot[rt] = b
+			}
+			capSet := make(map[string]bool, len(info.Capabilities))
+			for _, capName := range info.Capabilities {
+				if trimmed := strings.TrimSpace(capName); trimmed != "" {
+					capSet[trimmed] = true
+				}
+			}
+			h.runtimeCaps[rt] = capSet
+		}
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	connID := "conn-" + strings.ReplaceAll(uuid.NewString(), "-", "")[:12]
@@ -1365,6 +1677,7 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 		userID:         userID,
 		daemonID:       daemonID,
 		workspaceScope: workspaceScope,
+		auth:           auth,
 		runtimeIDs:     allowed,
 		runtimes:       allowedSet,
 		ctx:            ctx,
@@ -1449,25 +1762,79 @@ func (h *Hub) RegisterConnWithScope(userID, daemonID, workspaceScope string, run
 
 	h.markRuntimesAlive(userID, daemonID, connID, allowed)
 
-	// Wake newly connected daemon for any persisted queued tasks waiting in DB.
+	// Wake newly connected daemon for any persisted queued tasks waiting in DB,
+	// and replay daemon:task_cancel for any active cancelling tasks owned by reconnecting runtimes.
 	h.cbMu.RLock()
 	loader := h.loadQueuedTasks
+	cancelLoader := h.dbCancellingTasks
 	h.cbMu.RUnlock()
-	if loader != nil && len(allowed) > 0 {
-		go func(runtimes []string) {
-			for _, rt := range runtimes {
-				queued := loader(rt)
-				if len(queued) == 0 {
-					continue
-				}
-				if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
-					RuntimeID: rt,
-					TaskID:    queued[0].Task.TaskID,
-				}); err == nil {
-					h.sendToRuntime(rt, frame)
-				}
+	if len(allowed) > 0 {
+		var localCancels []CancelRelayTarget
+		h.mu.RLock()
+		for taskID, active := range h.running {
+			if active == nil {
+				continue
 			}
-		}(append([]string(nil), allowed...))
+			if _, ok := allowedSet[active.Task.RuntimeID]; !ok {
+				continue
+			}
+			active.Mu.Lock()
+			isCancelling := active.CancelRequested && !active.Done
+			active.Mu.Unlock()
+			if isCancelling {
+				localCancels = append(localCancels, CancelRelayTarget{
+					TaskID:    taskID,
+					RuntimeID: active.Task.RuntimeID,
+				})
+			}
+		}
+		h.mu.RUnlock()
+
+		if loader != nil || cancelLoader != nil || len(localCancels) > 0 {
+			go func(runtimes []string, initialCancels []CancelRelayTarget) {
+				seenCancel := make(map[string]struct{}, len(initialCancels))
+				sendCancel := func(target CancelRelayTarget) {
+					tid := strings.TrimSpace(target.TaskID)
+					rt := strings.TrimSpace(target.RuntimeID)
+					if tid == "" || rt == "" {
+						return
+					}
+					if _, dup := seenCancel[tid]; dup {
+						return
+					}
+					seenCancel[tid] = struct{}{}
+					if frame, err := marshalWSMessage(EventDaemonTaskCancel, TaskCancelPayload{
+						RuntimeID: rt,
+						TaskID:    tid,
+					}); err == nil {
+						h.sendToRuntime(rt, frame)
+						DefaultMetrics.CancelsSentTotal.Add(1)
+					}
+				}
+				for _, t := range initialCancels {
+					sendCancel(t)
+				}
+				if cancelLoader != nil {
+					for _, t := range cancelLoader(runtimes) {
+						sendCancel(t)
+					}
+				}
+				if loader != nil {
+					for _, rt := range runtimes {
+						queued := loader(rt)
+						if len(queued) == 0 {
+							continue
+						}
+						if frame, err := marshalWSMessage(EventDaemonTaskAvailable, TaskAvailablePayload{
+							RuntimeID: rt,
+							TaskID:    queued[0].Task.TaskID,
+						}); err == nil {
+							h.sendToRuntime(rt, frame)
+						}
+					}
+				}
+			}(append([]string(nil), allowed...), localCancels)
+		}
 	}
 
 	if len(onlineNotices) > 0 {
@@ -1865,10 +2232,10 @@ func (h *Hub) ClaimNextTaskWithScopeContext(ctx context.Context, userID, runtime
 
 	h.mu.RLock()
 	owner := h.runtimeOwner[runtimeID]
-	bootID := strings.TrimSpace(h.runtimeBoot[runtimeID])
 	h.mu.RUnlock()
+	bootID := h.RuntimeBootID(runtimeID)
 
-	if (owner != userID || bootID == "") && resolver != nil {
+	if owner != userID && resolver != nil {
 		if info, found := resolver("", runtimeID); found {
 			if owner == "" && strings.TrimSpace(info.OwnerUserID) == userID {
 				owner = userID
@@ -1876,13 +2243,8 @@ func (h *Hub) ClaimNextTaskWithScopeContext(ctx context.Context, userID, runtime
 				h.runtimeOwner[runtimeID] = userID
 				h.mu.Unlock()
 			}
-			if bootID == "" && strings.TrimSpace(info.BootID) != "" {
-				bootID = strings.TrimSpace(info.BootID)
-				h.mu.Lock()
-				if h.runtimeBoot[runtimeID] == "" {
-					h.runtimeBoot[runtimeID] = bootID
-				}
-				h.mu.Unlock()
+			if b := strings.TrimSpace(info.BootID); b != "" {
+				bootID = b
 			}
 		}
 	}
@@ -2076,9 +2438,9 @@ func (h *Hub) ClaimTasksBatchContext(
 
 		h.mu.RLock()
 		owner := h.runtimeOwner[rt]
-		rtBoot := strings.TrimSpace(h.runtimeBoot[rt])
 		h.mu.RUnlock()
-		if (owner != userID || rtBoot == "") && resolver != nil {
+		rtBoot := h.RuntimeBootID(rt)
+		if owner != userID && resolver != nil {
 			if info, found := resolver("", rt); found {
 				if owner == "" && strings.TrimSpace(info.OwnerUserID) == userID {
 					owner = userID
@@ -2086,13 +2448,8 @@ func (h *Hub) ClaimTasksBatchContext(
 					h.runtimeOwner[rt] = userID
 					h.mu.Unlock()
 				}
-				if rtBoot == "" && strings.TrimSpace(info.BootID) != "" {
-					rtBoot = strings.TrimSpace(info.BootID)
-					h.mu.Lock()
-					if h.runtimeBoot[rt] == "" {
-						h.runtimeBoot[rt] = rtBoot
-					}
-					h.mu.Unlock()
+				if b := strings.TrimSpace(info.BootID); b != "" {
+					rtBoot = b
 				}
 			}
 		}
@@ -2599,7 +2956,36 @@ func (c *Conn) handleFrame(raw []byte) {
 	}
 }
 
+func (c *Conn) isAuthStillValid(ctx context.Context) bool {
+	if c == nil || c.hub == nil {
+		return false
+	}
+	if (c.auth.Kind != "daemon" && c.auth.Kind != "pat") || c.auth.TokenHash == "" {
+		return true
+	}
+	c.hub.cbMu.RLock()
+	checker := c.hub.connAuthChecker
+	c.hub.cbMu.RUnlock()
+	if checker == nil {
+		return true
+	}
+	chkCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	return checker(chkCtx, c.userID, c.auth)
+}
+
+func (c *Conn) closeAuthRevoked() {
+	c.cancel()
+	c.hub.unregister(c)
+	_ = c.conn.Close()
+}
+
 func (c *Conn) handleHeartbeat(raw json.RawMessage) {
+	if !c.isAuthStillValid(c.ctx) {
+		slog.Warn("daemon websocket credential revoked or expired on heartbeat; closing connection", "daemon_id", c.daemonID, "user_id", c.userID)
+		c.closeAuthRevoked()
+		return
+	}
 	var req HeartbeatPayload
 	if len(raw) > 0 {
 		if err := json.Unmarshal(raw, &req); err != nil {
@@ -2677,6 +3063,12 @@ func (c *Conn) handleRPCRequest(raw json.RawMessage) {
 		}
 		switch req.Method {
 		case "tasks.claim":
+			if !c.isAuthStillValid(rpcCtx) {
+				slog.Warn("daemon websocket credential revoked or expired on tasks.claim; closing connection", "daemon_id", c.daemonID, "user_id", c.userID)
+				c.sendRPCResponse(req.RequestID, http.StatusUnauthorized, nil, "token revoked or expired")
+				c.closeAuthRevoked()
+				return
+			}
 			var body rpcClaimBody
 			if err := json.Unmarshal(req.Body, &body); err != nil {
 				c.sendRPCResponse(req.RequestID, http.StatusBadRequest, nil, "invalid request body")

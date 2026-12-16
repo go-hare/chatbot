@@ -72,7 +72,7 @@ func TestMemoryDaemonTaskStoreLifecycleAndIdempotency(t *testing.T) {
 	}
 
 	// TransitionTaskStarted moves dispatched -> running
-	if err := store.TransitionTaskStarted(ctx, "task-1", "sess-1"); err != nil {
+	if err := store.TransitionTaskStarted(ctx, "task-1", claimed.RuntimeID, claimed.BootID, "sess-1", claimed.ClaimGen); err != nil {
 		t.Fatalf("TransitionTaskStarted failed: %v", err)
 	}
 
@@ -172,5 +172,121 @@ func TestMemoryDaemonRuntimeAndTokenStores(t *testing.T) {
 	}
 	if _, ok, _ := tokStore.ResolveDaemonToken(ctx, hex.EncodeToString(sum[:])); ok {
 		t.Fatal("revoked token must not resolve")
+	}
+}
+
+func TestRuntimeOwnershipHijackAndHeartbeatBootIDPreservation(t *testing.T) {
+	ctx := context.Background()
+	rtStore := NewMemoryDaemonRuntimeStore()
+
+	if err := rtStore.UpsertRuntimeBinding(ctx, DaemonRuntimeRecord{
+		RuntimeID:   "pc-shared:claude",
+		OwnerUserID: "user-a",
+		DaemonID:    "pc-shared",
+		AgentID:     "agent-a",
+		Platform:    "claude",
+		BootID:      "boot-2",
+	}); err != nil {
+		t.Fatalf("initial UpsertRuntimeBinding failed: %v", err)
+	}
+
+	// Foreign user MUST NOT hijack existing runtime_id.
+	err := rtStore.UpsertRuntimeBinding(ctx, DaemonRuntimeRecord{
+		RuntimeID:   "pc-shared:claude",
+		OwnerUserID: "user-b",
+		DaemonID:    "pc-shared",
+		AgentID:     "agent-b",
+		Platform:    "claude",
+		BootID:      "boot-evil",
+	})
+	if err != ErrRuntimeOwnershipConflict {
+		t.Fatalf("expected ErrRuntimeOwnershipConflict, got %v", err)
+	}
+	got, ok, _ := rtStore.GetRuntimeByID(ctx, "pc-shared:claude")
+	if !ok || got.OwnerUserID != "user-a" || got.BootID != "boot-2" {
+		t.Fatalf("runtime binding mutated after hijack attempt: %+v", got)
+	}
+
+	// Stale heartbeat MUST NOT overwrite newer boot_id.
+	if err := rtStore.TouchRuntimeHeartbeat(ctx, []string{"pc-shared:claude"}, "boot-1-stale"); err != nil {
+		t.Fatalf("TouchRuntimeHeartbeat failed: %v", err)
+	}
+	gotAfterHB, _, _ := rtStore.GetRuntimeByID(ctx, "pc-shared:claude")
+	if gotAfterHB.BootID != "boot-2" {
+		t.Fatalf("TouchRuntimeHeartbeat overwrote newer boot_id: got %q, want boot-2", gotAfterHB.BootID)
+	}
+}
+
+func TestDaemonTaskClaimGenFencingAndSupplementAtomicity(t *testing.T) {
+	ctx := context.Background()
+	now := time.Date(2026, 12, 16, 10, 0, 0, 0, time.UTC)
+	store := NewMemoryDaemonTaskStore()
+	store.nowFunc = func() time.Time { return now }
+
+	if err := store.EnqueueTask(ctx, DaemonTaskRecord{
+		TaskID:      "task-fence-1",
+		RuntimeID:   "pc:claude",
+		AgentID:     "ag-1",
+		OwnerUserID: "user-1",
+		GroupID:     "grp-1",
+	}); err != nil {
+		t.Fatalf("EnqueueTask failed: %v", err)
+	}
+	c1, ok, err := store.ClaimNextQueuedTask(ctx, "user-1", "pc:claude", "boot-1", "")
+	if err != nil || !ok || c1.ClaimGen != 1 {
+		t.Fatalf("claim 1 = (%+v, %v, %v)", c1, ok, err)
+	}
+
+	// Advance clock past prepare lease (45s) and reclaim -> claim_gen becomes 2.
+	now = now.Add(60 * time.Second)
+	reclaimed, err := store.ClaimTasksForRuntimes(ctx, "user-1", []string{"pc:claude"}, "boot-2", "", 4, nil, false)
+	if err != nil || len(reclaimed) != 1 || reclaimed[0].ClaimGen != 2 {
+		t.Fatalf("reclaim = (%+v, %v)", reclaimed, err)
+	}
+
+	// Stale worker (gen 1) MUST be fenced out on /start and /prepare-lease.
+	if err := store.TransitionTaskStarted(ctx, "task-fence-1", "pc:claude", "boot-1", "sess-stale", c1.ClaimGen); err != ErrTaskStaleClaim {
+		t.Fatalf("stale start expected ErrTaskStaleClaim, got %v", err)
+	}
+	if _, err := store.ExtendTaskPrepareLease(ctx, "task-fence-1", "pc:claude", c1.ClaimGen, DefaultTaskPrepareLease); err != ErrTaskStaleClaim {
+		t.Fatalf("stale prepare-lease expected ErrTaskStaleClaim, got %v", err)
+	}
+
+	// Current worker (gen 2) starts cleanly.
+	if err := store.TransitionTaskStarted(ctx, "task-fence-1", "pc:claude", "boot-2", "sess-live", reclaimed[0].ClaimGen); err != nil {
+		t.Fatalf("current claim start failed: %v", err)
+	}
+
+	// Supplement dedup within window & by clientRequestID.
+	sup1, err := store.CreateTaskSupplement(ctx, DaemonTaskSupplementRecord{
+		TaskID:   "task-fence-1",
+		SenderID: "user-1",
+		Prompt:   "补充一下边界条件",
+	})
+	if err != nil {
+		t.Fatalf("CreateTaskSupplement 1 failed: %v", err)
+	}
+	sup2, err := store.CreateTaskSupplement(ctx, DaemonTaskSupplementRecord{
+		TaskID:   "task-fence-1",
+		SenderID: "user-1",
+		Prompt:   "补充一下边界条件",
+	})
+	if err != nil || sup2.ID != sup1.ID {
+		t.Fatalf("expected deduplicated supplement ID %q, got (%+v, %v)", sup1.ID, sup2, err)
+	}
+
+	// TransitionTaskTerminal expires unclaimed pending supplements and rejects new ones.
+	if _, _, err := store.TransitionTaskTerminal(ctx, "task-fence-1", DaemonTaskStatusSucceeded); err != nil {
+		t.Fatalf("TransitionTaskTerminal failed: %v", err)
+	}
+	if claimed, err := store.ClaimPendingTaskSupplements(ctx, "task-fence-1"); err != nil || len(claimed) != 0 {
+		t.Fatalf("expected pending supplements expired on terminal, got (%+v, %v)", claimed, err)
+	}
+	if _, err := store.CreateTaskSupplement(ctx, DaemonTaskSupplementRecord{
+		TaskID:   "task-fence-1",
+		SenderID: "user-1",
+		Prompt:   "终态后再发",
+	}); err != ErrTaskNotSupplementable {
+		t.Fatalf("expected ErrTaskNotSupplementable on terminal task, got %v", err)
 	}
 }

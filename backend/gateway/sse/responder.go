@@ -18,12 +18,13 @@ import (
 
 // AgentResponder dispatches real local-daemon agent turns and broadcasts SSE lifecycle events.
 type AgentResponder struct {
-	client               imservice.Client
-	hub                  *EventHub
-	daemonHub            *daemonws.Hub
-	workdirResolver      func(ctx context.Context, groupID string) string
-	agentWorkdirResolver func(ctx context.Context, agentID string) string
-	supplementAppender   func(ctx context.Context, active *daemonws.ActiveTask, actorID, senderName, prompt string) bool
+	client                imservice.Client
+	hub                   *EventHub
+	daemonHub             *daemonws.Hub
+	workdirResolver       func(ctx context.Context, groupID string) string
+	agentWorkdirResolver  func(ctx context.Context, agentID string) string
+	supplementAppender    func(ctx context.Context, active *daemonws.ActiveTask, actorID, senderName, prompt string) bool
+	recentMessagesFetcher func(ctx context.Context, groupID, viewerID string, limit int) ([]dto.ChatMessage, error)
 
 	mu     sync.Mutex
 	closed bool
@@ -88,6 +89,15 @@ func (r *AgentResponder) SetSupplementAppender(fn func(ctx context.Context, acti
 	}
 	r.mu.Lock()
 	r.supplementAppender = fn
+	r.mu.Unlock()
+}
+
+func (r *AgentResponder) SetRecentMessagesFetcher(fn func(ctx context.Context, groupID, viewerID string, limit int) ([]dto.ChatMessage, error)) {
+	if r == nil {
+		return
+	}
+	r.mu.Lock()
+	r.recentMessagesFetcher = fn
 	r.mu.Unlock()
 }
 
@@ -628,20 +638,31 @@ func (r *AgentResponder) selectOnlineAgent(
 		}
 	}
 	if group.Collab != nil {
-		mode := strings.ToLower(strings.TrimSpace(group.Collab.Mode))
-		if mode == "pair" {
+		switch strings.ToLower(strings.TrimSpace(group.Collab.Mode)) {
+		case "pair":
 			if doerID := strings.TrimSpace(group.Collab.DoerAgentID); doerID != "" {
 				for i := range authorized {
 					if authorized[i].ID == doerID {
 						return &authorized[i], runtimes[doerID]
 					}
 				}
+				return nil, ""
 			}
-		}
-		if leadID := strings.TrimSpace(group.Collab.LeadAgentID); leadID != "" {
-			for i := range authorized {
-				if authorized[i].ID == leadID {
-					return &authorized[i], runtimes[leadID]
+		case "lead":
+			if leadID := strings.TrimSpace(group.Collab.LeadAgentID); leadID != "" {
+				for i := range authorized {
+					if authorized[i].ID == leadID {
+						return &authorized[i], runtimes[leadID]
+					}
+				}
+				return nil, ""
+			}
+		default:
+			if leadID := strings.TrimSpace(group.Collab.LeadAgentID); leadID != "" {
+				for i := range authorized {
+					if authorized[i].ID == leadID {
+						return &authorized[i], runtimes[leadID]
+					}
 				}
 			}
 		}
@@ -1171,48 +1192,103 @@ func (r *AgentResponder) fetchDaemonTaskContext(
 	}
 
 	// Fetch recent group messages (last 10 non-empty messages after the latest context reset) for history.
+	// Prefer bounded indexed pagination (last 200 rows) to avoid unbounded full-group scans.
+	const taskHistoryScanLimit = 200
 	var history []daemonws.HistoryMessage
 	var contextResetSeq int64
-	listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
-	msgResp, msgErr := r.client.ListMessages(listCtx, &im.ListMessagesRequest{
-		WorkspaceId: workspaceID,
-		GroupId:     groupID,
-	})
-	listCancel()
-	if msgErr == nil && msgResp != nil {
-		for _, m := range msgResp.GetMessages() {
-			if m == nil {
-				continue
-			}
-			if m.Kind == "system" && strings.HasPrefix(m.OpKey, ContextResetOpKeyPrefix) {
-				contextResetSeq = m.Seq
-				history = history[:0]
-				continue
-			}
-			if (skipMessageID != "" && m.Id == skipMessageID) || m.Status == "recalled" {
-				continue
-			}
-			text := strings.TrimSpace(m.Text)
-			if text == "" {
-				text = formatAttachmentOnlyLabel(m.Attachments)
-				if text == "" {
+	r.mu.Lock()
+	recentFetcher := r.recentMessagesFetcher
+	r.mu.Unlock()
+	if recentFetcher != nil {
+		listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
+		recentMsgs, recentErr := recentFetcher(listCtx, groupID, actorID, taskHistoryScanLimit)
+		listCancel()
+		if recentErr == nil {
+			for _, m := range recentMsgs {
+				if m.Kind == "system" && strings.HasPrefix(m.OpKey, ContextResetOpKeyPrefix) {
+					contextResetSeq = m.Seq
+					history = history[:0]
 					continue
 				}
+				if (skipMessageID != "" && m.ID == skipMessageID) || m.Status == "recalled" {
+					continue
+				}
+				text := strings.TrimSpace(m.Text)
+				if text == "" {
+					if len(m.Attachments) > 0 {
+						names := make([]string, 0, len(m.Attachments))
+						for _, a := range m.Attachments {
+							if n := strings.TrimSpace(a.Name); n != "" {
+								names = append(names, n)
+							}
+						}
+						if len(names) > 0 {
+							text = "[附件: " + strings.Join(names, ", ") + "]"
+						}
+					}
+					if text == "" {
+						continue
+					}
+				}
+				history = append(history, daemonws.HistoryMessage{
+					SenderName: m.Sender.Name,
+					SenderKind: m.Sender.Kind,
+					Text:       text,
+				})
 			}
-			sName := ""
-			sKind := ""
-			if m.Sender != nil {
-				sName = m.Sender.Name
-				sKind = m.Sender.Kind
+			if len(history) > 10 {
+				history = history[len(history)-10:]
 			}
-			history = append(history, daemonws.HistoryMessage{
-				SenderName: sName,
-				SenderKind: sKind,
-				Text:       text,
-			})
+		} else {
+			recentFetcher = nil
 		}
-		if len(history) > 10 {
-			history = history[len(history)-10:]
+	}
+	if recentFetcher == nil {
+		listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
+		msgResp, msgErr := r.client.ListMessages(listCtx, &im.ListMessagesRequest{
+			WorkspaceId: workspaceID,
+			GroupId:     groupID,
+		})
+		listCancel()
+		if msgErr == nil && msgResp != nil {
+			allMsgs := msgResp.GetMessages()
+			if len(allMsgs) > taskHistoryScanLimit {
+				allMsgs = allMsgs[len(allMsgs)-taskHistoryScanLimit:]
+			}
+			for _, m := range allMsgs {
+				if m == nil {
+					continue
+				}
+				if m.Kind == "system" && strings.HasPrefix(m.OpKey, ContextResetOpKeyPrefix) {
+					contextResetSeq = m.Seq
+					history = history[:0]
+					continue
+				}
+				if (skipMessageID != "" && m.Id == skipMessageID) || m.Status == "recalled" {
+					continue
+				}
+				text := strings.TrimSpace(m.Text)
+				if text == "" {
+					text = formatAttachmentOnlyLabel(m.Attachments)
+					if text == "" {
+						continue
+					}
+				}
+				sName := ""
+				sKind := ""
+				if m.Sender != nil {
+					sName = m.Sender.Name
+					sKind = m.Sender.Kind
+				}
+				history = append(history, daemonws.HistoryMessage{
+					SenderName: sName,
+					SenderKind: sKind,
+					Text:       text,
+				})
+			}
+			if len(history) > 10 {
+				history = history[len(history)-10:]
+			}
 		}
 	}
 
