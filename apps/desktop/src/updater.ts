@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
+  compareSemver,
   isSafeExternalHttpUrl,
   isUpdateVersionNewer,
   parseAppVersionPayload,
@@ -13,7 +14,8 @@ declare const __CHATBOT_APP_VERSION__: string | undefined;
 
 const DEFAULT_API_ORIGIN = 'http://127.0.0.1:7900';
 const DEFAULT_INITIAL_CHECK_DELAY_MS = 8_000;
-const DEFAULT_CHECK_INTERVAL_MS = 4 * 60 * 60 * 1000;
+const DEFAULT_CHECK_INTERVAL_MS = 15 * 60 * 1000;
+const DEFAULT_DOWNLOAD_REFRESH_THRESHOLD_MS = 5_000;
 const DEFAULT_PROGRESS_THROTTLE_MS = 120;
 const DEFAULT_CHECK_TIMEOUT_MS = 20_000;
 const DEFAULT_DOWNLOAD_TIMEOUT_MS = 30_000;
@@ -313,6 +315,8 @@ export class AppUpdaterController {
   private state: AppUpdateState;
   private inFlightCheck: Promise<AppUpdateState> | null = null;
   private inFlightDownload: Promise<AppUpdateState> | null = null;
+  private lastManifestCheckedAtMs: number | null = null;
+  private lastCheckAttemptAtMs: number | null = null;
   private initialTimer: ReturnType<typeof setTimeout> | null = null;
   private intervalTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -366,14 +370,53 @@ export class AppUpdaterController {
     if (this.inFlightDownload) {
       return Promise.resolve(this.getState());
     }
+    return this.executeCheckForUpdates();
+  }
+
+  checkForUpdatesIfStale(minIntervalMs: number): Promise<AppUpdateState> {
+    if (this.inFlightCheck) {
+      return this.inFlightCheck;
+    }
+    if (this.inFlightDownload) {
+      return Promise.resolve(this.getState());
+    }
+    if (
+      this.lastCheckAttemptAtMs !== null &&
+      this.nowFn() - this.lastCheckAttemptAtMs < minIntervalMs
+    ) {
+      return Promise.resolve(this.getState());
+    }
+    return this.executeCheckForUpdates({
+      preserveUpdateOnError: true,
+      silentWhenUpdatePresent: true,
+    });
+  }
+
+  private executeCheckForUpdates(options?: {
+    readonly preserveUpdateOnError?: boolean;
+    readonly silentWhenUpdatePresent?: boolean;
+  }): Promise<AppUpdateState> {
+    if (this.inFlightCheck) {
+      return this.inFlightCheck;
+    }
 
     const previousState = this.state;
+    const hasValidPriorUpdate =
+      previousState.available !== null &&
+      (previousState.status === 'available' ||
+        (previousState.status === 'ready' &&
+          previousState.downloadedFilePath !== null &&
+          fs.existsSync(previousState.downloadedFilePath)));
+    this.lastCheckAttemptAtMs = this.nowFn();
+
     this.inFlightCheck = (async () => {
-      this.setState({
-        ...this.state,
-        status: 'checking',
-        error: null,
-      });
+      if (!options?.silentWhenUpdatePresent || !hasValidPriorUpdate) {
+        this.setState({
+          ...this.state,
+          status: 'checking',
+          error: null,
+        });
+      }
 
       const controller = new AbortController();
       const timeoutErrorMessage = `更新检查超时（${this.checkTimeoutMs}ms）`;
@@ -393,7 +436,11 @@ export class AppUpdaterController {
 
         const response = await raceWithAbort(
           this.fetchFn(requestUrl.toString(), {
-            headers: { Accept: 'application/json' },
+            cache: 'no-store',
+            headers: {
+              Accept: 'application/json',
+              'Cache-Control': 'no-cache',
+            },
             signal: controller.signal,
           }),
           controller.signal,
@@ -413,11 +460,20 @@ export class AppUpdaterController {
           throw new Error('版本响应缺少有效版本号');
         }
 
-        const checkedAt = new Date(this.nowFn()).toISOString();
+        const checkedNow = this.nowFn();
+        this.lastManifestCheckedAtMs = checkedNow;
+        this.lastCheckAttemptAtMs = checkedNow;
+        const checkedAt = new Date(checkedNow).toISOString();
         if (isUpdateVersionNewer(parsed, this.currentVersion)) {
           const alreadyDownloadedSameVersion =
             previousState.status === 'ready' &&
-            previousState.available?.version === parsed.info.version &&
+            previousState.available !== null &&
+            compareSemver(
+              previousState.available.version,
+              parsed.info.version
+            ) === 0 &&
+            normalizeValidSha256(previousState.available.sha256) ===
+              normalizeValidSha256(parsed.info.sha256) &&
             previousState.downloadedFilePath !== null &&
             fs.existsSync(previousState.downloadedFilePath);
 
@@ -455,10 +511,18 @@ export class AppUpdaterController {
           error: null,
         });
       } catch (error) {
+        const failedAt = this.nowFn();
+        this.lastCheckAttemptAtMs = failedAt;
+        if (options?.preserveUpdateOnError && hasValidPriorUpdate) {
+          return this.setState({
+            ...previousState,
+            error: null,
+          });
+        }
         return this.setState({
           ...this.state,
           status: 'error',
-          checkedAt: new Date(this.nowFn()).toISOString(),
+          checkedAt: new Date(failedAt).toISOString(),
           error: `检查更新失败：${formatErrorReason(error)}`,
         });
       } finally {
@@ -475,9 +539,68 @@ export class AppUpdaterController {
       return this.inFlightDownload;
     }
 
-    const available = this.state.available;
-    if (!available) {
+    if (!this.state.available) {
       return Promise.resolve(this.getState());
+    }
+
+    this.inFlightDownload = this.executeDownloadUpdate().finally(() => {
+      this.inFlightDownload = null;
+    });
+
+    return this.inFlightDownload;
+  }
+
+  private async executeDownloadUpdate(): Promise<AppUpdateState> {
+    const priorState = this.getState();
+    const priorAvailable = priorState.available;
+    const priorReady =
+      priorState.status === 'ready' &&
+      priorState.downloadedFilePath !== null &&
+      fs.existsSync(priorState.downloadedFilePath);
+
+    const isManifestStale =
+      this.lastManifestCheckedAtMs === null ||
+      this.nowFn() - this.lastManifestCheckedAtMs >=
+        DEFAULT_DOWNLOAD_REFRESH_THRESHOLD_MS;
+
+    if (isManifestStale) {
+      const refreshed = await (this.inFlightCheck ??
+        this.executeCheckForUpdates({
+          preserveUpdateOnError: true,
+          silentWhenUpdatePresent: true,
+        }));
+
+      if (refreshed.status === 'up-to-date') {
+        return refreshed;
+      }
+
+      if (
+        refreshed.status === 'ready' &&
+        refreshed.downloadedFilePath &&
+        fs.existsSync(refreshed.downloadedFilePath)
+      ) {
+        return refreshed;
+      }
+
+      if (refreshed.status === 'error' && priorAvailable) {
+        if (priorReady) {
+          return this.setState({
+            ...priorState,
+            error: null,
+          });
+        }
+        this.setState({
+          ...this.state,
+          status: 'available',
+          available: priorAvailable,
+          error: null,
+        });
+      }
+    }
+
+    const available = this.state.available ?? priorAvailable;
+    if (!available) {
+      return this.getState();
     }
 
     if (
@@ -485,7 +608,7 @@ export class AppUpdaterController {
       this.state.downloadedFilePath &&
       fs.existsSync(this.state.downloadedFilePath)
     ) {
-      return Promise.resolve(this.getState());
+      return this.getState();
     }
 
     if (!available.downloadUrl) {
@@ -493,34 +616,25 @@ export class AppUpdaterController {
         available.releasePageUrl &&
         isSafeExternalHttpUrl(available.releasePageUrl)
       ) {
-        return Promise.resolve(
-          this.openExternalFn(available.releasePageUrl.trim())
-        ).then(() => this.getState());
+        await this.openExternalFn(available.releasePageUrl.trim());
+        return this.getState();
       }
-      return Promise.resolve(
-        this.setState({
-          ...this.state,
-          status: 'error',
-          error: '下载更新失败：未提供安装包下载地址',
-        })
-      );
+      return this.setState({
+        ...this.state,
+        status: 'error',
+        error: '下载更新失败：未提供安装包下载地址',
+      });
     }
 
     if (!isSafeExternalHttpUrl(available.downloadUrl)) {
-      return Promise.resolve(
-        this.setState({
-          ...this.state,
-          status: 'error',
-          error: '下载更新失败：安装包下载地址不安全或格式无效',
-        })
-      );
+      return this.setState({
+        ...this.state,
+        status: 'error',
+        error: '下载更新失败：安装包下载地址不安全或格式无效',
+      });
     }
 
-    this.inFlightDownload = this.performDownload(available).finally(() => {
-      this.inFlightDownload = null;
-    });
-
-    return this.inFlightDownload;
+    return this.performDownload(available);
   }
 
   async installUpdate(): Promise<boolean> {
@@ -616,14 +730,24 @@ export class AppUpdaterController {
   startScheduledChecks(): void {
     this.stop();
 
+    const runScheduledCheck = (): void => {
+      if (this.inFlightCheck || this.inFlightDownload) {
+        return;
+      }
+      void this.executeCheckForUpdates({
+        preserveUpdateOnError: true,
+        silentWhenUpdatePresent: true,
+      });
+    };
+
     this.initialTimer = setTimeout(() => {
       this.initialTimer = null;
-      void this.checkForUpdates();
+      runScheduledCheck();
     }, this.initialCheckDelayMs);
     this.initialTimer.unref?.();
 
     this.intervalTimer = setInterval(() => {
-      void this.checkForUpdates();
+      runScheduledCheck();
     }, this.checkIntervalMs);
     this.intervalTimer.unref?.();
   }

@@ -416,6 +416,12 @@ const desktopBridge: DesktopBridge = {
     return ipcRenderer.invoke(IPC_CHANNELS.COPY_TEXT, text);
   },
 
+  clipboard: {
+    writeText(text: string): Promise<boolean> {
+      return ipcRenderer.invoke(IPC_CHANNELS.COPY_TEXT, String(text ?? ''));
+    },
+  },
+
   requestLocalAgentConsent(agentId: string): Promise<LocalAgentConsentResult> {
     return ipcRenderer.invoke(
       IPC_CHANNELS.REQUEST_LOCAL_AGENT_CONSENT,

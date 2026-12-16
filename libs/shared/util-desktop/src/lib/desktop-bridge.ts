@@ -507,11 +507,16 @@ export interface DesktopCuaDriverBridge {
   onStatusChange(listener: (status: CuaDriverStatus) => void): () => void;
 }
 
+export interface DesktopClipboardBridge {
+  writeText(text: string): Promise<boolean> | boolean;
+}
+
 export interface DesktopBridge {
   getCapabilities(): DesktopCapabilities;
   showNotification(payload: DesktopNotificationPayload): Promise<void>;
   setBadgeCount(count: number): Promise<void>;
   copyText(text: string): Promise<boolean>;
+  readonly clipboard?: DesktopClipboardBridge;
   requestLocalAgentConsent(agentId: string): Promise<LocalAgentConsentResult>;
   openExternal(url: string): Promise<boolean>;
   readLocalFile?(filePath: string): Promise<DesktopLocalFileResult>;

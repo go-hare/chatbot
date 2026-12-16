@@ -169,7 +169,13 @@ describe('AppUpdaterController', () => {
     expect(state1).toEqual(state2);
     expect(fetchMock).toHaveBeenCalledWith(
       'http://127.0.0.1:7900/api/v1/app/version?platform=darwin&arch=arm64&currentVersion=0.0.1',
-      expect.objectContaining({ headers: { Accept: 'application/json' } })
+      expect.objectContaining({
+        cache: 'no-store',
+        headers: {
+          Accept: 'application/json',
+          'Cache-Control': 'no-cache',
+        },
+      })
     );
     expect(observed.map((s) => s.status)).toEqual(['checking', 'available']);
     expect(state1.available?.version).toBe('0.2.0');
@@ -790,5 +796,231 @@ describe('AppUpdaterController', () => {
     await updater.downloadUpdate();
     expect(await updater.installUpdate()).toBe(true);
     expect(order).toEqual(['beforeInstall', 'openPath', 'quit']);
+  });
+
+  it('refreshes manifest before downloadUpdate when stale (>5s) and jumps directly from 0.0.19 to 0.0.21', async () => {
+    const downloadsDir = createTempDir();
+    const payloadV21 = new TextEncoder().encode('ChatBot-0.0.21-installer');
+    const shaV21 = createHash('sha256').update(payloadV21).digest('hex');
+    const shaV20 = createHash('sha256')
+      .update('ChatBot-0.0.20-installer')
+      .digest('hex');
+
+    let fakeNow = 1_000_000;
+    let latestVersion = '0.0.20';
+    const requestedUrls: string[] = [];
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      requestedUrls.push(url);
+      if (url.includes('/api/v1/app/version')) {
+        const isV21 = latestVersion === '0.0.21';
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: latestVersion,
+              downloadUrl: isV21
+                ? 'https://cdn.example.com/ChatBot-0.0.21-arm64.dmg'
+                : 'https://cdn.example.com/ChatBot-0.0.20-arm64.dmg',
+              sha256: isV21 ? shaV21 : shaV20,
+              size: isV21 ? payloadV21.byteLength : 128,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return createChunkedResponse([payloadV21], {
+        'content-length': String(payloadV21.byteLength),
+      });
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.19',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      nowFn: () => fakeNow,
+    });
+
+    const initial = await updater.checkForUpdates();
+    expect(initial.status).toBe('available');
+    expect(initial.available?.version).toBe('0.0.20');
+
+    // A newer release is published while the client stays on 0.0.19
+    latestVersion = '0.0.21';
+    fakeNow += 6_000;
+
+    const downloaded = await updater.downloadUpdate();
+    expect(downloaded.status).toBe('ready');
+    expect(downloaded.available?.version).toBe('0.0.21');
+    expect(downloaded.downloadedFilePath).toBe(
+      path.join(downloadsDir, 'ChatBot-0.0.21-arm64.dmg')
+    );
+    expect(
+      requestedUrls.some((url) => url.includes('ChatBot-0.0.20-arm64.dmg'))
+    ).toBe(false);
+    expect(
+      requestedUrls.some((url) => url.includes('ChatBot-0.0.21-arm64.dmg'))
+    ).toBe(true);
+  });
+
+  it('supersedes an already-ready 0.0.20 update when checkForUpdates discovers 0.0.21', async () => {
+    const downloadsDir = createTempDir();
+    const payloadV20 = new TextEncoder().encode('ChatBot-0.0.20-installer');
+    const shaV20 = createHash('sha256').update(payloadV20).digest('hex');
+    const payloadV21 = new TextEncoder().encode('ChatBot-0.0.21-installer');
+    const shaV21 = createHash('sha256').update(payloadV21).digest('hex');
+
+    let latestVersion = '0.0.20';
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        const isV21 = latestVersion === '0.0.21';
+        return new Response(
+          JSON.stringify({
+            data: {
+              version: latestVersion,
+              downloadUrl: isV21
+                ? 'https://cdn.example.com/ChatBot-0.0.21-arm64.dmg'
+                : 'https://cdn.example.com/ChatBot-0.0.20-arm64.dmg',
+              sha256: isV21 ? shaV21 : shaV20,
+              size: isV21 ? payloadV21.byteLength : payloadV20.byteLength,
+            },
+          }),
+          { status: 200 }
+        );
+      }
+      return createChunkedResponse([payloadV20], {
+        'content-length': String(payloadV20.byteLength),
+      });
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.19',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+    });
+
+    await updater.checkForUpdates();
+    const readyV20 = await updater.downloadUpdate();
+    expect(readyV20.status).toBe('ready');
+    expect(readyV20.available?.version).toBe('0.0.20');
+    expect(readyV20.downloadedFilePath).toBe(
+      path.join(downloadsDir, 'ChatBot-0.0.20-arm64.dmg')
+    );
+
+    latestVersion = '0.0.21';
+    const superseded = await updater.checkForUpdates();
+    expect(superseded.status).toBe('available');
+    expect(superseded.available?.version).toBe('0.0.21');
+    expect(superseded.downloadedFilePath).toBeNull();
+    expect(superseded.progressPercent).toBe(0);
+    expect(superseded.transferredBytes).toBe(0);
+  });
+
+  it('fails soft to known available update when stale pre-download refresh errors', async () => {
+    const downloadsDir = createTempDir();
+    const payloadV20 = new TextEncoder().encode('ChatBot-0.0.20-installer');
+    const shaV20 = createHash('sha256').update(payloadV20).digest('hex');
+
+    let fakeNow = 1_000_000;
+    let checkCalls = 0;
+
+    const fetchMock = vi.fn<typeof fetch>(async (input) => {
+      const url = String(input);
+      if (url.includes('/api/v1/app/version')) {
+        checkCalls += 1;
+        if (checkCalls === 1) {
+          return new Response(
+            JSON.stringify({
+              data: {
+                version: '0.0.20',
+                downloadUrl: 'https://cdn.example.com/ChatBot-0.0.20-arm64.dmg',
+                sha256: shaV20,
+                size: payloadV20.byteLength,
+              },
+            }),
+            { status: 200 }
+          );
+        }
+        throw new Error('ETIMEDOUT');
+      }
+      return createChunkedResponse([payloadV20], {
+        'content-length': String(payloadV20.byteLength),
+      });
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.19',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      nowFn: () => fakeNow,
+    });
+
+    await updater.checkForUpdates();
+    fakeNow += 10_000;
+
+    const downloaded = await updater.downloadUpdate();
+    expect(checkCalls).toBe(2);
+    expect(downloaded.status).toBe('ready');
+    expect(downloaded.available?.version).toBe('0.0.20');
+  });
+
+  it('throttles checkForUpdatesIfStale and schedules default periodic checks every 15 minutes', async () => {
+    vi.useFakeTimers();
+    const downloadsDir = createTempDir();
+    let fakeNow = 2_000_000;
+    let failNextCheck = false;
+
+    const fetchMock = vi.fn<typeof fetch>(async () => {
+      if (failNextCheck) {
+        throw new Error('ENETUNREACH');
+      }
+      return new Response(
+        JSON.stringify({
+          data: {
+            version: '0.0.20',
+            downloadUrl: 'https://cdn.example.com/ChatBot-0.0.20-arm64.dmg',
+          },
+        }),
+        { status: 200 }
+      );
+    });
+
+    const updater = new AppUpdaterController({
+      currentVersion: '0.0.19',
+      endpointUrl: 'http://127.0.0.1:7900/api/v1/app/version',
+      downloadsDir,
+      fetchFn: fetchMock,
+      nowFn: () => fakeNow,
+    });
+
+    await updater.checkForUpdates();
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Within 2-minute throttle window -> skipped
+    fakeNow += 60_000;
+    await updater.checkForUpdatesIfStale(2 * 60 * 1000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+
+    // Past 2-minute throttle window with transient error -> preserves valid available state
+    fakeNow += 60_000;
+    failNextCheck = true;
+    const preserved = await updater.checkForUpdatesIfStale(2 * 60 * 1000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(preserved.status).toBe('available');
+    expect(preserved.available?.version).toBe('0.0.20');
+
+    // Default periodic interval fires at 15 minutes
+    failNextCheck = false;
+    updater.startScheduledChecks();
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(15 * 60 * 1000 - 8_000);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    updater.stop();
   });
 });

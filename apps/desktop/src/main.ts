@@ -84,6 +84,7 @@ installStdioErrorGuard();
 applyLoginShellPath();
 
 const DEFAULT_BACKEND_ORIGIN = 'http://127.0.0.1:7900';
+const FOCUS_UPDATE_CHECK_THROTTLE_MS = 2 * 60 * 1000;
 
 function resolveBackendOrigin(): string {
   const bakedOrigin =
@@ -927,7 +928,12 @@ function createMainWindow(): BaseWindow {
   win.on('restore', () => broadcastWindowState());
   win.on('enter-full-screen', () => broadcastWindowState());
   win.on('leave-full-screen', () => broadcastWindowState());
-  win.on('focus', () => broadcastWindowState());
+  win.on('focus', () => {
+    broadcastWindowState();
+    if (appUpdater && appUpdater.getState().checkedAt !== null) {
+      void appUpdater.checkForUpdatesIfStale(FOCUS_UPDATE_CHECK_THROTTLE_MS);
+    }
+  });
   win.on('blur', () => broadcastWindowState());
   primaryHubView.webContents.on('did-start-navigation', (details) => {
     if (details.isMainFrame && !details.isSameDocument) {
