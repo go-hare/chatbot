@@ -52,12 +52,12 @@ const (
 	// defaultCodexSemanticInactivityTimeout, so it only has to stay well under
 	// that 10 minute backstop.
 	//
-	// 30s turned out to sit inside the normal range rather than above it: two
-	// independent field reports measured the first progress event landing just
-	// past 30s on gpt-5.5, and ~39s for a WSL app-server (GH #5959). Both were
-	// healthy turns the watchdog killed. 60s clears that evidence with margin
-	// while keeping the fast-fail value (MUL-5542).
-	defaultCodexFirstTurnNoProgressTimeout = 60 * time.Second
+	// 30s and 60s both sit inside the normal tail for resumed long threads with
+	// large MCP tool catalogs or slower reasoning/proxy relays. 120s gives
+	// healthy turns generous headroom while staying well under the 10-minute
+	// semantic inactivity backstop, and CHATBOT_CODEX_FIRST_TURN_TIMEOUT can
+	// override it upward or downward.
+	defaultCodexFirstTurnNoProgressTimeout = 120 * time.Second
 	defaultCodexHandshakeTimeout           = 30 * time.Second
 	// defaultCodexTurnInterruptTimeout gives app-server a short, bounded window to
 	// finish an interrupted turn and report its final token usage before the
@@ -782,12 +782,14 @@ func normalizeCodexMcpServerConfig(server map[string]any) map[string]any {
 		return normalized
 	}
 
-	normalized := make(map[string]any, len(server)+1)
+	normalized := make(map[string]any, len(server))
 	for k, v := range server {
 		switch {
 		case isChatBotMcpSelectorKey(k):
 			continue
 		case k == "type":
+			continue
+		case k == "experimental_use_rmcp_client":
 			continue
 		case k == "headers":
 			if _, ok := server["http_headers"]; !ok {
@@ -797,7 +799,6 @@ func normalizeCodexMcpServerConfig(server map[string]any) map[string]any {
 			normalized[k] = v
 		}
 	}
-	normalized["experimental_use_rmcp_client"] = true
 	return normalized
 }
 

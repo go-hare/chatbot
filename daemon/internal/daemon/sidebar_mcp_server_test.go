@@ -966,7 +966,6 @@ func TestMergeSidebarBrowserMcpConfigAndCodexCompatibility(t *testing.T) {
 	for _, want := range []string{
 		"[mcp_servers.chatbot_browser]",
 		`url = "` + endpoint + `"`,
-		`experimental_use_rmcp_client = true`,
 		`http_headers = { Authorization = "Bearer ` + token + `" }`,
 		"[mcp_servers.github]",
 	} {
@@ -974,8 +973,8 @@ func TestMergeSidebarBrowserMcpConfigAndCodexCompatibility(t *testing.T) {
 			t.Fatalf("Codex config.toml missing %q:\n%s", want, tomlText)
 		}
 	}
-	if strings.Contains(tomlText, `type = "http"`) {
-		t.Fatalf("Codex config.toml should strip type=\"http\":\n%s", tomlText)
+	if strings.Contains(tomlText, `type = "http"`) || strings.Contains(tomlText, `experimental_use_rmcp_client`) {
+		t.Fatalf("Codex config.toml should strip type=\"http\" and experimental_use_rmcp_client:\n%s", tomlText)
 	}
 }
 

@@ -918,11 +918,11 @@ func TestCodexFirstTurnNoProgressTimeoutClamp(t *testing.T) {
 		semantic time.Duration
 		want     time.Duration
 	}{
-		{name: "unset falls back to the ceiling", semantic: 0, want: 60 * time.Second},
-		{name: "negative falls back to the ceiling", semantic: -1 * time.Second, want: 60 * time.Second},
-		{name: "default 10m is capped at the ceiling", semantic: 10 * time.Minute, want: 60 * time.Second},
-		{name: "raising semantic cannot raise the ceiling", semantic: 2 * time.Minute, want: 60 * time.Second},
-		{name: "equal to the ceiling scales to 4/5", semantic: 60 * time.Second, want: 48 * time.Second},
+		{name: "unset falls back to the ceiling", semantic: 0, want: 120 * time.Second},
+		{name: "negative falls back to the ceiling", semantic: -1 * time.Second, want: 120 * time.Second},
+		{name: "default 10m is capped at the ceiling", semantic: 10 * time.Minute, want: 120 * time.Second},
+		{name: "raising semantic cannot raise the ceiling", semantic: 3 * time.Minute, want: 120 * time.Second},
+		{name: "equal to the ceiling scales to 4/5", semantic: 120 * time.Second, want: 96 * time.Second},
 		{name: "below the ceiling scales to 4/5", semantic: 30 * time.Second, want: 24 * time.Second},
 	}
 
@@ -959,8 +959,8 @@ func TestCodexFirstTurnNoProgressTimeoutExplicitOverride(t *testing.T) {
 		{name: "override wins over the default 10m semantic", semantic: 10 * time.Minute, configured: 2 * time.Minute, want: 2 * time.Minute},
 		{name: "override wins over a value that would otherwise scale down", semantic: 30 * time.Second, configured: 90 * time.Second, want: 90 * time.Second},
 		{name: "override raises the resolver ceiling above the default", semantic: 0, configured: 30 * time.Minute, want: 30 * time.Minute},
-		{name: "zero override keeps the default ceiling", semantic: 0, configured: 0, want: 60 * time.Second},
-		{name: "negative override is ignored and falls back to the ceiling", semantic: 10 * time.Minute, configured: -1 * time.Second, want: 60 * time.Second},
+		{name: "zero override keeps the default ceiling", semantic: 0, configured: 0, want: 120 * time.Second},
+		{name: "negative override is ignored and falls back to the ceiling", semantic: 10 * time.Minute, configured: -1 * time.Second, want: 120 * time.Second},
 	}
 
 	for _, tc := range cases {
@@ -5990,7 +5990,6 @@ func TestEnsureCodexMcpConfigTranslatesRemoteHTTPServer(t *testing.T) {
 		`[mcp_servers.composio]`,
 		`url = "https://mcp.example.test/notion"`,
 		`http_headers = { Authorization = "Bearer test-token", x-api-key = "secret" }`,
-		`experimental_use_rmcp_client = true`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in:\n%s", want, got)
@@ -5999,6 +5998,7 @@ func TestEnsureCodexMcpConfigTranslatesRemoteHTTPServer(t *testing.T) {
 	for _, unexpected := range []string{
 		`type = "http"`,
 		"\nheaders = ",
+		`experimental_use_rmcp_client`,
 	} {
 		if strings.Contains(got, unexpected) {
 			t.Fatalf("remote HTTP server should not render %q, got:\n%s", unexpected, got)
@@ -6064,7 +6064,6 @@ func TestEnsureCodexMcpConfigDropsInternalSelectorsFromRemoteHTTPServer(t *testi
 		`url = "https://mcp.example.test/session"`,
 		`http_headers = { Authorization = "Bearer test-token" }`,
 		`timeout = 45`,
-		`experimental_use_rmcp_client = true`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Fatalf("expected %q in:\n%s", want, got)
@@ -6079,6 +6078,7 @@ func TestEnsureCodexMcpConfigDropsInternalSelectorsFromRemoteHTTPServer(t *testi
 		"docs",
 		`type = "http"`,
 		"\nheaders = ",
+		`experimental_use_rmcp_client`,
 	} {
 		if strings.Contains(got, unexpected) {
 			t.Fatalf("internal or provider-incompatible key %q must not render into Codex config.toml:\n%s", unexpected, got)
@@ -6099,11 +6099,13 @@ func TestRenderCodexMcpServersBlockTreatsURLOnlyServerAsRemote(t *testing.T) {
 	for _, want := range []string{
 		`[mcp_servers.remote]`,
 		`url = "https://mcp.example.test/session"`,
-		`experimental_use_rmcp_client = true`,
 	} {
 		if !strings.Contains(block, want) {
 			t.Fatalf("expected %q in:\n%s", want, block)
 		}
+	}
+	if strings.Contains(block, `experimental_use_rmcp_client`) {
+		t.Fatalf("remote HTTP server must not emit deprecated experimental_use_rmcp_client:\n%s", block)
 	}
 }
 

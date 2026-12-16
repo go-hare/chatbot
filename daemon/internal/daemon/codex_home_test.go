@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestStripCodexSkillsConfigEntries(t *testing.T) {
@@ -264,5 +265,68 @@ func TestEnsureCodexMultiAgentConfigInjectsInsideExistingFeaturesTableAndHonorsO
 	}
 	if string(optInBytes) != orig {
 		t.Fatalf("expected CHATBOT_CODEX_MULTI_AGENT=1 to leave config untouched, got:\n%s", string(optInBytes))
+	}
+}
+
+func TestManagedCodexHomesRootAndStalePrune(t *testing.T) {
+	daemonHome := filepath.Join(t.TempDir(), "custom-daemon-home")
+	t.Setenv("CHATBOT_DAEMON_HOME", daemonHome)
+	t.Setenv("CHATBOT_DAEMON_CONFIG", "")
+
+	root := managedCodexHomesRoot()
+	wantRoot := filepath.Join(daemonHome, "codex-homes")
+	if root != wantRoot {
+		t.Fatalf("managedCodexHomesRoot() = %q, want %q", root, wantRoot)
+	}
+
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	staleDir := filepath.Join(root, "home-stale-1")
+	freshDir := filepath.Join(root, "home-fresh-2")
+	unrelatedDir := filepath.Join(root, "keep-me")
+	for _, d := range []string{staleDir, freshDir, unrelatedDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	now := time.Now()
+	oldTime := now.Add(-25 * time.Hour)
+	if err := os.Chtimes(staleDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chtimes(unrelatedDir, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+
+	pruneStaleManagedCodexHomes(root, now)
+
+	if _, err := os.Stat(staleDir); !os.IsNotExist(err) {
+		t.Fatalf("expected stale home dir pruned, err=%v", err)
+	}
+	if _, err := os.Stat(freshDir); err != nil {
+		t.Fatalf("expected fresh home dir preserved, err=%v", err)
+	}
+	if _, err := os.Stat(unrelatedDir); err != nil {
+		t.Fatalf("expected unrelated dir preserved, err=%v", err)
+	}
+}
+
+func TestParseCodexFirstTurnTimeout(t *testing.T) {
+	t.Setenv("CHATBOT_CODEX_FIRST_TURN_TIMEOUT", "")
+	if got := parseCodexFirstTurnTimeout(); got != 0 {
+		t.Fatalf("empty env = %v, want 0", got)
+	}
+	t.Setenv("CHATBOT_CODEX_FIRST_TURN_TIMEOUT", "invalid")
+	if got := parseCodexFirstTurnTimeout(); got != 0 {
+		t.Fatalf("invalid env = %v, want 0", got)
+	}
+	t.Setenv("CHATBOT_CODEX_FIRST_TURN_TIMEOUT", "-10s")
+	if got := parseCodexFirstTurnTimeout(); got != 0 {
+		t.Fatalf("negative env = %v, want 0", got)
+	}
+	t.Setenv("CHATBOT_CODEX_FIRST_TURN_TIMEOUT", "3m")
+	if got := parseCodexFirstTurnTimeout(); got != 3*time.Minute {
+		t.Fatalf("3m env = %v, want 3m", got)
 	}
 }

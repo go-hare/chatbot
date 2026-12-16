@@ -10,9 +10,51 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 )
 
-const codexBundledMarketplacesRelPath = ".tmp" + string(filepath.Separator) + "bundled-marketplaces"
+const (
+	codexBundledMarketplacesRelPath = ".tmp" + string(filepath.Separator) + "bundled-marketplaces"
+	staleCodexHomeMaxAge            = 24 * time.Hour
+)
+
+// managedCodexHomesRoot returns a persistent directory outside os.TempDir()
+// for isolated per-scope CODEX_HOME directories (default: ~/.chatbot-daemon/codex-homes).
+// Codex CLI 0.177+ refuses to create helper binaries / PATH aliases when
+// CODEX_HOME resolves under the system temporary directory (%TEMP% / /tmp).
+func managedCodexHomesRoot() string {
+	if cfgPath, err := ConfigPath(); err == nil && strings.TrimSpace(cfgPath) != "" {
+		return filepath.Join(filepath.Dir(cfgPath), "codex-homes")
+	}
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		return filepath.Join(home, ".chatbot-daemon", "codex-homes")
+	}
+	return ""
+}
+
+// pruneStaleManagedCodexHomes removes orphaned managed home directories older
+// than staleCodexHomeMaxAge left behind by prior crashed daemon runs.
+func pruneStaleManagedCodexHomes(root string, now time.Time) {
+	if strings.TrimSpace(root) == "" {
+		return
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() || !strings.HasPrefix(entry.Name(), "home-") {
+			continue
+		}
+		info, statErr := entry.Info()
+		if statErr != nil {
+			continue
+		}
+		if now.Sub(info.ModTime()) >= staleCodexHomeMaxAge {
+			_ = cleanupManagedCodexHome(filepath.Join(root, entry.Name()))
+		}
+	}
+}
 
 var (
 	codexCopiedConfigFiles = []string{

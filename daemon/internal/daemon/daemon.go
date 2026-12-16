@@ -903,14 +903,15 @@ func (d *Daemon) executeTask(parentCtx context.Context, task protocol.DaemonTask
 	}
 
 	opts := agent.ExecOptions{
-		Cwd:             taskCwd,
-		Model:           normalizeTaskModel(platform, task.AgentConfig.Model),
-		ThinkingLevel:   strings.TrimSpace(task.AgentConfig.ThinkingLevel),
-		CustomArgs:      customArgs,
-		RestrictedMode:  restricted,
-		McpConfig:       mcpConfig,
-		ResumeSessionID: priorSessionID,
-		ResumeExpected:  priorSessionID != "",
+		Cwd:                        taskCwd,
+		Model:                      normalizeTaskModel(platform, task.AgentConfig.Model),
+		ThinkingLevel:              strings.TrimSpace(task.AgentConfig.ThinkingLevel),
+		CustomArgs:                 customArgs,
+		RestrictedMode:             restricted,
+		McpConfig:                  mcpConfig,
+		ResumeSessionID:            priorSessionID,
+		ResumeExpected:             priorSessionID != "",
+		FirstTurnNoProgressTimeout: parseCodexFirstTurnTimeout(),
 	}
 
 	var (
@@ -1791,7 +1792,15 @@ func (d *Daemon) ensureManagedCodexHome(scopeKey, resumeSessionID, codexVersion 
 		}
 	}
 
-	dir, err := os.MkdirTemp("", "chatbot-codex-home-*")
+	root := managedCodexHomesRoot()
+	if root != "" {
+		if err := os.MkdirAll(root, 0o700); err != nil {
+			root = ""
+		} else {
+			pruneStaleManagedCodexHomes(root, time.Now())
+		}
+	}
+	dir, err := os.MkdirTemp(root, "home-*")
 	if err != nil {
 		return "", err
 	}
@@ -1822,6 +1831,18 @@ func (d *Daemon) waitInFlight(timeout time.Duration) {
 	case <-time.After(timeout):
 		d.logger.Warn("shutdown timeout waiting for in-flight tasks")
 	}
+}
+
+func parseCodexFirstTurnTimeout() time.Duration {
+	raw := strings.TrimSpace(os.Getenv("CHATBOT_CODEX_FIRST_TURN_TIMEOUT"))
+	if raw == "" {
+		return 0
+	}
+	d, err := time.ParseDuration(raw)
+	if err != nil || d <= 0 {
+		return 0
+	}
+	return d
 }
 
 func isWindowsDrivePath(p string) bool {
