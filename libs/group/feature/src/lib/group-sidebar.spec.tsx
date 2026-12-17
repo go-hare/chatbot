@@ -496,7 +496,7 @@ describe('GroupSidebar', () => {
     expect(preview).toHaveClass('thinking-shimmer-text');
     expect(screen.queryByText(/位 Agent 正在思考/)).toBeNull();
 
-    const singleIndicator = screen.getByRole('status', {
+    const singleIndicator = screen.getByRole('img', {
       name: `${claudeAgent.name} 正在思考…`,
     });
     expect(singleIndicator).toHaveAttribute(
@@ -509,7 +509,7 @@ describe('GroupSidebar', () => {
 
     const fallbackPreview = screen.getByText('正在思考…');
     expect(fallbackPreview).toHaveClass('thinking-shimmer-text');
-    const multiIndicator = screen.getByRole('status', {
+    const multiIndicator = screen.getByRole('img', {
       name: `${claudeAgent.name}、Codex 助手 正在思考…`,
     });
     expect(multiIndicator).toHaveTextContent('2');

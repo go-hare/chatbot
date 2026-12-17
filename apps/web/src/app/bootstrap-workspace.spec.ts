@@ -796,4 +796,164 @@ describe('bootstrapWorkspace cross-domain event bus integration', () => {
       ).toEqual(['ws-other']);
     }
   });
+
+  it('does not auto-read streaming placeholder in direct chat so completing after switching away shows an unread badge', async () => {
+    const transport = new MockChatTransport();
+    const listeners = new Set<(event: RealtimeEvent) => void>();
+    vi.spyOn(transport, 'subscribe').mockImplementation((listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    });
+    const emitIncoming = (event: RealtimeEvent) => {
+      for (const listener of listeners) {
+        listener(event);
+      }
+    };
+
+    await bootstrapWorkspace(transport);
+    setChatTimelineVisible(true);
+    const hasFocusSpy = vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+
+    const groups = useGroupStore.getState().groups;
+    const directGroup =
+      groups.find((g) => g.isDirect) ?? groups[0];
+    const otherGroup = groups.find((g) => g.id !== directGroup?.id);
+    expect(directGroup).toBeDefined();
+    expect(otherGroup).toBeDefined();
+    if (!directGroup || !otherGroup) {
+      return;
+    }
+
+    const agentSender = directGroup.members.find(
+      (member) => member.kind === 'agent'
+    );
+    expect(agentSender).toBeDefined();
+    if (!agentSender || agentSender.kind !== 'agent') {
+      return;
+    }
+
+    await useGroupStore.getState().selectGroup(directGroup.id);
+    const markGroupReadSpy = vi
+      .spyOn(transport, 'markGroupRead')
+      .mockResolvedValue(undefined);
+    markGroupReadSpy.mockClear();
+
+    const baseSeq =
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === directGroup.id)?.lastSeq ?? 0;
+
+    // 1. Agent creates an empty streaming placeholder while user is still viewing the direct chat
+    emitIncoming({
+      type: 'message.created',
+      message: {
+        id: 'msg-direct-stream-1',
+        groupId: directGroup.id,
+        seq: baseSeq + 1,
+        opKey: 'op-direct-stream-1',
+        sender: agentSender,
+        text: '',
+        attachments: [],
+        createdAt: '2026-12-17T01:20:00.000Z',
+        status: 'streaming',
+      },
+    });
+
+    // Must NOT prematurely mark the streaming shell read or flash unread while thinking
+    expect(markGroupReadSpy).not.toHaveBeenCalled();
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === directGroup.id)?.unreadCount
+    ).toBe(0);
+
+    // 2. User switches to another chat while the direct-chat agent is still running
+    await useGroupStore.getState().selectGroup(otherGroup.id);
+    markGroupReadSpy.mockClear();
+
+    // 3. Agent finishes the direct-chat reply -> direct chat MUST show unreadCount = 1
+    emitIncoming({
+      type: 'message.completed',
+      groupId: directGroup.id,
+      messageId: 'msg-direct-stream-1',
+      status: 'sent',
+      message: {
+        id: 'msg-direct-stream-1',
+        groupId: directGroup.id,
+        seq: baseSeq + 1,
+        opKey: 'op-direct-stream-1',
+        sender: agentSender,
+        text: '已经排查并修复完成。',
+        attachments: [],
+        createdAt: '2026-12-17T01:22:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === directGroup.id)?.unreadCount
+    ).toBe(1);
+    expect(markGroupReadSpy).not.toHaveBeenCalledWith(
+      directGroup.id,
+      baseSeq + 1
+    );
+
+    // 4. Selecting the direct chat clears unread and syncs readSeq to baseSeq + 1
+    await useGroupStore.getState().selectGroup(directGroup.id);
+    expect(markGroupReadSpy).toHaveBeenCalledWith(directGroup.id, baseSeq + 1);
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === directGroup.id)?.unreadCount
+    ).toBe(0);
+
+    // 5. If user stays in the direct chat when a new reply completes, it auto-marks read
+    markGroupReadSpy.mockClear();
+    emitIncoming({
+      type: 'message.created',
+      message: {
+        id: 'msg-direct-stream-2',
+        groupId: directGroup.id,
+        seq: baseSeq + 2,
+        opKey: 'op-direct-stream-2',
+        sender: agentSender,
+        text: '',
+        attachments: [],
+        createdAt: '2026-12-17T01:23:00.000Z',
+        status: 'streaming',
+      },
+    });
+    expect(markGroupReadSpy).not.toHaveBeenCalled();
+
+    emitIncoming({
+      type: 'message.completed',
+      groupId: directGroup.id,
+      messageId: 'msg-direct-stream-2',
+      status: 'sent',
+      message: {
+        id: 'msg-direct-stream-2',
+        groupId: directGroup.id,
+        seq: baseSeq + 2,
+        opKey: 'op-direct-stream-2',
+        sender: agentSender,
+        text: '第二轮回复完成。',
+        attachments: [],
+        createdAt: '2026-12-17T01:24:00.000Z',
+        status: 'sent',
+      },
+    });
+
+    expect(markGroupReadSpy).toHaveBeenCalledWith(directGroup.id, baseSeq + 2);
+    expect(
+      useGroupStore
+        .getState()
+        .groups.find((g) => g.id === directGroup.id)?.unreadCount
+    ).toBe(0);
+
+    hasFocusSpy.mockRestore();
+  });
 });

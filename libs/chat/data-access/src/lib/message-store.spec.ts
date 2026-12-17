@@ -1042,6 +1042,7 @@ describe('useMessageStore', () => {
     });
 
     // Streaming delta & completed emit markRead: false
+    emitted.length = 0;
     useMessageStore.getState().applyRealtimeEvent({
       type: 'message.created',
       message: {
@@ -1056,6 +1057,13 @@ describe('useMessageStore', () => {
         status: 'streaming',
       },
     });
+    expect(lastActivity()).toMatchObject({
+      type: 'group.activity',
+      incrementUnread: false,
+      markRead: false,
+    });
+    expect(lastActivity()?.seq).toBeUndefined();
+
     emitted.length = 0;
     useMessageStore.getState().applyRealtimeEvent({
       type: 'message.delta',
@@ -1068,6 +1076,7 @@ describe('useMessageStore', () => {
       incrementUnread: false,
       markRead: false,
     });
+    expect(lastActivity()?.seq).toBeUndefined();
 
     emitted.length = 0;
     useMessageStore.getState().applyRealtimeEvent({
@@ -1078,8 +1087,10 @@ describe('useMessageStore', () => {
     });
     expect(lastActivity()).toMatchObject({
       type: 'group.activity',
-      incrementUnread: false,
+      seq: baseSeq + 3,
+      incrementUnread: true,
       markRead: false,
+      completed: true,
     });
 
     // Self human message (even if incoming payload had isSelf: false) emits markRead: true

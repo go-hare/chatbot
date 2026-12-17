@@ -1065,11 +1065,19 @@ export function ensureGroupStoreSubscriptions(): void {
               const nextReadSeq = shouldMarkRead
                 ? Math.max(group.readSeq, nextLastSeq)
                 : group.readSeq;
+              const seqUnread = Math.max(0, nextLastSeq - nextReadSeq);
+              const nextUnreadCount = shouldMarkRead
+                ? 0
+                : event.completed &&
+                    event.incrementUnread &&
+                    nextLastSeq <= nextReadSeq
+                  ? Math.max(group.unreadCount + 1, 1)
+                  : Math.max(group.unreadCount, seqUnread);
               return {
                 ...group,
                 lastSeq: nextLastSeq,
                 readSeq: nextReadSeq,
-                unreadCount: Math.max(0, nextLastSeq - nextReadSeq),
+                unreadCount: nextUnreadCount,
                 lastMessagePreview: event.preview,
                 updatedAt: event.updatedAt,
               };

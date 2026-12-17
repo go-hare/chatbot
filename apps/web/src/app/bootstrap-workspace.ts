@@ -533,16 +533,28 @@ function subscribeTransportEvents(transport: ChatTransport): void {
     }
 
     const preAutoReadGroupState = useGroupStore.getState();
+    const autoReadCandidate: ChatMessage | undefined =
+      event.type === 'message.created'
+        ? event.message.status === 'streaming'
+          ? undefined
+          : event.message
+        : event.type === 'message.completed'
+          ? (useMessageStore
+              .getState()
+              .messagesByGroup[event.groupId]?.find(
+                (msg) => msg.id === event.messageId
+              ) ?? event.message)
+          : undefined;
     if (
-      event.type === 'message.created' &&
-      event.message.kind !== 'system' &&
-      event.message.seq > 0 &&
-      !isEventSelfSender(event.message.sender, currentUserId) &&
-      event.message.groupId === preAutoReadGroupState.activeGroupId &&
+      autoReadCandidate &&
+      autoReadCandidate.kind !== 'system' &&
+      autoReadCandidate.seq > 0 &&
+      !isEventSelfSender(autoReadCandidate.sender, currentUserId) &&
+      autoReadCandidate.groupId === preAutoReadGroupState.activeGroupId &&
       !isNotificationWindowBackgrounded() &&
       isChatTimelineVisible()
     ) {
-      const { groupId, seq } = event.message;
+      const { groupId, seq } = autoReadCandidate;
       const activeGroup = preAutoReadGroupState.groups.find(
         (group) => group.id === groupId
       );
@@ -550,15 +562,22 @@ function subscribeTransportEvents(transport: ChatTransport): void {
         lastAutoReadSeqByGroup.get(groupId) ?? 0,
         activeGroup?.readSeq ?? 0
       );
-      if (seq > alreadyAutoReadSeq) {
-        lastAutoReadSeqByGroup.set(groupId, seq);
+      const targetSeq = Math.max(seq, activeGroup?.lastSeq ?? 0);
+      if (
+        targetSeq > alreadyAutoReadSeq ||
+        (activeGroup?.unreadCount ?? 0) > 0
+      ) {
+        const nextReadSeq = Math.max(alreadyAutoReadSeq, targetSeq);
+        lastAutoReadSeqByGroup.set(groupId, nextReadSeq);
         useMessageStore.getState().applyRealtimeEvent({
           type: 'group.read',
           groupId,
-          readSeq: seq,
+          readSeq: nextReadSeq,
           ...(currentUserId ? { readerId: currentUserId } : {}),
         });
-        void transport.markGroupRead(groupId, seq).catch(() => undefined);
+        if (targetSeq > alreadyAutoReadSeq) {
+          void transport.markGroupRead(groupId, targetSeq).catch(() => undefined);
+        }
       }
     }
 

@@ -84,7 +84,7 @@ function ThinkingMatrixIndicator({
 
   return (
     <span
-      role="status"
+      role="img"
       aria-label={label}
       title={label}
       data-slot="group-thinking-indicator"

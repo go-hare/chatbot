@@ -1284,19 +1284,42 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
         const msg = normalizedEvent.message;
         const isSelfAuthor = isResolvedSelfSender(msg.sender);
         const isSystem = msg.kind === 'system';
+        const isStreaming = msg.status === 'streaming';
         domainEventBus.emit({
           type: 'group.activity',
           groupId: msg.groupId,
           preview: formatMessagePreview(msg),
           updatedAt: msg.createdAt,
-          seq: msg.seq,
-          incrementUnread: !isSelfAuthor && !isSystem,
+          ...(isStreaming ? {} : { seq: msg.seq }),
+          incrementUnread: !isSelfAuthor && !isSystem && !isStreaming,
           markRead: isSelfAuthor && !isSystem,
         });
+      } else if (normalizedEvent.type === 'message.completed') {
+        const targetMsg =
+          updatedMessages.find((m) => m.id === normalizedEvent.messageId) ??
+          normalizedEvent.message;
+        if (targetMsg) {
+          const isSelfAuthor = isResolvedSelfSender(targetMsg.sender);
+          const isSystem = targetMsg.kind === 'system';
+          const isEmptyCancelled =
+            (normalizedEvent.status === 'cancelled' ||
+              targetMsg.status === 'cancelled') &&
+            targetMsg.text.trim().length === 0 &&
+            (targetMsg.attachments?.length ?? 0) === 0;
+          domainEventBus.emit({
+            type: 'group.activity',
+            groupId,
+            preview: formatMessagePreview(targetMsg),
+            updatedAt: targetMsg.createdAt,
+            seq: targetMsg.seq,
+            incrementUnread: !isSelfAuthor && !isSystem && !isEmptyCancelled,
+            markRead: false,
+            completed: true,
+          });
+        }
       } else if (
         normalizedEvent.type === 'message.delta' ||
-        normalizedEvent.type === 'message.part.delta' ||
-        normalizedEvent.type === 'message.completed'
+        normalizedEvent.type === 'message.part.delta'
       ) {
         const targetMsg = updatedMessages.find(
           (m) => m.id === normalizedEvent.messageId
@@ -1307,7 +1330,7 @@ export const useMessageStore = create<MessageStoreState>()((set, get) => ({
             groupId,
             preview: formatMessagePreview(targetMsg),
             updatedAt: targetMsg.createdAt,
-            seq: targetMsg.seq,
+            ...(targetMsg.status === 'streaming' ? {} : { seq: targetMsg.seq }),
             incrementUnread: false,
             markRead: false,
           });
