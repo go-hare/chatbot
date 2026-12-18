@@ -37,6 +37,12 @@ const (
 - For ordinary web browsing or inspecting web pages inside ChatBot, prefer the sidebar browser (chatbot_browser_*) when available; use chatbot_desktop MCP tools for native desktop apps (Finder, Notes, Excel, WeChat, IDE, system dialogs) or when the user explicitly asks to control their desktop.
 - Before driving macOS apps, if check_permissions reports missing Accessibility or Screen Recording access, tell the user to grant ChatBot those permissions in ChatBot Settings -> 本地运行环境 -> 桌面操控.`
 
+	cuaDriverCLICapabilitySection = `Native Desktop Control (CLI: cua-driver):
+- You have native desktop automation access on the owner's machine via the preconfigured ` + "`cua-driver`" + ` CLI on PATH (already routed to the owner's desktop control socket).
+- Discover and invoke desktop tools from the shell using ` + "`cua-driver list-tools`" + `, ` + "`cua-driver describe <tool>`" + `, and ` + "`cua-driver call <tool> '<json>'`" + ` (for example ` + "`cua-driver call list_apps '{}'`" + ` or ` + "`cua-driver call check_permissions '{}'`" + `).
+- Use this CLI for native desktop apps (Finder, Notes, Excel, WeChat, IDE, system dialogs) or when the user explicitly asks to control their desktop.
+- Before driving macOS apps, if ` + "`cua-driver call check_permissions '{}'`" + ` reports missing Accessibility or Screen Recording access, tell the user to grant ChatBot those permissions in ChatBot Settings -> 本地运行环境 -> 桌面操控.`
+
 	backgroundTaskSafetyAntigravitySection = `## Background Task Safety
 
 ChatBot marks the task terminal when the ` + "`agy -p`" + ` process exits — any detached work still active is orphaned, its result lost, and any later reply never sends. Non-daemon ` + "`task-XXX`" + ` commands and subagents managed by agy keep ` + "`agy -p`" + ` alive and deliver completion notifications in the same process; stop calling tools and yield the subturn while waiting without polling. Processes detached from agy (such as ` + "`&`" + ` or ` + "`nohup`" + `) have no such wakeup. For detached work, never background-and-yield: collect required results inside foreground tool calls that block to completion, and never end a turn "standing by" for something to finish — that message becomes your final reply.
@@ -50,6 +56,16 @@ ChatBot marks the task terminal the moment your top-level turn exits — any run
 Never terminate ` + "`chatbot-daemon`" + ` or ` + "`chatbot-daemon.exe`" + ` by executable name: cancel only exact child PIDs you started.`
 )
 
+// CuaDriverPromptMode selects which desktop control guidance (if any) is
+// injected on owner turns.
+type CuaDriverPromptMode string
+
+const (
+	CuaDriverPromptModeNone CuaDriverPromptMode = ""
+	CuaDriverPromptModeMCP  CuaDriverPromptMode = "mcp"
+	CuaDriverPromptModeCLI  CuaDriverPromptMode = "cli"
+)
+
 // BuildChatPromptOptions configures optional prompt sections for a daemon task turn.
 type BuildChatPromptOptions struct {
 	Platform              string
@@ -59,6 +75,7 @@ type BuildChatPromptOptions struct {
 	AskOptionsEnabled     bool
 	ScheduleToolsEnabled  bool
 	CuaDriverEnabled      bool
+	CuaDriverMode         CuaDriverPromptMode
 }
 
 func backgroundTaskSafetySection(platform string) string {
@@ -122,8 +139,17 @@ func BuildChatPromptWithOptions(task protocol.DaemonTask, opts BuildChatPromptOp
 		sections = append(sections, scheduleToolsCapabilitySection)
 	}
 
-	if opts.CuaDriverEnabled && task.IsOwnerTurn {
-		sections = append(sections, cuaDriverCapabilitySection)
+	if task.IsOwnerTurn {
+		cuaMode := opts.CuaDriverMode
+		if cuaMode == CuaDriverPromptModeNone && opts.CuaDriverEnabled {
+			cuaMode = CuaDriverPromptModeMCP
+		}
+		switch cuaMode {
+		case CuaDriverPromptModeMCP:
+			sections = append(sections, cuaDriverCapabilitySection)
+		case CuaDriverPromptModeCLI:
+			sections = append(sections, cuaDriverCLICapabilitySection)
+		}
 	}
 
 	if !task.IsOwnerTurn {

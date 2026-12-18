@@ -58,10 +58,24 @@ type cursorWorkdirMcpState struct {
 	priorMode  fs.FileMode
 }
 
+type ompWorkdirMcpState struct {
+	refCount    int
+	dirExisted  bool
+	hadPrior    bool
+	priorData   []byte
+	priorMode   fs.FileMode
+	restricted  bool
+	activeTasks map[uint64]map[string]json.RawMessage
+}
+
 var (
 	cursorMcpFileMu     sync.Mutex
 	cursorMcpFileStates = map[string]*cursorWorkdirMcpState{}
 	cursorMcpAuthMu     sync.Mutex
+
+	ompMcpFileMu     sync.Mutex
+	ompMcpFileStates = map[string]*ompWorkdirMcpState{}
+	ompMcpNextToken  uint64
 )
 
 // prepareCursorTaskMcp isolates and materializes Cursor MCP configuration for
@@ -390,11 +404,16 @@ func materializeCursorWorkdirMcpFile(taskCwd string, managedServers map[string]j
 	return effective, rollback, nil
 }
 
-// prepareOmpTaskMcp writes <taskCwd>/.omp/mcp.json for an OMP task without
-// clobbering user repository files. On non-restricted (owner) turns it refuses
-// to overwrite a pre-existing <taskCwd>/.omp/mcp.json. On restricted turns
-// (inside the daemon's sandbox dir) it saves any prior file and restores it on
-// cleanup.
+// prepareOmpTaskMcp materializes <taskCwd>/.omp/mcp.json for an OMP task while
+// safely preserving any pre-existing user repository entries and coordinating
+// concurrent tasks sharing taskCwd via refcounting.
+//
+//   - On owner (non-restricted) turns: merges managed servers with any existing
+//     <taskCwd>/.omp/mcp.json (preserving user-defined entries) and restores
+//     the exact original file byte-for-byte once the last active task releases.
+//   - On restricted turns (inside the daemon's sandbox dir): writes only the
+//     managed servers without merging host/prior entries and restores any prior
+//     file on cleanup.
 func prepareOmpTaskMcp(taskCwd string, mcpConfig json.RawMessage, restricted bool, _ map[string]string) (func(), error) {
 	noop := func() {}
 	if !hasManagedMcpConfig(mcpConfig) {
@@ -405,17 +424,17 @@ func prepareOmpTaskMcp(taskCwd string, mcpConfig json.RawMessage, restricted boo
 		return nil, errors.New("managed omp mcp_config requires a working directory")
 	}
 
-	servers, err := parseCursorManagedMcpServers(mcpConfig)
-	if err != nil {
-		return nil, err
-	}
-	payload, err := marshalCursorMcpConfig(servers)
+	managedServers, err := parseCursorManagedMcpServers(mcpConfig)
 	if err != nil {
 		return nil, err
 	}
 
 	ompDir := filepath.Join(trimmedCwd, ".omp")
 	mcpPath := filepath.Join(ompDir, "mcp.json")
+	stateKey := filepath.Clean(mcpPath)
+
+	ompMcpFileMu.Lock()
+	defer ompMcpFileMu.Unlock()
 
 	dirExisted := false
 	if info, statErr := os.Lstat(ompDir); statErr == nil {
@@ -430,53 +449,74 @@ func prepareOmpTaskMcp(taskCwd string, mcpConfig json.RawMessage, restricted boo
 		return nil, fmt.Errorf("stat %s: %w", ompDir, statErr)
 	}
 
-	var (
-		hadPrior  bool
-		priorData []byte
-		priorMode fs.FileMode
-	)
-	if info, statErr := os.Lstat(mcpPath); statErr == nil {
-		if !restricted {
-			return nil, fmt.Errorf("managed omp mcp_config would overwrite existing %s", mcpPath)
+	state := ompMcpFileStates[stateKey]
+	isNewState := state == nil
+	if isNewState {
+		var (
+			hadPrior  bool
+			priorData []byte
+			priorMode fs.FileMode
+		)
+		if info, statErr := os.Lstat(mcpPath); statErr == nil {
+			if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
+				return nil, fmt.Errorf("refusing to overwrite non-regular file %s", mcpPath)
+			}
+			raw, readErr := os.ReadFile(mcpPath)
+			if readErr != nil {
+				return nil, fmt.Errorf("read existing %s: %w", mcpPath, readErr)
+			}
+			hadPrior = true
+			priorData = raw
+			priorMode = info.Mode().Perm()
+			if priorMode == 0 {
+				priorMode = 0o600
+			}
+			if !restricted {
+				if _, parseErr := parseCursorManagedMcpServers(raw); parseErr != nil {
+					return nil, fmt.Errorf("parse existing %s: %w", mcpPath, parseErr)
+				}
+			}
+		} else if !errors.Is(statErr, fs.ErrNotExist) {
+			return nil, fmt.Errorf("stat %s: %w", mcpPath, statErr)
 		}
-		if info.Mode()&os.ModeSymlink != 0 || info.IsDir() {
-			return nil, fmt.Errorf("refusing to overwrite non-regular file %s", mcpPath)
+		state = &ompWorkdirMcpState{
+			dirExisted:  dirExisted,
+			hadPrior:    hadPrior,
+			priorData:   priorData,
+			priorMode:   priorMode,
+			restricted:  restricted,
+			activeTasks: make(map[uint64]map[string]json.RawMessage),
 		}
-		priorData, err = os.ReadFile(mcpPath)
-		if err != nil {
-			return nil, fmt.Errorf("read existing %s: %w", mcpPath, err)
-		}
-		hadPrior = true
-		priorMode = info.Mode().Perm()
-		if priorMode == 0 {
-			priorMode = 0o600
-		}
-	} else if !errors.Is(statErr, fs.ErrNotExist) {
-		return nil, fmt.Errorf("stat %s: %w", mcpPath, statErr)
 	}
 
-	if !dirExisted {
+	ompMcpNextToken++
+	token := ompMcpNextToken
+	clonedManaged := cloneRawMessageMap(managedServers)
+
+	payload, err := renderOmpMergedMcpConfig(state, token, clonedManaged)
+	if err != nil {
+		return nil, err
+	}
+
+	if isNewState && !state.dirExisted {
 		if err := os.MkdirAll(ompDir, 0o700); err != nil {
 			return nil, fmt.Errorf("create %s: %w", ompDir, err)
 		}
 	}
 
-	if !restricted {
+	if isNewState && !state.hadPrior {
 		f, err := os.OpenFile(mcpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 		if err != nil {
-			if !dirExisted {
+			if !state.dirExisted {
 				_ = os.Remove(ompDir)
 			}
-			if errors.Is(err, fs.ErrExist) {
-				return nil, fmt.Errorf("managed omp mcp_config would overwrite existing %s", mcpPath)
-			}
-			return nil, fmt.Errorf("write %s: %w", mcpPath, err)
+			return nil, fmt.Errorf("create %s: %w", mcpPath, err)
 		}
 		_, writeErr := f.Write(payload)
 		closeErr := f.Close()
 		if writeErr != nil || closeErr != nil {
 			_ = os.Remove(mcpPath)
-			if !dirExisted {
+			if !state.dirExisted {
 				_ = os.Remove(ompDir)
 			}
 			if writeErr != nil {
@@ -485,28 +525,99 @@ func prepareOmpTaskMcp(taskCwd string, mcpConfig json.RawMessage, restricted boo
 			return nil, fmt.Errorf("close %s: %w", mcpPath, closeErr)
 		}
 	} else {
-		if err := os.WriteFile(mcpPath, payload, 0o600); err != nil {
-			if !dirExisted {
+		perm := fs.FileMode(0o600)
+		if state.hadPrior && state.priorMode != 0 {
+			perm = state.priorMode
+		}
+		if err := writeFileAtomic(mcpPath, payload, perm); err != nil {
+			if isNewState && !state.dirExisted {
 				_ = os.Remove(ompDir)
 			}
 			return nil, fmt.Errorf("write %s: %w", mcpPath, err)
 		}
 	}
 
+	state.activeTasks[token] = clonedManaged
+	state.refCount++
+	if isNewState {
+		ompMcpFileStates[stateKey] = state
+	}
+
 	var cleanupOnce sync.Once
 	cleanup := func() {
 		cleanupOnce.Do(func() {
-			if hadPrior {
-				_ = os.WriteFile(mcpPath, priorData, priorMode)
+			ompMcpFileMu.Lock()
+			defer ompMcpFileMu.Unlock()
+			cur := ompMcpFileStates[stateKey]
+			if cur == nil {
+				return
+			}
+			delete(cur.activeTasks, token)
+			cur.refCount--
+			if cur.refCount > 0 {
+				if nextPayload, err := renderOmpMergedMcpConfig(cur, 0, nil); err == nil {
+					perm := fs.FileMode(0o600)
+					if cur.hadPrior && cur.priorMode != 0 {
+						perm = cur.priorMode
+					}
+					_ = writeFileAtomic(mcpPath, nextPayload, perm)
+				}
+				return
+			}
+			delete(ompMcpFileStates, stateKey)
+			if cur.hadPrior {
+				perm := cur.priorMode
+				if perm == 0 {
+					perm = 0o600
+				}
+				_ = writeFileAtomic(mcpPath, cur.priorData, perm)
 				return
 			}
 			_ = os.Remove(mcpPath)
-			if !dirExisted {
+			if !cur.dirExisted {
 				_ = os.Remove(ompDir)
 			}
 		})
 	}
 	return cleanup, nil
+}
+
+func renderOmpMergedMcpConfig(state *ompWorkdirMcpState, extraToken uint64, extraServers map[string]json.RawMessage) ([]byte, error) {
+	effective := make(map[string]json.RawMessage)
+	if !state.restricted && state.hadPrior {
+		priorServers, err := parseCursorManagedMcpServers(state.priorData)
+		if err != nil {
+			return nil, fmt.Errorf("parse prior omp mcp.json: %w", err)
+		}
+		for k, v := range priorServers {
+			effective[k] = v
+		}
+	}
+
+	tokens := make([]uint64, 0, len(state.activeTasks)+1)
+	for tok := range state.activeTasks {
+		tokens = append(tokens, tok)
+	}
+	sort.Slice(tokens, func(i, j int) bool { return tokens[i] < tokens[j] })
+	for _, tok := range tokens {
+		for k, v := range state.activeTasks[tok] {
+			effective[k] = v
+		}
+	}
+	if extraToken != 0 {
+		for k, v := range extraServers {
+			effective[k] = v
+		}
+	}
+	return marshalCursorMcpConfig(effective)
+}
+
+func cloneRawMessageMap(src map[string]json.RawMessage) map[string]json.RawMessage {
+	dst := make(map[string]json.RawMessage, len(src))
+	for k, v := range src {
+		dst[k] = append(json.RawMessage(nil), v...)
+	}
+	return dst
 }
 
 func hasManagedMcpConfig(raw json.RawMessage) bool {

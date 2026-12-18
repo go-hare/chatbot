@@ -110,6 +110,7 @@ type Daemon struct {
 	inUseCodexScopes     map[string]int      // scopeKey -> active owner turn count using reusable CODEX_HOME
 	activeCodexHomes     map[string]struct{} // active per-task CODEX_HOME dirs protected from pruning
 	activeWorkDirs       map[string]int      // refcounted active work/temp dirs protected from GC
+	cuaWrapperDirs       map[string]struct{} // deterministic CLI wrapper dirs cleaned up on Close
 	codexHomeMu          sync.Mutex          // serializes CODEX_HOME provisioning/sync
 	inFlightWG           sync.WaitGroup
 	probeFn              func(ctx context.Context, filter []string) []ProbedAgent
@@ -169,7 +170,11 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 
 	cuaDriver := CaptureCuaDriverConfigFromEnv()
 	if cuaDriver != nil {
-		logger.Info("cua-driver desktop automation configured", "bin", cuaDriver.BinaryPath, "socket", cuaDriver.SocketPath)
+		if cuaDriver.StateFilePath != "" {
+			logger.Info("cua-driver desktop automation configured (dynamic state)", "state_file", cuaDriver.StateFilePath)
+		} else {
+			logger.Info("cua-driver desktop automation configured", "bin", cuaDriver.BinaryPath, "socket", cuaDriver.SocketPath)
+		}
 	}
 
 	client := NewClient(cfg.ServerURL, cfg.Token)
@@ -231,6 +236,7 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 		inUseCodexScopes:       make(map[string]int),
 		activeCodexHomes:       make(map[string]struct{}),
 		activeWorkDirs:         make(map[string]int),
+		cuaWrapperDirs:         make(map[string]struct{}),
 		probeFn:                ProbeAgents,
 		scanSkillsFn:           ScanLocalSkills,
 		backendFactory:         agent.ResolveBackend,
@@ -242,6 +248,26 @@ func New(cfg Config, logger *slog.Logger) (*Daemon, error) {
 // or nil when running standalone without Electron's loopback bridge.
 func (d *Daemon) SidebarBrowser() *SidebarBrowserClient {
 	return d.sidebarBrowser
+}
+
+func (d *Daemon) resolveCuaDriverConfig() *CuaDriverConfig {
+	if d == nil {
+		return nil
+	}
+	return d.cuaDriver.Resolve()
+}
+
+func (d *Daemon) trackCuaWrapperDir(dir string) {
+	dir = strings.TrimSpace(dir)
+	if d == nil || dir == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.cuaWrapperDirs == nil {
+		d.cuaWrapperDirs = make(map[string]struct{})
+	}
+	d.cuaWrapperDirs[dir] = struct{}{}
+	d.mu.Unlock()
 }
 
 // Close releases background resources owned by the daemon (closing the warm
@@ -261,9 +287,14 @@ func (d *Daemon) Close() error {
 	d.mu.Lock()
 	homes := d.codexHomes
 	d.codexHomes = make(map[string]string)
+	wrapperDirs := d.cuaWrapperDirs
+	d.cuaWrapperDirs = make(map[string]struct{})
 	d.mu.Unlock()
 	for _, dir := range homes {
 		_ = cleanupManagedCodexHome(dir)
+	}
+	for dir := range wrapperDirs {
+		_ = os.RemoveAll(dir)
 	}
 	return closeErr
 }
@@ -1182,6 +1213,7 @@ func (d *Daemon) executeTaskWithHandle(parentCtx, taskCtx context.Context, taskC
 	askOptionsEnabled := false
 	scheduleToolsEnabled := false
 	cuaDriverEnabled := false
+	cuaDriverMode := CuaDriverPromptModeNone
 
 	if restricted {
 		sandboxDir, sandboxErr := EnsureNonOwnerSandboxDir(d.cfg.Workdir, task.GroupID)
@@ -1292,18 +1324,25 @@ func (d *Daemon) executeTaskWithHandle(parentCtx, taskCtx context.Context, taskC
 		}
 
 		// Security boundary: only owner turns receive bundled Cua Driver native
-		// desktop control (stdio MCP when supported + CLI PATH/socket).
-		if d.cuaDriver != nil {
-			ApplyCuaDriverCLIEnv(env, d.cuaDriver)
+		// desktop control (stdio MCP when supported + CLI PATH/wrapper/socket).
+		if activeCuaDriver := d.resolveCuaDriverConfig(); activeCuaDriver != nil {
+			if wrapperDir := applyCuaDriverCLIEnv(env, activeCuaDriver); wrapperDir != "" {
+				d.trackCuaWrapperDir(wrapperDir)
+			}
 			if supportsManagedMcp {
-				merged, mergeErr := MergeCuaDriverMcpConfig(mcpConfig, d.cuaDriver)
+				merged, mergeErr := MergeCuaDriverMcpConfig(mcpConfig, activeCuaDriver)
 				if mergeErr != nil {
 					taskLog.Warn("failed merging cua-driver into existing mcp_config", "error", mergeErr)
 				}
 				if len(merged) > 0 {
 					mcpConfig = merged
 					cuaDriverEnabled = true
+					cuaDriverMode = CuaDriverPromptModeMCP
+				} else {
+					cuaDriverMode = CuaDriverPromptModeCLI
 				}
+			} else {
+				cuaDriverMode = CuaDriverPromptModeCLI
 			}
 		}
 
@@ -1350,18 +1389,10 @@ func (d *Daemon) executeTaskWithHandle(parentCtx, taskCtx context.Context, taskC
 	if strings.EqualFold(platform, "omp") {
 		ompCleanup, ompErr := prepareOmpTaskMcp(taskCwd, mcpConfig, restricted, env)
 		if ompErr != nil {
-			if restricted || strings.TrimSpace(task.AgentConfig.MCPConfigJSON) != "" || !strings.Contains(ompErr.Error(), "would overwrite existing") {
-				d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare omp MCP config: %v", ompErr), string(taskfailure.ReasonEnvironmentPrepareFailed), false, "", time.Since(startedAt))
-				return
-			}
-			taskLog.Warn("skipping managed omp MCP injection to preserve existing repository .omp/mcp.json", "error", ompErr)
-			askOptionsEnabled = false
-			sidebarBrowserEnabled = false
-			scheduleToolsEnabled = false
-			cuaDriverEnabled = false
-		} else {
-			defer ompCleanup()
+			d.reportFailWithClient(taskClient, task.TaskID, fmt.Sprintf("prepare omp MCP config: %v", ompErr), string(taskfailure.ReasonEnvironmentPrepareFailed), false, "", time.Since(startedAt))
+			return
 		}
+		defer ompCleanup()
 	}
 
 	if strings.EqualFold(platform, "codex") && strings.TrimSpace(env["CODEX_HOME"]) == "" {
@@ -1533,6 +1564,7 @@ func (d *Daemon) executeTaskWithHandle(parentCtx, taskCtx context.Context, taskC
 		AskOptionsEnabled:     askOptionsEnabled,
 		ScheduleToolsEnabled:  scheduleToolsEnabled,
 		CuaDriverEnabled:      cuaDriverEnabled,
+		CuaDriverMode:         cuaDriverMode,
 	})
 
 	startCtx, startCancel := context.WithTimeout(taskCtx, 10*time.Second)

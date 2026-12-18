@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -299,7 +300,8 @@ func TestPrepareOmpTaskMcpOwnerAndRestricted(t *testing.T) {
 		t.Fatalf("expected cleanup to remove newly created empty .omp dir, stat err=%v", err)
 	}
 
-	// 3. Owner turn MUST NOT clobber an existing user repo .omp/mcp.json.
+	// 3. Owner turn merges with an existing user repo .omp/mcp.json (preserving
+	// user entries) and restores exact original bytes on cleanup.
 	repoCwd := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(repoCwd, ".omp"), 0o755); err != nil {
 		t.Fatal(err)
@@ -309,15 +311,25 @@ func TestPrepareOmpTaskMcpOwnerAndRestricted(t *testing.T) {
 	if err := os.WriteFile(repoFile, []byte(repoOrig), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := prepareOmpTaskMcp(repoCwd, cfg, false, nil); err == nil {
-		t.Fatal("expected owner prepareOmpTaskMcp to refuse overwriting existing .omp/mcp.json")
+	cleanupMerge, err := prepareOmpTaskMcp(repoCwd, cfg, false, nil)
+	if err != nil {
+		t.Fatalf("prepareOmpTaskMcp(owner existing merge): %v", err)
 	}
-	after, _ := os.ReadFile(repoFile)
-	if string(after) != repoOrig {
-		t.Fatalf("existing user .omp/mcp.json was modified: got %q, want %q", string(after), repoOrig)
+	duringMerge, err := os.ReadFile(repoFile)
+	if err != nil {
+		t.Fatalf("read merged .omp/mcp.json: %v", err)
+	}
+	if !strings.Contains(string(duringMerge), `"user-owned"`) || !strings.Contains(string(duringMerge), `"demo-bin"`) {
+		t.Fatalf("merged .omp/mcp.json must include both user and managed entries, got %s", string(duringMerge))
+	}
+	cleanupMerge()
+	after, err := os.ReadFile(repoFile)
+	if err != nil || string(after) != repoOrig {
+		t.Fatalf("existing user .omp/mcp.json not restored byte-for-byte: got %q, want %q, err=%v", string(after), repoOrig, err)
 	}
 
-	// 4. Restricted turn in sandbox may overwrite and restores prior file on cleanup.
+	// 4. Restricted turn in sandbox may overwrite without merging prior entries
+	// and restores prior file on cleanup.
 	sandboxCwd := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(sandboxCwd, ".omp"), 0o700); err != nil {
 		t.Fatal(err)
@@ -332,12 +344,100 @@ func TestPrepareOmpTaskMcpOwnerAndRestricted(t *testing.T) {
 		t.Fatalf("prepareOmpTaskMcp(restricted): %v", err)
 	}
 	during, _ := os.ReadFile(sandboxFile)
-	if !strings.Contains(string(during), `"demo-bin"`) {
-		t.Fatalf("expected restricted sandbox .omp/mcp.json to contain task config, got %q", string(during))
+	if !strings.Contains(string(during), `"demo-bin"`) || strings.Contains(string(during), `"prior"`) {
+		t.Fatalf("expected restricted sandbox .omp/mcp.json to contain only task config, got %q", string(during))
 	}
 	cleanupSandbox()
 	restored, _ := os.ReadFile(sandboxFile)
 	if string(restored) != prior {
 		t.Fatalf("expected restricted cleanup to restore prior file %q, got %q", prior, string(restored))
+	}
+}
+
+func TestPrepareOmpTaskMcpConcurrentMergeAndRefcountRestore(t *testing.T) {
+	cfgA := json.RawMessage(`{"mcpServers":{"task-a":{"command":"bin-a"}}}`)
+	cfgB := json.RawMessage(`{"mcpServers":{"task-b":{"command":"bin-b"}}}`)
+
+	// Case 1: Concurrent owner tasks sharing a repo with existing .omp/mcp.json.
+	repoCwd := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(repoCwd, ".omp"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	repoFile := filepath.Join(repoCwd, ".omp", "mcp.json")
+	repoOrig := `{"mcpServers":{"user-owned":{"command":"keep-me"}}}`
+	if err := os.WriteFile(repoFile, []byte(repoOrig), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanupA, err := prepareOmpTaskMcp(repoCwd, cfgA, false, nil)
+	if err != nil {
+		t.Fatalf("prepareOmpTaskMcp(task A): %v", err)
+	}
+	cleanupB, err := prepareOmpTaskMcp(repoCwd, cfgB, false, nil)
+	if err != nil {
+		t.Fatalf("prepareOmpTaskMcp(task B concurrent): %v", err)
+	}
+
+	bothRaw, err := os.ReadFile(repoFile)
+	if err != nil {
+		t.Fatalf("read concurrent .omp/mcp.json: %v", err)
+	}
+	for _, want := range []string{`"user-owned"`, `"task-a"`, `"task-b"`} {
+		if !strings.Contains(string(bothRaw), want) {
+			t.Fatalf("concurrent .omp/mcp.json missing %s:\n%s", want, string(bothRaw))
+		}
+	}
+
+	// Releasing task A while task B is still active keeps user-owned + task-b intact.
+	cleanupA()
+	afterA, err := os.ReadFile(repoFile)
+	if err != nil {
+		t.Fatalf("read .omp/mcp.json after task A cleanup: %v", err)
+	}
+	if !strings.Contains(string(afterA), `"user-owned"`) || !strings.Contains(string(afterA), `"task-b"`) {
+		t.Fatalf("expected user-owned and task-b to remain after task A release, got %s", string(afterA))
+	}
+	if strings.Contains(string(afterA), `"task-a"`) {
+		t.Fatalf("expected task-a to be removed after task A release, got %s", string(afterA))
+	}
+
+	// Releasing task B restores original file byte-for-byte.
+	cleanupB()
+	restored, err := os.ReadFile(repoFile)
+	if err != nil || string(restored) != repoOrig {
+		t.Fatalf("expected original .omp/mcp.json restored after last release, got %q want %q (err=%v)", string(restored), repoOrig, err)
+	}
+
+	// Case 2: Parallel goroutines sharing a fresh workdir under -race.
+	freshCwd := t.TempDir()
+	const workers = 6
+	var wg sync.WaitGroup
+	errs := make(chan error, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			c := cfgA
+			if idx%2 == 1 {
+				c = cfgB
+			}
+			cleanup, err := prepareOmpTaskMcp(freshCwd, c, false, nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			cleanup()
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent prepareOmpTaskMcp failed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(freshCwd, ".omp", "mcp.json")); !os.IsNotExist(err) {
+		t.Fatalf("expected fresh .omp/mcp.json removed after all workers finished, stat err=%v", err)
+	}
+	if _, err := os.Stat(filepath.Join(freshCwd, ".omp")); !os.IsNotExist(err) {
+		t.Fatalf("expected newly created .omp dir removed after all workers finished, stat err=%v", err)
 	}
 }

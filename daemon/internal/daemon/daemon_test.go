@@ -2982,6 +2982,7 @@ func TestExecuteTaskRuntimeMcpInheritanceAndNonOwnerIsolation(t *testing.T) {
 	t.Setenv("CODEX_HOME", "")
 	t.Setenv(EnvSidebarBrowserURL, "")
 	t.Setenv(EnvSidebarBrowserToken, "")
+	t.Setenv(EnvCuaDriverStateFile, "")
 	t.Setenv(EnvCuaDriverBin, "")
 	t.Setenv(EnvCuaDriverSocket, "")
 
@@ -3427,6 +3428,7 @@ func TestDaemonClaudeProjectAndLocalMcpInheritanceVsNonOwnerIsolation(t *testing
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv(EnvSidebarBrowserURL, "")
 	t.Setenv(EnvSidebarBrowserToken, "")
+	t.Setenv(EnvCuaDriverStateFile, "")
 	t.Setenv(EnvCuaDriverBin, "")
 	t.Setenv(EnvCuaDriverSocket, "")
 
@@ -3902,6 +3904,7 @@ func TestDaemonProviderManagedMcpGating(t *testing.T) {
 	type captured struct {
 		prompt    string
 		mcpConfig json.RawMessage
+		env       map[string]string
 	}
 	var (
 		mu   sync.Mutex
@@ -3910,10 +3913,15 @@ func TestDaemonProviderManagedMcpGating(t *testing.T) {
 	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
 		return &fakeBackend{
 			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				envCopy := make(map[string]string, len(acfg.Env))
+				for k, v := range acfg.Env {
+					envCopy[k] = v
+				}
 				mu.Lock()
 				seen[acfg.TaskID] = captured{
 					prompt:    prompt,
 					mcpConfig: append(json.RawMessage(nil), opts.McpConfig...),
+					env:       envCopy,
 				}
 				mu.Unlock()
 				msgCh := make(chan agent.Message)
@@ -3927,15 +3935,19 @@ func TestDaemonProviderManagedMcpGating(t *testing.T) {
 	}
 
 	for _, tc := range []struct {
-		taskID    string
-		runtimeID string
-		platform  string
-		wantMcp   bool
+		taskID      string
+		runtimeID   string
+		platform    string
+		isOwnerTurn bool
+		wantMcp     bool
+		wantCuaCLI  bool
 	}{
-		{"task-gate-copilot", "rt-copilot", "copilot", false},
-		{"task-gate-antigravity", "rt-antigravity", "antigravity", false},
-		{"task-gate-pi-old", "rt-pi-old", "pi", false},
-		{"task-gate-claude", "rt-claude", "claude", true},
+		{"task-gate-copilot", "rt-copilot", "copilot", true, false, true},
+		{"task-gate-antigravity", "rt-antigravity", "antigravity", true, false, true},
+		{"task-gate-pi-old", "rt-pi-old", "pi", true, false, true},
+		{"task-gate-claude", "rt-claude", "claude", true, true, false},
+		{"task-gate-guest-antigravity", "rt-antigravity", "antigravity", false, false, false},
+		{"task-gate-guest-claude", "rt-claude", "claude", false, false, false},
 	} {
 		d.executeTask(context.Background(), protocol.DaemonTask{
 			TaskID:      tc.taskID,
@@ -3944,12 +3956,24 @@ func TestDaemonProviderManagedMcpGating(t *testing.T) {
 			Platform:    tc.platform,
 			GroupID:     "grp-gate",
 			Prompt:      "hello",
-			IsOwnerTurn: true,
+			IsOwnerTurn: tc.isOwnerTurn,
 		})
 
 		mu.Lock()
 		got := seen[tc.taskID]
 		mu.Unlock()
+
+		if !tc.isOwnerTurn {
+			for _, forbidden := range []string{"chatbot_browser_open_tab", "chatbot_ask_options", "chatbot_schedule_create", "chatbot_desktop", "cua-driver", "Native Desktop Control"} {
+				if strings.Contains(got.prompt, forbidden) {
+					t.Fatalf("non-owner %s prompt must not advertise %q:\n%s", tc.platform, forbidden, got.prompt)
+				}
+			}
+			if got.env["CUA_DRIVER_SOCKET"] != "" || strings.Contains(got.env["PATH"], cuaDriverWrapperDirPrefix) {
+				t.Fatalf("non-owner %s must not receive CUA CLI env/wrapper, got env=%v", tc.platform, got.env)
+			}
+			continue
+		}
 
 		if !tc.wantMcp {
 			if len(bytes.TrimSpace(got.mcpConfig)) != 0 {
@@ -3960,6 +3984,16 @@ func TestDaemonProviderManagedMcpGating(t *testing.T) {
 					t.Fatalf("%s prompt must not advertise %q:\n%s", tc.platform, forbidden, got.prompt)
 				}
 			}
+			if tc.wantCuaCLI {
+				for _, want := range []string{"cua-driver list-tools", "cua-driver describe <tool>", "cua-driver call <tool>"} {
+					if !strings.Contains(got.prompt, want) {
+						t.Fatalf("%s CLI-mode owner prompt missing %q:\n%s", tc.platform, want, got.prompt)
+					}
+				}
+				if got.env["CUA_DRIVER_SOCKET"] == "" || !strings.Contains(got.env["PATH"], cuaDriverWrapperDirPrefix) {
+					t.Fatalf("%s CLI-mode owner turn missing CUA wrapper/socket env: %v", tc.platform, got.env)
+				}
+			}
 		} else {
 			if !strings.Contains(string(got.mcpConfig), SidebarBrowserMcpServerName) || !strings.Contains(string(got.mcpConfig), CuaDriverMcpServer) {
 				t.Fatalf("%s expected managed MCP servers, got %s", tc.platform, string(got.mcpConfig))
@@ -3967,7 +4001,152 @@ func TestDaemonProviderManagedMcpGating(t *testing.T) {
 			if !strings.Contains(got.prompt, "chatbot_browser_open_tab") || !strings.Contains(got.prompt, "chatbot_desktop") {
 				t.Fatalf("%s prompt missing MCP capability sections:\n%s", tc.platform, got.prompt)
 			}
+			if got.env["CUA_DRIVER_SOCKET"] == "" || !strings.Contains(got.env["PATH"], cuaDriverWrapperDirPrefix) {
+				t.Fatalf("%s MCP-mode owner turn missing CUA wrapper/socket env: %v", tc.platform, got.env)
+			}
 		}
+	}
+}
+
+func TestDaemonDynamicCuaDriverStateFilePerTurnAndCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	fakeCuaBin := filepath.Join(tmp, "cua-driver")
+	if err := os.WriteFile(fakeCuaBin, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fakeSock := filepath.Join(tmp, "cua.sock")
+	if err := os.WriteFile(fakeSock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stateFile := filepath.Join(tmp, "cua-state.json")
+	writeState := func(enabled, running bool, sock string) {
+		t.Helper()
+		raw, err := json.Marshal(map[string]any{
+			"enabled":    enabled,
+			"running":    running,
+			"binaryPath": fakeCuaBin,
+			"socketPath": sock,
+			"generation": 1,
+			"pid":        1234,
+			"updatedAt":  "2026-12-18T00:00:00Z",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(stateFile, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Start daemon while desktop control is toggled OFF.
+	writeState(false, false, fakeSock)
+	t.Setenv(EnvCuaDriverStateFile, stateFile)
+	t.Setenv(EnvCuaDriverBin, "")
+	t.Setenv(EnvCuaDriverSocket, "")
+
+	gw := newMockGateway(t)
+	d, err := New(Config{
+		ServerURL:          gw.server.URL,
+		Token:              "pat_test_token",
+		DaemonID:           "daemon-cua-dynamic",
+		Workdir:            t.TempDir(),
+		MaxConcurrency:     1,
+		PollInterval:       5 * time.Second,
+		HeartbeatInterval:  5 * time.Second,
+		EventFlushInterval: 20 * time.Millisecond,
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	if err != nil {
+		t.Fatalf("daemon.New: %v", err)
+	}
+
+	d.mu.Lock()
+	d.runtimes["rt-claude"] = runtimeBinding{runtimeID: "rt-claude", agentID: "agent-claude", platform: "claude", version: "2.1.100"}
+	d.runtimes["rt-agy"] = runtimeBinding{runtimeID: "rt-agy", agentID: "agent-agy", platform: "antigravity", version: "1.4.10"}
+	d.mu.Unlock()
+
+	type turnSnap struct {
+		prompt    string
+		mcpConfig string
+		env       map[string]string
+	}
+	var (
+		mu    sync.Mutex
+		snaps = make(map[string]turnSnap)
+	)
+	d.backendFactory = func(provider string, acfg agent.Config) (agent.Backend, error) {
+		return &fakeBackend{
+			run: func(ctx context.Context, prompt string, opts agent.ExecOptions) (*agent.Session, error) {
+				envCopy := make(map[string]string, len(acfg.Env))
+				for k, v := range acfg.Env {
+					envCopy[k] = v
+				}
+				mu.Lock()
+				snaps[acfg.TaskID] = turnSnap{
+					prompt:    prompt,
+					mcpConfig: string(opts.McpConfig),
+					env:       envCopy,
+				}
+				mu.Unlock()
+				msgCh := make(chan agent.Message)
+				close(msgCh)
+				resCh := make(chan agent.Result, 1)
+				resCh <- agent.Result{Status: "completed", Output: "ok"}
+				close(resCh)
+				return &agent.Session{Messages: msgCh, Result: resCh}, nil
+			},
+		}, nil
+	}
+
+	// Turn 1: disabled -> no desktop control MCP/CLI/env.
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID: "turn-off", RuntimeID: "rt-claude", AgentID: "agent-claude", Platform: "claude",
+		GroupID: "grp-1", Prompt: "hi", IsOwnerTurn: true,
+	})
+	if strings.Contains(snaps["turn-off"].mcpConfig, CuaDriverMcpServer) || strings.Contains(snaps["turn-off"].prompt, "chatbot_desktop") || snaps["turn-off"].env["CUA_DRIVER_SOCKET"] != "" {
+		t.Fatalf("turn-off unexpectedly enabled desktop control: %+v", snaps["turn-off"])
+	}
+
+	// Turn 2: dynamically toggled ON without restarting daemon -> MCP for claude + CLI for antigravity.
+	writeState(true, true, fakeSock)
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID: "turn-on-claude", RuntimeID: "rt-claude", AgentID: "agent-claude", Platform: "claude",
+		GroupID: "grp-1", Prompt: "hi", IsOwnerTurn: true,
+	})
+	if !strings.Contains(snaps["turn-on-claude"].mcpConfig, CuaDriverMcpServer) || !strings.Contains(snaps["turn-on-claude"].mcpConfig, fakeSock) {
+		t.Fatalf("turn-on-claude missing live socket MCP config: %s", snaps["turn-on-claude"].mcpConfig)
+	}
+	if !strings.Contains(snaps["turn-on-claude"].prompt, "MCP server: chatbot_desktop") {
+		t.Fatalf("turn-on-claude missing MCP prompt guidance")
+	}
+
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID: "turn-on-agy", RuntimeID: "rt-agy", AgentID: "agent-agy", Platform: "antigravity",
+		GroupID: "grp-1", Prompt: "hi", IsOwnerTurn: true,
+	})
+	if !strings.Contains(snaps["turn-on-agy"].prompt, "cua-driver list-tools") || snaps["turn-on-agy"].env["CUA_DRIVER_SOCKET"] != fakeSock {
+		t.Fatalf("turn-on-agy missing CLI-mode desktop control: %+v", snaps["turn-on-agy"])
+	}
+	wrapperDir := filepath.SplitList(snaps["turn-on-agy"].env["PATH"])[0]
+	if !strings.Contains(wrapperDir, cuaDriverWrapperDirPrefix) {
+		t.Fatalf("expected wrapper dir first on PATH, got %q", snaps["turn-on-agy"].env["PATH"])
+	}
+
+	// Turn 3: stopped (running=false) -> immediately disabled, NEVER falls back to --direct.
+	writeState(true, false, fakeSock)
+	d.executeTask(context.Background(), protocol.DaemonTask{
+		TaskID: "turn-stopped", RuntimeID: "rt-claude", AgentID: "agent-claude", Platform: "claude",
+		GroupID: "grp-1", Prompt: "hi", IsOwnerTurn: true,
+	})
+	if strings.Contains(snaps["turn-stopped"].mcpConfig, CuaDriverMcpServer) || strings.Contains(snaps["turn-stopped"].mcpConfig, "--direct") {
+		t.Fatalf("turn-stopped must not inject chatbot_desktop or --direct: %s", snaps["turn-stopped"].mcpConfig)
+	}
+
+	// Daemon.Close removes the tracked CLI wrapper directory.
+	if err := d.Close(); err != nil {
+		t.Fatalf("d.Close: %v", err)
+	}
+	if _, err := os.Stat(wrapperDir); !os.IsNotExist(err) {
+		t.Fatalf("expected d.Close to remove wrapperDir %s, stat err=%v", wrapperDir, err)
 	}
 }
 

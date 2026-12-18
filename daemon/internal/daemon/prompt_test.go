@@ -420,17 +420,42 @@ func TestBuildChatPromptWithCuaDriverOptions(t *testing.T) {
 	withoutCua := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
 		CuaDriverEnabled: false,
 	})
-	if strings.Contains(withoutCua, "MCP server: chatbot_desktop") {
-		t.Errorf("prompt with CuaDriverEnabled=false must not mention chatbot_desktop:\n%s", withoutCua)
+	if strings.Contains(withoutCua, "MCP server: chatbot_desktop") || strings.Contains(withoutCua, "cua-driver") {
+		t.Errorf("prompt with CuaDriverEnabled=false must not mention desktop control:\n%s", withoutCua)
+	}
+
+	withCuaCLI := BuildChatPromptWithOptions(ownerTask, BuildChatPromptOptions{
+		CuaDriverMode: CuaDriverPromptModeCLI,
+	})
+	for _, want := range []string{
+		"Native Desktop Control (CLI: cua-driver):",
+		"cua-driver list-tools",
+		"cua-driver describe <tool>",
+		"cua-driver call <tool> '<json>'",
+		"本地运行环境 -> 桌面操控",
+	} {
+		if !strings.Contains(withCuaCLI, want) {
+			t.Errorf("owner CLI desktop-control prompt missing %q:\n%s", want, withCuaCLI)
+		}
+	}
+	if strings.Contains(withCuaCLI, "chatbot_desktop") {
+		t.Errorf("CLI desktop-control prompt must not advertise MCP server chatbot_desktop:\n%s", withCuaCLI)
 	}
 
 	nonOwnerTask := ownerTask
 	nonOwnerTask.IsOwnerTurn = false
 	nonOwnerPrompt := BuildChatPromptWithOptions(nonOwnerTask, BuildChatPromptOptions{
 		CuaDriverEnabled: true,
+		CuaDriverMode:    CuaDriverPromptModeMCP,
 	})
-	if strings.Contains(nonOwnerPrompt, "MCP server: chatbot_desktop") {
-		t.Errorf("non-owner prompt must never include chatbot_desktop even if option is true:\n%s", nonOwnerPrompt)
+	if strings.Contains(nonOwnerPrompt, "MCP server: chatbot_desktop") || strings.Contains(nonOwnerPrompt, "cua-driver") {
+		t.Errorf("non-owner prompt must never include desktop control even if option is true:\n%s", nonOwnerPrompt)
+	}
+	nonOwnerCLIPrompt := BuildChatPromptWithOptions(nonOwnerTask, BuildChatPromptOptions{
+		CuaDriverMode: CuaDriverPromptModeCLI,
+	})
+	if strings.Contains(nonOwnerCLIPrompt, "cua-driver") || strings.Contains(nonOwnerCLIPrompt, "Native Desktop Control") {
+		t.Errorf("non-owner prompt must never include CLI desktop control even if CuaDriverMode=cli:\n%s", nonOwnerCLIPrompt)
 	}
 	if !strings.Contains(nonOwnerPrompt, "non-owner chat participant") {
 		t.Errorf("non-owner prompt must retain safety reminder:\n%s", nonOwnerPrompt)
