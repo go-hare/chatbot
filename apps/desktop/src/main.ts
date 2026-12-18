@@ -267,8 +267,15 @@ function parseSyncAccountUserIdArg(value: unknown): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+let isDesktopDevMode = false;
+
 function setupApplicationMenu(isDevMode: boolean, onQuit: () => void): void {
+  isDesktopDevMode = isDevMode;
   const isMac = process.platform === 'darwin';
+  if (!isMac) {
+    Menu.setApplicationMenu(null);
+    return;
+  }
   const viewSubmenu: MenuItemConstructorOptions[] = [
     {
       label: '重新加载',
@@ -562,15 +569,20 @@ function createMainWindow(): BaseWindow {
     minHeight: 640,
     backgroundColor: OPAQUE_SURFACE_COLOR,
     title: 'ChatBot',
-    autoHideMenuBar: process.platform === 'win32',
     ...(appIconPath ? { icon: appIconPath } : {}),
     ...(isMac
       ? {
           titleBarStyle: 'hiddenInset' as const,
           trafficLightPosition: { x: 16, y: 18 },
         }
-      : {}),
+      : {
+          autoHideMenuBar: true,
+        }),
   });
+  if (!isMac) {
+    win.setMenuBarVisibility(false);
+    win.removeMenu();
+  }
 
   const clipLayer = new View();
   clipLayer.setBackgroundColor(OPAQUE_SURFACE_COLOR);
@@ -586,6 +598,60 @@ function createMainWindow(): BaseWindow {
     },
   });
   primaryHubView.setBackgroundColor(OPAQUE_SURFACE_COLOR);
+
+  if (!isMac) {
+    primaryHubView.webContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown' || input.isAutoRepeat) {
+        return;
+      }
+      const key = input.key.toLowerCase();
+      const hasCtrlOnly = input.control && !input.alt && !input.meta;
+
+      if (hasCtrlOnly && key === 'r') {
+        event.preventDefault();
+        if (input.shift) {
+          primaryHubView.webContents.reloadIgnoringCache();
+        } else {
+          primaryHubView.webContents.reload();
+        }
+        return;
+      }
+      if (hasCtrlOnly && !input.shift && key === '0') {
+        event.preventDefault();
+        primaryHubView.webContents.setZoomLevel(0);
+        return;
+      }
+      if (hasCtrlOnly && (key === '=' || key === '+')) {
+        event.preventDefault();
+        const nextZoom = Math.min(5, primaryHubView.webContents.getZoomLevel() + 0.5);
+        primaryHubView.webContents.setZoomLevel(nextZoom);
+        return;
+      }
+      if (hasCtrlOnly && !input.shift && key === '-') {
+        event.preventDefault();
+        const nextZoom = Math.max(-5, primaryHubView.webContents.getZoomLevel() - 0.5);
+        primaryHubView.webContents.setZoomLevel(nextZoom);
+        return;
+      }
+      if (!input.control && !input.alt && !input.meta && !input.shift && input.key === 'F11') {
+        event.preventDefault();
+        if (!win.isDestroyed()) {
+          win.setFullScreen(!win.isFullScreen());
+        }
+        return;
+      }
+      const allowDevTools =
+        isDesktopDevMode || process.env.CHATBOT_DESKTOP_DEVTOOLS === '1';
+      if (
+        allowDevTools &&
+        ((hasCtrlOnly && input.shift && key === 'i') ||
+          (!input.control && !input.alt && !input.meta && !input.shift && input.key === 'F12'))
+      ) {
+        event.preventDefault();
+        primaryHubView.webContents.toggleDevTools();
+      }
+    });
+  }
 
   win.contentView.addChildView(clipLayer);
   win.contentView.addChildView(primaryHubView);
