@@ -173,15 +173,14 @@ const DAEMON_STATE_META: Readonly<
   },
 };
 
+interface DesktopControlBadgeMeta {
+  readonly label: string;
+  readonly dotClass: string;
+  readonly pillClass: string;
+}
+
 const CUA_DRIVER_STATE_META: Readonly<
-  Record<
-    CuaDriverRunState,
-    {
-      readonly label: string;
-      readonly dotClass: string;
-      readonly pillClass: string;
-    }
-  >
+  Record<CuaDriverRunState, DesktopControlBadgeMeta>
 > = {
   running: {
     label: '运行中',
@@ -199,7 +198,7 @@ const CUA_DRIVER_STATE_META: Readonly<
     pillClass: 'bg-surface-hover text-ink-muted',
   },
   unavailable: {
-    label: '未安装',
+    label: '未内置',
     dotClass: 'bg-ink-subtle/60',
     pillClass: 'bg-surface-hover text-ink-muted',
   },
@@ -209,6 +208,51 @@ const CUA_DRIVER_STATE_META: Readonly<
     pillClass: 'bg-danger-bg text-danger',
   },
 };
+
+const DESKTOP_CONTROL_NEEDS_PERMISSION_META: DesktopControlBadgeMeta = {
+  label: '需授权',
+  dotClass: 'bg-status-warn',
+  pillClass: 'bg-status-warn-bg text-status-warn-ink',
+};
+
+const DESKTOP_CONTROL_CHECK_FAILED_META: DesktopControlBadgeMeta = {
+  label: '检测失败',
+  dotClass: 'bg-danger',
+  pillClass: 'bg-danger-bg text-danger',
+};
+
+const DESKTOP_CONTROL_BRAND_RE =
+  /desktop:cua-driver:[a-z-]+|(?:chatbot[_-])?cua[-_\s]?driver(?:[_-][a-z]+)?(?:\.exe)?|\bcua\b/gi;
+
+function sanitizeDesktopControlMessage(message: string): string {
+  return message.replace(DESKTOP_CONTROL_BRAND_RE, '桌面操控组件');
+}
+
+function isMissingDesktopControlPermissions(
+  status: CuaDriverStatus | null
+): boolean {
+  if (!status || !status.permissions.platformNeedsGrant) {
+    return false;
+  }
+  return (
+    !status.permissions.accessibility || !status.permissions.screenRecording
+  );
+}
+
+function resolveDesktopControlBadgeMeta(
+  status: CuaDriverStatus | null
+): DesktopControlBadgeMeta {
+  if (!status) {
+    return DESKTOP_CONTROL_CHECK_FAILED_META;
+  }
+  if (
+    status.state === 'running' &&
+    isMissingDesktopControlPermissions(status)
+  ) {
+    return DESKTOP_CONTROL_NEEDS_PERMISSION_META;
+  }
+  return CUA_DRIVER_STATE_META[status.state];
+}
 
 function resolveErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof Error && error.message.trim().length > 0) {
@@ -256,6 +300,8 @@ export function SettingsRuntimesPage({
   const [cuaStatus, setCuaStatus] = useState<CuaDriverStatus | null>(null);
   const [cuaBusy, setCuaBusy] = useState(false);
   const [cuaError, setCuaError] = useState<string | null>(null);
+  const prevCuaPermissionsMissingRef = useRef(false);
+  const cuaRefreshingPermissionsRef = useRef(false);
 
   const [createdToken, setCreatedToken] =
     useState<CreatedPersonalAccessToken | null>(null);
@@ -323,19 +369,54 @@ export function SettingsRuntimesPage({
       .getStatus()
       .then((status) => {
         if (active) {
+          prevCuaPermissionsMissingRef.current =
+            isMissingDesktopControlPermissions(status);
           setCuaStatus(status);
+          setCuaError(null);
         }
       })
       .catch((error: unknown) => {
         if (active) {
-          setCuaError(resolveErrorMessage(error, '读取桌面操控服务状态失败。'));
+          setCuaError(
+            sanitizeDesktopControlMessage(
+              resolveErrorMessage(error, '读取桌面操控服务状态失败。')
+            )
+          );
         }
       });
 
     const unsubscribe = cuaDriverBridge.onStatusChange((nextStatus) => {
-      if (active) {
-        setCuaStatus(nextStatus);
-        setCuaError(null);
+      if (!active) {
+        return;
+      }
+      const wasMissing = prevCuaPermissionsMissingRef.current;
+      const nowMissing = isMissingDesktopControlPermissions(nextStatus);
+      prevCuaPermissionsMissingRef.current = nowMissing;
+      setCuaStatus(nextStatus);
+      setCuaError(null);
+
+      if (
+        nextStatus.state === 'running' &&
+        wasMissing &&
+        !nowMissing &&
+        !cuaRefreshingPermissionsRef.current
+      ) {
+        cuaRefreshingPermissionsRef.current = true;
+        void cuaDriverBridge
+          .refreshPermissions()
+          .then((refreshed) => {
+            if (active) {
+              prevCuaPermissionsMissingRef.current =
+                isMissingDesktopControlPermissions(refreshed);
+              setCuaStatus(refreshed);
+            }
+          })
+          .catch(() => {
+            // Keep the latest status snapshot if background refresh fails.
+          })
+          .finally(() => {
+            cuaRefreshingPermissionsRef.current = false;
+          });
       }
     });
     return () => {
@@ -343,6 +424,28 @@ export function SettingsRuntimesPage({
       unsubscribe();
     };
   }, [cuaDriverBridge]);
+
+  const handleRecheckCuaStatus = useCallback(async () => {
+    if (!cuaDriverBridge || cuaBusy) {
+      return;
+    }
+    setCuaBusy(true);
+    try {
+      const next = await cuaDriverBridge.getStatus();
+      prevCuaPermissionsMissingRef.current =
+        isMissingDesktopControlPermissions(next);
+      setCuaStatus(next);
+      setCuaError(null);
+    } catch (error: unknown) {
+      setCuaError(
+        sanitizeDesktopControlMessage(
+          resolveErrorMessage(error, '读取桌面操控服务状态失败。')
+        )
+      );
+    } finally {
+      setCuaBusy(false);
+    }
+  }, [cuaDriverBridge, cuaBusy]);
 
   const handleToggleCuaDriver = useCallback(async () => {
     if (!cuaDriverBridge || !cuaStatus || cuaBusy) {
@@ -352,13 +455,41 @@ export function SettingsRuntimesPage({
     setCuaError(null);
     try {
       const next = await cuaDriverBridge.setEnabled(!cuaStatus.enabled);
+      prevCuaPermissionsMissingRef.current =
+        isMissingDesktopControlPermissions(next);
       setCuaStatus(next);
     } catch (error: unknown) {
-      setCuaError(resolveErrorMessage(error, '切换桌面操控服务状态失败。'));
+      setCuaError(
+        sanitizeDesktopControlMessage(
+          resolveErrorMessage(error, '切换桌面操控服务状态失败。')
+        )
+      );
     } finally {
       setCuaBusy(false);
     }
   }, [cuaDriverBridge, cuaStatus, cuaBusy]);
+
+  const handleRetryStartCuaDriver = useCallback(async () => {
+    if (!cuaDriverBridge || cuaBusy) {
+      return;
+    }
+    setCuaBusy(true);
+    setCuaError(null);
+    try {
+      const next = await cuaDriverBridge.setEnabled(true);
+      prevCuaPermissionsMissingRef.current =
+        isMissingDesktopControlPermissions(next);
+      setCuaStatus(next);
+    } catch (error: unknown) {
+      setCuaError(
+        sanitizeDesktopControlMessage(
+          resolveErrorMessage(error, '重试启动桌面操控服务失败。')
+        )
+      );
+    } finally {
+      setCuaBusy(false);
+    }
+  }, [cuaDriverBridge, cuaBusy]);
 
   const handleOpenCuaPermissions = useCallback(
     async (kind: CuaDriverPermissionKind) => {
@@ -369,7 +500,11 @@ export function SettingsRuntimesPage({
       try {
         await cuaDriverBridge.openPermissions(kind);
       } catch (error: unknown) {
-        setCuaError(resolveErrorMessage(error, '打开系统权限设置失败。'));
+        setCuaError(
+          sanitizeDesktopControlMessage(
+            resolveErrorMessage(error, '打开系统权限设置失败。')
+          )
+        );
       }
     },
     [cuaDriverBridge]
@@ -381,15 +516,48 @@ export function SettingsRuntimesPage({
     }
     setCuaBusy(true);
     setCuaError(null);
+    cuaRefreshingPermissionsRef.current = true;
     try {
       const next = await cuaDriverBridge.refreshPermissions();
+      prevCuaPermissionsMissingRef.current =
+        isMissingDesktopControlPermissions(next);
       setCuaStatus(next);
     } catch (error: unknown) {
-      setCuaError(resolveErrorMessage(error, '刷新系统权限状态失败。'));
+      setCuaError(
+        sanitizeDesktopControlMessage(
+          resolveErrorMessage(error, '刷新系统权限状态失败。')
+        )
+      );
     } finally {
+      cuaRefreshingPermissionsRef.current = false;
       setCuaBusy(false);
     }
   }, [cuaDriverBridge, cuaBusy]);
+
+  const cuaNeedsPermission = isMissingDesktopControlPermissions(cuaStatus);
+
+  useEffect(() => {
+    if (
+      !cuaDriverBridge ||
+      cuaStatus?.state !== 'running' ||
+      !cuaNeedsPermission ||
+      typeof window === 'undefined'
+    ) {
+      return;
+    }
+    const handleWindowFocus = () => {
+      void handleRefreshCuaPermissions();
+    };
+    window.addEventListener('focus', handleWindowFocus);
+    return () => {
+      window.removeEventListener('focus', handleWindowFocus);
+    };
+  }, [
+    cuaDriverBridge,
+    cuaStatus?.state,
+    cuaNeedsPermission,
+    handleRefreshCuaPermissions,
+  ]);
 
   const handleConfigureAndStart = async () => {
     if (!daemonBridge || daemonBusy) {
@@ -558,6 +726,16 @@ export function SettingsRuntimesPage({
     ? DAEMON_STATE_META[managedStatus.state]
     : null;
   const managedErrorText = daemonActionError ?? managedStatus?.lastError ?? null;
+  const showCuaPanel = Boolean(cuaDriverBridge && (cuaStatus || cuaError));
+  const cuaBadgeMeta = resolveDesktopControlBadgeMeta(cuaStatus);
+  const rawCuaErrorText =
+    cuaError ??
+    (cuaStatus && cuaStatus.state !== 'unavailable'
+      ? cuaStatus.lastError
+      : null);
+  const cuaErrorText = rawCuaErrorText
+    ? sanitizeDesktopControlMessage(rawCuaErrorText)
+    : null;
 
   return (
     <div className="space-y-5">
@@ -981,55 +1159,114 @@ export function SettingsRuntimesPage({
         </section>
       ) : null}
 
-      {cuaDriverBridge && cuaStatus ? (
+      {showCuaPanel ? (
         <section
           aria-label="桌面操控"
           data-testid="cua-driver-panel"
           className="space-y-2.5"
         >
-          <div className="flex items-center justify-between px-1">
+          <div className="flex items-center justify-between gap-2 px-1">
             <div className="flex items-center gap-2">
               <Monitor className="h-4 w-4 text-ink-muted" aria-hidden="true" />
-              <h3 className="text-ui font-medium text-ink-muted">
-                桌面操控
-              </h3>
+              <h3 className="text-ui font-medium text-ink-muted">桌面操控</h3>
               <span
                 data-testid="cua-driver-state-badge"
                 className={cn(
                   'inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-2xs font-medium',
-                  CUA_DRIVER_STATE_META[cuaStatus.state].pillClass
+                  cuaBadgeMeta.pillClass
                 )}
               >
                 <span
                   aria-hidden="true"
                   className={cn(
                     'h-1.5 w-1.5 rounded-full',
-                    CUA_DRIVER_STATE_META[cuaStatus.state].dotClass
+                    cuaBadgeMeta.dotClass
                   )}
                 />
-                <span>{CUA_DRIVER_STATE_META[cuaStatus.state].label}</span>
+                <span>{cuaBadgeMeta.label}</span>
               </span>
             </div>
 
-            <button
-              type="button"
-              data-testid="cua-driver-toggle"
-              disabled={cuaBusy || cuaStatus.state === 'unavailable'}
-              onClick={() => {
-                void handleToggleCuaDriver();
-              }}
-              className={cn(
-                'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-ui-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
-                cuaStatus.enabled
-                  ? 'border-line bg-surface text-ink hover:bg-surface-muted'
-                  : 'ui-btn-primary border-transparent'
-              )}
-            >
-              {cuaBusy ? (
-                <Loader2 className="h-3 w-3 animate-spin" aria-hidden="true" />
-              ) : null}
-              <span>{cuaStatus.enabled ? '停用' : '启用'}</span>
-            </button>
+            {!cuaStatus ? (
+              <button
+                type="button"
+                data-testid="cua-driver-recheck"
+                disabled={cuaBusy}
+                onClick={() => {
+                  void handleRecheckCuaStatus();
+                }}
+                className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-ui-xs font-medium text-ink transition-colors hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {cuaBusy ? (
+                  <Loader2
+                    className="h-3 w-3 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <RefreshCw className="h-3 w-3" aria-hidden="true" />
+                )}
+                <span>重新检查</span>
+              </button>
+            ) : cuaStatus.state === 'unavailable' ? null : cuaStatus.state ===
+              'error' ? (
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  data-testid="cua-driver-retry"
+                  disabled={cuaBusy}
+                  onClick={() => {
+                    void handleRetryStartCuaDriver();
+                  }}
+                  className="ui-btn-primary inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-transparent px-3 text-ui-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50"
+                >
+                  {cuaBusy ? (
+                    <Loader2
+                      className="h-3 w-3 animate-spin"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <RotateCw className="h-3 w-3" aria-hidden="true" />
+                  )}
+                  <span>重试启动</span>
+                </button>
+                {cuaStatus.enabled ? (
+                  <button
+                    type="button"
+                    data-testid="cua-driver-toggle"
+                    disabled={cuaBusy}
+                    onClick={() => {
+                      void handleToggleCuaDriver();
+                    }}
+                    className="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border border-line bg-surface px-3 text-ui-xs font-medium text-ink transition-colors hover:bg-surface-muted disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    <span>停用</span>
+                  </button>
+                ) : null}
+              </div>
+            ) : (
+              <button
+                type="button"
+                data-testid="cua-driver-toggle"
+                disabled={cuaBusy}
+                onClick={() => {
+                  void handleToggleCuaDriver();
+                }}
+                className={cn(
+                  'inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-full border px-3 text-ui-xs font-medium transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+                  cuaStatus.enabled
+                    ? 'border-line bg-surface text-ink hover:bg-surface-muted'
+                    : 'ui-btn-primary border-transparent'
+                )}
+              >
+                {cuaBusy ? (
+                  <Loader2
+                    className="h-3 w-3 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : null}
+                <span>{cuaStatus.enabled ? '停用' : '启用'}</span>
+              </button>
+            )}
           </div>
 
           <div className="ui-card-muted space-y-3 p-4">
@@ -1037,23 +1274,37 @@ export function SettingsRuntimesPage({
               内置独立桌面操控 CLI / MCP，支持跨应用后台操作。仅在你本人对话中向你的 Agent 开放，群聊中其他成员无法调用。
             </p>
 
-            {cuaStatus.permissions.platformNeedsGrant ? (
+            {cuaStatus?.state === 'unavailable' ? (
+              <p
+                data-testid="cua-driver-unavailable-note"
+                className="rounded-item border border-line-subtle bg-surface/70 px-3 py-2 text-ui-xs leading-relaxed text-ink-muted"
+              >
+                当前桌面端未内置桌面操控组件，请升级或重新安装完整版桌面客户端后再试。
+              </p>
+            ) : null}
+
+            {cuaStatus?.permissions.platformNeedsGrant ? (
               <div className="space-y-2 rounded-item border border-line-subtle bg-surface/70 p-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-ui-xs font-medium text-ink">
                     macOS 系统权限
                   </span>
-                  <button
-                    type="button"
-                    disabled={cuaBusy}
-                    onClick={() => {
-                      void handleRefreshCuaPermissions();
-                    }}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-chip px-2 py-0.5 text-2xs font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink disabled:opacity-50"
-                  >
-                    <RefreshCw className="h-3 w-3" aria-hidden="true" />
-                    <span>重新检测</span>
-                  </button>
+                  {cuaStatus.permissions.screenRecording ? (
+                    <button
+                      type="button"
+                      disabled={cuaBusy}
+                      onClick={() => {
+                        void handleRefreshCuaPermissions();
+                      }}
+                      className="inline-flex cursor-pointer items-center gap-1 rounded-chip px-2 py-0.5 text-2xs font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={cn('h-3 w-3', cuaBusy && 'animate-spin')}
+                        aria-hidden="true"
+                      />
+                      <span>刷新权限</span>
+                    </button>
+                  ) : null}
                 </div>
 
                 <div className="flex items-center justify-between gap-2 text-ui-xs">
@@ -1080,7 +1331,7 @@ export function SettingsRuntimesPage({
 
                 <div className="flex items-center justify-between gap-2 text-ui-xs">
                   <span className="text-ink-secondary">
-                    录屏权限（Screen Recording）
+                    屏幕录制（Screen Recording）
                   </span>
                   {cuaStatus.permissions.screenRecording ? (
                     <span className="inline-flex items-center gap-1 font-medium text-status-online-ink">
@@ -1099,15 +1350,41 @@ export function SettingsRuntimesPage({
                     </button>
                   )}
                 </div>
+
+                {!cuaStatus.permissions.screenRecording ? (
+                  <div className="flex items-center justify-between gap-2 border-t border-line-subtle pt-2">
+                    <p
+                      data-testid="cua-driver-screen-restart-hint"
+                      className="text-2xs leading-relaxed text-ink-muted"
+                    >
+                      macOS「屏幕录制」授权后通常需要重启应用才能生效。
+                    </p>
+                    <button
+                      type="button"
+                      disabled={cuaBusy}
+                      onClick={() => {
+                        void handleRefreshCuaPermissions();
+                      }}
+                      className="inline-flex shrink-0 cursor-pointer items-center gap-1 rounded-chip px-2 py-0.5 text-2xs font-medium text-ink-secondary hover:bg-surface-muted hover:text-ink disabled:opacity-50"
+                    >
+                      <RefreshCw
+                        className={cn('h-3 w-3', cuaBusy && 'animate-spin')}
+                        aria-hidden="true"
+                      />
+                      <span>刷新权限</span>
+                    </button>
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
-            {cuaError || cuaStatus.lastError ? (
+            {cuaErrorText ? (
               <div
                 role="alert"
+                data-testid="cua-driver-error"
                 className="rounded-item bg-danger-bg px-3 py-2 text-ui-xs font-medium text-danger"
               >
-                {cuaError || cuaStatus.lastError}
+                {cuaErrorText}
               </div>
             ) : null}
           </div>

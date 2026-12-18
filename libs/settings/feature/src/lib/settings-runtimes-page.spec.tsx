@@ -37,6 +37,64 @@ function createDaemonStatus(
   };
 }
 
+function createCuaDriverStatus(
+  overrides: Partial<CuaDriverStatus> = {}
+): CuaDriverStatus {
+  return {
+    state: 'running',
+    enabled: true,
+    bundled: true,
+    binaryPath: '/Applications/ChatBot.app/Contents/Resources/bin/cua-driver',
+    version: '0.73.7',
+    socketPath: '/tmp/chatbot-cua-driver-501.sock',
+    lastError: null,
+    permissions: {
+      accessibility: true,
+      screenRecording: true,
+      platformNeedsGrant: true,
+    },
+    ...overrides,
+  };
+}
+
+function createCuaDriverBridge(
+  initialStatus: CuaDriverStatus,
+  overrides: Partial<DesktopCuaDriverBridge> = {}
+) {
+  let statusListener: ((status: CuaDriverStatus) => void) | null = null;
+
+  const bridge: DesktopCuaDriverBridge = {
+    getStatus: vi.fn().mockResolvedValue(initialStatus),
+    setEnabled: vi.fn(
+      async (enabled: boolean): Promise<CuaDriverStatus> => ({
+        ...initialStatus,
+        enabled,
+        state: enabled ? 'running' : 'stopped',
+        lastError: null,
+        socketPath: enabled ? '/tmp/chatbot-cua-driver-501.sock' : null,
+      })
+    ),
+    openPermissions: vi.fn().mockResolvedValue(undefined),
+    refreshPermissions: vi.fn().mockResolvedValue(initialStatus),
+    onStatusChange: vi.fn((listener: (status: CuaDriverStatus) => void) => {
+      statusListener = listener;
+      return () => {
+        if (statusListener === listener) {
+          statusListener = null;
+        }
+      };
+    }),
+    ...overrides,
+  };
+
+  return {
+    cuaDriver: bridge,
+    emitCuaStatus: (next: CuaDriverStatus) => {
+      statusListener?.(next);
+    },
+  };
+}
+
 function installDesktopDaemonBridge(
   initialStatus: ManagedDaemonStatus,
   options?: {
@@ -619,42 +677,38 @@ describe('SettingsRuntimesPage', () => {
     });
   });
 
-  it('renders Cua Driver desktop control panel, toggles enabled state, and opens macOS permission panes', async () => {
-    const initialCuaStatus: CuaDriverStatus = {
+  it('renders desktop control panel, shows amber 需授权 badge until macOS permissions are granted, and toggles enabled state', async () => {
+    const initialCuaStatus = createCuaDriverStatus({
       state: 'running',
       enabled: true,
-      binaryFound: true,
-      binaryPath: '/Applications/ChatBot.app/Contents/Resources/bin/cua-driver',
-      version: '0.73.7',
-      socketPath: '/tmp/chatbot-cua-driver-501.sock',
-      pid: 6789,
-      lastError: null,
       permissions: {
         accessibility: false,
+        screenRecording: false,
+        platformNeedsGrant: true,
+      },
+    });
+
+    const grantedStatus = createCuaDriverStatus({
+      state: 'running',
+      enabled: true,
+      permissions: {
+        accessibility: true,
         screenRecording: true,
         platformNeedsGrant: true,
       },
-    };
+    });
 
-    const cuaDriver: DesktopCuaDriverBridge = {
-      getStatus: vi.fn().mockResolvedValue(initialCuaStatus),
-      setEnabled: vi.fn(async (enabled: boolean) => ({
-        ...initialCuaStatus,
-        enabled,
-        state: enabled ? 'running' : 'stopped',
-        pid: enabled ? 6789 : null,
-      })),
-      openPermissions: vi.fn().mockResolvedValue(true),
-      refreshPermissions: vi.fn().mockResolvedValue({
-        ...initialCuaStatus,
-        permissions: {
-          accessibility: true,
-          screenRecording: true,
-          platformNeedsGrant: true,
-        },
-      }),
-      onStatusChange: vi.fn(() => () => undefined),
-    };
+    const { cuaDriver } = createCuaDriverBridge(initialCuaStatus, {
+      refreshPermissions: vi.fn().mockResolvedValue(grantedStatus),
+      setEnabled: vi.fn(
+        async (enabled: boolean): Promise<CuaDriverStatus> => ({
+          ...grantedStatus,
+          enabled,
+          state: enabled ? 'running' : 'stopped',
+          socketPath: enabled ? grantedStatus.socketPath : null,
+        })
+      ),
+    });
 
     installDesktopDaemonBridge(
       createDaemonStatus({
@@ -670,33 +724,238 @@ describe('SettingsRuntimesPage', () => {
 
     await waitFor(() => {
       expect(screen.getByTestId('cua-driver-panel')).toBeTruthy();
-      expect(screen.getByTestId('cua-driver-state-badge').textContent).toContain(
-        '运行中'
-      );
+      const badge = screen.getByTestId('cua-driver-state-badge');
+      expect(badge.textContent).toContain('需授权');
+      expect(badge.className).toContain('bg-status-warn-bg');
     });
+
     expect(screen.getByRole('heading', { name: '桌面操控' })).toBeTruthy();
     expect(screen.getByTestId('cua-driver-panel').textContent).not.toMatch(
       /cua|v0\.73\.7/i
     );
     expect(screen.getByText('辅助功能（Accessibility）')).toBeTruthy();
-    expect(screen.getByText('录屏权限（Screen Recording）')).toBeTruthy();
+    expect(screen.getByText('屏幕录制（Screen Recording）')).toBeTruthy();
+    expect(
+      screen.getByTestId('cua-driver-screen-restart-hint').textContent
+    ).toContain('重启应用');
 
-    fireEvent.click(screen.getByRole('button', { name: '去授权' }));
+    const grantButtons = screen.getAllByRole('button', { name: '去授权' });
+    fireEvent.click(grantButtons[0]);
+    fireEvent.click(grantButtons[1]);
     await waitFor(() => {
-      expect(cuaDriver.openPermissions).toHaveBeenCalledWith('accessibility');
+      expect(cuaDriver.openPermissions).toHaveBeenNthCalledWith(
+        1,
+        'accessibility'
+      );
+      expect(cuaDriver.openPermissions).toHaveBeenNthCalledWith(2, 'screen');
     });
 
-    fireEvent.click(screen.getByRole('button', { name: '重新检测' }));
+    fireEvent.click(screen.getByRole('button', { name: '刷新权限' }));
     await waitFor(() => {
       expect(cuaDriver.refreshPermissions).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('运行中');
     });
+    expect(screen.queryByTestId('cua-driver-screen-restart-hint')).toBeNull();
 
     fireEvent.click(screen.getByTestId('cua-driver-toggle'));
     await waitFor(() => {
       expect(cuaDriver.setEnabled).toHaveBeenCalledWith(false);
-      expect(screen.getByTestId('cua-driver-state-badge').textContent).toContain(
-        '已停用'
-      );
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('已停用');
     });
+  });
+
+  it('renders desktop control error card with 重新检查 button when initial getStatus fails and recovers on retry', async () => {
+    const recoveredStatus = createCuaDriverStatus({
+      state: 'running',
+      enabled: true,
+      permissions: {
+        accessibility: true,
+        screenRecording: true,
+        platformNeedsGrant: false,
+      },
+    });
+
+    const getStatus = vi
+      .fn<DesktopCuaDriverBridge['getStatus']>()
+      .mockRejectedValueOnce(
+        new Error('IPC desktop:cua-driver:get-status failed for CuaDriver')
+      )
+      .mockResolvedValueOnce(recoveredStatus);
+
+    const { cuaDriver } = createCuaDriverBridge(recoveredStatus, { getStatus });
+
+    installDesktopDaemonBridge(
+      createDaemonStatus({ state: 'running', configured: true, pid: 4242 }),
+      { cuaDriver }
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    const alert = await screen.findByTestId('cua-driver-error');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(screen.getByTestId('cua-driver-panel').textContent).not.toMatch(
+      /cua/i
+    );
+
+    const recheckButton = screen.getByRole('button', { name: '重新检查' });
+    fireEvent.click(recheckButton);
+
+    await waitFor(() => {
+      expect(getStatus).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('运行中');
+    });
+    expect(screen.queryByTestId('cua-driver-error')).toBeNull();
+  });
+
+  it('auto-refreshes permissions on window focus when macOS running status is missing screen recording permission', async () => {
+    const deniedStatus = createCuaDriverStatus({
+      state: 'running',
+      enabled: true,
+      permissions: {
+        accessibility: true,
+        screenRecording: false,
+        platformNeedsGrant: true,
+      },
+    });
+    const grantedStatus = createCuaDriverStatus({
+      state: 'running',
+      enabled: true,
+      permissions: {
+        accessibility: true,
+        screenRecording: true,
+        platformNeedsGrant: true,
+      },
+    });
+
+    const { cuaDriver } = createCuaDriverBridge(deniedStatus, {
+      refreshPermissions: vi.fn().mockResolvedValue(grantedStatus),
+    });
+
+    installDesktopDaemonBridge(
+      createDaemonStatus({ state: 'running', configured: true, pid: 4242 }),
+      { cuaDriver }
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('需授权');
+      expect(screen.getByTestId('cua-driver-screen-restart-hint')).toBeTruthy();
+    });
+
+    act(() => {
+      window.dispatchEvent(new Event('focus'));
+    });
+
+    await waitFor(() => {
+      expect(cuaDriver.refreshPermissions).toHaveBeenCalledTimes(1);
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('运行中');
+    });
+  });
+
+  it('renders unavailable desktop control state with muted explanation and without a 停用 button', async () => {
+    const unavailableStatus = createCuaDriverStatus({
+      state: 'unavailable',
+      enabled: true,
+      bundled: false,
+      binaryPath: null,
+      version: null,
+      socketPath: null,
+      lastError: '未找到内置桌面操控组件',
+      permissions: {
+        accessibility: false,
+        screenRecording: false,
+        platformNeedsGrant: false,
+      },
+    });
+
+    const { cuaDriver } = createCuaDriverBridge(unavailableStatus);
+
+    installDesktopDaemonBridge(
+      createDaemonStatus({ state: 'running', configured: true, pid: 4242 }),
+      { cuaDriver }
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('未内置');
+    });
+
+    expect(screen.getByTestId('cua-driver-unavailable-note')).toBeTruthy();
+    expect(screen.queryByTestId('cua-driver-toggle')).toBeNull();
+    expect(screen.queryByRole('button', { name: '停用' })).toBeNull();
+    expect(screen.queryByRole('button', { name: '启用' })).toBeNull();
+    expect(screen.getByTestId('cua-driver-panel').textContent).not.toMatch(
+      /cua/i
+    );
+  });
+
+  it('renders error desktop control state with one-click 重试启动 button calling setEnabled(true)', async () => {
+    const errorStatus = createCuaDriverStatus({
+      state: 'error',
+      enabled: true,
+      socketPath: null,
+      lastError: 'spawn cua-driver ENOENT',
+      permissions: {
+        accessibility: true,
+        screenRecording: true,
+        platformNeedsGrant: false,
+      },
+    });
+
+    const recoveredStatus = createCuaDriverStatus({
+      state: 'running',
+      enabled: true,
+      permissions: {
+        accessibility: true,
+        screenRecording: true,
+        platformNeedsGrant: false,
+      },
+    });
+
+    const { cuaDriver } = createCuaDriverBridge(errorStatus, {
+      setEnabled: vi.fn().mockResolvedValue(recoveredStatus),
+    });
+
+    installDesktopDaemonBridge(
+      createDaemonStatus({ state: 'running', configured: true, pid: 4242 }),
+      { cuaDriver }
+    );
+
+    render(<SettingsRuntimesPage />);
+
+    await waitFor(() => {
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('启动失败');
+    });
+
+    const alert = screen.getByTestId('cua-driver-error');
+    expect(alert.textContent).not.toMatch(/cua/i);
+    expect(screen.getByRole('button', { name: '停用' })).toBeTruthy();
+
+    const retryButton = screen.getByRole('button', { name: '重试启动' });
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      expect(cuaDriver.setEnabled).toHaveBeenCalledWith(true);
+      expect(
+        screen.getByTestId('cua-driver-state-badge').textContent
+      ).toContain('运行中');
+    });
+    expect(screen.queryByTestId('cua-driver-error')).toBeNull();
   });
 });
