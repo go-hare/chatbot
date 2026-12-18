@@ -24,6 +24,7 @@ import {
   WebContentsView,
   app,
   clipboard,
+  desktopCapturer,
   dialog,
   ipcMain,
   nativeImage,
@@ -417,7 +418,9 @@ function assertHubSender(event: IpcMainInvokeEvent): void {
   if (
     !hubView ||
     hubView.webContents.isDestroyed() ||
-    event.sender !== hubView.webContents
+    event.sender !== hubView.webContents ||
+    (event.senderFrame &&
+      event.senderFrame !== hubView.webContents.mainFrame)
   ) {
     throw new Error('Unauthorized IPC sender');
   }
@@ -678,6 +681,16 @@ function createMainWindow(): BaseWindow {
   });
 
   hubView = primaryHubView;
+
+  primaryHubView.webContents.on('will-navigate', (event, targetUrl) => {
+    const allowedOrigin = resolvedStartUrl
+      ? normalizeUrlOrigin(resolvedStartUrl)
+      : null;
+    const targetOrigin = normalizeUrlOrigin(targetUrl);
+    if (!allowedOrigin || !targetOrigin || targetOrigin !== allowedOrigin) {
+      event.preventDefault();
+    }
+  });
 
   primaryHubView.webContents.setWindowOpenHandler(({ url }) => {
     if (isSafeExternalHttpUrl(url)) {
@@ -998,6 +1011,9 @@ function createMainWindow(): BaseWindow {
     broadcastWindowState();
     if (appUpdater && appUpdater.getState().checkedAt !== null) {
       void appUpdater.checkForUpdatesIfStale(FOCUS_UPDATE_CHECK_THROTTLE_MS);
+    }
+    if (cuaDriverManager) {
+      void cuaDriverManager.refreshPermissions();
     }
   });
   win.on('blur', () => broadcastWindowState());
@@ -1742,7 +1758,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.CUA_DRIVER_GET_STATUS, (event) => {
     assertHubSender(event);
     if (!cuaDriverManager) {
-      throw new Error('Cua Driver manager is not initialized');
+      throw new Error('桌面操控服务尚未初始化');
     }
     return cuaDriverManager.getStatus();
   });
@@ -1752,14 +1768,11 @@ function registerIpcHandlers(): void {
     async (event, rawEnabled: unknown) => {
       assertHubSender(event);
       if (!cuaDriverManager) {
-        throw new Error('Cua Driver manager is not initialized');
+        throw new Error('桌面操控服务尚未初始化');
       }
       const nextEnabled = Boolean(rawEnabled);
       const nextStatus = await cuaDriverManager.setEnabled(nextEnabled);
       syncDaemonExtraEnv();
-      if (daemonManager.getSnapshot().state === 'running') {
-        void daemonManager.restart();
-      }
       return nextStatus;
     }
   );
@@ -1769,7 +1782,7 @@ function registerIpcHandlers(): void {
     (event, rawKind: unknown) => {
       assertHubSender(event);
       if (!cuaDriverManager) {
-        throw new Error('Cua Driver manager is not initialized');
+        throw new Error('桌面操控服务尚未初始化');
       }
       const kind: CuaDriverPermissionKind =
         rawKind === 'screen' ? 'screen' : 'accessibility';
@@ -1780,7 +1793,7 @@ function registerIpcHandlers(): void {
   ipcMain.handle(IPC_CHANNELS.CUA_DRIVER_REFRESH_PERMISSIONS, (event) => {
     assertHubSender(event);
     if (!cuaDriverManager) {
-      throw new Error('Cua Driver manager is not initialized');
+      throw new Error('桌面操控服务尚未初始化');
     }
     return cuaDriverManager.refreshPermissions();
   });
@@ -2019,6 +2032,12 @@ async function bootstrap(): Promise<void> {
           'x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility'
         );
       } else {
+        await desktopCapturer
+          .getSources({
+            types: ['screen'],
+            thumbnailSize: { width: 1, height: 1 },
+          })
+          .catch(() => undefined);
         await shell.openExternal(
           'x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture'
         );
@@ -2031,8 +2050,8 @@ async function bootstrap(): Promise<void> {
     sendToRenderer(IPC_CHANNELS.CUA_DRIVER_STATUS_CHANGED, status);
   });
 
-  await cuaDriverManager.prepareOnBoot();
   syncDaemonExtraEnv();
+  void cuaDriverManager.prepareOnBoot();
 
   trayController = createDesktopTray(
     {

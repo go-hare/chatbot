@@ -11,6 +11,13 @@ const PATH_SENTINEL_END = '__CHATBOT_PATH_END__';
 // Matching case-sensitively keeps user settings like PNPM_HOME intact.
 const DEV_LAUNCHER_ENV_PREFIXES = ['npm_', 'pnpm_'] as const;
 
+// Desktop-control env vars must only come from explicit manager overrides,
+// never leaked via inherited launcher/shell environments.
+const INHERITED_CUA_ENV_PREFIXES = [
+  'CHATBOT_CUA_DRIVER_',
+  'CUA_DRIVER_',
+] as const;
+
 const DEV_LAUNCHER_ENV_NAMES = new Set<string>([
   'NODE_ENV',
   'NODE_PATH',
@@ -236,9 +243,11 @@ export function buildCleanChildEnv(
   const nextEnv: NodeJS.ProcessEnv = { ...baseEnv };
 
   for (const key of Object.keys(nextEnv)) {
+    const upperKey = key.toUpperCase();
     if (
       DEV_LAUNCHER_ENV_NAMES.has(key) ||
-      DEV_LAUNCHER_ENV_PREFIXES.some((prefix) => key.startsWith(prefix))
+      DEV_LAUNCHER_ENV_PREFIXES.some((prefix) => key.startsWith(prefix)) ||
+      INHERITED_CUA_ENV_PREFIXES.some((prefix) => upperKey.startsWith(prefix))
     ) {
       delete nextEnv[key];
     }

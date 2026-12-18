@@ -329,10 +329,32 @@ function buildDaemonArtifacts(appVersion, outputDir, stagingRoot) {
   return { artifacts, binaryByTarget };
 }
 
+export async function bundleCuaDriverForTarget(
+  targetPlatform = process.platform,
+  targetArch = process.arch,
+  outDir = path.join(repoRoot, '.cache', 'cua-driver', 'bin')
+) {
+  if (process.env.CHATBOT_SKIP_CUA_DRIVER === '1') {
+    return null;
+  }
+  const normalizedArch = targetArch === 'arm64' ? 'arm64' : 'x64';
+  const cuaResult = await ensureBundledCuaDriver({
+    platform: targetPlatform,
+    arch: normalizedArch,
+    repoRoot,
+    outDir,
+  });
+  console.log(
+    `[package-release] Bundled cua-driver v${cuaResult.version} (${targetPlatform}-${normalizedArch}): ${cuaResult.files.join(', ')}`
+  );
+  return cuaResult;
+}
+
 async function buildMacAppAndDmg(
   appVersion,
   outputDir,
-  hostArch,
+  targetPlatform,
+  targetArch,
   hostDaemonBinPath
 ) {
   const electronBinary = require('electron');
@@ -401,7 +423,7 @@ async function buildMacAppAndDmg(
 
   if (!hostDaemonBinPath || !existsSync(hostDaemonBinPath)) {
     throw new Error(
-      `Missing host daemon binary for darwin-${hostArch}: ${hostDaemonBinPath}`
+      `Missing host daemon binary for ${targetPlatform}-${targetArch}: ${hostDaemonBinPath}`
     );
   }
   mkdirSync(binTargetDir, { recursive: true });
@@ -409,17 +431,7 @@ async function buildMacAppAndDmg(
   copyFileSync(hostDaemonBinPath, bundledDaemonPath);
   chmodSync(bundledDaemonPath, 0o755);
 
-  if (process.env.CHATBOT_SKIP_CUA_DRIVER !== '1') {
-    const cuaResult = await ensureBundledCuaDriver({
-      platform: 'darwin',
-      arch: hostArch,
-      repoRoot,
-      outDir: binTargetDir,
-    });
-    console.log(
-      `[package-release] Bundled cua-driver v${cuaResult.version}: ${cuaResult.files.join(', ')}`
-    );
-  }
+  await bundleCuaDriverForTarget(targetPlatform, targetArch, binTargetDir);
 
   setPlistString(plistPath, 'CFBundleName', APP_NAME);
   setPlistString(plistPath, 'CFBundleDisplayName', APP_NAME);
@@ -443,7 +455,7 @@ async function buildMacAppAndDmg(
     targetApp,
   ]);
 
-  const dmgFilename = `${APP_NAME}-${appVersion}-darwin-${hostArch}.dmg`;
+  const dmgFilename = `${APP_NAME}-${appVersion}-${targetPlatform}-${targetArch}.dmg`;
   const dmgPath = path.join(outputDir, dmgFilename);
   rmSync(dmgPath, { force: true });
 
@@ -519,11 +531,16 @@ async function main() {
     }
   );
 
-  // Step 3 & 4: Cross-compile daemon archives and package macOS app + DMG.
+  // Step 3 & 4: Cross-compile daemon archives and package desktop artifacts.
   const stagingRoot = mkdtempSync(path.join(tmpdir(), 'chatbot-release-stage-'));
   let producedFilenames = [];
   let dmgFilename = null;
-  const hostArch = process.arch === 'arm64' ? 'arm64' : 'x64';
+  const targetPlatform =
+    process.env.CHATBOT_TARGET_PLATFORM?.trim() || process.platform;
+  const targetArch =
+    (process.env.CHATBOT_TARGET_ARCH?.trim() || process.arch) === 'arm64'
+      ? 'arm64'
+      : 'x64';
 
   try {
     const { artifacts, binaryByTarget } = buildDaemonArtifacts(
@@ -533,15 +550,21 @@ async function main() {
     );
     producedFilenames = [...artifacts];
 
-    if (process.platform === 'darwin') {
-      const hostDaemonBin = binaryByTarget.get(`darwin-${hostArch}`);
+    if (targetPlatform === 'darwin' && process.platform === 'darwin') {
+      const hostDaemonBin = binaryByTarget.get(`darwin-${targetArch}`);
       dmgFilename = await buildMacAppAndDmg(
         appVersion,
         outputDir,
-        hostArch,
+        targetPlatform,
+        targetArch,
         hostDaemonBin
       );
       producedFilenames.push(dmgFilename);
+    } else {
+      const cuaOutDir =
+        process.env.CHATBOT_CUA_DRIVER_OUT_DIR?.trim() ||
+        path.join(outputDir, 'resources', 'bin');
+      await bundleCuaDriverForTarget(targetPlatform, targetArch, cuaOutDir);
     }
   } finally {
     rmSync(stagingRoot, { recursive: true, force: true });
@@ -571,7 +594,7 @@ async function main() {
   };
   if (dmgFilename) {
     const dmgMeta = artifactMetaByName.get(dmgFilename);
-    assets[`darwin-${hostArch}`] = {
+    assets[`${targetPlatform}-${targetArch}`] = {
       downloadUrl: `${releaseBaseUrl}/${dmgFilename}`,
       sha256: dmgMeta.sha256,
       size: dmgMeta.size,
@@ -607,7 +630,14 @@ async function main() {
   console.log(`  - release.json`);
 }
 
-main().catch((error) => {
-  console.error('[package-release] Failed:', error);
-  process.exit(1);
-});
+const isMain =
+  process.argv[1] &&
+  path.resolve(process.argv[1]) ===
+    path.resolve(fileURLToPath(import.meta.url));
+
+if (isMain) {
+  main().catch((error) => {
+    console.error('[package-release] Failed:', error);
+    process.exit(1);
+  });
+}

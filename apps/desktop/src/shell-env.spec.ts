@@ -132,6 +132,32 @@ describe('shell-env', () => {
     expect(cleaned.ELECTRON_RENDERER_URL).toBeUndefined();
   });
 
+  it('strips inherited CHATBOT_CUA_DRIVER_* and CUA_DRIVER_* vars while preserving explicit overrides', () => {
+    const cleaned = buildCleanChildEnv(
+      {
+        HOME: '/Users/alice',
+        CHATBOT_CUA_DRIVER_BIN: '/stale/cua-driver',
+        CHATBOT_CUA_DRIVER_SOCKET: '/tmp/stale.sock',
+        CHATBOT_CUA_DRIVER_STATE_FILE: '/tmp/stale-state.json',
+        CUA_DRIVER_EMBEDDED: '1',
+        cua_driver_socket: '/tmp/lower-stale.sock',
+      },
+      {
+        CHATBOT_CUA_DRIVER_STATE_FILE: '/private/run/desktop-control-state.json',
+      },
+      'darwin'
+    );
+
+    expect(cleaned.HOME).toBe('/Users/alice');
+    expect(cleaned.CHATBOT_CUA_DRIVER_BIN).toBeUndefined();
+    expect(cleaned.CHATBOT_CUA_DRIVER_SOCKET).toBeUndefined();
+    expect(cleaned.CUA_DRIVER_EMBEDDED).toBeUndefined();
+    expect(cleaned.cua_driver_socket).toBeUndefined();
+    expect(cleaned.CHATBOT_CUA_DRIVER_STATE_FILE).toBe(
+      '/private/run/desktop-control-state.json'
+    );
+  });
+
   it('swallows EPIPE and EIO stream errors on stdout/stderr via installStdioErrorGuard', () => {
     const fakeStdout = new EventEmitter();
     const fakeStderr = new EventEmitter();

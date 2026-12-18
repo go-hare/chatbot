@@ -506,9 +506,23 @@ export function resolveDaemonBinaryPath(
 export function buildDaemonEnv(
   baseEnv: NodeJS.ProcessEnv,
   configPath: string,
-  platform: NodeJS.Platform = process.platform
+  platform: NodeJS.Platform = process.platform,
+  extraEnv: Readonly<Record<string, string | undefined>> = {}
 ): NodeJS.ProcessEnv {
-  const sanitized = buildCleanChildEnv(baseEnv, {}, platform);
+  const cleanOverrides: Record<string, string> = {};
+  const keysToDelete = new Set<string>();
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (value === undefined || value === '') {
+      keysToDelete.add(key);
+    } else {
+      cleanOverrides[key] = value;
+    }
+  }
+
+  const sanitized = buildCleanChildEnv(baseEnv, cleanOverrides, platform);
+  for (const key of keysToDelete) {
+    delete sanitized[key];
+  }
   const existingNoProxy = sanitized.NO_PROXY ?? sanitized.no_proxy ?? '';
   const mergedSet = new Set(
     existingNoProxy
@@ -613,7 +627,7 @@ export class DaemonManager {
   private disposed = false;
   private workdir: string;
   private lastError: string | null = null;
-  private extraEnv: Readonly<Record<string, string>> = {};
+  private extraEnv: Readonly<Record<string, string | undefined>> = {};
   private detectedClis: string[] = [];
   private recentLogs: string[] = [];
   private partialStdout = '';
@@ -867,11 +881,11 @@ export class DaemonManager {
     return this.startUnlocked({ workdir: this.workdir });
   }
 
-  setExtraEnv(env: Readonly<Record<string, string>>): void {
+  setExtraEnv(env: Readonly<Record<string, string | undefined>>): void {
     this.extraEnv = { ...env };
   }
 
-  syncExtraEnv(env: Readonly<Record<string, string>>): void {
+  syncExtraEnv(env: Readonly<Record<string, string | undefined>>): void {
     this.setExtraEnv(env);
   }
 
@@ -1063,9 +1077,10 @@ export class DaemonManager {
 
     const child = spawn(binaryPath, ['start', '--workdir', this.workdir], {
       env: buildDaemonEnv(
-        { ...this.env, ...this.extraEnv },
+        this.env,
         configPath,
-        this.platform
+        this.platform,
+        this.extraEnv
       ),
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
