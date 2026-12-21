@@ -867,12 +867,27 @@ func (r *AgentResponder) TriggerForMessage(workspaceID, actorID, requestID strin
 	})
 }
 
-// TriggerForIssue dispatches a real daemon task only when at least one authorized agent in the issue group is online.
+const IssueStatusInProgress = "in_progress"
+
+// IsIssueAutoStartStatus reports whether an issue in the given status should auto-dispatch its assigned agent.
+func IsIssueAutoStartStatus(status string) bool {
+	return strings.EqualFold(strings.TrimSpace(status), IssueStatusInProgress)
+}
+
+// TriggerForIssue dispatches a real daemon task only when the issue is in_progress
+// and at least one authorized agent in the issue group is online.
 func (r *AgentResponder) TriggerForIssue(workspaceID, actorID, requestID string, group dto.ChatGroup, issue dto.TeamIssue, openingMsg dto.ChatMessage) {
 	if r == nil || r.client == nil || r.hub == nil {
 		return
 	}
+	if !IsIssueAutoStartStatus(issue.Status) {
+		return
+	}
 	if group.Collab != nil && strings.EqualFold(strings.TrimSpace(group.Collab.Mode), "only") {
+		return
+	}
+	dh := r.getDaemonHub()
+	if dh == nil || dh.HasActiveGroupTask(group.ID) {
 		return
 	}
 	effectiveWS := workspaceID
@@ -887,7 +902,6 @@ func (r *AgentResponder) TriggerForIssue(workspaceID, actorID, requestID string,
 			mentionPrompt = ""
 		}
 	}
-	dh := r.getDaemonHub()
 	rpcBase := responderRPCContext(actorID, requestID)
 	agent, runtimeID := r.selectOnlineAgent(rpcBase, effectiveWS, actorID, group, mentionPrompt, dh)
 	if agent == nil {
@@ -895,6 +909,62 @@ func (r *AgentResponder) TriggerForIssue(workspaceID, actorID, requestID string,
 	}
 	prompt := fmt.Sprintf("任务 %s：%s。%s", issue.Identifier, issue.Title, issue.Description)
 	r.startDaemonStream(dh, runtimeID, workspaceID, actorID, requestID, group, *agent, openingMsg.Sender.Name, prompt, openingMsg.Attachments, &openingMsg.Seq, true, nil)
+}
+
+// TriggerForIssueStatusChange dispatches the initial issue run when an issue transitions into in_progress,
+// skipping groups that already have an active task or prior agent message history.
+func (r *AgentResponder) TriggerForIssueStatusChange(workspaceID, actorID, requestID string, group dto.ChatGroup, issue dto.TeamIssue, statusMsg dto.ChatMessage) {
+	if r == nil || r.client == nil || r.hub == nil {
+		return
+	}
+	if !IsIssueAutoStartStatus(issue.Status) {
+		return
+	}
+	if group.Collab != nil && strings.EqualFold(strings.TrimSpace(group.Collab.Mode), "only") {
+		return
+	}
+	dh := r.getDaemonHub()
+	if dh == nil || dh.HasActiveGroupTask(group.ID) {
+		return
+	}
+	effectiveWS := workspaceID
+	if effectiveWS == "" {
+		effectiveWS = group.WorkspaceID
+	}
+	rpcBase := responderRPCContext(actorID, requestID)
+	hasHistory, err := r.groupHasAgentMessage(rpcBase, effectiveWS, group.ID)
+	if err != nil {
+		slog.Warn("检查任务群历史 Agent 消息失败，跳过状态变更自动启动", "group_id", group.ID, "issue_id", issue.ID, "error", err)
+		return
+	}
+	if hasHistory {
+		return
+	}
+	r.TriggerForIssue(workspaceID, actorID, requestID, group, issue, statusMsg)
+}
+
+func (r *AgentResponder) groupHasAgentMessage(rpcBase context.Context, workspaceID, groupID string) (bool, error) {
+	if r == nil || r.client == nil || strings.TrimSpace(groupID) == "" {
+		return false, nil
+	}
+	listCtx, listCancel := context.WithTimeout(rpcBase, 3*time.Second)
+	defer listCancel()
+	msgResp, err := r.client.ListMessages(listCtx, &im.ListMessagesRequest{
+		WorkspaceId: workspaceID,
+		GroupId:     groupID,
+	})
+	if err != nil {
+		return false, err
+	}
+	if msgResp == nil {
+		return false, nil
+	}
+	for _, m := range msgResp.GetMessages() {
+		if m != nil && m.Sender != nil && strings.EqualFold(strings.TrimSpace(m.Sender.Kind), "agent") {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // TriggerForScheduledJob dispatches a daemon task directly targeting agent and wires onTerminal

@@ -582,9 +582,9 @@ func TestCollabModeOnlyNeverAutoTriggers(t *testing.T) {
 	responder.TriggerForMessage("ws-1", "user-self", "req-only-msg", group, dto.ChatMessage{
 		Seq: 1, Text: "普通群消息不带艾特", Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
 	})
-	// Issue creation must not trigger.
+	// Issue creation must not trigger even when status is in_progress.
 	responder.TriggerForIssue("ws-1", "user-self", "req-only-issue", group, dto.TeamIssue{
-		ID: "iss-1", Identifier: "BOT-1", Title: "新需求", Description: "详情",
+		ID: "iss-1", Identifier: "BOT-1", Title: "新需求", Description: "详情", Status: "in_progress",
 	}, dto.ChatMessage{
 		Seq: 2, Text: "开场消息", Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
 	})
@@ -627,9 +627,9 @@ func TestCollabModePairDoerToCheckerHandoffAndNoLoop(t *testing.T) {
 
 	group := dto.FromGroup(thriftGroup)
 
-	// 1. Issue creation selects DoerAgentID (even though Checker is first in Members) and injects Doer role context.
+	// 1. Issue in_progress selects DoerAgentID (even though Checker is first in Members) and injects Doer role context.
 	responder.TriggerForIssue("ws-1", "user-self", "req-pair-1", group, dto.TeamIssue{
-		ID: "iss-pair", Identifier: "BOT-42", Title: "实现多代理协作", Description: "支持做审配合",
+		ID: "iss-pair", Identifier: "BOT-42", Title: "实现多代理协作", Description: "支持做审配合", Status: "in_progress",
 	}, dto.ChatMessage{
 		Seq: 1, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
 	})
@@ -1036,6 +1036,7 @@ func TestTriggerForIssueCollabPrecedence(t *testing.T) {
 		Identifier:  "BOT-99",
 		Title:       "请 @Checker 关注 ops@checker.ai",
 		Description: "详情包含 @Checker 提及",
+		Status:      "in_progress",
 	}, dto.ChatMessage{Seq: 1, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}})
 
 	doerTask := waitForClaim(t, dh, "user-self", "d1:doer", time.Second)
@@ -1064,6 +1065,7 @@ func TestTriggerForIssueCollabPrecedence(t *testing.T) {
 		Identifier:  "BOT-100",
 		Title:       "分配给 @Worker 的问题",
 		Description: "请 @Worker 看一下",
+		Status:      "in_progress",
 	}, dto.ChatMessage{Seq: 2, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}})
 
 	leadTask := waitForClaim(t, dh, "user-self", "d1:lead", time.Second)
@@ -1569,6 +1571,7 @@ func TestCollabPairAndLeadDoNotFallbackWhenPrimaryOffline(t *testing.T) {
 		Identifier:  "BOT-201",
 		Title:       "修复路由逻辑",
 		Description: "Doer 离线时不能误唤醒 Checker",
+		Status:      "in_progress",
 	}, dto.ChatMessage{Seq: 1, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}})
 	responder.TriggerForMessage("ws-1", "user-self", "req-pair-off-msg", pairGroup, dto.ChatMessage{
 		Seq:    2,
@@ -1615,6 +1618,7 @@ func TestCollabPairAndLeadDoNotFallbackWhenPrimaryOffline(t *testing.T) {
 		Identifier:  "BOT-202",
 		Title:       "排查慢查询",
 		Description: "Lead 离线时不能误唤醒 Worker",
+		Status:      "in_progress",
 	}, dto.ChatMessage{Seq: 4, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}})
 	responder.TriggerForMessage("ws-1", "user-self", "req-lead-off-msg", leadGroup, dto.ChatMessage{
 		Seq:    5,
@@ -1639,4 +1643,113 @@ func TestCollabPairAndLeadDoNotFallbackWhenPrimaryOffline(t *testing.T) {
 		t.Fatalf("explicit @Worker in lead mode must still dispatch Worker, got %+v", workerTask)
 	}
 	dh.FinishTask(workerTask.TaskID)
+}
+
+func TestTriggerForIssueAndStatusChangeOnlyRunsInProgress(t *testing.T) {
+	dh := startResponderTestHub(t, "user-self", "d1:claude")
+	dh.BindAgentRuntime("agent-claude", "user-self", "d1:claude", "claude")
+
+	eventHub := sse.NewEventHub()
+	defer eventHub.Close()
+
+	spy := &spyIMClient{
+		messages: []*im.ChatMessage{
+			{
+				Id:      "msg-open-1",
+				GroupId: "grp-iss-status",
+				Seq:     1,
+				Sender:  &im.Sender{Kind: "human", Id: "user-self", Name: "Lin"},
+				Text:    "【BOT-301】测试任务",
+			},
+		},
+	}
+	responder := sse.NewAgentResponder(spy, eventHub)
+	responder.SetDaemonHub(dh)
+	defer responder.Shutdown()
+
+	group := dto.ChatGroup{
+		ID:          "grp-iss-status",
+		WorkspaceID: "ws-1",
+		Members:     []dto.Sender{{Kind: "agent", ID: "agent-claude", Name: "Claude", OwnerID: "user-self"}},
+	}
+	humanMsg := dto.ChatMessage{Seq: 1, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}}
+
+	// 1. Non-in_progress statuses must NOT trigger on create or status change.
+	for _, st := range []string{"", "backlog", "todo", "in_review", "done", "cancelled"} {
+		iss := dto.TeamIssue{ID: "iss-1", Identifier: "BOT-301", Title: "测试任务", Description: "详情", Status: st}
+		responder.TriggerForIssue("ws-1", "user-self", "req-st-"+st, group, iss, humanMsg)
+		responder.TriggerForIssueStatusChange("ws-1", "user-self", "req-sc-"+st, group, iss, humanMsg)
+	}
+	if task := waitForClaim(t, dh, "user-self", "d1:claude", 120*time.Millisecond); task != nil {
+		t.Fatalf("non-in_progress issue must not dispatch daemon task, got %+v", task)
+	}
+	if spy.shellCount() != 0 {
+		t.Fatalf("expected 0 shells for non-in_progress issues, got %d", spy.shellCount())
+	}
+
+	// 2. First transition into in_progress with no prior agent message MUST dispatch once.
+	inProgressIssue := dto.TeamIssue{
+		ID:          "iss-1",
+		Identifier:  "BOT-301",
+		Title:       "测试任务",
+		Description: "拖到进行中再跑",
+		Status:      "in_progress",
+	}
+	statusMsg := dto.ChatMessage{Seq: 2, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"}}
+	responder.TriggerForIssueStatusChange("ws-1", "user-self", "req-go-1", group, inProgressIssue, statusMsg)
+	task := waitForClaim(t, dh, "user-self", "d1:claude", time.Second)
+	if task == nil || task.AgentID != "agent-claude" {
+		t.Fatalf("expected transition to in_progress to dispatch agent-claude, got %+v", task)
+	}
+
+	// 3. While task is active, another trigger must NOT dispatch a duplicate task.
+	shellsBeforeDup := spy.shellCount()
+	responder.TriggerForIssueStatusChange("ws-1", "user-self", "req-go-active", group, inProgressIssue, statusMsg)
+	if dup := waitForClaim(t, dh, "user-self", "d1:claude", 120*time.Millisecond); dup != nil {
+		t.Fatalf("active group task must prevent duplicate dispatch, got %+v", dup)
+	}
+	if spy.shellCount() != shellsBeforeDup {
+		t.Fatalf("expected no duplicate shell while active, before=%d after=%d", shellsBeforeDup, spy.shellCount())
+	}
+	dh.FinishTask(task.TaskID)
+
+	// 4. Once an agent message exists in history, moving back into in_progress must NOT re-run the initial prompt.
+	spy.mu.Lock()
+	spy.messages = append(spy.messages, &im.ChatMessage{
+		Id:      task.MessageID,
+		GroupId: "grp-iss-status",
+		Seq:     3,
+		Sender:  &im.Sender{Kind: "agent", Id: "agent-claude", Name: "Claude"},
+		Text:    "已完成首轮执行",
+	})
+	spy.mu.Unlock()
+	shellsBeforeReenter := spy.shellCount()
+	responder.TriggerForIssueStatusChange("ws-1", "user-self", "req-go-2", group, inProgressIssue, dto.ChatMessage{
+		Seq: 4, Sender: dto.Sender{Kind: "human", ID: "user-self", Name: "Lin"},
+	})
+	if rerun := waitForClaim(t, dh, "user-self", "d1:claude", 120*time.Millisecond); rerun != nil {
+		t.Fatalf("re-entering in_progress after prior agent reply must not auto-rerun, got %+v", rerun)
+	}
+	if spy.shellCount() != shellsBeforeReenter {
+		t.Fatalf("expected no new shell on re-entering in_progress, before=%d after=%d", shellsBeforeReenter, spy.shellCount())
+	}
+
+	// 5. Collab mode "only" must NOT auto-dispatch even when entering in_progress with no agent history.
+	onlyGroup := dto.ChatGroup{
+		ID:          "grp-iss-only",
+		WorkspaceID: "ws-1",
+		Members:     []dto.Sender{{Kind: "agent", ID: "agent-claude", Name: "Claude", OwnerID: "user-self"}},
+		Collab:      &dto.GroupCollabConfig{Mode: "only"},
+	}
+	spy.mu.Lock()
+	spy.messages = nil
+	spy.mu.Unlock()
+	shellsBeforeOnly := spy.shellCount()
+	responder.TriggerForIssueStatusChange("ws-1", "user-self", "req-only-start", onlyGroup, inProgressIssue, statusMsg)
+	if onlyTask := waitForClaim(t, dh, "user-self", "d1:claude", 120*time.Millisecond); onlyTask != nil {
+		t.Fatalf("collab.mode=only must not auto-dispatch on in_progress, got %+v", onlyTask)
+	}
+	if spy.shellCount() != shellsBeforeOnly {
+		t.Fatalf("expected no shell for collab.mode=only, before=%d after=%d", shellsBeforeOnly, spy.shellCount())
+	}
 }

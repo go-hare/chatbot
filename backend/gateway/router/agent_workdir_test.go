@@ -303,6 +303,7 @@ func TestAgentWorkdirPersistenceAndThreeLevelCascade(t *testing.T) {
 	createIssueBody := `{
 		"title":"Issue overrides agent workdir",
 		"description":"Verify 3-level cascade",
+		"status":"in_progress",
 		"priority":"high",
 		"assigneeIds":["user-self","user-zhou","` + createdAgent.ID + `"],
 		"workdir":"/tmp/issue-override-dir"

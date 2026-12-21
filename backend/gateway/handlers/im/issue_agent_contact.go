@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"chatbot/backend/gateway/dto"
+	"chatbot/backend/gateway/sse"
 	"chatbot/backend/kitex_gen/im"
 	"chatbot/backend/pkg/errno"
 	applog "chatbot/backend/pkg/log"
@@ -347,6 +348,7 @@ func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
 				fetched := dto.FromGroup(groupResp)
 				h.applyLivePresenceToGroup(&fetched)
 				g = &fetched
+				updatedGroup = g
 			}
 		}
 		if g != nil {
@@ -369,7 +371,31 @@ func (h *Handler) UpdateIssue(ctx context.Context, c *app.RequestContext) {
 		"type":  "issue.updated",
 		"issue": out.Issue,
 	})
+	if out.SystemMessage != nil && updatedGroup != nil && h.responder != nil {
+		uid := actorID(c)
+		if sse.IsIssueAutoStartStatus(out.Issue.Status) {
+			h.responder.TriggerForIssueStatusChange(wsID, uid, applog.RequestID(ctx), *updatedGroup, out.Issue, *out.SystemMessage)
+		} else if h.isIssueCancelStatus(ctx, wsID, out.Issue.Status) {
+			h.responder.CancelByActor(updatedGroup.ID, uid)
+		}
+	}
 	response.Success(c, out)
+}
+
+func (h *Handler) isIssueCancelStatus(ctx context.Context, wsID, statusKey string) bool {
+	key := strings.ToLower(strings.TrimSpace(statusKey))
+	if key == "" {
+		return false
+	}
+	if resp, err := h.client.ListIssueStatuses(ctx, &im.ListIssueStatusesRequest{WorkspaceId: wsID}); err == nil && resp != nil {
+		for _, st := range resp.GetStatuses() {
+			if st != nil && strings.EqualFold(strings.TrimSpace(st.Key), key) {
+				cat := strings.ToLower(strings.TrimSpace(st.Category))
+				return cat == "unstarted" || cat == "closed"
+			}
+		}
+	}
+	return key == "todo" || key == "backlog" || key == "cancelled"
 }
 
 func (h *Handler) DeleteIssue(ctx context.Context, c *app.RequestContext) {

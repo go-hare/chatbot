@@ -55,7 +55,7 @@ const COLLAB_MODE_OPTIONS: readonly {
   {
     value: 'only',
     label: '点名触发',
-    hint: '创建后不自动唤醒，仅在被 @ 时响应',
+    hint: '进入进行中也不自动唤醒，仅在被 @ 时响应',
   },
 ];
 
@@ -140,7 +140,7 @@ function buildCollabSummary(
     case 'none':
       return `未 @ 指定时由 ${first.name} 默认响应，也可同时 @ 多位 Agent 并行处理`;
     case 'only':
-      return '创建后不自动唤醒，仅在消息里被 @ 提及的 Agent 会响应';
+      return '进入进行中也不自动唤醒，仅在消息里被 @ 提及的 Agent 会响应';
     case 'own':
       return null;
   }
@@ -607,77 +607,82 @@ export function CreateIssueModal({
                 </p>
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div className="space-y-1.5">
-                  <label
-                    htmlFor="issue-status-select"
-                    className="block text-ui font-semibold text-ink"
-                  >
-                    初始状态
-                  </label>
-                  <div className="relative flex items-center">
-                    {activeStatuses.find((s) => s.key === status) ? (
-                      <span className="pointer-events-none absolute left-3">
-                        <IssueStatusIconBadge
-                          icon={
-                            activeStatuses.find((s) => s.key === status)
-                              ?.icon ?? 'circle'
-                          }
-                          color={
-                            activeStatuses.find((s) => s.key === status)
-                              ?.color ?? 'currentColor'
-                          }
-                        />
-                      </span>
-                    ) : null}
-                    <select
-                      id="issue-status-select"
-                      value={status}
-                      onChange={(event) => setStatus(event.target.value)}
-                      className="ui-input w-full appearance-none py-2 pr-8 pl-9 text-ui"
+              <div className="space-y-1.5">
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1.5">
+                    <label
+                      htmlFor="issue-status-select"
+                      className="block text-ui font-semibold text-ink"
                     >
-                      {activeStatuses.map((st) => (
-                        <option key={st.id} value={st.key}>
-                          {st.name}
-                        </option>
-                      ))}
-                    </select>
-                    <ChevronDown
-                      className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
-                      aria-hidden="true"
-                    />
+                      初始状态
+                    </label>
+                    <div className="relative flex items-center">
+                      {activeStatuses.find((s) => s.key === status) ? (
+                        <span className="pointer-events-none absolute left-3">
+                          <IssueStatusIconBadge
+                            icon={
+                              activeStatuses.find((s) => s.key === status)
+                                ?.icon ?? 'circle'
+                            }
+                            color={
+                              activeStatuses.find((s) => s.key === status)
+                                ?.color ?? 'currentColor'
+                            }
+                          />
+                        </span>
+                      ) : null}
+                      <select
+                        id="issue-status-select"
+                        value={status}
+                        onChange={(event) => setStatus(event.target.value)}
+                        className="ui-input w-full appearance-none py-2 pr-8 pl-9 text-ui"
+                      >
+                        {activeStatuses.map((st) => (
+                          <option key={st.id} value={st.key}>
+                            {st.name}
+                          </option>
+                        ))}
+                      </select>
+                      <ChevronDown
+                        className="pointer-events-none absolute top-1/2 right-2.5 h-3.5 w-3.5 -translate-y-1/2 text-ink-muted"
+                        aria-hidden="true"
+                      />
+                    </div>
                   </div>
-                </div>
 
-                <div className="space-y-1.5">
-                  <div className="text-ui font-semibold text-ink">优先级</div>
-                  <div
-                    role="radiogroup"
-                    aria-label="选择任务优先级"
-                    className="grid grid-cols-4 gap-1 rounded-control bg-surface-muted p-1"
-                  >
-                    {PRIORITY_OPTIONS.map((opt) => {
-                      const active = priority === opt.value;
-                      return (
-                        <button
-                          key={opt.value}
-                          type="button"
-                          role="radio"
-                          aria-checked={active}
-                          onClick={() => setPriority(opt.value)}
-                          className={cn(
-                            'cursor-pointer rounded-chip py-1 text-ui-xs font-medium transition-colors',
-                            active
-                              ? 'bg-surface text-ink shadow-card'
-                              : 'text-ink-muted hover:text-ink'
-                          )}
-                        >
-                          {opt.label}
-                        </button>
-                      );
-                    })}
+                  <div className="space-y-1.5">
+                    <div className="text-ui font-semibold text-ink">优先级</div>
+                    <div
+                      role="radiogroup"
+                      aria-label="选择任务优先级"
+                      className="grid grid-cols-4 gap-1 rounded-control bg-surface-muted p-1"
+                    >
+                      {PRIORITY_OPTIONS.map((opt) => {
+                        const active = priority === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            onClick={() => setPriority(opt.value)}
+                            className={cn(
+                              'cursor-pointer rounded-chip py-1 text-ui-xs font-medium transition-colors',
+                              active
+                                ? 'bg-surface text-ink shadow-card'
+                                : 'text-ink-muted hover:text-ink'
+                            )}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
                 </div>
+                <p className="text-2xs text-ink-muted">
+                  仅当状态为「进行中」时自动启动已指派的 Agent；建在待办等其他列时，待拖入「进行中」再开始执行。
+                </p>
               </div>
 
               <div className="space-y-2.5">

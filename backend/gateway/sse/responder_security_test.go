@@ -466,7 +466,7 @@ func TestResponderInvocationAuthorizationAndConfigHardening(t *testing.T) {
 		Seq: 2, Text: "unmentioned message", Sender: dto.Sender{Kind: "human", ID: "user-guest", Name: "Guest"},
 	})
 	responder.TriggerForIssue("ws-default", "user-guest", "req-priv-issue", groupOnlyPriv, dto.TeamIssue{
-		ID: "iss-1", Identifier: "TASK-9", Title: "Check PrivateBot", Description: "test",
+		ID: "iss-1", Identifier: "TASK-9", Title: "Check PrivateBot", Description: "test", Status: "in_progress",
 	}, dto.ChatMessage{Seq: 3, Sender: dto.Sender{Kind: "human", ID: "user-guest", Name: "Guest"}})
 	time.Sleep(100 * time.Millisecond)
 	if mockIM.getShellCalls() != shellsBefore {
@@ -921,7 +921,7 @@ func TestArchivedAgentCannotBeInvokedByResponder(t *testing.T) {
 		Seq: 3, Text: "plain message", Sender: dto.Sender{Kind: "human", ID: "user-owner", Name: "Owner"},
 	})
 	responder.TriggerForIssue("ws-default", "user-owner", "req-arch-4", groupOnlyArchived, dto.TeamIssue{
-		ID: "iss-arch", Identifier: "TASK-ARCH", Title: "Archived issue", Description: "test",
+		ID: "iss-arch", Identifier: "TASK-ARCH", Title: "Archived issue", Description: "test", Status: "in_progress",
 	}, dto.ChatMessage{Seq: 4, Sender: dto.Sender{Kind: "human", ID: "user-owner", Name: "Owner"}})
 
 	// 2. Agent-to-agent handoff (explicit @mention & pair Doer->Checker) rejects archived target.

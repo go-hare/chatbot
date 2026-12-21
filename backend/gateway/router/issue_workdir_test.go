@@ -178,11 +178,12 @@ func TestIssueWorkdirPersistenceAndOwnerOnlyDaemonForwarding(t *testing.T) {
 		t.Fatalf("invalid workdir still created an issue: before=%d after=%d", len(issuesBefore), len(issuesAfterBad))
 	}
 
-	// 4. POST /api/v1/issues with workdir persists & returns workdir on POST and GET /api/v1/issues,
+	// 4. POST /api/v1/issues with status=in_progress and workdir persists & returns workdir on POST and GET /api/v1/issues,
 	//    and dispatches owner task with DaemonTask.Workdir == "/tmp/demo-project".
 	createBody := `{
 		"title":"Per-issue workdir test",
 		"description":"Verify owner-only workdir forwarding",
+		"status":"in_progress",
 		"priority":"high",
 		"assigneeIds":["user-self","user-zhou","agent-claude"],
 		"workdir":"  /tmp/demo-project  "
@@ -518,4 +519,228 @@ func TestIssueUpdateAndDeleteSyncsBoundGroupAndBroadcastsSSE(t *testing.T) {
 			t.Fatal("timed out waiting for issue.deleted SSE after DeleteIssue")
 		}
 	}
+}
+
+func TestIssueStatusTransitionAutoStartAndCancel(t *testing.T) {
+	addr, _, daemonHub := startGatewayForDaemonTest(t)
+	base := "http://" + addr
+	httpClient := &http.Client{Timeout: 5 * time.Second}
+
+	type apiEnv struct {
+		Code   int             `json:"code"`
+		Reason string          `json:"reason"`
+		Msg    string          `json:"msg"`
+		Data   json.RawMessage `json:"data"`
+	}
+	doReq := func(method, path, body, token, wsID string) (int, apiEnv) {
+		t.Helper()
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = bytes.NewBufferString(body)
+		}
+		req, err := http.NewRequest(method, base+path, bodyReader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Content-Type", "application/json")
+		if token != "" {
+			req.Header.Set("Authorization", "Bearer "+token)
+		}
+		if wsID != "" {
+			req.Header.Set("X-Workspace-ID", wsID)
+		}
+		resp, err := httpClient.Do(req)
+		if err != nil {
+			t.Fatalf("%s %s failed: %v", method, path, err)
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(resp.Body)
+		var out apiEnv
+		if err := json.Unmarshal(raw, &out); err != nil {
+			t.Fatalf("%s %s non-json response (%d): %s", method, path, resp.StatusCode, raw)
+		}
+		return resp.StatusCode, out
+	}
+
+	code, envSelf := doReq(http.MethodPost, "/api/v1/auth/login", `{"identifier":"lin@chatbot.local","password":"password123"}`, "", "")
+	if code != http.StatusOK {
+		t.Fatalf("login self failed: %d %+v", code, envSelf)
+	}
+	var selfLogin struct {
+		Token string `json:"token"`
+	}
+	_ = json.Unmarshal(envSelf.Data, &selfLogin)
+
+	regBody := `{
+		"daemonId":"status-mbp",
+		"hostname":"status-mbp",
+		"version":"0.1.0",
+		"agents":[{"platform":"claude","name":"Claude Local","cliPath":"/usr/local/bin/claude"}]
+	}`
+	code, regEnv := doReq(http.MethodPost, "/api/v1/daemon/register", regBody, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("daemon register failed: %d %+v", code, regEnv)
+	}
+	wsConn, wsStatus := dialDaemonWS(t, base+"/api/v1/daemon/ws?daemonId=status-mbp&runtimeIds=status-mbp:claude&token="+selfLogin.Token, "")
+	if wsStatus != http.StatusSwitchingProtocols {
+		t.Fatalf("daemon ws upgrade failed: %d", wsStatus)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		if _, online := daemonHub.OnlineRuntimeForAgent("agent-claude"); online {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if _, online := daemonHub.OnlineRuntimeForAgent("agent-claude"); !online {
+		t.Fatal("agent-claude should be online after WS connect")
+	}
+
+	wsFrames := make(chan daemonws.WSMessage, 16)
+	go func() {
+		for {
+			_, raw, err := wsConn.ReadMessage()
+			if err != nil {
+				return
+			}
+			var msg daemonws.WSMessage
+			if err := json.Unmarshal(raw, &msg); err == nil {
+				wsFrames <- msg
+			}
+		}
+	}()
+
+	expectNoWSFrame := func(wait time.Duration) {
+		t.Helper()
+		select {
+		case msg := <-wsFrames:
+			t.Fatalf("expected no WS frame within %v, got type=%s", wait, msg.Type)
+		case <-time.After(wait):
+		}
+	}
+	readNextFrame := func() daemonws.WSMessage {
+		t.Helper()
+		select {
+		case msg := <-wsFrames:
+			return msg
+		case <-time.After(3 * time.Second):
+			t.Fatal("timed out waiting for daemon WS frame")
+			return daemonws.WSMessage{}
+		}
+	}
+
+	// 1. Create issue in "todo" status -> must NOT auto-start agent.
+	code, createEnv := doReq(http.MethodPost, "/api/v1/issues", `{
+		"title":"待办任务暂不启动",
+		"description":"拖入进行中再执行",
+		"status":"todo",
+		"priority":"high",
+		"assigneeIds":["agent-claude"],
+		"workdir":"/tmp/todo-issue-dir"
+	}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("CreateIssue(todo) failed: %d %+v", code, createEnv)
+	}
+	var todoCreated dto.CreateIssueResponse
+	if err := json.Unmarshal(createEnv.Data, &todoCreated); err != nil {
+		t.Fatalf("unmarshal todoCreated failed: %v", err)
+	}
+	expectNoWSFrame(200 * time.Millisecond)
+
+	// 2. Drag issue into "in_progress" -> must auto-dispatch task with issue workdir.
+	code, patchInProgEnv := doReq(http.MethodPatch, "/api/v1/issues/"+todoCreated.Issue.ID, `{"status":"in_progress"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("PATCH issue -> in_progress failed: %d %+v", code, patchInProgEnv)
+	}
+	avail := readNextFrame()
+	if avail.Type != daemonws.EventDaemonTaskAvailable {
+		t.Fatalf("expected daemon:task_available, got %s", avail.Type)
+	}
+	code, claimEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"status-mbp:claude"}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("claim failed: %d %+v", code, claimEnv)
+	}
+	var claimed struct {
+		Task *daemonws.DaemonTask `json:"task"`
+	}
+	if err := json.Unmarshal(claimEnv.Data, &claimed); err != nil || claimed.Task == nil {
+		t.Fatalf("expected claimed task, got %s", claimEnv.Data)
+	}
+	if claimed.Task.GroupID != todoCreated.Group.ID {
+		t.Fatalf("claimed task groupId = %q, want %q", claimed.Task.GroupID, todoCreated.Group.ID)
+	}
+	if claimed.Task.Workdir != "/tmp/todo-issue-dir" {
+		t.Fatalf("claimed task workdir = %q, want /tmp/todo-issue-dir", claimed.Task.Workdir)
+	}
+
+	// 3. While running, drag issue back to "todo" -> must send daemon:task_cancel.
+	code, patchBackEnv := doReq(http.MethodPatch, "/api/v1/issues/"+todoCreated.Issue.ID, `{"status":"todo"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("PATCH issue -> todo failed: %d %+v", code, patchBackEnv)
+	}
+	cancelFrame := readNextFrame()
+	if cancelFrame.Type != daemonws.EventDaemonTaskCancel {
+		t.Fatalf("expected daemon:task_cancel when moving back to todo, got %s", cancelFrame.Type)
+	}
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+claimed.Task.TaskID+"/complete", `{"output":"stopped"}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("complete cancelled task failed: %d", code)
+	}
+
+	// 4. Moving back into "in_progress" after prior agent history must NOT re-trigger initial run.
+	code, patchAgainEnv := doReq(http.MethodPatch, "/api/v1/issues/"+todoCreated.Issue.ID, `{"status":"in_progress"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("PATCH issue -> in_progress again failed: %d %+v", code, patchAgainEnv)
+	}
+	expectNoWSFrame(200 * time.Millisecond)
+
+	// 5. Creating directly in "in_progress" must auto-start immediately.
+	code, directInProgEnv := doReq(http.MethodPost, "/api/v1/issues", `{
+		"title":"直接建在进行中",
+		"description":"创建即执行",
+		"status":"in_progress",
+		"priority":"medium",
+		"assigneeIds":["agent-claude"]
+	}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("CreateIssue(in_progress) failed: %d %+v", code, directInProgEnv)
+	}
+	directAvail := readNextFrame()
+	if directAvail.Type != daemonws.EventDaemonTaskAvailable {
+		t.Fatalf("expected immediate daemon:task_available for in_progress create, got %s", directAvail.Type)
+	}
+	code, claimDirectEnv := doReq(http.MethodPost, "/api/v1/daemon/tasks/claim", `{"runtimeId":"status-mbp:claude"}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("claim direct task failed: %d", code)
+	}
+	var directClaim struct {
+		Task *daemonws.DaemonTask `json:"task"`
+	}
+	if err := json.Unmarshal(claimDirectEnv.Data, &directClaim); err != nil || directClaim.Task == nil {
+		t.Fatalf("expected claimed direct task, got %s", claimDirectEnv.Data)
+	}
+	code, _ = doReq(http.MethodPost, "/api/v1/daemon/tasks/"+directClaim.Task.TaskID+"/complete", `{"output":"done"}`, selfLogin.Token, "")
+	if code != http.StatusOK {
+		t.Fatalf("complete direct task failed: %d", code)
+	}
+
+	// 6. Collab mode "only" must NOT auto-start on create or transition to "in_progress".
+	code, onlyEnv := doReq(http.MethodPost, "/api/v1/issues", `{
+		"title":"点名模式任务",
+		"description":"拖入进行中也不自动唤醒",
+		"status":"todo",
+		"priority":"low",
+		"assigneeIds":["agent-claude","user-zhou"],
+		"collab":{"mode":"only"}
+	}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("CreateIssue(only) failed: %d %+v", code, onlyEnv)
+	}
+	var onlyCreated dto.CreateIssueResponse
+	_ = json.Unmarshal(onlyEnv.Data, &onlyCreated)
+	code, _ = doReq(http.MethodPatch, "/api/v1/issues/"+onlyCreated.Issue.ID, `{"status":"in_progress"}`, selfLogin.Token, "ws-default")
+	if code != http.StatusOK {
+		t.Fatalf("PATCH only issue -> in_progress failed: %d", code)
+	}
+	expectNoWSFrame(200 * time.Millisecond)
 }
